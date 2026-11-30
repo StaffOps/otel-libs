@@ -83,7 +83,7 @@ jobs:
           for d in ext/otelaws ext/otelredis ext/otelsql demo; do
             (cd "$d" && go build ./... && go vet ./... && go test ./...)
           done
-          for d in example/go-api example/go-backend example/go-process example/go-custom-signals ../testing/e2e/go-smoke; do
+          for d in example/go-custom-signals ../testing/e2e/go-smoke; do
             (cd "$d" && go build -o /dev/null ./... && go vet ./...)
           done
       - name: ext/otelsql against its required core version, without the replace (A36)
@@ -112,7 +112,7 @@ jobs:
         if: matrix.go == '1.27.x'
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          for d in . ext/otelaws ext/otelredis ext/otelsql demo example/go-api example/go-backend example/go-process example/go-custom-signals ../testing/e2e/go-smoke; do
+          for d in . ext/otelaws ext/otelredis ext/otelsql demo example/go-custom-signals ../testing/e2e/go-smoke; do
             echo "== $d"; (cd "$d" && "$(go env GOPATH)/bin/govulncheck" ./...)
           done
       - name: Fake receiver logs
@@ -666,6 +666,16 @@ jobs:
           unzip -l packages/staffops_otel_helper-*.whl | grep -q ' staffops_otel_helper/py.typed'
           unzip -l packages/staffops_otel_helper-*.whl | grep -q ' otel_helper/__init__.py'
           unzip -l packages/staffops_otel_helper-*.whl | grep -q ' otel_helper/ext/sql.pyi'
+      - name: Python wheel installs and runs in a clean venv (DE12; the removed example images did this)
+        env:
+          OTEL_SERVICE_NAME: ci-wheel
+          OTEL_HELPER_METRICS_PORT: '0'
+        run: |
+          venv="$RUNNER_TEMP/wheel-venv"
+          python -m venv "$venv"
+          "$venv/bin/pip" install -q packages/staffops_otel_helper-*.whl
+          cd "$RUNNER_TEMP" && "$venv/bin/python" -c 'import staffops_otel_helper, otel_helper'
+          "$venv/bin/python" "$GITHUB_WORKSPACE/testing/k8s/images/python-smoke.py"
       - uses: actions/upload-artifact@v4
         with:
           name: packages
@@ -697,7 +707,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Version tool tests
         run: node --test "ci/*.test.mjs"
-      - name: Every version location agrees (package.json, peers, VERSION constants, lockfile, Dockerfile.demo)
+      - name: Every version location agrees (package.json, peers, VERSION constants, lockfile, Dockerfile.demo, demo pins)
         id: version
         env:
           REF: ${{ github.ref }}
@@ -753,65 +763,36 @@ jobs:
 
   # One job for every language: a matrix cannot carry per-entry needs, and a
   # separate Node images job would duplicate these steps (review L8, 2026-11-04).
+  # Demo DE12 (2026-11-27): the example api/backend/process apps are gone; the
+  # demo apps that replace them build in the demo-* jobs (from source). This job
+  # keeps the custom-signals images that consume the packages built here.
   example-images:
-    name: Build example images (.NET/Python/Node consume the prebuilt packages; Go builds from source)
+    name: Build custom-signals example images (.NET/Node consume the prebuilt packages)
     runs-on: ubuntu-latest
     needs: [build-lib, build-lib-node]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - context: dotnet
-            dockerfile: dotnet/example/dotnet-api/Dockerfile.demo
-          - context: dotnet
-            dockerfile: dotnet/example/dotnet-backend/Dockerfile.demo
-          - context: dotnet
-            dockerfile: dotnet/example/dotnet-process/Dockerfile.demo
           # Task C17: the custom-signals job, on the same prebuilt packages.
           - context: dotnet
             dockerfile: dotnet/example/dotnet-custom-signals/Dockerfile.demo
-          - context: python
-            dockerfile: python/example/python-api/Dockerfile.demo
-          - context: python
-            dockerfile: python/example/python-backend/Dockerfile.demo
-          - context: python
-            dockerfile: python/example/python-process/Dockerfile.demo
-          # Go examples build from the helper source in go/ (replace ../../);
-          # they consume no prebuilt package.
-          - context: go
-            dockerfile: go/example/go-api/Dockerfile.demo
-            source: true
-          - context: go
-            dockerfile: go/example/go-backend/Dockerfile.demo
-            source: true
-          - context: go
-            dockerfile: go/example/go-process/Dockerfile.demo
-            source: true
-          # Node examples: npm ci of the published helper locked in each
-          # example's package-lock.json, then the npm pack tarball of
-          # build-lib-node installed over it (downloaded to artifact_path,
-          # HELPER_VERSION from the core's package.json), so the image runs this
-          # commit. Their Dockerfile is the local path (published helper by
-          # default, HELPER_SOURCE=workspace for the local tree); node-custom-signals
-          # is not built here, as python-custom-signals is not (task B13, owner 2026-11-04).
+          # node-custom-signals: npm ci of the published helper locked in its
+          # package-lock.json, then the npm pack tarball of build-lib-node
+          # installed over it (downloaded to artifact_path, HELPER_VERSION from
+          # the core's package.json), so the image runs this commit. Added by
+          # demo DE12 (owner, 2026-11-27), reverting the B13 exclusion of
+          # 2026-11-04; python-custom-signals has no Dockerfile.demo yet (demo DE21).
           - context: nodejs
-            dockerfile: nodejs/example/node-api/Dockerfile.demo
-            artifact: node-packages
-            artifact_path: nodejs/tarballs
-          - context: nodejs
-            dockerfile: nodejs/example/node-backend/Dockerfile.demo
-            artifact: node-packages
-            artifact_path: nodejs/tarballs
-          - context: nodejs
-            dockerfile: nodejs/example/node-process/Dockerfile.demo
+            dockerfile: nodejs/example/node-custom-signals/Dockerfile.demo
             artifact: node-packages
             artifact_path: nodejs/tarballs
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Every entry consumes a prebuilt package (the Go source-only entries left with DE12).
       - uses: actions/download-artifact@v4
-        if: ${{ !matrix.source }}
         with:
           name: ${{ matrix.artifact || 'packages' }}
           # Node keeps its workspace in packages/: its tarballs go to artifact_path.

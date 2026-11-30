@@ -331,7 +331,7 @@ services:
     command: ["sh", "run-go.sh"]
 
   python-smoke:
-    # Same base as python/example/python-process/Dockerfile (its aiohttp pin has no 3.13 wheel).
+    # Same base as the Kubernetes Python smoke image (testing/k8s/images/python.Dockerfile).
     image: python:3.11-slim
     profiles: ["e2e"]
     working_dir: /src/testing/e2e
@@ -340,6 +340,8 @@ services:
     volumes:
       - ../python:/src/python:ro
       - ./e2e:/src/testing/e2e:ro
+      # The Python smoke program, shared with the Kubernetes smoke Job (demo DE12).
+      - ./k8s/images/python-smoke.py:/smoke/python-smoke.py:ro
       - e2e-certs:/certs:ro
       - pip-cache:/root/.cache/pip
     command: ["sh", "run-python.sh"]

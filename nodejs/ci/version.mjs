@@ -16,6 +16,11 @@
 // their lockfiles, pin anything but an exact npmjs version, or lock any
 // package from another registry, and warns
 // (by hand) when they pin a version other than the release.
+// The demo apps (demo/, demo-environment DE12) pin the four packages they use
+// (DEMO_PACKAGES) at one published version in demo/package.json and lock them
+// from npmjs; `check` verifies those pins the same way and warns (by hand) when
+// they differ from the release. Neither `set` nor `examples` rewrites demo/:
+// it is a demo image input, moved by hand.
 // The version mentions in README.md, HOW-TO.md and packages/*/README.md that
 // match DOC_RES ("Not released yet (`<version>`)", "Release candidate `<version>`",
 // tarball names, `@staffops/otel-helper[-x]@<version>` install specs, the tag
@@ -225,6 +230,63 @@ export function exampleWarnings(root, version) {
   return [`example/*/package.json pin ${CORE}@${pin}, the release is ${version}: once ${version} is on npmjs, run \`node ci/version.mjs examples ${version}\` (by hand)`];
 }
 
+/** The four packages the demo apps (demo/package.json) pin, each at the same published version. */
+export const DEMO_PACKAGES = [CORE, '@staffops/otel-helper-pino', '@staffops/otel-helper-redis', '@staffops/otel-helper-sql'];
+const npmjsTarballOf = (name, version) => `${NPMJS}${name}/-/${name.split('/')[1]}-${version}.tgz`;
+/** The demo apps' pin of the published core (demo/package.json), or undefined (no demo/ directory). */
+export function demoPin(root) {
+  const file = path.join(root, 'demo', 'package.json');
+  return existsSync(file) ? readJson(file).dependencies?.[CORE] : undefined;
+}
+
+/**
+ * The demo apps' published-package pins as [label, found, want] rows: demo/package.json
+ * depends on exactly DEMO_PACKAGES among `@staffops/*`, each at the same exact SemVer
+ * version (the core's pin), matched by demo/package-lock.json (root entry and a
+ * `node_modules/<name>` entry resolved from npmjs with a sha512 integrity), and no
+ * locked package resolved from another registry. No rows without a demo/ directory.
+ */
+export function collectDemo(root) {
+  const out = [];
+  if (!isDir(path.join(root, 'demo'))) return out;
+  const rel = 'demo';
+  const pkgFile = path.join(root, rel, 'package.json');
+  if (!existsSync(pkgFile)) return [[`${rel}/package.json`, 'absent', 'present']];
+  const deps = readJson(pkgFile).dependencies ?? {};
+  const names = Object.keys(deps).filter((n) => n.startsWith('@staffops/')).sort();
+  out.push([`${rel}/package.json @staffops/* dependencies`, names.join(', '), [...DEMO_PACKAGES].sort().join(', ')]);
+  const pin = deps[CORE];
+  if (pin === undefined || !SEMVER.test(pin)) {
+    out.push([`${rel}/package.json dependencies["${CORE}"]`, pin, 'an exact published version X.Y.Z[-pre]']);
+    return out;
+  }
+  const lockFile = path.join(root, rel, 'package-lock.json');
+  const lock = existsSync(lockFile) ? readJson(lockFile) : undefined;
+  if (!lock) out.push([`${rel}/package-lock.json`, 'absent', 'present']);
+  for (const name of DEMO_PACKAGES) {
+    out.push([`${rel}/package.json dependencies["${name}"]`, deps[name], pin]);
+    if (!lock) continue;
+    const entry = lock.packages?.[`node_modules/${name}`] ?? {};
+    out.push([`${rel}/package-lock.json packages[""].dependencies["${name}"]`, lock.packages?.['']?.dependencies?.[name], pin]);
+    out.push([`${rel}/package-lock.json node_modules/${name} version`, entry.version, pin]);
+    out.push([`${rel}/package-lock.json node_modules/${name} resolved`, entry.resolved, npmjsTarballOf(name, pin)]);
+    const sri = typeof entry.integrity === 'string' && /^sha512-[A-Za-z0-9+/]+=*$/.test(entry.integrity) ? 'sha512-…' : entry.integrity;
+    out.push([`${rel}/package-lock.json node_modules/${name} integrity`, sri, 'sha512-…']);
+  }
+  if (lock) {
+    const elsewhere = Object.entries(lock.packages ?? {}).filter(([, p]) => p?.resolved && !p.resolved.startsWith(NPMJS)).map(([k]) => k);
+    out.push([`${rel}/package-lock.json entries resolved outside ${NPMJS}`, elsewhere.join(', ') || 'none', 'none']);
+  }
+  return out;
+}
+
+/** A warning when the demo apps pin another version than the release (moved by hand, never by `set` or `examples`). */
+export function demoWarnings(root, version) {
+  const pin = demoPin(root);
+  if (pin === undefined || pin === version) return [];
+  return [`demo/package.json pins ${DEMO_PACKAGES.join(', ')} at ${pin}, the release is ${version}: once ${version} is on npmjs, move demo/package.json and its lockfile by hand (a demo image input; \`examples\` leaves it alone)`];
+}
+
 /**
  * Pins the published `version` in every example/<dir>/package.json and refreshes its
  * lockfile from npmjs (`npm install --save-exact --package-lock-only`, no install
@@ -312,7 +374,7 @@ export function collectTarballs(dir, version) {
 
 /** Mismatch lines; empty when every location carries `version`. */
 export function check(root, version, tarballDir) {
-  const rows = [...collect(root), ...collectExamples(root)];
+  const rows = [...collect(root), ...collectExamples(root), ...collectDemo(root)];
   if (tarballDir) rows.push(...collectTarballs(tarballDir, version));
   const problems = [];
   for (const [label, found, want = version] of rows) {
@@ -464,7 +526,7 @@ export function main(argv, log = console.log, err = console.error) {
     case 'check': {
       const version = parseVersion(input);
       const problems = check(root, version, opts.tarballs);
-      for (const w of [...docWarnings(root, version), ...exampleWarnings(root, version)]) err(`WARN ${w}`);
+      for (const w of [...docWarnings(root, version), ...exampleWarnings(root, version), ...demoWarnings(root, version)]) err(`WARN ${w}`);
       for (const p of problems) err(`MISMATCH ${p}`);
       if (problems.length) return 1;
       log(`ok   every Node.js version location is ${version}${opts.tarballs ? ` (tarballs in ${opts.tarballs} included)` : ''}`);

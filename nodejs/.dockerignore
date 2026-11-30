@@ -1,4 +1,4 @@
-# Docker context nodejs/ (the example images: docker build -f nodejs/example/node-*/Dockerfile nodejs).
+# Docker context nodejs/ (the example image: docker build -f nodejs/example/node-custom-signals/Dockerfile* nodejs).
 # Host installs and build output may hold another platform's files: never sent.
 **/node_modules/
 **/dist/

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end smoke against a real otel/opentelemetry-collector-contrib.
 #
-# Per language (Go, Node and .NET smoke programs, Python python-process example) and per
+# Per language (the Go, Python, Node and .NET smoke programs) and per
 # combination in combos.sh — gRPC; http/protobuf with an /otlp path prefix; a
 # per-signal traces endpoint; TLS with a generated CA — each signal must
 # arrive at the expected receiver, in a batch whose resource carries the
@@ -71,8 +71,7 @@ stop_collector
 # One "<signal>|<service.name>|<receiver>" line per recorded batch that holds a smoke marker,
 # plus "logs-correlated|<service.name>|-" when every marker log record of that
 # service carries the Trace ID of one of its marker spans (2026-11-03: the logs
-# are exported in the span's context; Python: "Failed to dispatch", written
-# inside process.queue-consume, since its startup log has no span).
+# are exported in the span's context).
 seen=$(awk '
   # The debug exporter prints "ResourceSpans #N", "ResourceMetrics #N", "ResourceLog #N".
   /ResourceSpans #/   { k = "Spans";   svc = ""; rcv = ""; next }
@@ -82,11 +81,11 @@ seen=$(awk '
   /-> e2e\.receiver: Str\(/ { s = $0; sub(/.*e2e\.receiver: Str\(/, "", s); sub(/\).*/, "", s); rcv = s }
   /Span #[0-9]/ { tid = "" }
   k == "Spans" && /Trace ID +: / { tid = $0; sub(/.*Trace ID +: */, "", tid) }
-  k == "Spans"   && /Name +: (e2e-smoke-span|process\.queue-consume)$/       { print "traces|" svc "|" rcv; if (tid != "") span[svc, tid] = 1 }
-  k == "Metrics" && /-> Name: (e2e\.smoke\.runs|notifications\.queue_depth)$/ { print "metrics|" svc "|" rcv }
-  k == "Logs"    && /Body: Str\((e2e-smoke-log|Starting notification workers)\)/        { print "logs|" svc "|" rcv }
+  k == "Spans"   && /Name +: e2e-smoke-span$/ { print "traces|" svc "|" rcv; if (tid != "") span[svc, tid] = 1 }
+  k == "Metrics" && /-> Name: e2e\.smoke\.runs$/ { print "metrics|" svc "|" rcv }
+  k == "Logs"    && /Body: Str\(e2e-smoke-log\)/ { print "logs|" svc "|" rcv }
   /LogRecord #[0-9]/ { corr = 0 }
-  k == "Logs" && /Body: Str\((e2e-smoke-log|Failed to dispatch)\)/ { corr = 1 }
+  k == "Logs" && /Body: Str\(e2e-smoke-log\)/ { corr = 1 }
   k == "Logs" && corr && /Trace ID: / { t = $0; sub(/.*Trace ID: */, "", t); n[svc]++; lt[svc, n[svc]] = t; corr = 0 }
   END {
     for (s in n) {

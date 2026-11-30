@@ -814,6 +814,19 @@ and `opentelemetry-instrumentation-logging`) `>=0.63b0,<0.67b0`. CI: py
 > The freeze check runs over `demo-tag.sh`'s input list minus
 > `go/example/`, plus `go/`, `python/`, `nodejs/packages/` and `dotnet/`
 > without their `example/` trees, and must stay empty.
+>
+> *Note 2026-11-27 (owner, demo DE12):* `dotnet/StaffOps.OtelHelper.sln`
+> may also change (DE12 removes its three example projects). It matches
+> `demo-tag.sh`'s `dotnet/StaffOps.*` glob, so it moves the demo tag, but it
+> is neither a library input (CI and the pack jobs build the project files,
+> never the sln) nor a demo image input (the demo Dockerfiles copy only
+> csproj trees, `dotnet/demo/*/Dockerfile`). The freeze check excludes it.
+> DE12 also changes `nodejs/ci/` (the version tool checks the demo pins),
+> `nodejs/.dockerignore` and the root `.gitignore`; none is a library or a
+> demo image input (the demo images use their own `Dockerfile.dockerignore`),
+> so they are allowed too. Spec citations of `*/example/` app files made
+> before the DE12 commit refer to the tree before DE12
+> (`git show soak/kshut-20261126c:<path>`).
 
 **Choice**: one coordinated `0.3.0` for Go + Python, preceded by
 `0.3.0-rc.1` soaked in DEV/HML; no legacy-behavior flag; .NET stays on 0.2.x

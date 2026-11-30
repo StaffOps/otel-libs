@@ -1,4 +1,4 @@
-"""Checks what the k8s smoke Jobs and example apps sent through the cluster's
+"""Checks what the k8s smoke Jobs and demo apps sent through the cluster's
 OTel agent actually landed in Tempo, Loki and Prometheus.
 
 Read-only: every query goes through the API server's service proxy
@@ -12,12 +12,6 @@ Modes:
                      resource carrying k8s.namespace.name and k8s.pod.name; a Loki
                      line "e2e-smoke-log" whose trace_id is that trace's; a
                      Prometheus series e2e_smoke_runs_total from that run's pod.
-  examples           current traffic only (last --fresh minutes, default 10): per
-                     language, non-failed requests on the Tempo service-graph edges
-                     process -> api and api -> backend (Go: api -> backend only, its
-                     examples have no process client), and one sampled Loki line of
-                     the language's examples whose trace_id resolves in Tempo. Run it
-                     for the languages currently deployed (--langs node,dotnet).
   demo --run <id>    the demo apps of specs/demo-environment (DE-D11): checks a-g per
                      language against testing/k8s/demo/expected.json over the window
                      [now - settle - W, now - settle] (--window 15m, --settle 2m, the
@@ -42,7 +36,7 @@ Modes:
                      graph, canary, SR9 orphans, SR10, severities; soakextras.py), report
                      (the summary after the secret scan). Writes runs/<run>/soak-<action>.json.
 
-smoke/examples: one PASS/FAIL line per check; exit 1 when any check fails. Every
+smoke: one PASS/FAIL line per check; exit 1 when any check fails. Every
 mode exits 2 on usage errors.
 
 Env: KUBE_CONTEXT (k8s01), NAMESPACE (dev-otel-libs, where the apps run),
@@ -67,15 +61,6 @@ from pathlib import Path
 
 LANGS = ("go", "python", "node", "dotnet")
 COMBOS = ("grpc", "http")
-# Service-graph edges (client app, server app) every language's examples must show.
-EDGES = {
-    "go": (("api", "backend"),),
-    "python": (("process", "api"), ("api", "backend")),
-    "node": (("process", "api"), ("api", "backend")),
-    "dotnet": (("process", "api"), ("api", "backend")),
-}
-# Trace ids from Loki tried against Tempo before the examples log check fails.
-MAX_TRACE_LOOKUPS = 10
 
 
 # kubectl stderr fragments of a failed connection to the API server: the request never
@@ -353,63 +338,6 @@ def _smoke_metric(b: Backends, svc: str, lang: str, combo: str, run: str,
         return
     pods = sorted({s.get("k8s_pod_name", "") for s in series})
     rep.check(bool(series), name, f"{len(series)} e2e_smoke_runs_total series, pod(s) {pods}")
-
-
-def verify_examples(b: Backends, langs: list[str], fresh_min: int, end: int, rep: Report) -> None:
-    """Current traffic only: edges and log lines from the last ``fresh_min`` minutes."""
-    for lang in langs:
-        for client, server in EDGES[lang]:
-            c, s = f"example-{lang}-{client}", f"example-{lang}-{server}"
-            name = f"{lang} edge {client} -> {server}"
-            promql = (f"increase(traces_service_graph_request_total{{client={_quote(c)},"
-                      f"server={_quote(s)},failed=\"false\"}}[{fresh_min}m]) > 0")
-            try:
-                result = b.prom_query(promql, end)
-            except QueryError as exc:
-                rep.error(name, exc)
-                continue
-            total = sum(float(r["value"][1]) for r in result)
-            rep.check(bool(result), name,
-                      f"{total:.0f} non-failed requests {c} -> {s} in the last {fresh_min}m")
-        _examples_log(b, lang, end - fresh_min * 60, end, rep)
-
-
-def _examples_log(b: Backends, lang: str, start: int, end: int, rep: Report) -> None:
-    name = f"{lang} log -> trace"
-    q = f'{{service_name=~{_quote(f"example-{lang}-.*")}}} | trace_id!=""'
-    try:
-        lines = b.loki_lines(q, start, end, limit=200)
-    except QueryError as exc:
-        rep.error(name, exc)
-        return
-    seen: list[tuple[str, str]] = []
-    unsampled = 0
-    for labels, _line in lines:
-        # A record logged under a span that was not recorded (e.g. a health request
-        # the helper filters) keeps its trace_id but the sampled flag (bit 0) is
-        # clear: that trace is not in Tempo by design, so skip it.
-        flags = labels.get("flags", "")
-        if flags.isdigit() and not int(flags) & 1:
-            unsampled += 1
-            continue
-        pair = (labels.get("service_name", "?"), labels.get("trace_id", ""))
-        if pair[1] and pair not in seen:
-            seen.append(pair)
-    for svc, trace_id in seen[:MAX_TRACE_LOOKUPS]:
-        try:
-            if b.tempo_trace(trace_id) is not None:
-                rep.check(True, name, f"{svc} line with trace_id {trace_id} found in Tempo")
-                return
-        except QueryError as exc:
-            rep.error(name, exc)
-            return
-    window = f"in the last {(end - start) // 60}m"
-    if seen:
-        detail = (f"{window}: {len(lines)} line(s) with a trace_id ({unsampled} unsampled); none of "
-                  f"{len(seen[:MAX_TRACE_LOOKUPS])} sampled trace ids tried resolves in Tempo")
-    else:
-        detail = f"{window}: no sampled example log line carries a trace_id ({len(lines)} line(s), {unsampled} unsampled)"
-    rep.check(False, name, detail)
 
 
 # ─── demo mode (specs/demo-environment DE-D10, DE-D11; task DE5) ─────────────────────
@@ -2036,17 +1964,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--context", default=os.environ.get("KUBE_CONTEXT", "k8s01"))
     parser.add_argument("--namespace", default=os.environ.get("NAMESPACE", "dev-otel-libs"),
-                        help="namespace the smoke Jobs / example apps / demo run in")
+                        help="namespace the smoke Jobs / demo run in")
     parser.add_argument("--since", type=_duration, default=_duration("6h"),
                         help="smoke: look-back window (default 6h)")
-    parser.add_argument("--fresh", type=int, default=10, metavar="MINUTES",
-                        help="examples: edges and log lines must be newer than this (default 10)")
     parser.add_argument("--langs", type=_langs, default=list(LANGS),
                         help="languages to check (default: all four)")
     sub = parser.add_subparsers(dest="mode", required=True)
     smoke = sub.add_parser("smoke", help="check one smoke run")
     smoke.add_argument("--run", required=True, help="the run id passed to smoke-jobs.sh (RUN)")
-    sub.add_parser("examples", help="check the example apps")
     demo = sub.add_parser("demo", help="check one demo run (specs/demo-environment DE-D11)")
     demo.add_argument("--run", required=True, help="the demo run id (resource attribute otel_libs.run)")
     demo.add_argument("--window", type=_duration, default=_duration("15m"),
@@ -2083,10 +2008,7 @@ def main(argv: list[str] | None = None) -> int:
         return soakcount.main_soak(b, args, end)
     start = end - args.since
     rep = Report()
-    if args.mode == "smoke":
-        verify_smoke(b, args.namespace, args.run, args.langs, start, end, rep)
-    else:
-        verify_examples(b, args.langs, args.fresh, end, rep)
+    verify_smoke(b, args.namespace, args.run, args.langs, start, end, rep)
     print(f"verify {args.mode}: {rep.total - rep.failed}/{rep.total} checks passed", flush=True)
     return 1 if rep.failed else 0
 

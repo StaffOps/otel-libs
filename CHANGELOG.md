@@ -4690,6 +4690,36 @@ Unsupported instrumentation versions, task A10 (P18):
   `grpc.NewServer(otelhelper.GRPCServerOption())`,
   `grpc.NewClient(target, otelhelper.GRPCDialOption())`; `GRPCServerHandler()`
   / `GRPCClientHandler()` return the `stats.Handler` itself.
+- **The per-language example apps (api, backend, process) are removed
+  (demo task DE12, 2026-11-30).** The four-language demo replaces them:
+  `go/demo`, `python/demo`, `nodejs/demo` and `dotnet/demo`, checked on k8s01
+  by `verify.py demo`. That check requires the HTTP → gRPC → PostgreSQL trace
+  and both service-graph edges in every language. The removed examples
+  checked only one Go edge. The last tree with the examples is
+  `soak/kshut-20261126c`; to read a removed file, run
+  `git show soak/kshut-20261126c:<path>`. This includes the .NET Istio
+  gRPC scheme rewrite, `dotnet/example/envoyfilter-grpc-scheme-rewrite-dev.yaml`.
+  - **Kept:** the custom-signals examples and the example README/EXAMPLES
+    files.
+  - **Removed:** `testing/k8s/build-examples.sh` and
+    `testing/k8s/examples/examples.sh`, and `verify.py examples`.
+  - **Python e2e:** runs `testing/k8s/images/python-smoke.py` (one span,
+    one metric, one log record), like the Go, Node.js and .NET smoke
+    programs.
+  - **.NET Prometheus scrape check:** uses `dotnet-smoke` with `SMOKE_HOLD=1`.
+  - **CI:**
+    - the Go example modules leave the build, vet and govulncheck loops;
+    - `example-images` builds only the .NET and Node.js custom-signals
+      `Dockerfile.demo`;
+    - `build-lib` now installs the Python wheel in a clean venv and runs the
+      smoke program, which the removed example images used to do.
+  - **Node.js:** `nodejs/ci/version.mjs check` also checks the four
+    `@staffops/*` pins of `nodejs/demo`. `set` and `examples` do not rewrite
+    `demo/`.
+  - **.NET:** the solution loses the three example projects.
+  - **Python:** the sdist no longer carries `example/python-*`.
+  - Committing this moves the default demo tag. Until the demo images are
+    rebuilt, pass `TAG=7080d19` to `demo.sh`.
 
 ### Fixed
 

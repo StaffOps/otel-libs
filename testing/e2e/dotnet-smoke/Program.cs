@@ -4,8 +4,9 @@
 // (testing/e2e/go-smoke/main.go, testing/e2e/node-smoke/smoke.cjs): span
 // "e2e-smoke-span", counter "e2e.smoke.runs", WARN record "e2e-smoke-log",
 // written inside the span so the log record carries its trace_id/span_id.
-// The dotnet/example apps are long-running services; this program stands in
-// for them the way go-smoke does for the Go examples.
+// SMOKE_HOLD=1 keeps the host running after the three records, until it is
+// stopped (SIGTERM, Ctrl+C): testing/e2e/dotnet-prom-scrape.sh scrapes its
+// Prometheus fallback listener that way (demo DE12, 2026-11-27).
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,6 +32,13 @@ using (source.StartRootActivity("e2e-smoke-span"))
 {
     meter.CreateCounter<long>("e2e.smoke.runs").Add(1);
     logger.LogWarning("e2e-smoke-log");
+}
+
+if (Environment.GetEnvironmentVariable("SMOKE_HOLD") == "1")
+{
+    Console.Error.WriteLine("dotnet-smoke: emitted span, metric and log; holding until stopped (SMOKE_HOLD=1)");
+    await host.WaitForShutdownAsync();
+    return 0;
 }
 
 // Before the host is disposed: the result covers the helper's push exports only.

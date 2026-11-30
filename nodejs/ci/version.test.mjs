@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import {
-  CORE, PACKAGES, VERSION_CONSTANTS, check, collectExamples, distTag, docWarnings, examplePin, exampleWarnings, integrity, main,
+  CORE, DEMO_PACKAGES, PACKAGES, VERSION_CONSTANTS, check, collectDemo, collectExamples, distTag, demoWarnings, docWarnings, examplePin, exampleWarnings, integrity, main,
   npmjsTarball, parseVersion, registryState, set, setExamples, tarballName, verifySums,
 } from './version.mjs';
 
@@ -32,10 +32,14 @@ function fixture() {
     mkdirSync(path.dirname(path.join(root, 'packages', dir, rel)), { recursive: true });
     cpSync(path.join(ws, 'packages', dir, rel), path.join(root, 'packages', dir, rel));
   }
-  for (const ex of ['node-api', 'node-backend']) {
+  // Two examples (the tests need a first one that sets the pin and a second one),
+  // both copies of the workspace's only example with a Dockerfile.demo (demo DE12).
+  for (const ex of ['ex-a', 'ex-b']) {
     mkdirSync(path.join(root, 'example', ex), { recursive: true });
-    for (const f of ['Dockerfile.demo', 'package.json', 'package-lock.json']) cpSync(path.join(ws, 'example', ex, f), path.join(root, 'example', ex, f));
+    for (const f of ['Dockerfile.demo', 'package.json', 'package-lock.json']) cpSync(path.join(ws, 'example', 'node-custom-signals', f), path.join(root, 'example', ex, f));
   }
+  mkdirSync(path.join(root, 'demo'));
+  for (const f of ['package.json', 'package-lock.json']) cpSync(path.join(ws, 'demo', f), path.join(root, 'demo', f));
   return root;
 }
 
@@ -160,7 +164,7 @@ describe('set', () => {
     assert.ok(changed.length >= 6 + 1 + 4 + 2);
     assert.deepEqual(check(root, '1.2.3-rc.4'), []);
     assert.deepEqual(docWarnings(root, '1.2.3-rc.4'), []);
-    assert.match(readFileSync(path.join(root, 'example/node-api/Dockerfile.demo'), 'utf8'), /^ARG HELPER_VERSION=1\.2\.3-rc\.4$/m);
+    assert.match(readFileSync(path.join(root, 'example/ex-a/Dockerfile.demo'), 'utf8'), /^ARG HELPER_VERSION=1\.2\.3-rc\.4$/m);
     assert.match(readFileSync(path.join(root, 'README.md'), 'utf8'), /staffops-otel-helper-1\.2\.3-rc\.4\.tgz/);
   });
 
@@ -195,7 +199,7 @@ describe('set', () => {
   it('is idempotent', () => {
     const root = fixture();
     set(root, '2.0.0');
-    const snapshot = (r) => ['package-lock.json', 'README.md', 'packages/otel-helper-sql/package.json', 'packages/otel-helper/src/version.ts', 'example/node-api/Dockerfile.demo']
+    const snapshot = (r) => ['package-lock.json', 'README.md', 'packages/otel-helper-sql/package.json', 'packages/otel-helper/src/version.ts', 'example/ex-a/Dockerfile.demo']
       .map((f) => readFileSync(path.join(r, f), 'utf8'));
     const first = snapshot(root);
     set(root, '2.0.0');
@@ -207,7 +211,7 @@ describe('set', () => {
     writeFileSync(path.join(root, 'packages/otel-helper-aws/src/internal/aws-instrumentation.ts'), '// moved\n');
     assert.throws(() => set(root, '2.0.0'), /aws-instrumentation\.ts: no match/);
     const root2 = fixture();
-    writeFileSync(path.join(root2, 'example/node-api/Dockerfile.demo'), 'FROM scratch\n');
+    writeFileSync(path.join(root2, 'example/ex-a/Dockerfile.demo'), 'FROM scratch\n');
     assert.throws(() => set(root2, '2.0.0'), /Dockerfile\.demo: no match/);
   });
 
@@ -369,7 +373,7 @@ describe('CLI', () => {
 describe('examples (B14 carry-over 1: the published helper, locked)', () => {
   const pinned = examplePin(ws);
   const editJson = (file, edit) => { const v = JSON.parse(readFileSync(file, 'utf8')); edit(v); writeFileSync(file, JSON.stringify(v, null, 2)); };
-  const lockOf = (root, ex = 'node-api') => path.join(root, 'example', ex, 'package-lock.json');
+  const lockOf = (root, ex = 'ex-a') => path.join(root, 'example', ex, 'package-lock.json');
   const fail = (root) => check(root, current).filter((p) => p.startsWith('example/'));
 
   it('the workspace examples pin one exact version, locked from npmjs with a sha512 integrity', () => {
@@ -377,17 +381,17 @@ describe('examples (B14 carry-over 1: the published helper, locked)', () => {
     const rows = collectExamples(ws);
     assert.ok(rows.length >= 4 * 5, rows.length);
     for (const [label, found, want] of rows) assert.equal(found, want, label);
-    const lock = JSON.parse(readFileSync(lockOf(ws), 'utf8'));
+    const lock = JSON.parse(readFileSync(lockOf(ws, 'node-custom-signals'), 'utf8'));
     assert.equal(lock.packages[`node_modules/${CORE}`].resolved, npmjsTarball(pinned));
   });
 
   it('a range, a drifted lockfile, another registry, a missing integrity and a missing lockfile fail check', () => {
     const range = fixture();
-    editJson(path.join(range, 'example/node-backend/package.json'), (p) => { p.dependencies[CORE] = `^${pinned}`; });
-    assert.deepEqual(fail(range), [`example/node-backend/package.json dependencies["${CORE}"]: "^${pinned}", want "${pinned}"`]);
+    editJson(path.join(range, 'example/ex-b/package.json'), (p) => { p.dependencies[CORE] = `^${pinned}`; });
+    assert.deepEqual(fail(range), [`example/ex-b/package.json dependencies["${CORE}"]: "^${pinned}", want "${pinned}"`]);
     const first = fixture();
-    editJson(path.join(first, 'example/node-api/package.json'), (p) => { p.dependencies[CORE] = `~${pinned}`; });
-    assert.deepEqual(fail(first), [`example/node-api/package.json dependencies["${CORE}"]: "~${pinned}", want "an exact published version X.Y.Z[-pre]"`],
+    editJson(path.join(first, 'example/ex-a/package.json'), (p) => { p.dependencies[CORE] = `~${pinned}`; });
+    assert.deepEqual(fail(first), [`example/ex-a/package.json dependencies["${CORE}"]: "~${pinned}", want "an exact published version X.Y.Z[-pre]"`],
       'only the example that sets the pin is reported');
     const lock = fixture();
     editJson(lockOf(lock), (l) => {
@@ -402,13 +406,13 @@ describe('examples (B14 carry-over 1: the published helper, locked)', () => {
     assert.ok(p.some((x) => x.includes('integrity: (not found), want "sha512-…"')));
     const sha1 = fixture();
     editJson(lockOf(sha1), (l) => { l.packages[`node_modules/${CORE}`].integrity = 'sha1-AAAA'; });
-    assert.deepEqual(fail(sha1), [`example/node-api/package-lock.json node_modules/${CORE} integrity: "sha1-AAAA", want "sha512-…"`]);
+    assert.deepEqual(fail(sha1), [`example/ex-a/package-lock.json node_modules/${CORE} integrity: "sha1-AAAA", want "sha512-…"`]);
     const mirror = fixture();
-    editJson(lockOf(mirror, 'node-backend'), (l) => { l.packages['node_modules/x-mirror'] = { version: '1.0.0', resolved: 'https://mirror.example.com/x/-/x-1.0.0.tgz' }; });
-    assert.deepEqual(fail(mirror), ['example/node-backend/package-lock.json entries resolved outside https://registry.npmjs.org/: "node_modules/x-mirror", want "none"']);
+    editJson(lockOf(mirror, 'ex-b'), (l) => { l.packages['node_modules/x-mirror'] = { version: '1.0.0', resolved: 'https://mirror.example.com/x/-/x-1.0.0.tgz' }; });
+    assert.deepEqual(fail(mirror), ['example/ex-b/package-lock.json entries resolved outside https://registry.npmjs.org/: "node_modules/x-mirror", want "none"']);
     const nolock = fixture();
-    rmSync(lockOf(nolock, 'node-backend'));
-    assert.deepEqual(fail(nolock), ['example/node-backend/package-lock.json: "absent", want "present"']);
+    rmSync(lockOf(nolock, 'ex-b'));
+    assert.deepEqual(fail(nolock), ['example/ex-b/package-lock.json: "absent", want "present"']);
   });
 
   it('pinning another version than the release is a warning (by hand), not a failure', () => {
@@ -423,10 +427,10 @@ describe('examples (B14 carry-over 1: the published helper, locked)', () => {
 
   it('set leaves the examples alone (an unpublished version cannot be locked) and says so', () => {
     const root = fixture();
-    const before = ['package.json', 'package-lock.json'].map((f) => readFileSync(path.join(root, 'example/node-api', f), 'utf8'));
+    const before = ['package.json', 'package-lock.json'].map((f) => readFileSync(path.join(root, 'example/ex-a', f), 'utf8'));
     const r = run(['set', '9.0.0', '--root', root]);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(['package.json', 'package-lock.json'].map((f) => readFileSync(path.join(root, 'example/node-api', f), 'utf8')), before);
+    assert.deepEqual(['package.json', 'package-lock.json'].map((f) => readFileSync(path.join(root, 'example/ex-a', f), 'utf8')), before);
     assert.match(r.stdout, new RegExp(`^note example/\\*/package\\.json keep @staffops/otel-helper@${pinned.replace(/\./g, '\\.')} \\(published\\); once 9\\.0\\.0 is on npmjs`, 'm'));
     assert.deepEqual(check(root, '9.0.0'), []);
   });
@@ -465,21 +469,23 @@ fs.writeFileSync('package-lock.json', JSON.stringify(lock, null, 2));
     assert.equal(changed.length, 4);
     const [view, ...calls] = npm.calls();
     assert.deepEqual(view.argv, ['view', `${CORE}@9.9.9`, 'version', '--registry=https://registry.npmjs.org/', '--@staffops:registry=https://registry.npmjs.org/']);
-    assert.deepEqual(calls.map((c) => path.basename(c.cwd)), ['node-api', 'node-backend']);
+    assert.deepEqual(calls.map((c) => path.basename(c.cwd)), ['ex-a', 'ex-b']);
     assert.deepEqual(calls[0].argv, ['install', `${CORE}@9.9.9`, '--save-exact', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund',
       '--registry=https://registry.npmjs.org/', '--@staffops:registry=https://registry.npmjs.org/']);
     assert.equal(examplePin(root), '9.9.9');
     assert.deepEqual(fail(root), []);
     assert.deepEqual(exampleWarnings(root, '9.9.9'), []);
+    // demo/ is a demo image input: never rewritten by `examples` (demo DE12).
+    for (const f of ['package.json', 'package-lock.json']) assert.equal(readFileSync(path.join(root, 'demo', f), 'utf8'), readFileSync(path.join(ws, 'demo', f), 'utf8'), f);
   });
 
   it('setExamples fails loudly on an npm error, an npm that changed nothing, or a lock from another registry', () => {
-    assert.throws(() => setExamples(fixture(), '9.9.9', { npmBin: fakeInstaller({ status: 1 }).bin }), /in example\/node-api: exit 1: npm error 404 Not Found/);
+    assert.throws(() => setExamples(fixture(), '9.9.9', { npmBin: fakeInstaller({ status: 1 }).bin }), /in example\/ex-a: exit 1: npm error 404 Not Found/);
     assert.throws(() => setExamples(fixture(), '9.9.9', { npmBin: fakeInstaller({ noop: true }).bin }), /examples after npm install: .*want "9\.9\.9"/);
     const untouched = fixture();
-    const before = readFileSync(path.join(untouched, 'example/node-api/package.json'), 'utf8');
+    const before = readFileSync(path.join(untouched, 'example/ex-a/package.json'), 'utf8');
     assert.throws(() => setExamples(untouched, '9.9.9', { npmBin: fakeInstaller({ published: false }).bin }), /not on https:\/\/registry\.npmjs\.org\/ .*nothing changed/);
-    assert.equal(readFileSync(path.join(untouched, 'example/node-api/package.json'), 'utf8'), before);
+    assert.equal(readFileSync(path.join(untouched, 'example/ex-a/package.json'), 'utf8'), before);
     assert.throws(() => setExamples(fixture(), '9.9.9', { npmBin: fakeNpm().bin }), /is not on/);
     assert.throws(() => setExamples(fixture(), '9.9.9', { npmBin: fakeInstaller({ resolvedHost: 'https://npm.pkg.github.com/' }).bin }), /resolved: "https:\/\/npm\.pkg\.github\.com\//);
     assert.throws(() => setExamples(fixture(), '9.9.9', { npmBin: '/nonexistent/npm' }), /ENOENT/);
@@ -492,6 +498,63 @@ fs.writeFileSync('package-lock.json', JSON.stringify(lock, null, 2));
     const npm = fakeInstaller();
     const r = run(['examples', 'nodejs/v9.9.9', '--root', root], { NPM_BIN: npm.bin });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /^set {2}example\/node-api\/package-lock\.json -> @staffops\/otel-helper@9\.9\.9$/m);
+    assert.match(r.stdout, /^set {2}example\/ex-a\/package-lock\.json -> @staffops\/otel-helper@9\.9\.9$/m);
+  });
+});
+
+// Demo DE12 (2026-11-27): the demo apps' four published pins, checked as the examples' are.
+describe('demo pins (demo DE12)', () => {
+  const editJson = (file, edit) => { const v = JSON.parse(readFileSync(file, 'utf8')); edit(v); writeFileSync(file, JSON.stringify(v, null, 2)); };
+  const fail = (root) => check(root, current).filter((p) => p.startsWith('demo/'));
+  const pin = JSON.parse(readFileSync(path.join(ws, 'demo/package.json'), 'utf8')).dependencies[CORE];
+
+  it('the workspace demo pins the four packages at one exact version, locked from npmjs with a sha512 integrity', () => {
+    const rows = collectDemo(ws);
+    assert.equal(rows.length, 1 + 4 * 5 + 1);
+    for (const [label, found, want] of rows) assert.equal(found, want, label);
+    assert.deepEqual(fail(fixture()), []);
+  });
+
+  it('a range, a drifted lockfile, a missing or extra package, another registry and a missing lockfile fail check', () => {
+    const range = fixture();
+    editJson(path.join(range, 'demo/package.json'), (p) => { p.dependencies['@staffops/otel-helper-sql'] = `^${pin}`; });
+    assert.deepEqual(fail(range), [`demo/package.json dependencies["@staffops/otel-helper-sql"]: "^${pin}", want "${pin}"`]);
+    const core = fixture();
+    editJson(path.join(core, 'demo/package.json'), (p) => { p.dependencies[CORE] = `~${pin}`; });
+    assert.deepEqual(fail(core), [`demo/package.json dependencies["${CORE}"]: "~${pin}", want "an exact published version X.Y.Z[-pre]"`]);
+    const extra = fixture();
+    editJson(path.join(extra, 'demo/package.json'), (p) => { p.dependencies['@staffops/otel-helper-aws'] = pin; delete p.dependencies['@staffops/otel-helper-pino']; });
+    assert.equal(fail(extra).length, 2, fail(extra).join('\n'));
+    assert.match(fail(extra)[0], /^demo\/package\.json @staffops\/\* dependencies: "@staffops\/otel-helper, @staffops\/otel-helper-aws, /);
+    const drift = fixture();
+    editJson(path.join(drift, 'demo/package-lock.json'), (l) => { l.packages['node_modules/@staffops/otel-helper-redis'].version = '0.0.1'; });
+    assert.deepEqual(fail(drift), [`demo/package-lock.json node_modules/@staffops/otel-helper-redis version: "0.0.1", want "${pin}"`]);
+    const mirror = fixture();
+    editJson(path.join(mirror, 'demo/package-lock.json'), (l) => { l.packages['node_modules/@staffops/otel-helper-pino'].resolved = 'https://npm.pkg.github.com/x.tgz'; });
+    assert.equal(fail(mirror).length, 2, fail(mirror).join('\n'));
+    const sha1 = fixture();
+    editJson(path.join(sha1, 'demo/package-lock.json'), (l) => { l.packages['node_modules/@staffops/otel-helper-sql'].integrity = 'sha1-AAAA'; });
+    assert.deepEqual(fail(sha1), ['demo/package-lock.json node_modules/@staffops/otel-helper-sql integrity: "sha1-AAAA", want "sha512-…"']);
+    const nolock = fixture();
+    rmSync(path.join(nolock, 'demo/package-lock.json'));
+    assert.deepEqual(fail(nolock), ['demo/package-lock.json: "absent", want "present"']);
+    const nopkg = fixture();
+    rmSync(path.join(nopkg, 'demo/package.json'));
+    assert.deepEqual(fail(nopkg), ['demo/package.json: "absent", want "present"']);
+    const nodemo = fixture();
+    rmSync(path.join(nodemo, 'demo'), { recursive: true });
+    assert.deepEqual(collectDemo(nodemo), []);
+  });
+
+  it('warns (by hand) when the demo pins another version than the release; set leaves demo/ alone', () => {
+    const root = fixture();
+    assert.deepEqual(demoWarnings(root, pin), []);
+    const [w] = demoWarnings(root, '9.9.9');
+    assert.match(w, new RegExp(`^demo/package\\.json pins ${DEMO_PACKAGES.join(', ')} at ${pin.replace(/\./g, '\\.')}, the release is 9\\.9\\.9: `));
+    const r = run(['check', '9.9.9', '--root', root]);
+    assert.match(r.stderr, /^WARN demo\/package\.json pins /m);
+    const before = readFileSync(path.join(root, 'demo/package.json'), 'utf8');
+    assert.equal(run(['set', '9.0.0', '--root', root]).status, 0);
+    assert.equal(readFileSync(path.join(root, 'demo/package.json'), 'utf8'), before);
   });
 });

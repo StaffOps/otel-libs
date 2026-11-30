@@ -62,4 +62,4 @@ DR9 pending DE5, DE8 (expected.json strict xfail / n/a; spec_lint xfail-task rul
 DR10 pending DE9 (manual Explore check, run report)
 DR11 pending DE2, DE4 (cluster constraints and credentials; demo.sh)
 DR12 pending DE5 (verify.py demo check g; unit tests in testing/k8s/demo, not a citation path)
-DR13 pending DE11, DE12 (docs and the examples-replacement pass)
+DR13 pending DE12 docs (A50 docs pass; code and CI part applied 2026-11-27)

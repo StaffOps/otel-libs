@@ -317,6 +317,13 @@ What exists today cannot show this (read 2026-11-16):
   MkDocs navigation (`mkdocs.yml:48-66`) SHALL stay unchanged; the
   replacement of the examples' api/backend/process apps is the separate
   examples-replacement pass (task DE12, ruling DE-O1).
+  *Amended 2026-11-27 (owner, task DE12):* the examples-replacement pass
+  applies the replacement: each language's example `api` / `backend` /
+  `process` apps are removed and the demo apps take their place; the
+  `custom-signals` examples stay, and CI `example-images` builds only the
+  custom-signals images (`dotnet-custom-signals`, `node-custom-signals`).
+  The example READMEs / `EXAMPLES.md` and the MkDocs navigation change in
+  the A50 docs pass.
 - WHEN the demo is added THEN the same change SHALL add `demo/README.md`, a
   `testing/k8s/README.md` section and a CHANGELOG (Unreleased) entry.
 

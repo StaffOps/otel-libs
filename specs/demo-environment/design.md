@@ -93,6 +93,16 @@ four domains, three protos, Go without gRPC (`go/example/go-backend/main.go:1-10
 **When it would be wrong**: fixes land only in the demo and the examples rot
 before DE12.
 **Reversal action**: run DE12 immediately after DE11.
+*Status 2026-11-27 (owner, task DE12):* the code and CI part is applied —
+the example api/backend/process apps (66 files), `testing/k8s/build-examples.sh`
+and `testing/k8s/examples/examples.sh` removed; `verify.py examples` removed;
+CI `example-images` keeps `dotnet-custom-signals` and adds
+`node-custom-signals` (reverting the B13 exclusion of 2026-11-04); the demo
+images stay in the `demo-*` jobs; the Python e2e smoke runs
+`testing/k8s/images/python-smoke.py`; the .NET scrape check runs
+`testing/e2e/dotnet-smoke` with `SMOKE_HOLD=1`; `nodejs/ci/version.mjs check`
+also checks the four `@staffops/*` pins of `nodejs/demo`. Docs, `mkdocs.yml`
+and AGENTS.md follow in the A50 docs pass.
 **Alternatives**: replace now (CI/docs churn); extend the examples (four
 domains stay).
 

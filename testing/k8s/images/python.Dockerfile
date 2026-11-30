@@ -1,8 +1,7 @@
 # syntax=docker/dockerfile:1
-# Python e2e smoke image for a Kubernetes Job. The repo has no Python smoke
-# program (run-python.sh drives the long-running python-process example), so
-# testing/k8s/images/python-smoke.py stands in, with the same markers as the
-# Go, Node and .NET smoke programs.
+# Python e2e smoke image for a Kubernetes Job. Its program,
+# testing/k8s/images/python-smoke.py, is also the Compose e2e smoke's
+# (testing/e2e/run-python.sh); same markers as the Go, Node and .NET smoke programs.
 # Build context: the repo tree root (testing/k8s/build-images.sh exports HEAD).
 FROM python:3.11-slim AS build
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
