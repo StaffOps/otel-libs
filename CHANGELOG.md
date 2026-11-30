@@ -1790,6 +1790,18 @@ Phase C work on this branch (no .NET release yet; the first will be
 `dotnet/v0.3.0-rc.1`, spec
 [`specs/dotnet-otel-helper/`](https://github.com/StaffOps/otel-libs/tree/main/specs/dotnet-otel-helper)):
 
+- **.NET: release candidate `0.3.0-rc.3` (tag `dotnet/v0.3.0-rc.3`,
+  2026-11-30).** It carries C20–C23 (next item). The five packed projects
+  declare `<Version>0.3.0-rc.3</Version>`, and the `publish-dotnet-release`
+  job publishes them to GitHub Packages.
+  - **Checked before the tag:**
+    - pack: exactly five `StaffOps.OtelHelper*` packages;
+    - .NET smoke: 16/16;
+    - `testing/verify.sh --release --only dotnet`: 2166/2166, line coverage
+      98.2 %, branch 96.49 %;
+    - no `xfail` or `skip:phase-c` .NET parity status.
+  - The .NET re-soak runs on this rc.
+  - `0.3.0-rc.2` stays published (fix forward).
 - **.NET parity with Go, Python and Node.js: failure helper, exception detail
   in logs, A42 (tasks C20–C23, owner 2026-11-30).** The D10 code freeze is
   opened for the .NET library only. A new .NET rc and a separate .NET re-soak
