@@ -5089,6 +5089,20 @@ Unsupported instrumentation versions, task A10 (P18):
   that the Go demo worker caps `DEMO_INTERVAL_SECONDS` at 3600 s
   (`go/demo/internal/demokit/demokit.go`, to fix after the soak code
   freeze); the soak now refuses a longer interval.
+- **`verify.py demo`: expectations for the .NET C20/A42 demo image (DE23,
+  2026-11-30).** The new .NET demo images are deployed at `8d01d10`; the
+  other languages stay at `7080d19`.
+  - **Measured:** a .NET `unhandled` failure writes 2 ERROR records on the api
+    SERVER and framework spans, the helper's server record and Kestrel's.
+  - **Expectations:** `SERVER_RECORDS_UNHANDLED["dotnet"]` is now 2. The .NET
+    `d.http` and `g.sentinel.app` cells are expected to pass.
+  - **Run** `20261116t1812`: NA 6, PASS 56, XFAIL 2, both A43.
+  - **Owner rulings for the .NET re-soak**, recorded in the soak requirements:
+    - only .NET is hooked and loaded, while the other languages keep running
+      at their soak images;
+    - the .NET K8a is 2 h;
+    - the order is K8b, then K-shut, then K8a;
+    - the K-cal calibration `kcal-20261125d` is reused.
 - **`verify.py demo`: DE6 refutation fixes and gap filing (DE8, DE11,
   2026-11-27).** The changes, by check:
   - **b.db_client:** the exemplar's span must be the DB CLIENT span. Go and

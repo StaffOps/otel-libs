@@ -376,8 +376,9 @@ SENTINEL_SEARCH_LIMIT = 1000
 # check d.http, ``unhandled``: ERROR records on the api SERVER span and the framework
 # spans below it (DE11, 2026-11-27, measured on run 20261116t1812): Python and Node.js
 # write the helper's one server record (contract A37 decision 2), Go none (decision 7),
-# .NET the Kestrel record (A37 decision 6, parked as dotnet C20).
-SERVER_RECORDS_UNHANDLED = {"go": 0, "python": 1, "node": 1, "dotnet": 1}
+# .NET the Kestrel record (A37 decision 6) plus, since dotnet C20 (image 8d01d10, DE23,
+# measured 2026-11-30 on run 20261116t1812), the helper's server record: 2.
+SERVER_RECORDS_UNHANDLED = {"go": 0, "python": 1, "node": 1, "dotnet": 2}
 TEMPO_PAGE_LIMIT = 500
 LOKI_PAGE_LIMIT = 2000
 MIN_SLICE = 60
@@ -1245,9 +1246,9 @@ def _d_demo(b: Backends, run: DemoRun, lang: str, scen: str, spans: list[Span]) 
     Counted: records on a demo span or below one in the same service, and records whose
     span id is missing or not in the trace. Not counted: the helper record of a failed
     PostgreSQL span (d.db's) and records on framework spans outside every demo span (the
-    helper's server record of Python and Node.js and the .NET Kestrel record on the api
-    SERVER / framework span for ``unhandled``: contract A37 decisions (2) and (6), the .NET
-    part parked as dotnet C20; d.http counts them, SERVER_RECORDS_UNHANDLED). Propagating demo
+    helper's server record of Python, Node.js and .NET (dotnet C20, DE23) and the .NET
+    Kestrel record on the api SERVER / framework span for ``unhandled``: contract A37
+    decisions (2) and (6); d.http counts them, SERVER_RECORDS_UNHANDLED). Propagating demo
     spans (api ``demo.order.accept`` on 422/409, worker ``demo.drive``) carry status ERROR
     without description, ``error.type`` = the HTTP status code, no event, no record.
     """

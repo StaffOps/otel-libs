@@ -1267,6 +1267,29 @@ stays as dated history.
     cells (`d.http` record count, `g.sentinel.app`): demo task DE23
     (`specs/demo-environment/tasks.md`) updates `verify.py` and
     `expected.json` when that image is deployed, before the re-soak.
+  *(Owner rulings 2026-11-30, .NET re-soak plan:)*
+  - **Window shape (corrects "mixed tags, `--langs` / `--tag`" above).**
+    `soak.py` takes one image tag per run (`demo_record`) and refuses
+    `--worker-interval` > 3600 while `go` is in `--langs`. So every
+    `soak.py` call runs with `--langs dotnet --tag <new tag>`: only .NET is
+    hooked, on the copy and loaded by k6. Go, Python and Node.js stay
+    deployed at their `soak/<run>` images, outside the run, with their
+    workers driving every 5 s. The owner accepts this as "all four languages
+    running". `verify.py soak extras` runs with all four languages, so that
+    SR10 compares .NET against the other three. Only the .NET cells are
+    judged.
+  - **K8a length: 2 h** (owner ruling, replaces the 12 h of the 2026-11-24/25
+    rulings for this .NET re-run only): 30 min warm-up + 90 min judged. The
+    SR4 leak claim for .NET rests on this shorter window, so the K11 report
+    states the shorter window next to the .NET K8a verdict.
+  - **Order:** K8b with K8b-x first, then K-shut + K3 + K5, then K8a.
+  - **K-cal:** the `kcal-20261125d` r5 calibration is reused. C20–C23 add
+    span events and log records, not spans, and the demo is unchanged;
+    `count` would show a changed k as LOSS or DUPLICATES.
+  - **SR10 allowlist:** run-scoped `unmeasured` entries are accepted for the
+    .NET worker, which is deliberately quiet during K8b (worker interval
+    10800).
+  - **Tag:** one local tag `soak/dotnet-<date>` covers the three runs.
 - **K0e corrections (r6.2, 2026-11-23).** After the K0e review (NOT READY:
   2 BLOCKING, 6 HIGH). They take precedence over the r6.2 bullets above.
   - *Baseline and entry gate (B1)*: K1 SHALL read a 24 h baseline of every
