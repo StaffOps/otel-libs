@@ -5026,7 +5026,7 @@ Unsupported instrumentation versions, task A10 (P18):
   (2) now also allows the example trees to change). Measured on k8s01, run
   `20261116t1812`, images `7080d19`: NA 6, PASS 54, XFAIL 4.
 - **Soak K11 report and checks (2026-11-27).**
-  [`specs/soak-simulation/reports/README.md`](specs/soak-simulation/reports/README.md)
+  `specs/soak-simulation/reports/README.md`
   is the soak evidence for `0.3.0` final (D10). It summarizes the per-run
   reports of `k8a-20261124b`, `kcal-20261125d`, `k8b-20261125` and
   `kshut-20261126c`, with a score per language and per check.
