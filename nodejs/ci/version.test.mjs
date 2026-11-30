@@ -379,7 +379,8 @@ describe('examples (B14 carry-over 1: the published helper, locked)', () => {
   it('the workspace examples pin one exact version, locked from npmjs with a sha512 integrity', () => {
     assert.match(pinned, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/);
     const rows = collectExamples(ws);
-    assert.ok(rows.length >= 4 * 5, rows.length);
+    // One example since DE12 (node-custom-signals); the api/backend/process examples are gone.
+    assert.ok(rows.length >= 5, rows.length);
     for (const [label, found, want] of rows) assert.equal(found, want, label);
     const lock = JSON.parse(readFileSync(lockOf(ws, 'node-custom-signals'), 'utf8'));
     assert.equal(lock.packages[`node_modules/${CORE}`].resolved, npmjsTarball(pinned));
