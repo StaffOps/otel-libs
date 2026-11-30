@@ -1286,7 +1286,7 @@ stays as dated history.
   - **K-cal:** the `kcal-20261125d` r5 calibration is reused. C20–C23 add
     span events and log records, not spans, and the demo is unchanged;
     `count` would show a changed k as LOSS or DUPLICATES.
-  - **SR10 allowlist:** run-scoped `unmeasured` entries are accepted for the
+  - **Allowlist (SR10; label corrected 2026-11-30, tools/trace_matrix.py reads a leading bold ID as a definition):** run-scoped `unmeasured` entries are accepted for the
     .NET worker, which is deliberately quiet during K8b (worker interval
     10800).
   - **Tag:** one local tag `soak/dotnet-<date>` covers the three runs.
