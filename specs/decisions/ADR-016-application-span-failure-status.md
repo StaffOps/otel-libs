@@ -100,6 +100,14 @@ ERROR.
 - A failure is now logged by the helper too: an application that already
   logs the same exception gets two ERROR records unless it drops its own.
 - .NET stays different until its task is picked up.
+  *Note 2026-11-30 (owner: "Tudo agora, abre o freeze .NET"):* picked up as
+  .NET task C23 (`specs/dotnet-otel-helper/design.md` D-NET17:
+  `ActivitySource.WithSpan` / `WithSpanAsync`, `Failures.RecordFailure`,
+  same rule, record category `StaffOps.OtelHelper.Failure`). Pending its
+  review, a new .NET rc and the .NET re-soak (contract D10 correction of
+  2026-11-30). The site row "Failure helper" in
+  `docs/site/library/overview.md` still says .NET is parked; it is updated
+  in the documentation pass (A50), not here.
 
 ### Neutral
 - Spans the application starts with the plain SDK API keep the SDK's own

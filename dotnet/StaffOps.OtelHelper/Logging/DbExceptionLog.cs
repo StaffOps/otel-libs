@@ -31,14 +31,24 @@ namespace StaffOps.OtelHelper.Logging
         /// <summary>The body of an AWS record whose event has neither message nor type.</summary>
         internal const string AwsFallbackBody = "AWS client exception";
 
-        /// <summary>Whether <paramref name="category"/> is one of the ADR-014 record categories.</summary>
-        internal static bool IsRecordCategory(string? category) => category is Category or AwsCategory;
+        /// <summary>Whether <paramref name="category"/> is one of the ADR-014 record categories (the C23 / C20 failure records included).</summary>
+        internal static bool IsRecordCategory(string? category) => category is Category or AwsCategory or FailureLog.Category;
 
         internal const string TraceIdKey = "trace_id";
         internal const string SpanIdKey = "span_id";
 
         /// <summary>The exception event's time (ISO 8601, UTC): the record's timestamp on OTLP and the stdout <c>time</c> (removed from the attributes).</summary>
         internal const string EventTimeKey = "otelhelper.event_time";
+
+        /// <summary>
+        /// The span's trace flags (<c>01</c> sampled, <c>00</c> not; removed from the attributes): the OTLP
+        /// record's flags (fix round 2026-11-30, observability M3 — a record of an unsampled span must not
+        /// claim sampled). A record without it is treated as sampled (records written before this key).
+        /// </summary>
+        internal const string TraceFlagsKey = "otelhelper.trace_flags";
+
+        /// <summary>The <see cref="TraceFlagsKey"/> value of <paramref name="span"/>.</summary>
+        internal static string FlagsOf(Activity span) => span.Recorded ? "01" : "00";
 
         /// <summary>Writes the record for <paramref name="e"/> of <paramref name="span"/> to <paramref name="logger"/>.</summary>
         internal static void Write(ILogger logger, Activity span, in ActivityEvent e, string fallbackBody = DbFallbackBody)
@@ -58,6 +68,7 @@ namespace StaffOps.OtelHelper.Logging
                 new(TraceIdKey, span.TraceId.ToHexString()),
                 new(SpanIdKey, span.SpanId.ToHexString()),
                 new(EventTimeKey, e.Timestamp.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)),
+                new(TraceFlagsKey, FlagsOf(span)),
             };
             var body = message ?? type ?? fallbackBody;
 
@@ -69,16 +80,21 @@ namespace StaffOps.OtelHelper.Logging
 
         /// <summary>The span context and event time a record of an ADR-014 category names, when every value is valid.</summary>
         internal static bool TryReadContext(string? category, IEnumerable<KeyValuePair<string, object?>> attributes, out ActivityTraceId traceId, out ActivitySpanId spanId, out DateTime? eventTime)
+            => TryReadContext(category, attributes, out traceId, out spanId, out eventTime, out _);
+
+        /// <summary><see cref="TryReadContext(string?, IEnumerable{KeyValuePair{string, object?}}, out ActivityTraceId, out ActivitySpanId, out DateTime?)"/> with the trace flags (<see cref="TraceFlagsKey"/>; Recorded when absent).</summary>
+        internal static bool TryReadContext(string? category, IEnumerable<KeyValuePair<string, object?>> attributes, out ActivityTraceId traceId, out ActivitySpanId spanId, out DateTime? eventTime, out ActivityTraceFlags flags)
         {
             traceId = default;
             spanId = default;
             eventTime = null;
+            flags = ActivityTraceFlags.Recorded;
             if (!IsRecordCategory(category))
             {
                 return false;
             }
 
-            string? trace = null, span = null, time = null;
+            string? trace = null, span = null, time = null, flagText = null;
             foreach (var (key, value) in attributes)
             {
                 switch (key)
@@ -92,7 +108,15 @@ namespace StaffOps.OtelHelper.Logging
                     case EventTimeKey:
                         time = value as string;
                         break;
+                    case TraceFlagsKey:
+                        flagText = value as string;
+                        break;
                 }
+            }
+
+            if (flagText == "00")
+            {
+                flags = ActivityTraceFlags.None;
             }
 
             if (!IsHexId(trace, 32) || !IsHexId(span, 16))
@@ -111,7 +135,7 @@ namespace StaffOps.OtelHelper.Logging
         }
 
         /// <summary>The attributes without the keys this record uses for transport.</summary>
-        internal static bool IsTransportKey(string key) => key is TraceIdKey or SpanIdKey or EventTimeKey;
+        internal static bool IsTransportKey(string key) => key is TraceIdKey or SpanIdKey or EventTimeKey or TraceFlagsKey;
 
         /// <summary><paramref name="length"/> lower-case hex digits, not all zero (W3C trace context).</summary>
         internal static bool IsHexId(string? value, int length)
@@ -145,14 +169,14 @@ namespace StaffOps.OtelHelper.Logging
             public override void OnEnd(LogRecord data)
             {
                 if (data.Attributes is not { } attributes
-                    || !TryReadContext(data.CategoryName, attributes, out var traceId, out var spanId, out var eventTime))
+                    || !TryReadContext(data.CategoryName, attributes, out var traceId, out var spanId, out var eventTime, out var flags))
                 {
                     return;
                 }
 
                 data.TraceId = traceId;
                 data.SpanId = spanId;
-                data.TraceFlags = ActivityTraceFlags.Recorded;
+                data.TraceFlags = flags;
                 if (eventTime is { } time)
                 {
                     data.Timestamp = time;

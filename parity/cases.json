@@ -10403,6 +10403,39 @@
       }
     },
     {
+      "id": "propagation.traces_disabled_inbound_passed_unchanged",
+      "kind": "propagation",
+      "requirement": "D1 Signal on/off: propagation of a disabled signal",
+      "note": "Added 2026-11-19 (task A49; D1 row 'Propagation with traces off'): with traces disabled the no-op tracer passes an inbound context on unchanged: same traceparent (unsampled flag kept) and tracestate (both members, in order); baggage still propagates. The driver extracts input.traceparent / input.tracestate with the configured propagator before starting parity-span.",
+      "env": {
+        "OTEL_SERVICE_NAME": "parity-svc",
+        "OTEL_HELPER_DISABLED_SIGNALS": "traces"
+      },
+      "code": {},
+      "input": {
+        "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00",
+        "tracestate": "vendor1=a,vendor2=b"
+      },
+      "expect": {
+        "error": {
+          "absent": true
+        },
+        "headers": [
+          "baggage",
+          "traceparent",
+          "tracestate"
+        ],
+        "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00",
+        "tracestate": "vendor1=a,vendor2=b"
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
       "id": "export.http_error_body_header_values_not_logged",
       "kind": "export",
       "requirement": "R8/D1 A29",

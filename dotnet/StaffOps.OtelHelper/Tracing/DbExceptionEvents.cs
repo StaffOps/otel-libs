@@ -91,7 +91,8 @@ namespace StaffOps.OtelHelper.Tracing
             return Outcome.Rewritten;
         }
 
-        private static readonly object Gate = new();
+        /// <summary>The lock of every rewrite of an activity's private event list (also <see cref="HttpExceptionDetail.DropRepeatedTypeOnlyEvents"/>).</summary>
+        internal static readonly object Gate = new();
 
         private static bool AnyDetail(Activity activity)
         {

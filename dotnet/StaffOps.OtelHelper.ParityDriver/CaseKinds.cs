@@ -531,15 +531,42 @@ internal static class CaseKinds
         var run = await SetupAsync(c, snap);
         using var source = new ActivitySource(ParityScope);
         Baggage.SetBaggage("parity", "1");
-        var carrier = new Dictionary<string, string>();
-        using (var span = source.StartActivity("parity-span"))
+
+        // input.traceparent / input.tracestate (task C22, contract A49): the inbound context, extracted with
+        // the configured propagator; parity-span starts under it. Without input: no inbound context.
+        var inbound = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in new[] { "traceparent", "tracestate" })
         {
-            var context = span?.Context ?? default;
+            if ((string?)c["input"]?[key] is { } value)
+            {
+                inbound[key] = value;
+            }
+        }
+
+        var parent = inbound.Count == 0
+            ? default
+            : Propagators.DefaultTextMapPropagator.Extract(default, inbound,
+                static (map, key) => map.TryGetValue(key, out var value) ? new[] { value } : Enumerable.Empty<string>());
+
+        var carrier = new Dictionary<string, string>();
+        using (var span = inbound.Count == 0
+            ? source.StartActivity("parity-span")
+            : source.StartActivity("parity-span", ActivityKind.Internal, parent.ActivityContext))
+        {
+            // No activity while no provider listens (traces disabled): the inbound context is passed on as is.
+            var context = span?.Context ?? parent.ActivityContext;
             Propagators.DefaultTextMapPropagator.Inject(new PropagationContext(context, Baggage.Current), carrier,
                 static (map, key, value) => map[key] = value);
         }
 
         snap["headers"] = ToJsonArray(carrier.Keys.Select(k => k.ToLowerInvariant()).OrderBy(k => k, StringComparer.Ordinal));
+        foreach (var key in new[] { "traceparent", "tracestate" })
+        {
+            if (carrier.FirstOrDefault(kv => string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)) is { Key: not null } injected)
+            {
+                snap[key] = injected.Value;
+            }
+        }
         await ShutdownAsync(run);
         return snap;
     }

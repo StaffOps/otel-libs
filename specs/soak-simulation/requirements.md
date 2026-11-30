@@ -1232,6 +1232,41 @@ stays as dated history.
   `soak/<run>`. A change inside that list re-runs the loaded window, and
   also the passive window when it changes runtime behavior (K-D16
   reversal).
+  *(Amended 2026-11-30, owner: "Tudo agora, abre o freeze .NET"; contract
+  design D10, correction to rule (2) of that date.)* The .NET library changes
+  after the soaked commit (`dotnet/StaffOps.OtelHelper*/`, tasks C20–C23 of
+  `specs/dotnet-otel-helper/tasks.md`). The .NET line therefore gets its
+  own soaked commit: a separate **.NET re-soak run** with its own local tag
+  `soak/<dotnet-run>` on the new commit. It re-runs the .NET cells of K8a
+  (runtime behavior changed: a new `Microsoft.AspNetCore` DiagnosticListener
+  subscriber and new ERROR failure records; `dotnet-worker` RSS stays on the
+  watch list), K8b (with K8b-x), and K-shut + K3 + K5. The Go, Python and
+  Node.js cells keep their existing evidence (`soak/<run>`). K11 runs the
+  freeze diff **per line**: Go, Python and Node.js paths against
+  `soak/<run>`, the .NET paths (`dotnet/` and the .NET entries of
+  `demo-tag.sh`'s input list) against `soak/<dotnet-run>`.
+  *(Corrected 2026-11-30, observability re-review M1–M3, L3:)*
+  - **Window shape.** The .NET re-soak window runs **all four languages**:
+    Go, Python and Node.js at their `soak/<run>` images and .NET at the new
+    image (mixed tags, `--langs` / `--tag` as in the K-copy runs). Only the
+    .NET cells are judged; SR10 compares .NET against the other three.
+  - **Per-line tag checks.** The image-tag check (`demo-tag.sh` gives one
+    tag for every language) and the `soak.py` `FREEZE_PATHS` dirty check are
+    read per line, each against its own tag: Go, Python and Node.js against
+    `soak/<run>`, .NET against `soak/<dotnet-run>`. No code change; the run
+    and the K11 report state which tag each line was checked against.
+  - **The C21 difference is not an SR10 item.** SR10 reads metrics and spans,
+    never log records (`testing/k8s/soakextras.py`), so "a .NET gRPC SERVER
+    failure writes no helper record" (owner ruling C21 (a), 2026-11-30;
+    Grpc.AspNetCore's own `ErrorExecutingServiceMethod` log carries the
+    detail without `error.type` / `rpc.*`) is recorded in the K8b-x
+    per-severity Loki counts (report-only) and in the A50 overview gap row,
+    not in `sr10-gaps.json`. *(Replaces the sentence of the first version of
+    this amendment that put it in `sr10-gaps.json`.)*
+  - **Demo checks.** The new .NET demo image changes two `verify.py demo`
+    cells (`d.http` record count, `g.sentinel.app`): demo task DE23
+    (`specs/demo-environment/tasks.md`) updates `verify.py` and
+    `expected.json` when that image is deployed, before the re-soak.
 - **K0e corrections (r6.2, 2026-11-23).** After the K0e review (NOT READY:
   2 BLOCKING, 6 HIGH). They take precedence over the r6.2 bullets above.
   - *Baseline and entry gate (B1)*: K1 SHALL read a 24 h baseline of every
@@ -1344,6 +1379,10 @@ stays as dated history.
       nor a demo image input may also differ — `testing/`, `tools/`,
       `.github/`, `mkdocs.yml` and the specs. The freeze check over the
       library paths and `demo-tag.sh`'s input list is unchanged.)*
+      *(Amended 2026-11-30, owner, .NET re-soak: the check runs per line —
+      Go, Python and Node.js against `soak/<run>`, .NET against
+      `soak/<dotnet-run>`, whose run covers the .NET cells of K8a, K8b and
+      K-shut + K3 + K5; "Evidence (r6.2)" amendment of the same date.)*
 - [ ] The summary `reports/<run>.md` passed the secret scan, is committed,
       refuted by `observability` + `dev`, and linked from D10 and the
       CHANGELOG.

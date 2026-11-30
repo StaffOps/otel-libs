@@ -122,6 +122,14 @@ log, linked to the trace by trace/log correlation (same `trace_id` and
   writes no record. Python `uvicorn.error` and .NET Kestrel keep their own
   framework records (documented only). .NET is parked (dotnet tasks C20,
   C21). Mechanics: contract design D15, amendment of 2026-11-19.
+  *Note 2026-11-30 (owner):* C20 and C21 un-parked and implemented
+  (`specs/dotnet-otel-helper/design.md` D-NET18), pending review; .NET
+  writes no helper record for a gRPC server failure because Grpc.AspNetCore
+  catches the handler's exception (its own correlated log stands in; owner
+  question open there). *Note 2026-11-30, later the same day:* C21 ruled
+  (a) by the owner — keep it documented (contract D15 amendment table row
+  ".NET gRPC SERVER"); C20/C21 refuted (`observability` + `dev`, three
+  rounds) and code-reviewed; the .NET rc and re-soak remain.
 
 ### Neutral
 - Applications that need the old behavior can record their own events; the

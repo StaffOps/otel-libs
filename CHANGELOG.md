@@ -1790,6 +1790,83 @@ Phase C work on this branch (no .NET release yet; the first will be
 `dotnet/v0.3.0-rc.1`, spec
 [`specs/dotnet-otel-helper/`](https://github.com/StaffOps/otel-libs/tree/main/specs/dotnet-otel-helper)):
 
+- **.NET parity with Go, Python and Node.js: failure helper, exception detail
+  in logs, A42 (tasks C20–C23, owner 2026-11-30).** The D10 code freeze is
+  opened for the .NET library only. A new .NET rc and a separate .NET re-soak
+  follow before .NET 0.3.0 final. The re-soak runs all four languages, with
+  Go, Python and Node.js at their `soak/<run>` images, and judges only the .NET
+  cells.
+  - **Added: `ActivitySource.WithSpan` / `WithSpanAsync` and
+    `Failures.RecordFailure`** (C23, the .NET part of A45; ADR-016, design D15,
+    D-NET17).
+    - A failure sets the span to ERROR with no description, adds `error.type`
+      and no `exception` event.
+    - It writes one ERROR log record (category `StaffOps.OtelHelper.Failure`)
+      with the message and stack trace. The record carries the span's
+      `trace_id`, `span_id` and trace flags on OTLP and on the stdout fallback,
+      whether the span is sampled or not.
+    - A success stays Unset, never Ok.
+    - A cancellation stays Unset and writes no record. That is an
+      `OperationCanceledException` without a `TimeoutException` cause, an
+      `AggregateException` made only of cancellations, or gRPC `Cancelled`.
+    - A failure that crosses N helper spans writes N records.
+    - `exception.Data["otel.error_type"]` overrides `error.type`.
+    - Work that returns a null task throws `InvalidOperationException` and
+      the span is not marked.
+    - Records are written as soon as the container builds its logger or
+      tracer provider, so a logs-only process writes them too.
+  - **Changed: ASP.NET Core and HttpClient spans no longer carry
+    `exception.message` or `exception.stacktrace`** (C20, C21; A37 .NET part,
+    ADR-014 decision 4, D-NET18).
+    - `RecordException` is now false. Each exception gets one `exception`
+      event with its type only. That also holds when the app turns
+      `RecordException` back on, and on .NET 9+, where the runtime records its
+      own HttpClient event.
+    - The ERROR description is dropped on SERVER, HttpClient and gRPC CLIENT
+      spans.
+    - A failed SERVER span writes one correlated ERROR record, sampled or
+      not. A failed span is one where an exception escaped, or a 5xx answered
+      with an exception, through `UseExceptionHandler` or the developer page
+      as well. An unsampled request's record has OTLP trace flags `00`. The
+      record carries:
+      - `error.type` (the status code, or `500`);
+      - `http.request.method`, honoring `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS`;
+      - `http.route`;
+      - `http.response.status_code`;
+      - `rpc.*` when present.
+    - There is no record for a cancellation, a 4xx, or a 5xx without an
+      exception.
+    - Only the container that hosts the request writes the record. If a
+      container has a server registered but no ASP.NET Core
+      DiagnosticListener, it warns once.
+    - CLIENT spans write no record.
+    - The helper's HttpClient enricher still calls an enricher the app sets,
+      before or after `AddOtelHelper`.
+  - **Changed: a 5xx ASP.NET Core SERVER span's `error.type` is the status
+    code (`500`)**, as in Go, Python and Node.js (A42). It was the exception
+    type name.
+    - The framework metric `http.server.request.duration` keeps its own
+      `error.type`: the exception type on an unhandled exception, none on a 5xx
+      without one.
+  - **Changed: the ADR-014 database and AWS records carry their span's trace
+    flags on OTLP.**
+  - **Known differences:**
+    - No helper record for a gRPC server failure. Grpc.AspNetCore catches the
+      handler's exception, and its own `ErrorExecutingServiceMethod` log
+      carries the detail, without `error.type` or `rpc.*` (C21, owner ruling
+      2026-11-30).
+    - Kestrel, `ExceptionHandlerMiddleware`, `DeveloperExceptionPageMiddleware`
+      and Grpc.AspNetCore keep their own full-exception logs.
+  - **Internal:**
+    - The parity driver reads `input.traceparent` / `input.tracestate` (C22).
+      The case `propagation.traces_disabled_inbound_passed_unchanged` is
+      restored, so the fixture has 396 cases.
+    - Demo task DE23 updates `verify.py demo` and `expected.json` when the new
+      .NET demo images are deployed.
+  - **Measured:** .NET suite 2166/2166, line coverage 98.16 %. On the .NET 10
+    runtime (roll-forward), the two new test classes ran 73/73. Also passed:
+    the .NET e2e smoke (16 OK), the Prometheus scrape check (3/3) and the .NET
+    demo tests (114/114).
 - **.NET: packages, assemblies and namespace renamed to `StaffOps.OtelHelper*`
   (task C2, ADR-011, N13). BREAKING (source).** Package IDs
   `StaffOps.OtelHelper` and `StaffOps.OtelHelper.{AWS,Redis,Sql,Profiling}`,

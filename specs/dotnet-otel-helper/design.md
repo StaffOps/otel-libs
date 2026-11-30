@@ -1434,6 +1434,322 @@ asset after its end of support; two branches carry .NET changes until 0.3.0.
 **Alternatives**: keep the order without a patch (not chosen by the owner);
 move C0 first (rejected by the owner, 2026-10-28).
 
+### D-NET17 — Application span failure helper (C23, contract A45, ADR-016)
+
+*Added 2026-11-30 (owner: "Tudo agora, abre o freeze .NET"; task C23).* The
+.NET form of contract design D15 (as amended through 2026-11-19; the Go,
+Python and Node.js APIs are its table "API").
+
+**Choice — API** (`StaffOps.OtelHelper`, public):
+
+| | Run work in a span (applies the rule) | Mark a span the app holds |
+|---|---|---|
+| .NET | `ActivitySource` extensions `WithSpan(name, Action<Activity?> work, …)`, `WithSpan<T>(name, Func<Activity?, T> work, …)`, `WithSpanAsync(name, Func<Activity?, Task> work, …)`, `WithSpanAsync<T>(name, Func<Activity?, Task<T>> work, …)`; optional `ActivityKind kind = Internal`, `bool root = false`, `IEnumerable<KeyValuePair<string, object?>>? tags`, `IEnumerable<ActivityLink>? links` (as Node.js `{ kind, root, attributes, links }`). The work receives the activity (null when none was created). | `Failures.RecordFailure(Exception exception, Activity? activity = null)`; the default activity is `Activity.Current`. |
+
+- `root: true` starts a new trace exactly as `StartRootActivity` does
+  (`Activity.Current` cleared before `StartActivity`, the previous one
+  restored when the root stops); `StartRootActivity` itself stays a plain
+  starter (as Go `StartRootSpan`).
+- **Sync work that returns a task.** `WithSpan<T>` with a `T` that is a
+  `Task` or a `ValueTask` (a lambda calling an async method without
+  `await`) ends the span when the call returns. One diagnostics warning per
+  span name says so and points at `WithSpanAsync`; the value is returned
+  unchanged (as the Python decorator's warning).
+- `RecordFailure(null)` throws `ArgumentNullException`; `source`, `name`
+  and `work` null throw too (R8: invalid code input fails fast).
+- The names avoid `Activity.AddException` / the SDK `RecordException`,
+  which write the message ADR-014 forbids.
+
+**Which failures mark the span.** The span function marks a failure when the
+work throws (sync) or its task faults. It catches with an **exception
+filter** that marks and returns `false`: the exception is never caught, so it
+propagates by identity with its original stack, and the filter runs before
+the activity stops. A cancellation is not a failure (Unset, no record, the
+exception propagates unchanged):
+- `OperationCanceledException` (also `TaskCanceledException`) **unless** a
+  `TimeoutException` is in its `InnerException` chain — the `HttpClient`
+  timeout form (`TaskCanceledException` with an inner `TimeoutException`,
+  .NET 5+). That one is a timeout, so a failure, with `error.type`
+  `System.TimeoutException` unless overridden (as Node.js `TimeoutError` for
+  an `AbortError` caused by a timeout);
+- an `AggregateException` whose every leaf (`InnerExceptions`, recursively,
+  bounded at 256 nodes) is a cancellation; otherwise it is a failure;
+- a gRPC `RpcException` (`Grpc.Core.RpcException`, matched by type name and
+  read by reflection, so the core takes no gRPC dependency) whose
+  `StatusCode` is `Cancelled`; reflection that fails means "not cancelled".
+- A wrapped cancellation (a failure whose `InnerException` is an
+  `OperationCanceledException`) is a failure, as in Python and Node.js.
+- A timeout (`TimeoutException`) is a failure.
+
+The record function marks whatever it is given, a cancellation included.
+
+**What a marked span gets:** status ERROR with no description (when the
+activity's status is not already Ok — Ok is final, as the SDKs of the other
+languages; `error.type` and the record are still added); `error.type`; **no
+`exception` event**.
+
+**`error.type` value** (also the record's `exception.type`):
+
+| Override (wins) | Default |
+|---|---|
+| a non-empty `string` in `exception.Data["otel.error_type"]` (public constant `Failures.ErrorTypeKey`): per error, on any exception type including framework ones, namespaced so other `Data` entries are never read; a `Data` that throws is ignored | `GetType().FullName` (`Name` when `FullName` is null); `System.TimeoutException` for the timeout form above |
+
+**The record.** One per marked span (D15 "Nesting": a failure crossing three
+helper spans gives three records, each in its own span's context; no
+deduplication). Severity Error, category **`StaffOps.OtelHelper.Failure`**
+(filterable like any category), body = `exception.Message`, attributes
+`exception.type`, `exception.message`, `exception.stacktrace` =
+`exception.ToString()` (the .NET semconv representation, as the upstream
+`AddException` and the C14a records; it repeats the type and message and
+includes inner exceptions). An exception that was never thrown has no stack:
+the marking call's stack (`new StackTrace(1)`) is appended after the text, as
+Go takes its stack at the marking call. Ids: the record names the marked
+activity (`trace_id` / `span_id`), recording or not, also when that activity
+is not current: it travels with the C14a transport attributes
+(`DbExceptionLog`), so `CorrelationProcessor` puts them into the OTLP
+record's trace context and the C13 stdout line writes them as fields
+(`IsRecordCategory` covers the new category). With no activity at all, the
+record is written in the current context only. The record goes through the
+application's `ILoggerFactory` of the container that built the helper's
+tracer provider (the last one built in the process; a disposed container
+falls back to the previous one). Without any (no `AddOtelHelper` in the
+process), the span is still marked and one warning on the fallback
+diagnostics sink says the record is dropped (principle 8).
+
+**Justification**: the D15 justification applies; the exception filter is
+the .NET way to observe a failure without catching it (stack and identity
+kept, the span still current), and `Exception.Data` is the framework's own
+per-instance extension point, so an override works for exceptions the
+application does not own (as Go's `ErrorType()` method needs an own type,
+Python's and Node.js's keys do not).
+
+**Trade-offs**: the record's stack text repeats the message; a per-process
+log channel (the last helper container) — the same model as
+`StartRootActivity`'s fallback sink; the timeout form names the inner type,
+not the thrown one.
+
+*Fix round 2026-11-30 (refutation by `dev` and `observability`):*
+- **The exception filter runs before the stack unwinds.** `Mark` runs while
+  the inner `finally`, `lock` and `using` blocks of the work have not run
+  yet: the application's locks are still held when the helper calls
+  `ILogger`, and ambient logging scopes (and `Activity.Current`) are still
+  the innermost ones. The record names its own span by the transport ids,
+  so the ids are right; a log provider that re-enters application locks
+  could deadlock (documented; the same holds for any exception filter).
+- **Trace flags.** The record carries the marked span's flags
+  (`otelhelper.trace_flags`, removed from the attributes); the OTLP record of
+  an unsampled span has flags `00`. The C14a database and AWS records carry
+  them too (always `01`: the processor sees only recorded spans). A record
+  without the key stays `01`. *(Corrects the "When wrong" item of the first
+  version, which accepted `Recorded` on every record.)*
+- **Channel.** The channel list holds weak references, so a container that
+  is collected without being disposed stops being a candidate; the logger is
+  created on first use and only a created logger is cached (a factory that
+  throws once is retried).
+
+*Final fix round 2026-11-30 (code-review):* `WithSpanAsync` work that
+returns a null task throws `InvalidOperationException` without marking the
+span (R8, invalid code input); the "returned a task" warning keeps one key
+per span name for the first 16 names, then one shared key (bounded); the
+channel is also activated when the container builds its logger provider, so
+a logs-only process (no tracer provider) gets records; the "dropped"
+warning names the real cause (no active container). Optional, not done:
+`ValueTask` overloads of `WithSpanAsync`; a per-activity lock instead of
+the shared `StateGate` of the server observer.
+
+**When wrong**: applications need a class-level override (one declaration
+per exception type) — then add an interface such as `IErrorType` (additive).
+
+**Reversal action**: as D15 (delegate to the upstream exception-as-log mode
+when the .NET SDK ships it; an option to skip the record; restore a
+type-only event) — all additive.
+
+**Alternatives**: an `Activity` extension `activity.RecordFailure(ex)` only
+(rejected: D15 puts the failure first and the span optional, and the static
+form needs no activity); `try`/`catch` + `throw;` (rejected: the span would
+already be stopped by the time a caller sees it in some patterns, and
+`catch` changes first-chance semantics for debuggers; the filter does not);
+a SpanProcessor (rejected, as D15).
+
+### D-NET18 — HTTP and gRPC exception detail (C20, C21, contract A37)
+
+*Added 2026-11-30 (owner: "Tudo agora"; tasks C20, C21).* The .NET form of
+contract design D15, amendment of 2026-11-19 (roles **Server / framework**
+and **Client**), measured against the upstream sources the helper pins:
+`OpenTelemetry.Instrumentation.AspNetCore` 1.20.1 `HttpInListener.OnException`
+sets `error.type` = the exception's `FullName`, calls `AddException` only when
+`RecordException` is true, and sets status ERROR **without** a description;
+`OpenTelemetry.Instrumentation.Http` 1.20.1 does the same for `HttpClient`
+(and, on the .NET 8 runtime, a cancelled request gets the constant
+description `Task Canceled`); both skip all of it when
+`IsAllDataRequested` is false (an unsampled request). Grpc.AspNetCore 2.62.0
+catches handler exceptions itself (`HttpContextServerCallContext.cs:173-215`).
+
+**Choice**:
+
+| Span | Event | Description | Record |
+|---|---|---|---|
+| ASP.NET Core SERVER (`Microsoft.AspNetCore.Hosting.HttpRequestIn`) | `RecordException = false`; the helper adds a type-only `exception` event (`exception.type` = the C23 `error.type`: the `Data` override, `System.TimeoutException` for the timeout form, else `FullName`), at most one per exception object per span, when the activity is recorded | dropped | one ERROR record per failed span on the C23 channel (`StaffOps.OtelHelper.Failure`), sampled or not; none for a cancellation. Span `error.type` on a 5xx = the status code (contract A42) |
+| HttpClient CLIENT (`System.Net.Http.HttpRequestOut`) | `RecordException = false`; the helper's `EnrichWithException` (wrapped in a `PostConfigure`, so it chains an enricher the application set before **or after** `AddOtelHelper`) adds the type-only event. On the .NET 9+ runtime `System.Net.Http` records its own `exception` event too (measured 2026-11-30 on runtime 10.0.15, the roll-forward leg): the backstop rewrites it to type-only and keeps one type-only event per `exception.type` on CLIENT spans. *Fix round 2, 2026-11-30 (observability L2):* the helper's client event is skipped when the span already has an `exception` event, and otherwise names the **thrown** type (as the runtime's event does), not the C23 `error.type`, so a timeout (`TaskCanceledException`) or a `Data` override can no longer give two differently named events for one exception; the override still applies to server events and records | dropped (`Task Canceled` included) | none |
+| gRPC CLIENT (`Grpc.Net.Client.GrpcOut`) | none (upstream records none) | dropped (none is set upstream) | none |
+| gRPC SERVER (Grpc.AspNetCore) | none: the handler's exception never reaches ASP.NET Core | dropped | **none** — the helper sees no exception object; Grpc.AspNetCore's own `ErrorExecutingServiceMethod` ERROR log (category `Grpc.AspNetCore.Server.ServerCallHandler`, written in the request's activity) is the correlated detail, documented like Kestrel's (D15 amendment, decision 6) |
+
+*Fix round 2026-11-30 (refutation by `dev` and `observability`; owner rulings
+of the same date). Changed in this section against its first version of the
+same day:* the observer subscribes only to its **own container's**
+`Microsoft.AspNetCore` listener, never to every listener in the process (dev
+H1: a second helper container wrote a duplicate record under its own service
+name); the request's activity comes from the payload's `IHttpActivityFeature`
+first (a middleware's child activity can be current); a cancellation seen
+first no longer hides a later real failure; the unsampled method fallback
+honors `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` as upstream does; no helper
+event when the application turned `RecordException` back on (one event, dev
+M1); the HttpClient enricher is wrapped in a `PostConfigure` (dev M2); the
+records carry the span's trace flags (observability M3); A42 is applied
+(owner ruling); C21 is ruled (a) (owner ruling).
+
+- **Capture (server).** The helper subscribes to the `Microsoft.AspNetCore`
+  `DiagnosticListener` **registered in its own container** (the instance the
+  web host creates; each host has one), so a request of another host in the
+  process is never seen. A container without one hosts no ASP.NET Core app
+  and subscribes nothing. *(Deviation from the fix brief, which suggested
+  falling back to `DiagnosticListener.AllListeners`: a fallback would bring
+  back dev H1 in a process that runs a generic worker host next to a web
+  host, because the worker's container has no listener.)* *Fix round 2,
+  2026-11-30 (observability L1):* when the container registers an ASP.NET
+  Core `IServer` (checked with `IServiceProviderIsService`, without creating
+  it) but has no such listener, one warning on the container's diagnostics
+  sink says failed requests write no record (principle 8). It reads
+  `Microsoft.AspNetCore.Hosting.UnhandledException`
+  (the exception escaped the pipeline) and
+  `Microsoft.AspNetCore.Diagnostics.UnhandledException` (the developer
+  page caught it) — the events the upstream instrumentation reads — and
+  `Microsoft.AspNetCore.Diagnostics.HandledException` (`UseExceptionHandler`
+  answered; upstream reads none there, so a handler answering 500 left the
+  detail nowhere), plus `Microsoft.AspNetCore.Hosting.HttpRequestIn.Stop`.
+  Its enablement predicate answers only those four names, so it never
+  makes the host create activities. The type-only event is added once per
+  exception object per span (a custom property; the HttpClient enricher uses
+  the same guard), and not at all when the effective
+  `AspNetCoreTraceInstrumentationOptions.RecordException` is true (upstream
+  then records the event and the backstop rewrites it to type-only). The
+  request's activity (the payload `HttpContext`'s `IHttpActivityFeature`,
+  else `Activity.Current`) keeps the first exception that is **not** a
+  cancellation, whether a cancellation was seen, and whether an exception
+  escaped, in a custom property — for unsampled activities too, which is
+  how the record is written "sampled or not" while the instrumentation
+  skips them.
+- **Failed span (R1).** At the Stop event: a non-cancellation exception was
+  seen and either an exception escaped (`Hosting.UnhandledException`) or the
+  response status is ≥ 500.
+  An exception an exception handler answered with a status below 500 writes
+  none; a 5xx without an exception writes none (no description exists to
+  use, D15 "neither: no record"); a cancellation (the C23 rule) writes none
+  and keeps its type-only event.
+- **Record (R2).** Body and `exception.message`: the first exception's
+  message; `exception.type`: its C23 `error.type` (override honored);
+  `exception.stacktrace`: `ToString()`. Attributes: `error.type` — the
+  response status when it is ≥ 500, `500` when the exception escaped before
+  a response started (the host then answers 500; `http.response.status_code`
+  = `500` is added in that case only), else the exception's type (an
+  exception escaping after a response below 500 started);
+  `http.request.method` (the span's value, else the request method in its
+  known form — the entries of `OTEL_INSTRUMENTATION_HTTP_KNOWN_METHODS` when
+  set, else the nine semconv methods plus `QUERY` on runtimes other than
+  .NET 9, matched case-insensitively as upstream `RequestDataHelper` 1.20.1
+  — else `_OTHER`), `http.route` (the
+  span's value, else the matched `RouteEndpoint` pattern),
+  `http.response.status_code` (the span's value, else the response status),
+  and the span's `rpc.*` values when present (`rpc.system`,
+  `rpc.system.name`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code`,
+  `rpc.response.status_code`) — never URL or query keys. Integer values stay
+  integers. *(Final fix round 2026-11-30, code-review:)* without an
+  `HttpContext` the status comes from the span's tag, and
+  `http.response.status_code` is left out when neither exists (never `0`);
+  the backstop record copies the same span keys (`rpc.*` included, one
+  shared list); the collapse of repeated client events takes the C14a
+  event-list lock. The record names the request's activity (C23 transport
+  attributes, its trace flags included: the OTLP record of an unsampled
+  request has flags `00`), written on the request thread when the activity
+  stops.
+- **Backstop in the sanitizing processor** (D-NET14), for the three span
+  kinds above: a SERVER span with `http.response.status_code` ≥ 500 gets
+  `error.type` = the status code string (contract A42, owner ruling
+  2026-11-30: the same value as Go, Python and Node.js; upstream wrote the
+  exception's `FullName`, which semconv also allows). It replaces any
+  value, an `error.type` the application set on the 5xx SERVER span
+  included, consistent with the other languages; an ERROR description
+  is cleared, and a detailed `exception`
+  event (an application that set `RecordException = true` after
+  `AddOtelHelper`, or called `AddException` itself) is rewritten to
+  type-only with the C14a mechanism. On a SERVER span that is ERROR or 5xx
+  and got no record from the capture path, the first detailed event's
+  message and stack become the record (as the C14a records), so the detail
+  is moved, not lost; CLIENT spans write none.
+- **Loud internal failures.** An exception inside the capture or record path
+  is swallowed (it must never break a request) and reported once per
+  process on the diagnostics sink, naming only its type.
+
+**Justification**: the D15 amendment's justification; the DiagnosticListener
+events are the ones the upstream instrumentation itself uses, so the helper
+sees exactly the exceptions the SERVER span would have recorded, and they
+fire whatever the sampling decision.
+
+**Trade-offs**: .NET writes no helper record for gRPC server failures (the
+other languages do) — the framework log carries the detail instead, without
+`error.type` / `rpc.*`. Framework logs with the full exception stay as they
+are (documented only, as the D15 amendment's decision 6): Kestrel
+(`Microsoft.AspNetCore.Server.Kestrel`, an escaped exception),
+`ExceptionHandlerMiddleware`
+(`Microsoft.AspNetCore.Diagnostics.ExceptionHandlerMiddleware`),
+`DeveloperExceptionPageMiddleware`
+(`Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddleware`) and
+Grpc.AspNetCore (`Grpc.AspNetCore.Server.ServerCallHandler`); each
+duplicates the helper record or stands in for it. Only the container that
+hosts the request writes its record. The A42 value is set in the
+sanitizing processor, so an exporter the application adds before
+`AddOtelHelper` sees upstream's value (as with every sanitizer rule); the
+`http.server.request.duration` metric's `error.type` comes from the
+framework meter and is not changed. *Verified 2026-11-30 (observability
+re-review M3) against ASP.NET Core 8.0.11
+`src/Hosting/Hosting/src/Internal/HostingMetrics.cs:44-91`:* an unhandled
+exception gives `error.type` = the exception's `GetType().FullName` (`:88`);
+an exception caught by `ExceptionHandlerMiddleware` or the developer page
+gets the custom `error.type` tag those middlewares add; a 5xx without an
+exception gets none. A42 therefore covers the span only; the metric is a
+documented gap (contract A42 row note, A50 overview row).
+
+**When wrong**: a consumer needs `error.type` / `rpc.*` on a gRPC server
+failure record (then option (b) below); an ASP.NET Core version stops
+writing the unhandled-exception events (the record would silently stop — a
+test pins the escaped, handled and developer-page paths on the supported
+runtimes).
+
+**Reversal action**: restore `RecordException = true` and remove the
+subscription and the backstop branch (one registration each); A42 alone:
+remove the `error.type` lines at the top of `HttpExceptionDetail.Apply`.
+
+**Alternatives**: keep `RecordException = true` and move the detail out of
+the event in the sanitizing processor only (rejected: it never sees
+unsampled requests, so no record for them); an `IStartupFilter` middleware
+catching exceptions (rejected: it sits inside exception handlers registered
+earlier and misses exceptions they rethrow, and it would change the pipeline
+the application built).
+
+**C21 — ruled (a) by the owner on 2026-11-30** (keep it documented; the
+contract D15 amendment table has a ".NET gRPC SERVER" row; the .NET re-soak
+treats it as a documented difference in SR10). The question as it was put:
+A helper record for a gRPC server failure
+(Python and Node.js write one for `UNKNOWN`, `INTERNAL`, … ) needs the
+exception object, which only a gRPC server interceptor sees. Options:
+(a) keep it as documented above (framework log only); (b) an opt-in package
+`StaffOps.OtelHelper.Grpc` registering a global interceptor
+(`GrpcServiceOptions.Interceptors`) that hands the exception to the C20
+record path (new package, Grpc.AspNetCore dependency, outside the core);
+(c) a core interceptor added only when Grpc.AspNetCore is loaded, by
+reflection (no package, fragile). Recommendation: (a) now, (b) if a
+consumer needs `error.type` on the gRPC failure record.
+
 ## Risks
 
 | Risk | Effect | Mitigation |
@@ -1464,3 +1780,7 @@ Decided (2026-11-04):
 | O4 | Reserve the `StaffOps.` ID prefix on nuget.org; publish on GitHub Packages only. The reservation is an **open owner action** with no deadline that blocks nothing | D-NET13 |
 
 No owner decision is open. Open owner action: the nuget.org prefix reservation (O4).
+
+*Added 2026-11-30:* C21 ruled (a) — no helper record for a gRPC server
+failure, documented (D-NET18); A42 applied in the same change (D-NET18
+backstop).

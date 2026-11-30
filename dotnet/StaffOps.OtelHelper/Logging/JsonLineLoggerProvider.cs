@@ -205,6 +205,7 @@ namespace StaffOps.OtelHelper.Logging
                 if (DbExceptionLog.IsRecordCategory(category))
                 {
                     seen.Add(DbExceptionLog.EventTimeKey);
+                    seen.Add(DbExceptionLog.TraceFlagsKey);
                 }
 
                 if (exception is not null)

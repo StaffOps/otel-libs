@@ -77,6 +77,11 @@ namespace StaffOps.OtelHelper
             PropagatorSetup.Register(services);
             services.TryAddSingleton<ContinuationListener>();
 
+            // The failure records' channel (task C23) and the ASP.NET Core server records (task C20),
+            // both disposed with the container.
+            services.TryAddSingleton<Logging.FailureChannel>();
+            services.TryAddSingleton<Tracing.ServerFailures>();
+
             // The helper's exporter clients, disposed with the container after the providers.
             services.TryAddSingleton<StaffOps.OtelHelper.Exporters.ExporterClients>();
             // The push metric readers the helper builds, for ForceFlushOtelHelper (C12).

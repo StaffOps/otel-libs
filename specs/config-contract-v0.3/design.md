@@ -827,6 +827,33 @@ and `opentelemetry-instrumentation-logging`) `>=0.63b0,<0.67b0`. CI: py
 > so they are allowed too. Spec citations of `*/example/` app files made
 > before the DE12 commit refer to the tree before DE12
 > (`git show soak/kshut-20261126c:<path>`).
+>
+> *Correction to rule (2), 2026-11-30 (owner, .NET parity):* the owner opens
+> the code freeze for the **.NET library only** ("Tudo agora, abre o freeze
+> .NET"). Library and test changes under `dotnet/StaffOps.OtelHelper*/`
+> (the libraries, `StaffOps.OtelHelper.Tests` and
+> `StaffOps.OtelHelper.ParityDriver`) may differ from the soaked commit for
+> .NET tasks C20, C21, C22 and C23 (the .NET counterpart of A45,
+> [`specs/dotnet-otel-helper/tasks.md`](../dotnet-otel-helper/tasks.md)),
+> together with their specs and `parity/cases.json`. In exchange, the .NET
+> soak evidence — the .NET cells of K8b and K-shut — is re-run on the new
+> commit before .NET `0.3.0` final, after a new .NET release candidate.
+> *Corrected 2026-11-30 (fix round, observability H1):* "K8b and K-shut"
+> was too narrow and contradicted the soak spec's freeze rule. The .NET
+> soaked commit is a separate .NET re-soak run `soak/<dotnet-run>` covering
+> the .NET cells of K8a (runtime behavior changed), K8b with K8b-x, and
+> K-shut + K3 + K5; K11 runs the freeze diff per line (.NET against its own
+> tag) — `specs/soak-simulation/requirements.md` "Evidence (r6.2)",
+> amendment of 2026-11-30. Go,
+> Python and Node.js stay frozen (`go/`, `python/`, `nodejs/packages/`, the
+> check above unchanged). `dotnet/demo/` stays frozen too: none of the four
+> tasks needs a demo change (the demo already calls
+> `services.AddOtelHelper()`, which carries C20/C21; C23 is a new API the
+> demo need not adopt). If one turns out to be needed it is raised to the
+> owner, not made. The freeze check for the .NET line runs over
+> `dotnet/demo/` and `demo-tag.sh`'s non-.NET inputs and must stay empty;
+> a library change under `dotnet/StaffOps.*` moves the .NET demo image tag,
+> which the .NET re-soak uses.
 
 **Choice**: one coordinated `0.3.0` for Go + Python, preceded by
 `0.3.0-rc.1` soaked in DEV/HML; no legacy-behavior flag; .NET stays on 0.2.x
@@ -1016,6 +1043,15 @@ Node `@staffops/otel-helper-sql` (B10a fix round, 2026-11-03; Node design D-JS14
 Added 2026-11-17. Go, Python and Node.js; .NET follows when its parked
 backlog is picked up (`specs/dotnet-otel-helper/tasks.md` "Promotion
 triggers").
+
+> *Note 2026-11-30 (owner, .NET parity; D10 correction of the same date):*
+> .NET implements this decision in task C23 (API and .NET specifics in
+> `specs/dotnet-otel-helper/design.md` D-NET17: `ActivitySource.WithSpan` /
+> `WithSpanAsync`, `Failures.RecordFailure`, override
+> `Exception.Data["otel.error_type"]`, default `GetType().FullName`), and
+> the 2026-11-19 amendment below in tasks C20 / C21 (D-NET18). The table
+> "API" and the `error.type` table gain a .NET row there; this section's
+> rules are unchanged.
 
 > **Corrected 2026-11-17 (A45 spec review, round 1: `observability` +
 > `spec-refuter`).** Six things in the first draft were wrong or would not
@@ -1387,6 +1423,7 @@ instrumentations. Two roles:
 | **Server / framework** | Python FastAPI / ASGI SERVER spans, gRPC SERVER spans (sync and aio); Node.js instrumentation-http SERVER spans, instrumentation-express spans, instrumentation-grpc SERVER spans | kept, `exception.type` only; at most one per exception object per span | dropped (ERROR kept) | one ERROR record per span on the D15 channel, in the span's context, sampled or not; none for a cancellation |
 | **Client** | Python requests, httpx, gRPC client (sync and aio), the other ASGI spans (INTERNAL, `send` / `receive`); Node.js instrumentation-http CLIENT, instrumentation-undici, instrumentation-grpc CLIENT | kept, `exception.type` only (none where the instrumentation records none) | dropped | none |
 | **Go otelgrpc** (client and server) | — (otelgrpc records no event) | — | dropped | none |
+| **.NET gRPC SERVER** *(row added 2026-11-30, owner ruling C21 (a))* | Grpc.AspNetCore calls (the ASP.NET Core SERVER span) | none: Grpc.AspNetCore catches the handler's exception, so it never reaches ASP.NET Core | dropped (none is set) | **none** from the helper; Grpc.AspNetCore's own `ErrorExecutingServiceMethod` ERROR log (category `Grpc.AspNetCore.Server.ServerCallHandler`, in the request's activity) carries the detail, without `error.type` / `rpc.*` — a documented .NET difference (`specs/dotnet-otel-helper/design.md` D-NET18) |
 
 **Record content.** Body and `exception.message`: the first recorded
 exception's message (Python `str(exc)`, Node.js `err.message`); `exception.type`:
@@ -1434,6 +1471,16 @@ type-only event.
   wrapper: a non-SDK span in the RPC context fails the `sdktrace.ReadOnlySpan`
   assertions of `spanErrorType` (`errortype.go:28-42`) and of application code.
 - *.NET:* parked (`specs/dotnet-otel-helper/tasks.md` C20, C21).
+  *Un-parked 2026-11-30 (owner):* `RecordException = false` on ASP.NET Core
+  and HttpClient, a helper type-only event, the server record from the
+  `Microsoft.AspNetCore` DiagnosticListener unhandled-exception events
+  (sampled or not), descriptions dropped in the sanitizing processor
+  (`specs/dotnet-otel-helper/design.md` D-NET18). Difference: Grpc.AspNetCore
+  catches handler exceptions itself, so .NET writes no helper record for a
+  gRPC server failure (the framework's own correlated ERROR log stands in;
+  owner ruling C21 (a) of 2026-11-30: keep it documented, table row above).
+  The same change applies contract A42 on .NET: a 5xx SERVER span's
+  `error.type` is the status code (the sanitizing processor).
 
 **Documented only (decision 6):** Python `uvicorn.error` writes its own
 ERROR record with the traceback and no trace context for every unhandled

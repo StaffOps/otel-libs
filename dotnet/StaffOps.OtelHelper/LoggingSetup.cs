@@ -240,6 +240,10 @@ namespace StaffOps.OtelHelper.Logging
 
             builder.ConfigureResource(r => ResourceSetup.Apply(r, resolved, sp, "logs"));
 
+            // The failure channel (task C23) also in a process that logs but never builds the tracer
+            // provider (code-review, final round); TracerSetup activates it too (idempotent).
+            sp.GetRequiredService<FailureChannel>().Activate();
+
             // ADR-014 records (C14a): the span's trace context, before every exporter below.
             builder.AddProcessor(new DbExceptionLog.CorrelationProcessor());
 

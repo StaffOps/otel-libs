@@ -46,7 +46,10 @@ namespace StaffOps.OtelHelper.Tracing
 
                     var healthPaths = HealthMatching.PathSet(resolved.HealthPaths);
                     opts.Filter = httpContext => !HealthMatching.IsServerHealth(httpContext, healthPaths);
-                    opts.RecordException = true;
+
+                    // ADR-014 decision 4 (task C20, design D-NET18): no message or stack on the SERVER span;
+                    // ServerFailures adds the type-only event and writes the correlated record.
+                    opts.RecordException = false;
                 });
             services.AddOptions<HttpClientTraceInstrumentationOptions>()
                 .Configure<IServiceProvider>((opts, sp) =>
@@ -75,8 +78,29 @@ namespace StaffOps.OtelHelper.Tracing
                         return false;
                     };
                     HealthMatching.ClientPaths = healthPaths;
-                    opts.RecordException = true;
+
+                    // ADR-014 decision 4 (task C20): no message or stack on the CLIENT span and no record
+                    // (the server explains the failure); the type-only event comes from the enricher below.
+                    opts.RecordException = false;
                 });
+
+            // After every Configure, so an application's enricher (set before or after AddOtelHelper) is
+            // wrapped, not replacing the helper's (fix round 2026-11-30, dev M2). No helper event when the
+            // application turned RecordException back on: upstream records it and the sanitizing processor
+            // rewrites it to type-only (one event, dev M1).
+            services.PostConfigure<HttpClientTraceInstrumentationOptions>(opts =>
+            {
+                var previous = opts.EnrichWithException;
+                opts.EnrichWithException = (activity, exception) =>
+                {
+                    if (!opts.RecordException)
+                    {
+                        ServerFailures.AddClientTypeOnlyEvent(activity, exception);
+                    }
+
+                    previous?.Invoke(activity, exception);
+                };
+            });
             services.AddOptions<GrpcClientTraceInstrumentationOptions>()
                 .Configure(opts =>
                 {
@@ -96,6 +120,12 @@ namespace StaffOps.OtelHelper.Tracing
 
             builder.ConfigureResource(r => ResourceSetup.Apply(r, resolved, sp, "traces"));
 
+            // The failure channel of this container (task C23) and the ASP.NET Core server records (task
+            // C20): active whatever the traces exporters, as the records go to the log pipeline.
+            var failureChannel = sp.GetRequiredService<Logging.FailureChannel>();
+            failureChannel.Activate();
+            sp.GetRequiredService<ServerFailures>().Start();
+
             // Always set (R6, ADR-002). OTEL_TRACES_EXPORTER=none keeps the resolved sampler (Go and
             // Python keep an SDK provider there): an inbound sampled flag reaches what HttpClient sends
             // on. Traces disabled (DisabledSignals): roots are not sampled and a remote parent's flag is
@@ -111,6 +141,7 @@ namespace StaffOps.OtelHelper.Tracing
             {
                 ExceptionLogger = () => exceptionLogger.Value,
                 AwsExceptionLogger = () => awsExceptionLogger.Value,
+                FailureLogger = () => failureChannel.Logger,
             };
             builder.AddProcessor(sanitizer);
 

@@ -49,7 +49,7 @@ internal static class ParityHarness
         ["resolve"] = new[] { "resource", "metric_exporters", "metric_export_interval_ms", "log_level", "prometheus_metrics_port", "prometheus_metrics_host", "exemplar_filter", "http_opt_in_metrics" },
         ["export"] = new[] { "received" },
         ["sampler"] = new[] { "sampled", "attributes" },
-        ["propagation"] = new[] { "headers" },
+        ["propagation"] = new[] { "headers", "traceparent", "tracestate" },
         ["http_server"] = new[] { "server_spans", "server_continues_inbound", "response_statuses", "requests_counted", "handler_child_spans", "scrape", "server_span_error_type" },
         ["grpc_server"] = new[] { "server_spans", "rpcs_counted", "call_ok", "server_span_status", "server_span_name", "client_span_name", "server_span_error_type", "client_span_error_type" },
         ["logging"] = Array.Empty<string>(),
@@ -61,6 +61,7 @@ internal static class ParityHarness
     private static readonly Dictionary<string, string[]> InputSchema = new(StringComparer.Ordinal)
     {
         ["sampler"] = new[] { "scenario" },
+        ["propagation"] = new[] { "traceparent", "tracestate" }, // task C22 (contract A49)
         ["http_server"] = new[] { "requests", "traceparent", "child_span", "allow_server_error", "response_status" },
         ["grpc_server"] = new[] { "method" },
         ["metrics_listener"] = new[] { "requests", "connect_host" },
@@ -244,7 +245,7 @@ internal static class ParityHarness
             {
                 errs.Add("input.requests must be a list of strings");
             }
-            else if (key is "method" or "scenario" or "traceparent" && !(val is JsonValue s && s.TryGetValue<string>(out _)))
+            else if (key is "method" or "scenario" or "traceparent" or "tracestate" && !(val is JsonValue s && s.TryGetValue<string>(out _)))
             {
                 errs.Add($"input.{key} must be a string");
             }

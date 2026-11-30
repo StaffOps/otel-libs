@@ -50,6 +50,9 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>The logger of the ADR-014 records of AWS SDK spans (<see cref="Logging.DbExceptionLog.AwsCategory"/>, task C14c), resolved on first use; null = no record.</summary>
         internal Func<ILogger?> AwsExceptionLogger { get; init; } = () => null;
 
+        /// <summary>The logger of the failure records (<see cref="Logging.FailureLog.Category"/>, tasks C20/C23) for the HTTP backstop (<see cref="HttpExceptionDetail"/>); null = no record.</summary>
+        internal Func<ILogger?> FailureLogger { get; init; } = () => null;
+
         /// <summary>Test seam: the private event list of <see cref="Activity"/> (null = this runtime has none).</summary>
         internal FieldInfo? EventsField { get; init; } = DbExceptionEvents.ActivityEventsField;
 
@@ -88,6 +91,13 @@ namespace StaffOps.OtelHelper.Tracing
                     AwsSpanRules.Apply(data);
                     AwsSpanRules.ApplyToChild(data);
                     UrlQueryRedaction.Apply(data);
+                }
+
+                if (HttpExceptionDetail.Applies(data)
+                    && HttpExceptionDetail.Apply(data, EventsField, FailureLogger) == DbExceptionEvents.Outcome.Unsupported)
+                {
+                    _diagnostics.ReportOnce("http-exception-events-unsupported", DiagnosticLevel.Warn,
+                        "cannot rewrite span events on this runtime (System.Diagnostics.Activity has no _events field); an HTTP or gRPC exception event keeps its message and stack trace (ADR-014)");
                 }
 
                 var aws = AwsSpanRules.IsAwsSource(data.Source.Name);
