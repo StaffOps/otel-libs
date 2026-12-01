@@ -54,6 +54,9 @@ dev = [
     # Test-only (A27, 2026-11-03): real botocore spans for the AWS error-status rule
     # (tests/test_a27_aws.py, against an in-process fake endpoint). Apache-2.0.
     "botocore>=1.34,<2",
+    # Test-only (A54 fix round, owner approval 2026-12-01): an AsyncEngine for the SQL duration
+    # metric test (tests/test_a54_sql_duration.py, sqlite+aiosqlite). MIT.
+    "aiosqlite>=0.20,<1",
 ]
 
 [tool.hatch.build.targets.wheel]

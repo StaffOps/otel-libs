@@ -2485,6 +2485,260 @@ tests (`SELECT`).
 `ATTACH`, `DETACH` join the command list; `ATTACH`'s path is a literal, never
 a target.
 
+### Amendment 2026-12-01 — Python SQL operation duration metric (task A54)
+
+*Implemented 2026-12-01; refuted 2026-12-01 (dev: one HIGH, observability: two MEDIUM; fixed below, "Fix round 2026-12-01"); owner rulings R1–R3 of 2026-12-01 applied; code-reviewed 2026-12-01 (approve, suggestions applied); not yet committed.* Found
+by the soak (`k8b-20261125`, SR10; soak accepted gap AG14).
+
+**Today (evidence).** contrib sqlalchemy 0.63b0–0.66b3 creates one instrument,
+the pool counter `db.client.connections.usage` (`engine.py` `EngineTracer`,
+`_pool_*` listeners); the Python demo backend has no `db_client_operation_duration_*`
+series (`testing/k8s/demo/expected.json` python `b.db_client`
+`n/a:upstream-no-db-client-duration`). The other languages record the
+semconv v1.43 histogram; Go and Node.js with the advised buckets
+`0.001 0.005 0.01 0.05 0.1 0.5 1 5 10` (s) (XSAM `instruments.go:50`,
+instrumentation-pg `dist/instrumentation.mjs:28-40`); .NET's buckets are
+unmeasured here (ten bucket series per point in the `kshut-20261126c` label
+inventory, as Go and Node.js, but the bounds were not read):
+
+| Language | Source | Attributes on the duration metric |
+|---|---|---|
+| Go | XSAM otelsql v0.44.0 (`instruments.go:50`, `utils.go:70-72`); the helper adds `otelsql.WithAttributes` (`go/ext/otelsql/sql.go:136-146`) and the error getter (`:239-244`) | `db.system.name`, legacy `db.system` and `db.name` (dup mode), `db.namespace`, `db.operation.name` = the XSAM method (`sql.conn.exec`, `sql.rows`, …, every method, not only queries), `error.type`, `db.response.status_code`; no `server.*` |
+| Node.js | instrumentation-pg 0.77.0 `recordOperationDuration` (`dist/instrumentation.mjs:134-149`) | `db.system.name`, `db.namespace`, `server.address`, `server.port`, `db.operation.name` (the first word of the text, `parseNormalizedOperationName`), `error.type`; the helper adds legacy `db.system`; no `db.response.status_code` |
+| .NET | Npgsql 10 meter | `db.system.name`, `server.address`, `server.port` (SR10 entries 123/124 list only Go as missing `server_port`; not read from source here); task A55 adds the rest |
+
+**Choice.**
+1. The `[sql]` extra records `db.client.operation.duration` (histogram, unit
+   `s`, the semconv buckets as `explicit_bucket_boundaries_advisory`, scope
+   `staffops_otel_helper.ext.sql`) once per cursor execution (each
+   `insertmanyvalues` page), matching contrib's spans, for every
+   statement whose contrib span is helper-wrapped (`instrument_sql()` or the
+   deprecated `SQL` flag), **sampled or not**.
+2. *Attributes* come from the connection, the same sources contrib uses for
+   the span (the engine URL; without a URL host, PostgreSQL's DBAPI
+   `connection.info`): `db.system.name` (the semconv value of the dialect, as
+   the A36 record: `mssql` → `microsoft.sql_server`; contrib's span keeps
+   `mssql`, the existing R10 gap), `db.namespace`, `server.address`,
+   `server.port` (from the URL when it has a host — a URL without a port gives
+   none, as contrib's span — else PostgreSQL's driver info); in the default `database/dup` mode also the legacy
+   `db.system` (contrib's normalized vendor) and `db.name`, as Go. On a
+   failure: `error.type` = the driver's accepted error code, else `_OTHER`,
+   and `db.response.status_code` = that code — the span's rule
+   (`_set_sql_error_type`, `sql_error_code`), so a sampled span and its metric
+   agree, except when the application writes its own `error.type` on the span
+   (not copied: the metric never reads the span).
+3. *Not written:* `db.operation.name` and `db.collection.name` (semconv: not
+   extracted from text that may hold several; the A57 rule; Python has no
+   driver-level operation; *owner ruling R1, 2026-12-01: no language writes a
+   derived `db.operation.name` on this metric — Go's XSAM method name and
+   Node.js's first word are removed in the A55 batch*), `db.query.summary`
+   (*owner ruling R2, 2026-12-01*; A57 item 5), `db.namespace` for SQLite (the file path —
+   Go writes none; the span keeps it, D16 residual), `db.query.text`
+   (opt-in in semconv).
+4. *Exemplars:* the measurement is taken in the context of the statement's
+   span, so with the default `trace_based` filter a sampled DB CLIENT span is
+   the exemplar (Go and .NET put it on the parent span, A43).
+
+**Mechanism.** The helper's SQLAlchemy listeners on the `Engine` class,
+installed once per process with the A36 `handle_error` listener
+(`install_sql_error_listener`): `before_cursor_execute` stores
+`time.perf_counter()` on the execution context; `after_cursor_execute` (success)
+and the A36 `handle_error` listener (failure) record, when contrib's span of
+that execution (`context._otel_span`, set by contrib in `_before_cur_exec` for
+sampled and unsampled spans alike, 0.63b0–0.66b3) carries the helper's
+wrapper mark (`_ARM`). The span's `end()` is not the hook: an unsampled span
+carries no attributes (contrib sets them only `if span.is_recording()`), so
+reading the span would make the metric depend on sampling. The gate is
+order-independent: `_otel_span` exists at `after_cursor_execute` /
+`handle_error` whether the class-level listener runs before or after contrib's
+engine-level one. One measurement per contrib span: the context remembers
+the span it measured, and records again only for a different span — SQLAlchemy
+2.0's `insertmanyvalues` reuses one execution context for every page
+(`base.py` `_exec_insertmany_context`, cursor events and contrib span per
+page), while a fetch that fails after the statement ended (`stream_results`)
+keeps the same span and adds none.
+Nothing is recorded for an engine nobody instrumented, one instrumented by
+other code without the wrapper (already warned, A25), a suppressed
+instrumentation (contrib sets no span), after `uninstrument()`, or a failed
+connect (no execution context). The histogram is created on the current
+global MeterProvider (proxy before `setup_telemetry()`) and re-created if the
+provider changes. Code: `python/staffops_otel_helper/_sql_metrics.py`.
+
+**Documented differences.** Python measures statement executions only (as
+Node.js and .NET), Go every `database/sql` method; `db.operation.name`: Go the
+XSAM method, Node.js the first word, Python and .NET none;
+`db.response.status_code`: Go and Python yes, Node.js and .NET no (SR10
+entries 56/57); `server.*`: Python, Node.js and .NET yes, Go no.
+
+**Justification.** Semconv v1.43 makes `db.client.operation.duration` the
+database RED latency signal; without it the Python RED dashboards have no DB
+latency and SR10 fails (AG14). Recording from SQLAlchemy's own events keeps the
+measurement independent of sampling, which a span-end hook cannot.
+
+**Trade-offs.** Three class-level listeners run for every engine in the
+process, also uninstrumented ones (a cheap attribute check there); the
+attribute derivation mirrors contrib's private `engine.py` logic and can drift
+from the span if contrib changes it (unit tests pin both sources); the
+duration is the cursor execution, from the helper's `before_cursor_execute`
+to `after_cursor_execute` (contrib's span covers the same calls, microseconds
+apart).
+
+**When it would be wrong.** contrib sqlalchemy starts recording the duration
+itself (then two series under two scopes: drop the helper's), or stops setting
+`context._otel_span` (then nothing is recorded; the end-to-end test fails).
+
+**Reversal action.** Remove the two `event.listen` calls for the cursor
+events in `install_sql_error_listener` and the `_sql_metrics.handle_error`
+call in `_sql_handle_error`; the AG14 gap returns.
+
+**Alternatives.** The span's `end()` (sampling-dependent, above); a span
+processor (`on_end` sees only sampled spans); an upstream contrib change
+(worth raising; cannot land before the re-soak).
+
+**Parity.** No `parity/cases.json` case: the fixture has no SQL kind
+(`parity/README.md`, "Not expressible yet"). Python tests:
+`python/tests/test_a54_sql_duration.py` — connection attributes (PostgreSQL
+URL, dup and stable modes, SQL Server name, SQLite, driver info TCP / Unix
+socket, bad port), the recording rules (success, accepted code, `_OTHER`, once
+per execution, no `db.operation.name`, no literal, the span's context),
+nothing without a helper span, listeners never raise, the provider switch, and
+SQLAlchemy + SQLite end to end in three sampling modes (sampled, `always_off`,
+an unsampled remote parent: same points; exemplars only when sampled), after
+`uninstrument()` and under `suppress_instrumentation`.
+
+**Fix round 2026-12-01 (refuters).** (1) HIGH: the "measured" flag on the
+execution context became the measured span (above), so every
+`insertmanyvalues` page records its point and a failing later page its
+failure; tests `test_insertmanyvalues_one_point_per_page` (page size 1, five
+rows: five points = five CLIENT spans, sums within 50 ms) and
+`test_insertmanyvalues_failing_page_records_its_failure` (two OK + one
+`_OTHER`). (2) An `AsyncEngine` (`sqlite+aiosqlite`) records success and
+failure through the same listeners
+(`test_async_engine_records_success_and_failure`; `aiosqlite>=0.20,<1` is a
+`[dev]` dependency since the code review of 2026-12-01, owner approval, floor
+0.20.0 in `python/ci/lower.txt`; the test also needs `greenlet`, which
+SQLAlchemy 2.0.31 does not pull on Python 3.13, so it runs on the 3.10 lower
+and the latest legs and skips on the 3.13 lower leg). (3) The connection attributes are cached per engine
+(`WeakKeyDictionary`, not when PostgreSQL's driver info was read), the
+semconv mode is read once per process, and the `handle_error` listener reads
+the error code once and passes it to the span's end hook and the metric (one
+`sql_error_code` call per failure). *Not done (measured 2026-12-01,
+SQLAlchemy 2.0):* registering the `handle_error` listener with `insert=True`
+— the `Engine` target resolves to the Dialect's class-level `handle_error`
+and `insert=` leaves the order unchanged (a probe registered `app`, then
+`ours` with `insert=True`, and SQLAlchemy called `app` first). Residual: an
+application `handle_error` listener registered on the `Engine` class before
+`instrument_sql()` that raises stops SQLAlchemy's chain
+(`base.py` `_handle_dbapi_exception`: `except Exception: newraise = …; break`),
+so for that statement the helper writes no failure point, no A36 record and no
+span `error.type`, and contrib's own listener does not run either. A
+cancellation (`asyncio.CancelledError`, `KeyboardInterrupt`) reaches the
+`handle_error` chain like any exception (`_handle_dbapi_exception` dispatches
+it whatever its type), so it counts as `error.type=_OTHER` with the partial
+duration, as the span (unit test `test_cancellation_counts_as_other`).
+
+**Demo and soak impact (deployment-time, demo task DE25).** After the
+combined-tag Python backend image is deployed: `expected.json` python
+`b.db_client` `n/a:upstream-no-db-client-duration` → `pass` (the exemplar is
+the DB CLIENT span), the `05-exemplars` dashboard text "(Go, Node.js, .NET);
+exemplars only in Go and .NET" goes stale (A50), SR10: AG14 disappears; the
+duration metric's label sets are compared again with Python present — Python
+has `db_name` (entries 121/125 pass as written), `server_address` /
+`server_port` (entries 123/124: missing Go only, unchanged); with ruling R1
+(the A55 batch removes `db.operation.name` from Go's and Node.js's metric)
+the `db_operation_name` difference disappears instead of needing an entry.
+
+### Amendment 2026-12-01 — Python ASGI `http receive` / `http send` spans (task A59)
+
+*Implemented 2026-12-01; refuted 2026-12-01 (observability MEDIUM items applied); owner ruling R3 applied; code-reviewed 2026-12-01 (approve, suggestions applied); not yet committed.* Found
+by the soak (`k8b-20261125`, SR10: two `needs-row` entries in
+`testing/k8s/soak/sr10-gaps.json`, `POST /orders http receive` /
+`POST /orders http send`, INTERNAL, missing Go, Node.js and .NET).
+
+**Evaluation.** contrib asgi starts an INTERNAL span per ASGI `receive()`
+message (`<route> http receive`) and per `send()` message (`<route> http
+send`: one per response message, so two or more per request; a streaming
+response one per chunk), carrying only `asgi.event.type` and, on the send
+span of `http.response.start`, the status (`asgi/__init__.py`
+`_get_otel_receive`, `_set_send_span`). No other language's helper emits a
+span per transport message; they add span volume (three spans per request
+on the demo api against one SERVER span) and no diagnostic value the SERVER
+span lacks. `exclude_spans: list[Literal["receive", "send"]]` exists in
+contrib asgi and fastapi from **0.63b0** (the `python/ci/lower.txt` floor;
+`fastapi/__init__.py` `instrument_app` and `_instrument` → class
+`_instrument_kwargs`) to 0.66b3, so both CI legs support it; no lower-leg
+handling is needed. Excluding them changes nothing else: the SERVER span is
+still ended by `otel_send` on the final body message, its status and
+`error.type` still come from `_set_server_span` → `set_status_code` (the A37
+hook, `_exception_detail.patch_asgi_status`, sees it), the HTTP server duration
+is recorded on the SERVER span's path, and the response propagator still runs.
+
+**Choice.** The helper passes `exclude_spans=["receive", "send"]` to contrib
+FastAPI by default, in both helper paths: `setup_telemetry()`
+(`FastAPIInstrumentor().instrument(...)`, the patched class) and
+`instrument_fastapi(app)` (`instrument_app`). Opt-out: the Python-only code
+option `TelemetryOptions.asgi_event_spans: bool = False` (validated, `True`
+keeps contrib's spans), and `instrument_fastapi(app, asgi_event_spans=None |
+bool)` (`None` = the value of the last `setup_telemetry()`, else `False`). No
+environment variable: no other language has the spans, and the OpenTelemetry
+specification defines none.
+
+**Residuals.** With the send spans excluded, contrib's
+`expecting_trailers` is never set (it is read only in `_set_send_span`, and
+there only `if send_span.is_recording()`, asgi 0.66b1 `:889-891` — so an
+**unsampled** request already had this behavior before A59), so a
+response with HTTP trailers (`http.response.start` with `trailers: true`, rare
+in ASGI) ends its SERVER span at the last body message rather than at the
+last trailers message; `client_request_hook` / `client_response_hook` (run
+only on those spans) are not called — the helper passes neither. An
+application that instruments FastAPI itself with contrib keeps contrib's
+default (the helper leaves an instrumented app alone).
+
+**Justification.** One span shape per request across the four languages; the
+SR10 span difference disappears instead of becoming a gaps row.
+
+**Trade-offs.** Users who looked at receive/send timing (body upload time,
+streaming chunk timing) lose it by default; `asgi_event_spans=True` brings it
+back. The Python api's INTERNAL span-metric and service-graph series for these
+spans disappear, and the gateway's Python span volume drops about threefold
+(one SERVER span per request instead of three or more spans); the re-soak's
+K-cal re-run measures the new volume. *Owner ruling R3 (2026-12-01): the
+option stays code-only, no environment variable.*
+
+**When it would be wrong.** contrib removes `exclude_spans`: the
+`setup_telemetry()` path would then silently keep the spans (contrib reads its
+kwargs with `.get()`, unknown keys are ignored) and `instrument_fastapi(app)`
+would raise `TypeError` (`instrument_app` keyword); the latest-leg test
+`test_setup_telemetry_leaves_the_asgi_message_spans_out` and the
+`instrument_fastapi` tests catch both. Or the SERVER span comes to depend on
+the send span.
+
+**Reversal action.** Drop `_fastapi_kwargs` from the two call sites in
+`python/staffops_otel_helper/instrumentation.py` (and the option).
+
+**Alternatives.** A span processor dropping the spans (`on_end` cannot drop;
+an exporter filter would leave children of nothing and still pay the cost);
+excluding in `python/demo/api/` only (the library would still differ from the
+other languages); a gaps row only (keeps the difference).
+
+**Parity.** No parity case: the `http_server` kind snapshots no INTERNAL span
+count, and the spans exist in Python only. Tests:
+`python/tests/test_a59_asgi_event_spans.py` (default and option through
+`setup_telemetry()`, `instrument_fastapi` with the four combinations of the
+setup option and the argument, a POST with a body, a 500 and a streaming
+response: SERVER spans, status, `error.type` and the duration count unchanged;
+type checks).
+
+**Demo and soak impact (deployment-time, demo task DE25).** After the
+combined-tag Python api image is deployed: the two `needs-row` entries
+(`POST /orders http receive` / `http send`) match nothing and can be removed;
+the Python Tempo fixtures (`testing/k8s/demo/fixtures/tempo-python-*.json`)
+keep the old spans until re-recorded; `verify.py` selects no span by these
+names (no check changes); `testing/k8s/README.md` (row "Python framework
+spans"), `python/example/README.md` and `python/example/EXAMPLES.md` describe
+the old shape (A50 / examples pass). The K-cal fixed families do not include
+these spans (soak requirements, combined re-soak rules).
+
 ## D11 — Collector / platform prerequisites (reference checklist)
 
 Owned outside this repo; each item blocks the 0.3.0 **rollout** (not the rc).

@@ -720,6 +720,10 @@ class TelemetryOptions:
     # case-insensitive, trailing slash and query ignored. None = DEFAULT_HEALTH_PATHS;
     # [] = no path is dropped. gRPC grpc.health.v1.Health/* is always excluded.
     health_paths: list[str] | None = None
+    # Python only (contract design D16, amendment of 2026-12-01, task A59): keep contrib ASGI's
+    # INTERNAL `<route> http receive` / `<route> http send` spans under each FastAPI server span.
+    # False (the default) passes exclude_spans=["receive", "send"]; no environment variable.
+    asgi_event_spans: bool = False
 
     # Resolution results (filled by resolve_from_env; not constructor arguments).
     _otlp: dict[str, SignalExport] = field(default_factory=dict, init=False, repr=False)
@@ -896,6 +900,8 @@ class TelemetryOptions:
             self.debug_level = bool(self.debug_level)
         if self.http_opt_in_metrics is not None and not isinstance(self.http_opt_in_metrics, bool):
             fail("http_opt_in_metrics", f"must be a bool, got {type(self.http_opt_in_metrics).__name__}")
+        if not isinstance(self.asgi_event_spans, bool):
+            fail("asgi_event_spans", f"must be a bool, got {type(self.asgi_event_spans).__name__}")
         check_str("extra_instrumentation", self.extra_instrumentation)
         ratio = self.sample_ratio
         if ratio is not None and (isinstance(ratio, bool) or not isinstance(ratio, (int, float))

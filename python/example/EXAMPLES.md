@@ -87,8 +87,9 @@ caller's HTTP server metrics.
 ## 1. python-api (FastAPI :8000)
 
 Every request gets an automatic server span named `<METHOD> <route>`
-(`POST /notify`) plus ASGI `http receive` / `http send` internal spans, and is
-counted in `http.server.request.duration`.
+(`POST /notify`) and is counted in `http.server.request.duration`. The ASGI
+`http receive` / `http send` internal spans are left out since task A59
+(2026-12-01); `TelemetryOptions(asgi_event_spans=True)` keeps them.
 
 ### 1.1 POST /notify
 

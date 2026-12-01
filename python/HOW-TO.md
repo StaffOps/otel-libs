@@ -91,6 +91,19 @@ app = FastAPI()
 instrument_fastapi(app)
 ```
 
+**No ASGI message spans (task A59).** contrib's ASGI instrumentation adds an
+INTERNAL span per `receive()` / `send()` message under each server span
+(`POST /orders http receive`, `POST /orders http send`, one per streamed
+chunk); no other language's helper emits them, so the helper leaves them out
+(`exclude_spans=["receive", "send"]`) in both paths. The server span, its
+status, `error.type` and the HTTP server duration are unchanged. To keep
+them: `setup_telemetry(TelemetryOptions(asgi_event_spans=True))`, or
+`instrument_fastapi(app, asgi_event_spans=True)` (its default `None` follows
+the last `setup_telemetry()`). Side effect of leaving them out (contrib): a
+response with HTTP trailers ends its server span at the last body message —
+as an unsampled request already did before (contrib tracks trailers only on a
+recording send span).
+
 ### Health checks
 
 | Path | Server span | HTTP server metric |
@@ -785,6 +798,31 @@ setup_telemetry()
   `setup_telemetry()` is traced by `instrument_sql(engine)` (2026-11-03). Known
   gap: Python copies the dialect name unmapped (SQL Server → `mssql`, Go
   emits `microsoft.sql_server`); filter on both in cross-language queries.
+- **`db.client.operation.duration` (task A54):** contrib sqlalchemy records
+  only the pool metric `db.client.connections.usage`; the helper records the
+  semconv operation duration (histogram, seconds, buckets `0.001 0.005 0.01
+  0.05 0.1 0.5 1 5 10`, scope `staffops_otel_helper.ext.sql`) once per
+  statement of an engine traced through `instrument_sql()` (or the `SQL`
+  path), **sampled or not**, from its own SQLAlchemy listeners. Attributes
+  come from the connection: `db.system.name` (semconv value, so SQL Server is
+  `microsoft.sql_server` here), `db.namespace` (not for SQLite: the file
+  path), `server.address`, `server.port`, and in the default dup mode the
+  legacy `db.system` and `db.name`; a failed statement adds `error.type` (the
+  driver's error code — PostgreSQL SQLSTATE, MySQL error number — else
+  `_OTHER`) and `db.response.status_code` (that code), the same values as its
+  span. No `db.operation.name`, no `db.query.summary`, nothing from the
+  statement text. A sampled statement span is the measurement's exemplar.
+  One point per cursor execution, so a bulk insert split into
+  `insertmanyvalues` pages records one per page, as contrib's spans. Not
+  measured: connects, and a fetch that fails after its statement ended. An
+  `error.type` your code sets on the span is not copied to the metric.
+  `server.port` comes from the URL when it has a host (a URL without a port
+  gives none), else from PostgreSQL's driver info. A cancelled statement
+  (`asyncio.CancelledError`, a client timeout) counts as `error.type=_OTHER`
+  with the partial duration, as its span. A `handle_error` listener of yours
+  on the `Engine` class, registered before `instrument_sql()`, that raises
+  stops SQLAlchemy's listener chain: that failure then gets no point, no
+  record and no span `error.type`.
 - **Exception detail in a correlated log (task A36, ADR-014):** a failed
   SQLAlchemy span keeps no message or stack trace. Statement spans have no
   `exception` event (contrib records none); the `connect` span's event keeps
@@ -1077,6 +1115,7 @@ sets the CA; with a plaintext endpoint it is warned and ignored.
 | `disabled_signals` | `list[str] \| tuple \| None = None` (→ env, then none; `[]` beats env) | `traces`, `metrics`, `logs`, trimmed, lowercased, de-duplicated (prefer `OTEL_*_EXPORTER=none`) |
 | `sample_ratio` | `float \| None = None` | Any code value (1.0 included) → `parentbased_traceidratio`, beating `OTEL_TRACES_SAMPLER`; `None` → env, then `parentbased_always_on` |
 | `health_paths` | `list[str] \| None = None` | HTTP health paths; `None` = `DEFAULT_HEALTH_PATHS`, `[]` = none |
+| `asgi_event_spans` | `bool = False` (no env var; non-bool fails) | Keep contrib's ASGI `http receive` / `http send` spans ([§2](#2-fastapi), A59) |
 | `debug_level` | `bool \| int \| None = None` (→ env, then off; `False` beats env; strings fail) | Debug mode ([§8](#8-debug-mode)) |
 | `minimum_log_level` | `int \| None = None` | Overrides the environment log level |
 | `extra_instrumentation` | `str \| None = None` (→ env, then `SQL`) | Deprecated mechanism ([§9](#deprecated-otel_helper_extra_instrumentation)) |

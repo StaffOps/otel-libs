@@ -259,15 +259,18 @@ services):
 
 ```text
 POST /notify                                          Server   python-api
-├── POST /notify http receive                         Internal
 ├── api.send-notification                             Internal
 │   └── notification.NotificationService/SendNotification   Client
 │       └── notification.NotificationService/SendNotification   Server   python-backend
 │           └── backend.send-notification             Internal
 │               ├── backend.render-template           Internal
 │               └── backend.deliver                   Internal
-└── POST /notify http send  (×2)                      Internal
 ```
+
+The 2026-10-28 recording also had ASGI `POST /notify http receive` and
+`POST /notify http send` (×2) INTERNAL spans under the server span; since task
+A59 (2026-12-01) the helper leaves them out unless
+`TelemetryOptions(asgi_event_spans=True)`.
 
 The `Notification sent` log record of python-api carries the trace id of this
 trace and the span id of `api.send-notification`. `GET /health` produced no

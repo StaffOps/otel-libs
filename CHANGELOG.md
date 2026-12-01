@@ -3684,6 +3684,45 @@ Behavior changes, with migration notes:
 
 ### Python — detailed changes
 
+- **SQL duration metric, and ASGI receive/send spans (tasks A54, A59,
+  2026-12-01; soak gap AG14).**
+  - **Added, the SQL duration metric (A54):** `[sql]` records
+    `db.client.operation.duration`.
+    - Unit, buckets and scope: seconds, the semconv buckets 0.001–10, scope
+      `staffops_otel_helper.ext.sql`.
+    - It covers every cursor execution of an engine traced through
+      `instrument_sql()`, sampled or not. Each insertmanyvalues page counts
+      once, as contrib's spans do.
+    - Attributes:
+      - `db.system.name`;
+      - `db.namespace` (not for SQLite);
+      - `server.address` and `server.port`;
+      - the legacy `db.system` and `db.name` in dup mode;
+      - on a failure, `error.type` and `db.response.status_code`, the same
+        values as on the span.
+    - It writes no `db.operation.name` and no `db.query.summary` (owner,
+      2026-12-01). Go and Node.js stop writing `db.operation.name` on this
+      metric in the A55 batch.
+    - When the statement span is sampled, it is the exemplar.
+  - **Changed, ASGI spans (A59):** FastAPI no longer emits contrib ASGI's
+    INTERNAL `<route> http receive` and `<route> http send` spans
+    (`exclude_spans`).
+    - To keep them, use `TelemetryOptions(asgi_event_spans=True)` or
+      `instrument_fastapi(app, asgi_event_spans=True)`. This is a code option
+      only; there is no env var.
+    - Server spans, their status and `http.server.request.duration` are
+      unchanged.
+    - Side effect: a response with HTTP trailers ends its server span at the
+      last body message. That already happened for unsampled requests.
+  - **Demo:** the Python `b.db_client` demo cell flips from n/a to pass when
+    the new images are deployed (demo DE25).
+  - **Tests:** the test-only dependency `aiosqlite>=0.20,<1` is added to the
+    `[dev]` extra, so the async-engine test runs in CI. On Python 3.13 with the
+    lower bounds it is skipped, because SQLAlchemy 2.0.31 installs no
+    `greenlet` there.
+  - **Known limit:** an application `handle_error` listener on the `Engine`
+    class that raises, registered before `instrument_sql()`, hides the failure
+    from the metric, the span and the A36 record.
 - **HTTP, gRPC and framework exception detail goes to a correlated log
   (task A37, ADR-014 decision 4; contract design D15, amendment
   2026-11-19).** The helper's TracerProvider is now

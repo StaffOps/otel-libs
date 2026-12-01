@@ -64,7 +64,11 @@ status ERROR writes one ERROR record in its context on the D15 channel
 the stack trace (:func:`_emit_sql_record`). Unsampled spans too: contrib
 reports nothing on them, so the helper's own SQLAlchemy ``handle_error``
 listener (:func:`_sql_handle_error`) and ``start_as_current_span`` (the
-``connect`` span) arm the record. A cancellation writes none.
+``connect`` span) arm the record. A cancellation writes no log record.
+
+SQL statements also record ``db.client.operation.duration`` (task A54,
+:mod:`staffops_otel_helper._sql_metrics`), sampled or not, from the same
+SQLAlchemy listeners.
 """
 
 from __future__ import annotations
@@ -307,8 +311,12 @@ def sql_error_code(exc: BaseException | None, system: Any) -> str | None:
     return None
 
 
-def _set_sql_error_type(span: Span, exception: BaseException | None) -> None:
-    """At the end of a SQL span: ``db.response.status_code`` and ``error.type`` when ERROR and absent (A44)."""
+def _set_sql_error_type(span: Span, exception: BaseException | None, known: tuple | None = None) -> None:
+    """At the end of a SQL span: ``db.response.status_code`` and ``error.type`` when ERROR and absent (A44).
+
+    ``known``: ``(code,)`` already read from ``exception`` by the ``handle_error``
+    listener (A54 fix round: one :func:`sql_error_code` call per failure).
+    """
     if not span.is_recording():
         return
     status = getattr(span, "status", None)
@@ -321,7 +329,8 @@ def _set_sql_error_type(span: Span, exception: BaseException | None) -> None:
     if preset is not None:  # set upstream: error.type SHOULD match it (semconv)
         span.set_attribute("error.type", str(preset))
         return
-    code = sql_error_code(exception, attributes.get("db.system.name", attributes.get("db.system")))
+    code = known[0] if known is not None else sql_error_code(
+        exception, attributes.get("db.system.name", attributes.get("db.system")))
     if code is not None:
         span.set_attribute("db.response.status_code", code)
     span.set_attribute("error.type", code or "_OTHER")
@@ -516,6 +525,7 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
     original_add_event = getattr(span, "add_event", None)
     typed = [False]  # error.type already set by record_exception (Redis)
     captured: list = [None]  # the failed call's exception (SQL, A44), released at end()
+    known: list = [None]  # (code,) read by the handle_error listener for captured[0] (A54)
     # SQL (A36): failed (set_status(ERROR) or an armed failure), the description, the dialect name,
     # end() done, record written (one per span).
     failed: list = [False, None]
@@ -536,7 +546,8 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
         finally:
             captured[0] = None
 
-    def arm_failure(exception: BaseException, dialect: Any = None, system_only: bool = False) -> None:
+    def arm_failure(exception: BaseException, dialect: Any = None, system_only: bool = False,
+                    code: tuple | None = None) -> None:
         """A failure contrib may not report (an unsampled span): the record is written anyway (A36).
 
         After ``end()`` only the failure the span ended with is armed (the
@@ -554,6 +565,8 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
             return
         if captured[0] is None:
             captured[0] = exception
+        if code is not None and captured[0] is exception:
+            known[0] = code
         failed[0] = True
         if ended[0]:
             write_record()  # the listener ran after contrib ended the span
@@ -610,7 +623,7 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
 
     def end_sql(*args: Any, **kwargs: Any) -> None:
         try:
-            _set_sql_error_type(span, captured[0])
+            _set_sql_error_type(span, captured[0], known[0])
         except Exception:  # noqa: BLE001 - never raise into the instrumented call
             _log.debug("sql error.type not set", exc_info=False)
         if ended[0]:  # a second end() (contrib on a later fetch failure): the SDK ignores it
@@ -761,14 +774,16 @@ class _ErrorDescriptionDroppingTracerProvider(trace.TracerProvider):
 def _sql_handle_error(context: Any) -> None:
     """The helper's SQLAlchemy ``handle_error`` listener (A36): arms the record of a wrapped span.
 
-    contrib sqlalchemy (0.63b0 to 0.66b2, ``engine.py`` ``_handle_error``)
+    contrib sqlalchemy (0.63b0 to 0.66b3, ``engine.py`` ``_handle_error``)
     reports a failed statement only when its span records; this listener reads
     the same span (``context.execution_context._otel_span``, the attribute both
     versions set in ``_before_cur_exec``) and arms it with the original
     exception and the dialect name, sampled or not. A sampled span then still
     writes one record (no duplicate). For a failed connect (no execution
     context) it gives contrib's current ``connect`` span the dialect name only;
-    the ``connect`` wrapper arms the failure. Never raises.
+    the ``connect`` wrapper arms the failure. It then records the failed
+    statement's ``db.client.operation.duration`` (A54, :mod:`_sql_metrics`).
+    Never raises.
     """
     try:
         dialect = getattr(getattr(context, "dialect", None), "name", None)
@@ -780,8 +795,14 @@ def _sql_handle_error(context: Any) -> None:
                 arm(context.original_exception, dialect, system_only=True)
             return
         arm = getattr(getattr(execution_context, "_otel_span", None), _ARM, None)
-        if callable(arm):
-            arm(context.original_exception, dialect)
+        if not callable(arm):
+            return
+        from staffops_otel_helper import _sql_metrics
+
+        # One sql_error_code call per failure, shared by the span (A44) and the duration metric (A54).
+        code = (sql_error_code(context.original_exception, _sql_metrics.vendor(dialect)),)
+        arm(context.original_exception, dialect, code=code)
+        _sql_metrics.handle_error(context, code[0])
     except Exception:  # noqa: BLE001 - a listener must not change the failing call
         _log.debug("sql handle_error listener failed", exc_info=False)
 
@@ -793,9 +814,10 @@ _LISTENER_LOCK = threading.Lock()
 def install_sql_error_listener() -> None:
     """Listen to ``handle_error`` on every SQLAlchemy Engine, once per process (A36). No SQLAlchemy: nothing.
 
-    Thread-safe (a lock). The listener stays registered after
-    ``SQLAlchemyInstrumentor().uninstrument()``: it then finds no wrapped span
-    (contrib sets no ``_otel_span``) and does nothing.
+    Also ``before_cursor_execute`` / ``after_cursor_execute`` for the statement
+    duration metric (A54, :mod:`_sql_metrics`). Thread-safe (a lock). The
+    listeners stay registered after ``SQLAlchemyInstrumentor().uninstrument()``:
+    they then find no wrapped span (contrib sets no ``_otel_span``) and do nothing.
     """
     with _LISTENER_LOCK:
         if _LISTENER_INSTALLED[0]:
@@ -805,7 +827,14 @@ def install_sql_error_listener() -> None:
             from sqlalchemy.engine import Engine
         except Exception:  # noqa: BLE001 - the [sql] extra is not installed
             return
+        from staffops_otel_helper import _sql_metrics
+
+        # Not insert=True: measured 2026-12-01 (SQLAlchemy 2.0), the Engine target resolves to the
+        # Dialect class-level handle_error and insert= leaves the registration order unchanged.
         event.listen(Engine, "handle_error", _sql_handle_error)
+        # db.client.operation.duration (A54): start and successful end of each statement.
+        event.listen(Engine, "before_cursor_execute", _sql_metrics.before_cursor_execute)
+        event.listen(Engine, "after_cursor_execute", _sql_metrics.after_cursor_execute)
         _LISTENER_INSTALLED[0] = True
 
 

@@ -28,6 +28,12 @@ _ENV_GRPC_EXCLUDED_SERVICES = "OTEL_PYTHON_GRPC_EXCLUDED_SERVICES"
 _ENV_EXCLUDED_URLS = "OTEL_PYTHON_EXCLUDED_URLS"
 _ENV_HTTPX_EXCLUDED_URLS = "OTEL_PYTHON_HTTPX_EXCLUDED_URLS"
 _ENV_REQUESTS_EXCLUDED_URLS = "OTEL_PYTHON_REQUESTS_EXCLUDED_URLS"
+#: contrib ASGI's INTERNAL per-message spans (`<route> http receive` / `<route> http send`), left
+#: out unless TelemetryOptions.asgi_event_spans (contract design D16, amendment of 2026-12-01, A59).
+ASGI_EVENT_SPANS = ("receive", "send")
+# The asgi_event_spans value of the last configure_instrumentations() that instrumented FastAPI,
+# for instrument_fastapi().
+_asgi_event_spans = [False]
 _log = logging.getLogger("staffops_otel_helper.instrumentation")
 # Explicit replacement per OTEL_HELPER_EXTRA_INSTRUMENTATION flag (deprecated, R8/D8).
 _EXT_ENTRY_POINTS = {"SQL": "staffops_otel_helper.ext.sql.instrument_sql()",
@@ -142,6 +148,8 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
                 env = {_ENV_GRPC_EXCLUDED_SERVICES: None}
                 # error.type on failed gRPC spans (D16, A46): the canonical code name, else _OTHER.
                 kwargs = _grpc_status.grpc_instrument_kwargs()
+            elif class_name == "FastAPIInstrumentor":
+                kwargs = _fastapi_kwargs(options.asgi_event_spans)
             elif class_name == "HTTPXClientInstrumentor":  # reads env only, no excluded_urls kwarg
                 env = {_ENV_HTTPX_EXCLUDED_URLS: _client_excluded_urls(_ENV_HTTPX_EXCLUDED_URLS, health)}
             elif class_name == "RequestsInstrumentor":
@@ -183,6 +191,10 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
         # instrument() is a no-op when the library is missing (skipped silently) or
         # installed in a version the instrumentor refuses (warned, P18).
         if instrumentor.is_instrumented_by_opentelemetry:
+            if class_name == "FastAPIInstrumentor":
+                # Only when this call instrumented FastAPI: instrument_fastapi() then follows what
+                # the patched class actually got (an already-instrumented FastAPI is left as it is).
+                _asgi_event_spans[0] = options.asgi_event_spans
             if class_name == "SQLAlchemyInstrumentor":
                 _sql_ext.mark_wrapped(instrumentor)
             elif class_name in ("RedisInstrumentor", "BotocoreInstrumentor"):
@@ -217,7 +229,18 @@ def _warn_implicit_extras(flags: list[str]) -> None:
     )
 
 
-def instrument_fastapi(app):
+def _fastapi_kwargs(asgi_event_spans: bool) -> dict:
+    """FastAPI ``instrument()`` / ``instrument_app()`` kwargs: no ASGI message spans unless asked (A59).
+
+    contrib ASGI starts one INTERNAL span per ``receive()`` and per ``send()``
+    message (``<route> http receive``, ``<route> http send``: two or more per
+    request); no other language's helper emits them. ``exclude_spans`` exists
+    in contrib fastapi and asgi 0.63b0 to 0.66b3 (the whole supported range).
+    """
+    return {} if asgi_event_spans else {"exclude_spans": list(ASGI_EVENT_SPANS)}
+
+
+def instrument_fastapi(app, asgi_event_spans: bool | None = None):
     """Instrument a FastAPI app created from a class imported before ``setup_telemetry()`` (P11).
 
     ``setup_telemetry()`` patches the ``fastapi.FastAPI`` class, which only
@@ -226,13 +249,21 @@ def instrument_fastapi(app):
     Idempotent: an app already instrumented (either way) is left alone. Health
     paths are excluded from traces only, as for auto-instrumented apps.
 
+    ``asgi_event_spans``: keep contrib ASGI's INTERNAL ``http receive`` /
+    ``http send`` spans (task A59); ``None`` (the default) takes
+    ``TelemetryOptions.asgi_event_spans`` of the last ``setup_telemetry()``,
+    else ``False`` (left out).
+
     Returns the app.
     """
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
+    if asgi_event_spans is not None and not isinstance(asgi_event_spans, bool):
+        raise TypeError(f"asgi_event_spans must be a bool or None, got {type(asgi_event_spans).__name__}")
     if getattr(app, "_is_instrumented_by_opentelemetry", False):
         return app
-    FastAPIInstrumentor.instrument_app(app)
+    keep = _asgi_event_spans[0] if asgi_event_spans is None else asgi_event_spans
+    FastAPIInstrumentor.instrument_app(app, **_fastapi_kwargs(keep))
     return app
 
 

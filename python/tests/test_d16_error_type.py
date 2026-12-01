@@ -362,8 +362,11 @@ def test_sqlite_failures_end_to_end():
     assert result["path"] not in statement["name"], statement
     # The exception was captured on every failed span (statements through handle_error, connect through
     # record_exception), with the system from the span; the preset span returns before reading one.
-    assert sorted(result["seen"]) == [["IntegrityError", "sqlite"], ["OperationalError", "sqlite"],
-                                      ["OperationalError", "sqlite"]], result["seen"]
+    # Since A54 (2026-12-01) the handle_error listener reads the code once per failed statement and
+    # shares it with the span's end hook and the duration metric: one call per failure, the preset
+    # statement included (the listener reads it before the span returns early); connect: the end hook.
+    assert sorted(result["seen"]) == [["IntegrityError", "sqlite"]] + [["OperationalError", "sqlite"]] * 3, \
+        result["seen"]
 
 
 # --------------------------------------------------------------------------- A46: gRPC name table
