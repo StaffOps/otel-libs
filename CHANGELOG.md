@@ -2799,6 +2799,44 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **SQL query span names follow semconv v1.43 in all four languages (task
+  A57, 2026-12-01; soak gap AG18).**
+  - **The summary:** SQL query spans now carry `db.query.summary`, the
+    statement's operations and tables in order, as written. Examples:
+    `INSERT orders`, `SELECT orders customers`, `CREATE TABLE orders`,
+    `PRAGMA`, and `CREATE USER` without the principal's name.
+  - **The name:** spans are named by the summary. Without one, they are named
+    after `db.namespace` (never SQLite's file path), else
+    `server.address:port`, else `db.system.name`.
+  - **What the parse reads:**
+    - the first 65 536 characters only;
+    - comments and literals never count;
+    - in every dialect, a `'…'` string that contains a backslash ends what is
+      read (fail closed).
+  - **Caching:** Go and Python cache the summaries of statements up to 4 KiB,
+    in memory only; they are never exported.
+  - **An instrumentation's own summary wins.** OpenTelemetry SqlClient writes
+    one in its stable semconv mode.
+  - **Checks:** the rule is the same in Go `ext/otelsql`, Python `[sql]`,
+    Node.js `@staffops/otel-helper-sql` and .NET (the `AddOtelHelperSql`
+    drivers). It is checked by the shared vectors in
+    `parity/sql-query-summary.json` (145 summaries) and by the differential
+    harness `tools/sql_summary_fuzz/` (60 285 inputs, 0 differences across the
+    four languages).
+  - **Old names that are gone:**
+    - Go `sql.conn.exec`, `sql.conn.query`, `sql.stmt.*`;
+    - Python `INSERT <database>`, `ATTACH <sqlite path>`;
+    - Node.js `pg.query:<WORD> <database>` and the mysql2 first word;
+    - .NET Npgsql `postgresql`.
+
+    Spans without a query text keep their names. The duration metrics are
+    unchanged.
+  - **Python:** contrib sqlalchemy's `db.operation.name` (first word plus
+    database name) is no longer written on SQL spans (owner, 2026-12-01). The
+    legacy `db.operation` of the dup mode stays.
+  - **Demo fixtures:** the recorded fixtures keep the old names until they are
+    re-recorded from the combined-tag images.
+
 | Signal | 0.2.0 | 0.3.0 | Escape hatch |
 |---|---|---|---|
 | **BREAKING** Go runtime metrics | `process.runtime.go.*` (`goroutines`, `gc.count`, `gc.pause_ns`, `mem.heap_*`), `runtime.uptime` | `go.memory.used`, `go.memory.limit` (only when `GOMEMLIMIT` is set), `go.memory.allocated`, `go.memory.allocations`, `go.memory.gc.goal`, `go.goroutine.count`, `go.processor.limit`, `go.config.gogc` | `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS=true` emits the old `process.runtime.go.*` / `runtime.uptime` set **in addition to** the new one (additive in contrib `runtime` v0.72) |

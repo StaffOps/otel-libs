@@ -12,56 +12,130 @@
  * before the latest bind records nothing: instrumentation-pg re-creates its
  * instruments on every `setMeterProvider` and moves the pool `max` between
  * them, which through the helper's forwarding MeterProvider read 0 after a
- * re-setup). This module adds the mysql2 span name (`statementSpanName`)
- * and the response status codes of failed queries (`status-codes.ts`, design
+ * re-setup). This module adds the query span names (`querySpanTracerProvider`,
+ * design D16, task A57) and the response status codes of failed queries (`status-codes.ts`, design
  * D16, task A44: pg through the recorded exception, mysql2 through the held
  * error), and the ADR-014 exception records (task A36: pg's event keeps the
  * type from its sanitized text, the record's body is the status message —
  * instrumentation-pg hands the span no error object, so no stack trace;
  * mysql2's record is the held error's message, type and stack).
  */
-import type { TracerProvider } from '@opentelemetry/api';
+import { context as apiContext, trace as apiTrace, type Attributes, type Context, type Span, type SpanOptions, type Tracer, type TracerProvider } from '@opentelemetry/api';
+import { reportOnce } from '@staffops/otel-helper/internal/contrib';
 import { ATTR_DB_SYSTEM_NAME, dbTracerProvider as coreDbTracerProvider } from '@staffops/otel-helper/internal/db';
 import { mysql2PendingError, mysql2PendingStatusCode, pgExceptionType, pgStatusCode } from './status-codes';
+import { querySpanName, querySummary } from './summary';
 
 export { dbMeterProvider, type DbMeterOptions } from '@staffops/otel-helper/internal/db';
 
-export const MAX_SPAN_NAME = 32;
+/** Which contrib instrumentation's spans {@link querySpanTracerProvider} names. */
+export type QuerySpans = 'pg' | 'mysql2';
+
+/** The summary (or '') and the name of a query span from its start attributes (design D16, A57). */
+function queryName(requested: string, attributes: Attributes | undefined): { readonly name: string; readonly summary: string } {
+  const summary = querySummary(attributes?.['db.query.text'], attributes?.[ATTR_DB_SYSTEM_NAME]);
+  return { name: summary === '' ? querySpanName(attributes) || requested : summary, summary };
+}
 
 /**
- * mysql2 span name from the statement: upstream takes the text before its
- * first space, so `\n  SELECT 1` gives an empty name, `/* c *\/ SELECT 1` the
- * comment, and `SELECT 1;` with a tab a whole statement. Leading whitespace
- * and comments (`--`, `#`, `/* *\/`) are skipped; the first word (letters,
- * digits, `_`) is uppercased and cut at {@link MAX_SPAN_NAME}; with none, the
- * `db.system.name` value (`mysql`). pg already names spans from the operation.
+ * Names query spans per semconv v1.43 (contract design D16, amendment of
+ * 2026-12-01, task A57): `db.query.summary` (from `db.query.text`,
+ * {@link querySummary}) as the name, else {@link querySpanName}. mysql2 starts
+ * every span (all are queries) with the text; instrumentation-pg starts its
+ * query spans as `pg.query:<first word> <db>` and sets the text right after
+ * (`handleConfigQuery`), so those start with the fallback name and are
+ * renamed when `db.query.text` arrives. `pg.connect` and `pg-pool.connect`
+ * keep their names. Sits under the core wrapper, so it sees the attributes
+ * after the legacy-key copies.
  */
-export function statementSpanName(text: unknown, fallback: string): string {
-  if (typeof text !== 'string') return fallback;
-  let rest = text;
-  for (;;) {
-    rest = rest.replace(/^\s+/, '');
-    if (rest.startsWith('--') || rest.startsWith('#')) {
-      const nl = rest.indexOf('\n');
-      rest = nl < 0 ? '' : rest.slice(nl + 1);
-    } else if (rest.startsWith('/*')) {
-      const end = rest.indexOf('*/', 2);
-      rest = end < 0 ? '' : rest.slice(end + 2);
-    } else {
-      break;
-    }
+export function querySpanTracerProvider(provider: TracerProvider, spans: QuerySpans): TracerProvider {
+  const wrapTracer = (tracer: Tracer): Tracer => {
+    const startSpan = (name: string, options?: SpanOptions, context?: Context): Span => {
+      if (spans === 'pg' && !name.startsWith('pg.query')) return tracer.startSpan(name, options, context);
+      let named: ReturnType<typeof queryName>;
+      let start: SpanOptions | undefined;
+      try {
+        named = queryName(name, options?.attributes);
+        start = named.summary === '' ? options : { ...options, attributes: { ...options?.attributes, 'db.query.summary': named.summary } };
+      } catch (err) {
+        namingFailed(err);
+        return tracer.startSpan(name, options, context); // never into the instrumented call
+      }
+      const span = tracer.startSpan(named.name, start, context);
+      if (named.summary === '') watchText(span, spans === 'pg' ? 'postgresql' : 'mysql');
+      return span;
+    };
+    // (name, fn) | (name, options, fn) | (name, options, context, fn): started through startSpan, so named the same way.
+    const startActiveSpan = ((name: string, ...rest: unknown[]): unknown => {
+      const fn = rest.pop() as (span: Span) => unknown;
+      const options = rest[0] as SpanOptions | undefined;
+      const parent = (rest[1] as Context | undefined) ?? apiContext.active();
+      const span = startSpan(name, options, parent);
+      return apiContext.with(apiTrace.setSpan(parent, span), fn, undefined, span);
+    }) as Tracer['startActiveSpan'];
+    return forwarding(tracer, { startSpan, startActiveSpan });
+  };
+  return forwarding(provider, { getTracer: (...args: Parameters<TracerProvider['getTracer']>): Tracer => wrapTracer(provider.getTracer(...args)) });
+}
+
+/** Failures must be loud: one report per process when a query span cannot be named (A57). */
+function namingFailed(err: unknown): void {
+  reportOnce('a57:span-name', '@staffops/otel-helper-sql: a SQL query span could not be named from its statement; it keeps the instrumentation\'s name', {
+    reason: err instanceof Error ? err.name : typeof err,
+  });
+}
+
+/** Forwards every member of `target` not in `own`, methods bound to `target` (as the core wrappers do). */
+function forwarding<T extends object>(target: T, own: Partial<T>): T {
+  return new Proxy(target, {
+    get(t, prop) {
+      if (Object.prototype.hasOwnProperty.call(own, prop)) return own[prop as keyof T];
+      const value: unknown = Reflect.get(t, prop, t);
+      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(t) : value;
+    },
+  });
+}
+
+/** Renames `span` by the summary of the first `db.query.text` set on it after the start (`system`: when the span has none). */
+function watchText(span: Span, system: string): void {
+  try {
+    const setAttribute = span.setAttribute.bind(span);
+    const setAttributes = span.setAttributes.bind(span);
+    let done = false;
+    const seen = (attributes: Attributes): void => {
+      if (done || attributes['db.query.text'] === undefined) return;
+      done = true;
+      try {
+        const own = (span as { readonly attributes?: Attributes }).attributes;
+        const summary = querySummary(attributes['db.query.text'], own?.[ATTR_DB_SYSTEM_NAME] ?? system);
+        if (summary === '') return;
+        setAttribute('db.query.summary', summary);
+        span.updateName(summary);
+      } catch (err) {
+        namingFailed(err); // never into the instrumented call
+      }
+    };
+    span.setAttribute = (key: string, value: Parameters<Span['setAttribute']>[1]): Span => {
+      setAttribute(key, value);
+      seen({ [key]: value });
+      return span;
+    };
+    span.setAttributes = (attributes: Attributes): Span => {
+      setAttributes(attributes);
+      seen(attributes);
+      return span;
+    };
+  } catch {
+    // A frozen span: left as it is.
   }
-  const word = /^[A-Za-z0-9_]+/.exec(rest)?.[0];
-  if (word === undefined) return fallback;
-  return word.slice(0, MAX_SPAN_NAME).replace(/[a-z]+/g, (m) => m.toUpperCase());
 }
 
 /** Options of {@link dbTracerProvider}. */
 export interface DbTracerOptions {
   /** Copy `db.system.name` into the legacy `db.system` at span start. */
   readonly legacyKeys: boolean;
-  /** Rename spans with {@link statementSpanName} (mysql2). */
-  readonly normalizeSpanName: boolean;
+  /** Name the query spans of this instrumentation ({@link querySpanTracerProvider}); unset: names unchanged. */
+  readonly querySpans?: QuerySpans | undefined;
   /**
    * Where a failed query's response status code is read (D16, A44): `pg` from
    * the recorded exception, `mysql2` from the held error. Unset: none
@@ -72,16 +146,11 @@ export interface DbTracerOptions {
 
 /** A TracerProvider whose tracers apply {@link DbTracerOptions} and drop ERROR descriptions (core `internal/db`). */
 export function dbTracerProvider(provider: TracerProvider, opts: DbTracerOptions): TracerProvider {
-  return coreDbTracerProvider(provider, {
+  const inner = opts.querySpans === undefined ? provider : querySpanTracerProvider(provider, opts.querySpans);
+  return coreDbTracerProvider(inner, {
     legacyKeys: opts.legacyKeys,
     // The legacy db.statement next to db.query.text in the legacy-keys mode (A30, ruling Q5, 2026-11-06).
     legacyStatement: true,
-    spanName: opts.normalizeSpanName
-      ? (requested, attrs) => {
-          const system = attrs?.[ATTR_DB_SYSTEM_NAME];
-          return statementSpanName(attrs?.['db.query.text'], typeof system === 'string' ? system : requested);
-        }
-      : undefined,
     exceptionStatusCode: opts.statusCodes === 'pg' ? pgStatusCode : undefined,
     pendingStatusCode: opts.statusCodes === 'mysql2' ? mysql2PendingStatusCode : undefined,
     // A db.response.status_code already on the span becomes its error.type (D16, as Python).

@@ -19,6 +19,17 @@
 // error.type: the PostgreSQL SQLSTATE or the MySQL server error number, or
 // error.type=_OTHER without one (design D16).
 //
+// A span that runs a query text (sql.conn.exec, sql.conn.query,
+// sql.stmt.exec, sql.stmt.query in XSAM's terms) carries db.query.summary —
+// the operations and tables of the text in order, as written, at most 255
+// characters, e.g. "INSERT orders" or "SELECT orders customers" — and is
+// named by it (semantic conventions v1.43). Without a summary (an empty or
+// unrecognized text) it is named after db.namespace (not for SQLite), else
+// db.system.name.
+// The text is never used for db.operation.name or db.collection.name. The
+// other spans keep XSAM's names (sql.connector.connect, sql.conn.prepare,
+// sql.rows, sql.conn.reset_session, ...). See design D16, task A57.
+//
 // A failed operation's exception event keeps only exception.type; the
 // error's text and a stack trace go to one ERROR log record in the span's
 // context (same trace_id and span_id) through the helper's log channel: OTLP
@@ -41,6 +52,7 @@
 package otelsql
 
 import (
+	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -122,12 +134,15 @@ func Open(driverName, dataSourceName string, opts ...Option) (db *sql.DB, closeD
 	}
 	legacy := legacyKeysEnabled()
 	kv := systemAttributes(driverName, legacy)
-	if ns := resolveNamespace(driverName, dataSourceName, cfg.namespace); ns != "" {
+	system := systemName(driverName)
+	ns := resolveNamespace(driverName, dataSourceName, cfg.namespace)
+	if ns != "" {
 		kv = append(kv, semconv.DBNamespace(ns))
 		if legacy {
 			kv = append(kv, attribute.String("db.name", ns))
 		}
 	}
+	names := querySpanNames{system: system, fallback: querySpanName(map[string]string{"db.system.name": system, "db.namespace": ns})}
 	attrs := otelsql.WithAttributes(kv...)
 	db, err = otelsql.Open(driverName, dataSourceName, attrs,
 		// RecordError → a type-only exception event + one correlated ERROR
@@ -135,8 +150,11 @@ func Open(driverName, dataSourceName string, opts ...Option) (db *sql.DB, closeD
 		// it, so a pool opened before Setup still follows the helper's.
 		otelsql.WithTracerProvider(exclog.TracerProvider(otel.GetTracerProvider(),
 			// The record names its database and error code (A36 review), sampled or not.
-			exclog.WithRecordAttributes(semconv.DBSystemNameKey.String(systemName(driverName))),
+			exclog.WithRecordAttributes(semconv.DBSystemNameKey.String(system)),
 			exclog.WithErrorAttributes(spanErrorAttributes))),
+		// Query spans: the semconv name and db.query.summary (design D16, A57).
+		otelsql.WithSpanNameFormatter(names.spanName),
+		otelsql.WithAttributesGetter(names.attributes),
 		otelsql.WithSpanOptions(otelsql.SpanOptions{DisableErrSkip: true}),
 		otelsql.WithDisableSkipErrMeasurement(true),
 		otelsql.WithSpanErrorAttributesGetter(spanErrorAttributes),
@@ -153,10 +171,54 @@ func Open(driverName, dataSourceName string, opts ...Option) (db *sql.DB, closeD
 	return db, func() error { return errors.Join(reg.Unregister(), db.Close()) }, nil
 }
 
+// querySpanNames names the query spans of one pool (design D16, amendment
+// of 2026-12-01, task A57): the spans of the four methods that run a query
+// text get db.query.summary (querySummary) and that summary as their name,
+// else the pool's fallback name (querySpanName: db.namespace, else
+// db.system.name). The other spans (connect, prepare, begin_tx, commit,
+// rollback, rows, ping, reset_session) keep XSAM's method names.
+type querySpanNames struct {
+	system   string
+	fallback string
+}
+
+func isQueryMethod(m otelsql.Method) bool {
+	switch m {
+	case otelsql.MethodConnExec, otelsql.MethodConnQuery, otelsql.MethodStmtExec, otelsql.MethodStmtQuery:
+		return true
+	}
+	return false
+}
+
+// spanName is the XSAM span name formatter. XSAM calls it for every query
+// span, sampled or not (utils.go:133, before IsRecording); the summary cache
+// (summaries) keeps a repeated text to one parse.
+func (q querySpanNames) spanName(_ context.Context, method otelsql.Method, query string) string {
+	if !isQueryMethod(method) {
+		return string(method)
+	}
+	if summary := summaries.get(query, q.system); summary != "" {
+		return summary
+	}
+	return q.fallback
+}
+
+// attributes is the XSAM span attributes getter (called only for a recording
+// span): db.query.summary on a query span that has one.
+func (q querySpanNames) attributes(_ context.Context, method otelsql.Method, query string, _ []driver.NamedValue) []attribute.KeyValue {
+	if !isQueryMethod(method) {
+		return nil
+	}
+	if summary := summaries.get(query, q.system); summary != "" {
+		return []attribute.KeyValue{semconv.DBQuerySummary(summary)}
+	}
+	return nil
+}
+
 // spanErrorAttributes is the XSAM span error getter. XSAM calls it for every
 // non-nil error while the span records, before SetStatus. XSAM itself writes
-// neither attribute and the helper installs no attributes getter, so on a
-// statement span they are absent when it runs (design D16 "only if absent").
+// neither attribute and the helper's attributes getter writes only
+// db.query.summary, so on a statement span they are absent when it runs (design D16 "only if absent").
 // The sql.rows span is the exception: XSAM can call the getter twice for it,
 // from Next (rows.go:173) and from Close (rows.go:149, XSAM v0.44.0). The
 // second error's attributes overwrite the same keys, so a code-less second

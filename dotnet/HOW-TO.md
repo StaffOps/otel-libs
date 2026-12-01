@@ -1236,6 +1236,21 @@ then dropped):
 fix round; host and user are placeholders). See also
 [Exceptions: traces vs logs](#exceptions-traces-vs-logs).
 
+**Span names** (contract task A57, design D16 amendment of 2026-12-01; the
+same in Go, Python and Node.js): a Npgsql, MySqlConnector or SqlClient span
+with a query text gets `db.query.summary` — the statement's operations and
+tables in order, as written, at most 255 characters (`INSERT orders`,
+`SELECT orders customers`, `CREATE TABLE orders`; read from the raw text
+before the sanitizer, as the other languages read it; it holds no literal; a
+`'…'` string with a backslash ends what is read, in every dialect) — and is named by it; a driver's own `db.query.summary` wins: SqlClient
+1.20 writes one (and names the span by it) when `OTEL_SEMCONV_STABILITY_OPT_IN`
+holds `database`, so SQL Server spans then follow SqlClient's algorithm, and
+the helper's in the default mode. Without a
+summary it is named after `db.namespace`, else `server.address:server.port`,
+else `db.system.name`. Spans without a text (`Open`) and the Redis spans keep
+their names. Npgsql 10 named every query span `postgresql`; the two names
+below are the A57 names (the rest of the output was measured before A57).
+
 A successful query:
 
 ```csharp
@@ -1245,9 +1260,10 @@ await cmd.ExecuteScalarAsync();
 ```
 
 ```text
-span "postgresql"  kind=Client  status=Unset
+span "SELECT"  kind=Client  status=Unset
   db.system.name=postgresql  db.system=postgresql (helper)  db.namespace=otel_test
   db.query.text=SELECT id FROM (VALUES (?, ?)) t(id, email) WHERE email = ?
+  db.query.summary=SELECT (helper)
   server.address=<db-host>  db.npgsql.data_source=Host=<db-host>;Username=<user>;Database=otel_test
 ```
 
@@ -1259,7 +1275,7 @@ await bad.ExecuteScalarAsync();   // PostgresException 22P02
 ```
 
 ```text
-span "postgresql"  status=Error (no description)  trace_id=97a4954c208df7560900fc0bd8aaded4  span_id=60f430f8062d0f02
+span "SELECT"  status=Error (no description)  trace_id=97a4954c208df7560900fc0bd8aaded4  span_id=60f430f8062d0f02
   db.query.text=SELECT CAST(? AS integer)
   error.type=22P02  db.response.status_code=22P02
   event "exception" [exception.type=Npgsql.PostgresException]          <- no message, no stack trace

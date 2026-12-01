@@ -73,19 +73,22 @@ public sealed class DbSpanSanitizerTests : IDisposable
     /// <summary>One span of <paramref name="source"/>, failed with a description, and the tags given.</summary>
     private static Activity Emit(Capture capture, string source, string name, params (string Key, object? Value)[] tags)
     {
+        ActivitySpanId id;
         using (var activitySource = new ActivitySource(source))
         using (var activity = activitySource.StartActivity(name, ActivityKind.Client))
         {
             Assert.NotNull(activity);
+            id = activity!.SpanId;
             foreach (var (key, value) in tags)
             {
-                activity!.SetTag(key, value);
+                activity.SetTag(key, value);
             }
 
-            activity!.SetStatus(ActivityStatusCode.Error, "Duplicate entry 'secret@example.com' for key 'users.email'");
+            activity.SetStatus(ActivityStatusCode.Error, "Duplicate entry 'secret@example.com' for key 'users.email'");
         }
 
-        return Assert.Single(capture.Ended, a => a.DisplayName == name);
+        // By span id: a span with a query text is renamed by its summary (task A57).
+        return Assert.Single(capture.Ended, a => a.SpanId == id);
     }
 
     // ── status (A25) ───────────────────────────────────────────────────────
@@ -376,7 +379,9 @@ public sealed class DbSpanSanitizerTests : IDisposable
         }
 
         var text = captured.ToString();
-        Assert.Contains("c14a-console-span", text);
+        // Task A57: the query span is renamed by its db.query.summary (was "c14a-console-span").
+        Assert.Matches(@"Activity\.DisplayName:\s+SELECT\b", text);
+        Assert.DoesNotContain("c14a-console-span", text);
         Assert.Contains("SELECT ?", text);
         Assert.DoesNotContain("console-secret", text);
         Assert.DoesNotContain("console-description", text);
@@ -509,7 +514,8 @@ public sealed class DbSpanSanitizerTests : IDisposable
         }
 
         var text = captured.ToString();
-        Assert.Contains("late-0", text);
+        // Task A57: the query span is renamed by its db.query.summary (was "late-0").
+        Assert.Matches(@"Activity\.DisplayName:\s+SELECT\b", text);
         Assert.DoesNotContain("late-description", text);
         Assert.DoesNotContain("late-secret", text);
     }

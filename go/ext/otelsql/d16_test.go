@@ -421,12 +421,16 @@ func openFake(t *testing.T, opts ...Option) *sql.DB {
 
 func execSpan(t *testing.T, exp *tracetest.InMemoryExporter) tracetest.SpanStub {
 	t.Helper()
+	// The exec span is the query span (design D16, A57: named by its summary
+	// or the pool's fallback, never "sql.conn.exec"): it carries db.query.text,
+	// and no other span of these tests does but sql.conn.prepare.
 	for _, s := range exp.GetSpans() {
-		if s.Name == "sql.conn.exec" {
+		set := attribute.NewSet(s.Attributes...)
+		if _, ok := set.Value("db.query.text"); ok && !strings.HasPrefix(s.Name, "sql.") {
 			return s
 		}
 	}
-	t.Fatalf("no sql.conn.exec span in %d spans", len(exp.GetSpans()))
+	t.Fatalf("no query span in %d spans", len(exp.GetSpans()))
 	return tracetest.SpanStub{}
 }
 

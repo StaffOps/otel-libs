@@ -2176,6 +2176,315 @@ driver in all four languages; the combined re-soak measures both items in
 all four languages over the K8a window (soak requirements "Evidence (r6.2)",
 note of 2026-11-30).
 
+### Amendment 2026-12-01 — SQL query span names (task A57)
+
+*Refuted 2026-12-01 (observability + dev, round 1: two HIGH, five MEDIUM, LOW items; all fixed below, a 40 242-input differential run over the four languages gives 0 differences); owner rulings R1 and R2 of 2026-12-01 applied. Re-review 2026-12-01: no BLOCKING/HIGH; its MEDIUM/LOW items fixed (.NET summarizes the raw text, CTE-body rule, `UPDATE (name)`, backslash strings fail closed, trade-offs documented). Code-reviewed 2026-12-01 (approve with changes, applied: linear Python string scan, backslash rule in every dialect, Go large-text slot, shared edge vectors, differential harness under `tools/sql_summary_fuzz/`, principals' names dropped).* Found by the
+soak (`k8b-20261125`, SR10; soak accepted gap AG18). Semantic conventions
+v1.43 database spans: the name SHOULD be `{db.query.summary}` when a summary
+is available, else `{db.operation.name} {target}`, else `{target}`, else
+`{db.system.name}`; instrumentations that parse the query SHOULD generate the
+summary (operations and targets in order, as written, truncated to 255
+characters without cutting a part); `db.operation.name` and
+`db.collection.name` SHOULD NOT be extracted from the text when the system
+allows several operations or collections in one query (PostgreSQL, MySQL,
+SQL Server and SQLite all do).
+
+**Today (evidence).**
+| Language | Query span name in `k8b-20261125` | Where it comes from |
+|---|---|---|
+| Go | `sql.conn.exec`, `sql.conn.query` | XSAM otelsql v0.44.0 `defaultSpanNameFormatter` returns the method (`config.go:165-167`, used at `utils.go:133`); the helper set no formatter |
+| Python | `INSERT demo_python`, `SELECT demo_python` | contrib sqlalchemy 0.66b1 `_operation_name`: first word of the statement + database name (`engine.py:310-328`, span started at `:380-381`); the same string is written as `db.operation.name` in the new mode (`_set_db_operation`, `:350-353`) |
+| Node.js | `pg.query:INSERT demo_node`, `pg.query:SELECT demo_node`, `pg.query:-- demo_node` | instrumentation-pg 0.77.0 `getQuerySpanName` (`dist/utils.cjs:26-28`; the text is set after the start, `:93-100`); the schema's leading SQL comment gives `-- demo_node`; mysql2 spans got the helper's first-word name (`statementSpanName`, removed by this change) |
+| .NET | `postgresql` | Npgsql 10 names a span without a summary by `db.system.name`; `DbSpanRules` changed no name |
+
+No language set `db.query.summary`.
+
+**Choice.**
+1. **Summary.** The helper computes `db.query.summary` from the query text
+   with one light SQL parse, the same in the four languages (rule QS below),
+   and sets it on the query span unless the instrumentation already set one.
+2. **Name.** A query span is named by its `db.query.summary`; without one, by
+   the target — `db.collection.name`, `db.stored_procedure.name`,
+   `db.namespace` (not for `sqlite`: Python's value is the file path,
+   D16 residual), then `server.address` with `:server.port` when known — else
+   `db.system.name` (Python also reads the legacy `db.system` when it is
+   absent); when none of these is known the instrumentation's name is kept.
+   The helper never derives `db.operation.name` (semconv SHOULD NOT extract it
+   from the text), so the `{db.operation.name} {target}` form is not
+   used; *ruling R1 (2026-12-01):* Python drops contrib sqlalchemy's
+   `db.operation.name` (first word + database name) on SQL spans; contrib's
+   legacy `db.operation` (dup mode) is left as it writes it.
+3. **Query spans** are the spans that carry a query text: Go the XSAM methods
+   `sql.conn.exec`, `sql.conn.query`, `sql.stmt.exec`, `sql.stmt.query`
+   (`sql.conn.prepare`, `sql.rows`, `sql.connector.connect`,
+   `sql.conn.reset_session`, `sql.conn.begin_tx`, `sql.tx.*`, `sql.conn.ping`
+   keep XSAM's names); Python the spans with `db.query.text` or
+   `db.statement` (`connect` keeps its name); Node.js the instrumentation-pg
+   spans started as `pg.query*` and every mysql2 span (`pg.connect`,
+   `pg-pool.connect` keep theirs); .NET the Npgsql, MySqlConnector and SqlClient
+   spans with `db.query.text` or `db.statement` (`Open` and the Redis spans
+   keep theirs). A summary the instrumentation set wins: OpenTelemetry
+   SqlClient 1.20.x writes its own `db.query.summary` and names the span by it
+   when `OTEL_SEMCONV_STABILITY_OPT_IN` holds `database` (its CHANGELOG), so in
+   that mode SQL Server spans follow SqlClient's algorithm, in the default mode
+   the helper's (test `Apply_SqlClient_Summary_Per_Semconv_Mode`).
+4. **Modes.** `db.query.summary` has no legacy counterpart: it is written in
+   the default (`database/dup`) and the stable (`database`) mode alike, and the
+   name rule is the same in every mode.
+5. **Not changed here:** the duration metric (no `db.query.summary`
+   dimension; Go's XSAM `db.operation.name=sql.conn.exec` on
+   `db.client.operation.duration` stays — A54/A55 territory), Python contrib's
+   legacy `db.operation` (its `db.operation.name` is dropped, ruling R1), and
+   the Node.js demo's schema call (`nodejs/demo/backend/app.js` needs no
+   change: the schema's summary is
+   `SELECT CREATE TABLE orders CREATE FUNCTION orders_raise_dup CREATE TRIGGER orders_dup`).
+
+**Rule QS — the helper's query summary** (normative; Go
+`go/ext/otelsql/summary.go`, Python `staffops_otel_helper/_sql_summary.py`,
+Node.js `packages/otel-helper-sql/src/internal/summary.ts`, .NET
+`StaffOps.OtelHelper/Tracing/DbQuerySummary.cs`).
+- *Dialect* from `db.system.name`: `postgresql`; `mysql` / `mariadb`; every
+  other value (SQL Server, SQLite, `other_sql`).
+- *Input.* A leading U+FEFF is dropped and only the first 65 536 characters
+  (Unicode code points) are read; the rest is ignored. The parse stops as soon
+  as a part does not fit the 255-character summary.
+- *Lexing.* Whitespace is the ASCII set (space, `\t \n \r \v \f`) and U+00A0.
+  Dropped: `--` comments to the end of the line (in MySQL only when `--` is
+  followed by an ASCII whitespace character or ends the text) and `#` in MySQL;
+  `/* */` comments (nesting in PostgreSQL; elsewhere the first `*/` after the
+  opening ends it); `'…'` strings (`''` doubled; backslash escapes in MySQL and
+  in PostgreSQL `E'…'` only, see fail closed below); MySQL `"…"` strings; PostgreSQL `$$…$$` / `$tag$…$tag$`
+  strings (the tag an identifier without `$`, non-ASCII letters included).
+  Kept as quoted identifiers, text as written: `"…"` (not MySQL), `` `…` ``,
+  `[…]` (SQL Server, SQLite, other). Words start with an ASCII letter, `_` or
+  any non-ASCII character but U+00A0 and continue with those, digits and `$`;
+  numbers and PostgreSQL `$1` parameters are never names; any other character
+  is one punctuation token. **Fail closed:** an unterminated comment, literal or
+  quoted identifier ends the token stream there, and so does a `'…'` string
+  (or a MySQL `"…"` string) that holds a backslash, in every dialect — whether
+  the backslash escapes the quote depends on server settings (PostgreSQL
+  `standard_conforming_strings`, MySQL `NO_BACKSLASH_ESCAPES`; in SQL Server
+  and SQLite such text is not valid SQL, but the span is named before the
+  server rejects it) — so nothing after it is read; the parts found before it
+  are kept (`INSERT t`). `'It\'s from Paris'` never yields a `Paris` target,
+  nor `'C:\' OR q = ' JOIN bob_secret'` a `bob_secret` one. PostgreSQL
+  `E'…'` strings keep their backslash escapes. Keywords compare ASCII
+  case-insensitively; output keeps the text as written.
+- *Statements* are split on `;`. At a statement start: `CREATE`, `ALTER`,
+  `DROP`, `TRUNCATE` give one operation part — the keyword and its object type
+  (`CREATE TABLE`, `DROP INDEX`, `CREATE MATERIALIZED VIEW`; modifiers `OR
+  REPLACE`, `TEMP[ORARY]`, `UNIQUE`, `UNLOGGED`, `GLOBAL`, `LOCAL` skipped;
+  `TRUNCATE` takes `TABLE` only when written) — and the first name after
+  `IF [NOT] EXISTS` / `CONCURRENTLY` / `ONLY` / `ON` as the target — none for
+  `USER`, `ROLE`, `LOGIN`, `GROUP` (a principal's name can be personal data:
+  `CREATE USER alice` → `CREATE USER`) — then the rest of the statement is
+  skipped; `CALL`, `EXEC`, `EXECUTE` and PostgreSQL's
+  `TABLE` give the keyword and the next name; the commands `BEGIN`, `START`,
+  `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `SET`, `SHOW`, `RESET`,
+  `USE`, `EXPLAIN`, `ANALYZE`, `VACUUM`, `GRANT`, `REVOKE`, `LOCK`, `COPY`,
+  `PREPARE`, `DEALLOCATE`, `DECLARE`, `FETCH`, `CLOSE`, `LISTEN`, `NOTIFY`,
+  `UNLISTEN`, `DISCARD`, `COMMENT`, `REFRESH`, `CLUSTER`, `REINDEX`,
+  `CHECKPOINT`, `DO` and (*ruling R2, 2026-12-01*) SQLite's `PRAGMA`, `ATTACH`,
+  `DETACH` give the keyword alone (`ATTACH`'s path is a literal, never a
+  target); `WITH` or a DML keyword continues, and so does a first token that is
+  not a word (`(`, a number, a quoted identifier): the statement is read on;
+  any other first word skips the statement (it contributes nothing).
+- *DML.* `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `REPLACE` at query
+  level are operations at a query start — the statement start, right after
+  `(`, or after `UNION` / `INTERSECT` / `EXCEPT` / `MINUS` (optionally `ALL` /
+  `DISTINCT`). Anywhere else the word is **not** an operation when: it is
+  `REPLACE`, or `INSERT` in MySQL, followed by `(` (the string functions); the
+  previous token is one of the words `DO`, `KEY`, `FOR`, `ON`, `THEN`, `AS`,
+  `SELECT`, `WHERE`, `AND`, `OR`, `BY` (`ON CONFLICT DO UPDATE`, `ON DUPLICATE
+  KEY UPDATE`, `FOR [NO KEY] UPDATE`, `MERGE … THEN UPDATE`, `AS insert`, `WHERE
+  replace = 1`, `ORDER BY update`) or any punctuation but `)` (`o.update`,
+  `a, merge`, `x = update`); or the next token is `,` `)` `=` `;` or the word
+  `FROM` / `AS` (`SELECT merge FROM`, `UPDATE t SET update = 1`).
+  `INSERT`/`REPLACE` `[INTO|IGNORE|OR REPLACE|OR ROLLBACK|…]` name,
+  `UPDATE [ONLY|OR IGNORE|…]` name or `(name)`, `DELETE [FROM] [ONLY]` name and
+  `MERGE [INTO]` name give their target. Targets also follow `FROM` (a comma
+  list, each name with an optional `[AS] alias`), `JOIN` and `USING` (one
+  name); a name followed by `(` there is a table function, not a target
+  (`FROM generate_series(1, 10)`, `JOIN LATERAL unnest(…)`; `USING (col)` has
+  no name). A parenthesis opens a query level only when `SELECT` or `WITH`
+  follows it, or `INSERT`, `UPDATE`, `DELETE` or `MERGE` when the parenthesis
+  follows `AS` (a data-modifying CTE `WITH ins AS (INSERT …)` keeps its
+  `INSERT`; `INSERT INTO t (update, delete)` does not); inside any other parenthesis (a
+  function call, a column list, `VALUES`) nothing is taken, so `EXTRACT(YEAR
+  FROM ts)` gives no target. CTE names are not targets where defined (they are
+  where a `FROM` reads them).
+- *Names* are an identifier or a quoted identifier, optionally qualified
+  (`schema.table`, `"Sales"."Customers"`), joined by `.`; an unquoted clause
+  keyword (`WHERE`, `JOIN`, `SET`, `VALUES`, `AS`, `FROM`, `TABLE`, …: the list
+  in the code) is never a name.
+- *Output:* the parts joined by one space; parts are added while the result
+  stays within 255 Unicode code points, and the first part that does not fit
+  ends the summary (Go replaces invalid UTF-8 bytes with U+FFFD). Empty: no
+  summary.
+- Known differences from the semconv examples: a single-quoted `'artists'` is
+  a string literal in every supported dialect, so it is not a target; the
+  operation is kept as written (`select`), never upper-cased, so `select
+  orders` and `SELECT orders` are two names (a dashboard grouping by name may
+  want to fold case).
+- Not handled (documented): T-SQL batches without `;` (the first statement
+  decides: `BEGIN TRAN SELECT …` gives `BEGIN`), SQL Server `#temp` tables (`#`
+  is punctuation outside MySQL, so `FROM #tmp` gives no target), MySQL
+  `STRAIGHT_JOIN` (not a join keyword here) and multi-table `UPDATE a, b SET …`
+  (only the first table), non-reserved clause keywords used as names (`FROM
+  option` gives no target), and a reserved word used as an unquoted identifier
+  in a position the rules above do not cover. The 65 536-character cap can cut
+  a statement inside a name, so a very large statement can end with a partial
+  target.
+
+**Mechanism per language.**
+- *Go* (`go/ext/otelsql`): `otelsql.WithSpanNameFormatter` (summary, else the
+  pool's fallback, computed at `Open` from `db.system.name` and the resolved
+  `db.namespace`) and `otelsql.WithAttributesGetter` (`db.query.summary`; XSAM
+  calls it only for a recording span, `utils.go:141-143`) for the four query
+  methods. XSAM calls the formatter for every query span, sampled or not
+  (`utils.go:133`, before `IsRecording`); both share a bounded LRU cache
+  (512 entries, texts up to 4 096 bytes, keyed by system and text), so a
+  repeated statement is parsed once; a text over 4 KiB is held in one
+  more slot (the last one), so a recording span parses it once too. The
+  caches (Go, Python) hold raw statement texts of up to 4 KiB (plus Go's one
+  large slot) in process memory; they are never exported.
+- *Python* (`[sql]`): the A25 tracer wrapper's `end()` hook
+  (`_db_status._name_query_span`) reads the span's attributes, sets
+  `db.query.summary` and calls `update_name` before the SDK ends the span; the
+  same wrapper ignores contrib's `db.operation.name` on `set_attribute(s)`
+  (ruling R1). The parse runs on the application thread, so results for texts
+  up to 4 096 characters are cached (`functools.lru_cache`, 512 entries; the
+  demo upsert costs about 57 µs uncached, 0.3 µs cached; a 1.4 MB bulk
+  `INSERT` 25 ms with the 65 536-character cap, measured 2026-12-01 on
+  python:3.13-slim, 2 CPUs). The hook reads `db.query.text` as stored: with
+  `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` set, the summary comes from the cut text.
+  Only SQLAlchemy instrumented by the helper (`instrument_sql()` or the
+  deprecated `SQL` flag); one instrumented elsewhere keeps contrib's names
+  (already warned, A25).
+- *Node.js* (`-sql`): `querySpanTracerProvider`, under the core
+  `dbTracerProvider` wrapper: mysql2 spans are named at start (the text is a
+  start attribute); `pg.query*` spans start with the fallback name and are
+  renamed (`updateName`) when instrumentation-pg sets `db.query.text`.
+  `startActiveSpan` goes through the same `startSpan` (the span made active
+  with `context.with`); a failure while naming falls back to the
+  instrumentation's own `startSpan` call.
+- *.NET* (core `DbSpanRules`, in the sanitizing processor): `SummarizeRawText`
+  writes `db.query.summary` from the **raw** text before the query sanitizer
+  rewrites it (so .NET parses the same input as the other languages; the
+  summary holds no literal), once per span (an `Activity` custom property),
+  and `NameQuerySpan`, after the sanitizer and the semconv keys, sets
+  `DisplayName`; the exporters' second pass reads the summary already written.
+  A driver's own `db.query.summary` wins.
+
+**Parity.** No `parity/cases.json` case: the fixture has no SQL kind
+(`parity/README.md`, "Not expressible yet"), and one would need a database
+step in four drivers. The summary and the name rule are pure functions, so
+the four languages read one hand-maintained vector file instead,
+`parity/sql-query-summary.json` (145 summaries, the language-neutral edge cases of the suites included — the demo's statements and
+schema, the semconv examples, every lexer and parser rule above, the 255
+code-point limit and the 65 536-character cap with astral characters (a
+`repeat` field builds the long inputs), the refuters' findings — and 8 name
+cases), in their unit tests: Go `summary_test.go`, Python `tests/test_a57_sql_span_names.py`,
+Node.js `test/summary.test.cjs`, .NET `DbQuerySummaryTests`. A vector is never
+deleted to make a suite green. Each language also tests the wiring against a
+real database (Go and Python SQLite, Node.js and .NET PostgreSQL / MySQL).
+The refuters' differential harness (random fragments over every dialect, plus
+the vectors and the length limits) is committed as
+`tools/sql_summary_fuzz/` (seeded `gen.py`, one runner per language, `run.sh`
+runs the four in Docker, `cmp.py` compares): 60 285 inputs, 0 differences
+between Go, Python, Node.js and .NET after the code-review fixes
+(2026-12-01). Only language-specific inputs stay in the suites (Go invalid
+UTF-8, non-string texts, typed ports).
+
+**Demo and soak impact.**
+- The demo's query spans become `INSERT orders` and `SELECT orders` in all
+  four languages (the upsert's `DO UPDATE` is not an operation), plus the
+  schema span above where a backend applies it through an instrumented path
+  (Go `ExecContext`, Node.js `pool.query`, .NET Npgsql; Python applies it on
+  the raw DBAPI cursor, no span).
+- `testing/k8s/verify.py` finds database spans by `db.system.name` /
+  `db.system` (`Span.is_db_client`, `is_postgres`), never by name: no check
+  changes. Unit tests on the recorded fixtures keep the old names until the
+  fixtures are re-recorded from the combined-tag images
+  (`testing/k8s/demo/test_verify_demo.py:995` `pg.query:INSERT demo_node`,
+  `:1227` and `:1776` `sql.conn.exec`, `testing/k8s/test_soakcount.py:235`
+  `sql.conn.exec`, the `tempo-*-{ok,db_error}.json` fixtures); re-recording
+  waits for the new demo images, as DE23/DE24 do. `dashboards/demo/` selects
+  no SQL span name; `expected.json` names none.
+- SR10 (`testing/k8s/soak/sr10-gaps.json`): no entry matches an old SQL query
+  span name (AG18 was left out on purpose), so none is re-keyed; with the four
+  languages emitting the same names the AG18 difference disappears. Still open
+  and unchanged by A57: the `db.operation.name` label entries (span-metrics
+  items, Python `INSERT demo_python`, `needs-row`) and the per-language
+  connection / XSAM span entries (`connect`, `pg.connect`, `pg-pool.connect`,
+  `sql.connector.connect`, `sql.rows`, `sql.conn.reset_session`). The schema
+  span appears only at a backend start, outside the judged windows unless a
+  pod restarts. With ruling R1, Python's SQL spans carry no `db.operation.name`
+any more (as Go, Node.js and .NET), so the span-metrics `db_operation_name`
+entries (81, 88, 95) should no longer fail for SQL spans.
+
+**Justification.** The four languages' SQL CLIENT spans group together under
+one low-cardinality name that says what ran, as semconv prescribes; the
+summary is generated where no instrumentation provides one, which semconv
+asks of instrumentations that parse queries. One rule and one vector file
+keep the languages identical.
+
+**Trade-offs.** A hand-written parser in four languages (about 500 lines
+each) to keep in step — the vector file is the guard; a table name built at
+run time (partitions such as `events_2026_12`) raises the name's cardinality,
+as semconv accepts, and so does case kept as written; the parse runs on every
+query span (cached for short texts), linear in at most 65 536 characters; dashboards or queries that matched the old
+names (`sql.conn.exec`, `pg.query:*`, `INSERT <db>`, `postgresql`) must
+change; the rule covers common SQL, so an exotic statement (vendor syntax, a
+keyword used as a bare column name) can get an odd summary — still built
+only from operations and identifiers, never from literals.
+
+**When it would be wrong.** An upstream instrumentation starts writing
+`db.query.summary` itself (then its value wins — the helper's parse becomes
+redundant for that driver and could be dropped), semconv changes the span
+name rule, or the parse is measured as a hot spot on large statements (then
+lower the 65 536-character cap).
+
+**Reversal action.** Per language, remove the naming hook: Go the two
+`otelsql.With…` options in `Open`; Python the `_name_query_span` call in
+`end_sql` (and `_drop_sql_operation_name`, ruling R1); Node.js `querySpans` in
+`sql-instrumentation.ts`; .NET the `SummarizeRawText` and `NameQuerySpan`
+calls in `DbSpanRules.Apply`. The names return to the
+instrumentations' own; the AG18 gap returns.
+
+**Alternatives.**
+- `{db.operation.name} {target}` from the first word (contrib Python today):
+  extracts `db.operation.name` from multi-operation text, which semconv
+  advises against, and gives no summary.
+- The last-resort `{db.system.name}` everywhere (.NET today): conformant but
+  useless for grouping.
+- Upstream changes (XSAM, contrib sqlalchemy, instrumentation-pg, Npgsql):
+  worth raising, but four projects cannot land before the re-soak.
+- A `sql` parity kind: needs a database in every driver; the vectors cover
+  the same rules without one.
+
+**Tests.** Shared vectors in each language (above); lexer edges; wiring:
+Go `TestQuerySpanNamesFormatterAndGetter`, `TestSummaryCache`,
+`TestSummaryCacheConcurrent` and `TestOpenNamesQuerySpansBySummary` (SQLite:
+`CREATE TABLE orders`, `INSERT orders`, `SELECT orders`, `VACUUM`, `PRAGMA`,
+VALUES → `sqlite`, `sql.rows` kept); Python end hook (summary, legacy
+`db.statement`, fallback, driver summary kept, `connect` kept), the
+`db.operation.name` drop (R1), the cache, and SQLAlchemy + SQLite end to end
+(`tests/test_d16_error_type.py` and `tests/test_a36_db_exception.py` updated:
+`insert t`, `ATTACH`); Node.js `sql.test.cjs` A57 (mysql2 at start, pg on the
+late text, fallback, `startActiveSpan` forms, the naming fallback,
+`pg.connect` kept) and the PostgreSQL / wire tests (names `SELECT`, `INSERT`,
+`UPDATE`); .NET `NameQuerySpan` (summary, legacy statement, fallback, driver
+summary, `Open` kept, idempotent), `Apply` on an Npgsql, a Redis and a
+SqlClient span per semconv mode, the backslash string through `Apply`
+(sanitized and raw text agree), and the Npgsql / MySqlConnector integration
+tests (`SELECT`).
+
+**Owner rulings (2026-12-01).** R1: Python drops contrib's
+`db.operation.name` on SQL spans (end hook wrapper). R2: SQLite `PRAGMA`,
+`ATTACH`, `DETACH` join the command list; `ATTACH`'s path is a literal, never
+a target.
+
 ## D11 — Collector / platform prerequisites (reference checklist)
 
 Owned outside this repo; each item blocks the 0.3.0 **rollout** (not the rc).

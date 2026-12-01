@@ -838,10 +838,28 @@ setup_telemetry()
   only when its text equals contrib's status description), or the one the
   `connect` span records. Not covered: SQLAlchemy instrumented by other code
   first (warned, see above). **SQLite residual:** contrib writes the database
-  **file path** into `db.namespace` / `db.name` and appends it to the span
-  name (`INSERT /var/data/app.db`); the helper leaves both as contrib writes
-  them (it cannot tell a SQLite span when the keys arrive). Go writes no
-  `db.namespace` for SQLite.
+  **file path** into `db.namespace` / `db.name`; the helper leaves both as
+  contrib writes them (it cannot tell a SQLite span when the keys arrive).
+  Go writes no `db.namespace` for SQLite.
+- **Span names (contract task A57, design D16 amendment of 2026-12-01; the
+  same in Go, Node.js and .NET).** A span that carries the statement
+  (`db.query.text` / `db.statement`) gets `db.query.summary` — its operations
+  and tables in order, as written, at most 255 characters (`INSERT orders`,
+  `SELECT orders customers`, `CREATE TABLE orders`; comments and literals never
+  count; `PRAGMA`, `ATTACH`, `DETACH` give the command alone) — and is named
+  by it when it ends; without a summary (`VALUES (1)`, a comment only) it is
+  named after `db.namespace` (never for SQLite, whose value is the file path),
+  else `server.address:server.port`, else `db.system.name` (`sqlite`).
+  Contrib's names (`INSERT <database>`, `INSERT /var/data/app.db`) are
+  replaced; `connect` keeps its name. Contrib's `db.operation.name` (its first
+  word plus the database name) is dropped (owner ruling R1); the legacy
+  `db.operation` of the dup mode stays. The parse runs on your thread when the
+  span ends: summaries of statements up to 4 096 characters are cached (512
+  entries, in process memory, never exported), only the first 65 536
+  characters are read, and a `'…'` string (or a MySQL `"…"` string) with a
+  backslash ends what is read, in every dialect (fail closed). It reads the stored
+  `db.query.text`, so with `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` set the summary
+  comes from the cut text.
 
 ### Deprecated: `OTEL_HELPER_EXTRA_INSTRUMENTATION`
 

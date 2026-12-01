@@ -467,6 +467,17 @@ fail a case.
   `tests/test_a10_db_semconv.py` (contrib stability mode always; real
   SQLAlchemy + sqlite spans when SQLAlchemy is installed), Go `ext/otelsql`
   tests. Adding a `sql` kind would need a driver step in both runners.
+- **SQL query summaries and span names** (contract task A57, design D16
+  amendment of 2026-12-01): pure functions, so no `cases.json` kind. Their
+  shared vectors are [`sql-query-summary.json`](sql-query-summary.json) in this
+  directory (`summaries`: query or `repeat` pairs, `system`, expected
+  `db.query.summary` or `null`; `names`: attributes → span name), read by Go
+  `ext/otelsql/summary_test.go`, Python `tests/test_a57_sql_span_names.py`,
+  Node.js `packages/otel-helper-sql/test/summary.test.cjs` and .NET
+  `DbQuerySummaryTests` (through `PARITY_CASES`' directory when set). The
+  four implementations are also compared on a seeded random corpus by
+  [`tools/sql_summary_fuzz/`](../tools/sql_summary_fuzz/README.md). Same rule
+  as here: never delete a vector to make a suite green.
 
 - **Exemplars on the wire** (`OTEL_METRICS_EXEMPLAR_FILTER`, ADR-013, task C9,
   2026-11-10): no fixture kind reads exemplars themselves. The .NET helper

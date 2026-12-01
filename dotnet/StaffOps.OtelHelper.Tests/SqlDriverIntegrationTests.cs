@@ -172,6 +172,9 @@ public sealed class SqlDriverIntegrationTests
         Assert.Equal("postgresql", query.GetTagItem("db.system.name"));
         Assert.Equal("postgresql", query.GetTagItem("db.system")); // added by the helper: Npgsql 10 writes the stable keys only
         Assert.Equal(database, query.GetTagItem("db.namespace"));
+        // Task A57: named by db.query.summary (Npgsql 10: db.system.name, "postgresql").
+        Assert.Equal("SELECT", query.DisplayName);
+        Assert.Equal("SELECT", query.GetTagItem("db.query.summary"));
         var dataSourceName = Assert.IsType<string>(query.GetTagItem("db.npgsql.data_source"));
         Assert.Contains("REDACTED", dataSourceName, StringComparison.Ordinal);
 
@@ -266,6 +269,8 @@ public sealed class SqlDriverIntegrationTests
         Assert.Null(query.GetTagItem("db.user"));
         Assert.Null(query.GetTagItem("db.connection_string"));
         Assert.Contains(spans, s => s.DisplayName == "Open");
+        Assert.Equal("SELECT", query.DisplayName); // task A57: db.query.summary
+        Assert.Equal("SELECT", query.GetTagItem("db.query.summary"));
 
         var failed = Assert.Single(spans, s => Equals(s.GetTagItem("db.statement"), "SELECT * FROM missing_c14a WHERE a = ?"));
         AssertCorrelatedLog(logs, failed, "missing_c14a");

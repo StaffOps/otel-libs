@@ -29,6 +29,8 @@ namespace StaffOps.OtelHelper.Tracing
     /// <c>db.system</c> both by default, the new keys only when <c>OTEL_SEMCONV_STABILITY_OPT_IN</c>
     /// holds <c>database</c> without <c>database/dup</c>; a MySqlConnector or Redis <c>db.statement</c> also
     /// gives <c>db.query.text</c>. Spans only: the drivers' metrics keep the keys each driver writes.</item>
+    /// <item><b>Span name</b> (task A57): a SQL query span gets <c>db.query.summary</c> and is named
+    /// by it (<see cref="NameQuerySpan"/>).</item>
     /// </list>
     /// The <c>exception</c> event keeps only <c>exception.type</c>; the detail goes to a correlated log
     /// record (ADR-014, <see cref="DbExceptionEvents"/>).
@@ -127,6 +129,15 @@ namespace StaffOps.OtelHelper.Tracing
                 activity.SetTag(key, null);
             }
 
+            // Task A57: the summary comes from the RAW text, before the sanitizer rewrites it, so .NET
+            // reads what the other languages read (a summary holds no literal). Once per span: a later
+            // pass (the exporters') sees the sanitized text and keeps the summary written here.
+            if (source != StackExchangeRedisSource && activity.GetCustomProperty(SummaryDone) is null)
+            {
+                activity.SetCustomProperty(SummaryDone, true);
+                SummarizeRawText(activity);
+            }
+
             var dialect = source switch
             {
                 NpgsqlSource => SqlDialect.PostgreSql,
@@ -156,6 +167,78 @@ namespace StaffOps.OtelHelper.Tracing
             }
 
             ApplySemconvKeys(activity, source, legacyKeys);
+            if (source != StackExchangeRedisSource)
+            {
+                NameQuerySpan(activity, summarize: false);
+            }
+        }
+
+        /// <summary>The custom property that marks a span whose raw text was summarized (task A57).</summary>
+        private const string SummaryDone = "StaffOps.OtelHelper.QuerySummaryDone";
+
+        /// <summary>
+        /// Writes <c>db.query.summary</c> from the raw query text (<c>db.query.text</c>, else
+        /// <c>db.statement</c>) unless the driver set one; called before the sanitizer (task A57).
+        /// </summary>
+        internal static void SummarizeRawText(Activity activity)
+        {
+            if (activity.GetTagItem("db.query.summary") is string { Length: > 0 })
+            {
+                return;
+            }
+
+            var text = activity.GetTagItem("db.query.text") as string ?? activity.GetTagItem("db.statement") as string;
+            if (text is null)
+            {
+                return;
+            }
+
+            var system = activity.GetTagItem("db.system.name") as string ?? activity.Source.Name switch
+            {
+                NpgsqlSource => "postgresql",
+                MySqlConnectorSource => "mysql",
+                SqlClientSource => "microsoft.sql_server",
+                _ => null,
+            };
+            var summary = DbQuerySummary.Summarize(text, system);
+            if (summary.Length > 0)
+            {
+                activity.SetTag("db.query.summary", summary);
+            }
+        }
+
+        /// <summary>
+        /// Names a SQL query span per semconv v1.43 (contract design D16, amendment of 2026-12-01,
+        /// task A57): a span with a query text (<c>db.query.text</c>, else <c>db.statement</c>) is named by
+        /// its <c>db.query.summary</c> (written by <see cref="SummarizeRawText"/> from the raw text in
+        /// <see cref="Apply"/>; with <paramref name="summarize"/>, computed here when absent); without one, the
+        /// <see cref="DbQuerySummary.SpanName"/> fallback (<c>db.namespace</c>, else
+        /// <c>server.address:port</c>, else <c>db.system.name</c>). Npgsql 10 names a query span
+        /// <c>db.system.name</c> (<c>postgresql</c>). Spans without a text (<c>Open</c>, …) keep their
+        /// names. A second pass reads the summary it wrote and changes nothing.
+        /// </summary>
+        internal static void NameQuerySpan(Activity activity, bool summarize = true)
+        {
+            var text = activity.GetTagItem("db.query.text") as string ?? activity.GetTagItem("db.statement") as string;
+            if (text is null)
+            {
+                return;
+            }
+
+            if (activity.GetTagItem("db.query.summary") is not string { Length: > 0 } summary)
+            {
+                summary = summarize ? DbQuerySummary.Summarize(text, activity.GetTagItem("db.system.name") as string) : string.Empty;
+                if (summary.Length > 0)
+                {
+                    activity.SetTag("db.query.summary", summary);
+                }
+            }
+
+            var name = summary.Length > 0 ? summary : DbQuerySummary.SpanName(activity.GetTagItem);
+            if (name.Length > 0 && name != activity.DisplayName)
+            {
+                activity.DisplayName = name;
+            }
         }
 
         /// <summary>

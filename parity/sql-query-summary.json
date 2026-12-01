@@ -1,0 +1,983 @@
+{
+  "note": "SQL query span names (contract design D16, amendment of 2026-12-01, task A57; semconv v1.43 database spans). Hand-maintained shared vectors read by the unit tests of Go ext/otelsql, Python ext/sql, Node.js -sql and .NET DbSpanRules. summary: the helper's db.query.summary of query (or of repeat: [text, count] pairs concatenated, for long inputs) under the lexical rules of system (db.system.name), null = none. names: the span name of a query span without a summary, from its attributes (string values). Never delete a vector to make a suite green.",
+  "summaries": [
+    {
+      "id": "demo.upsert_go",
+      "system": "postgresql",
+      "query": "INSERT INTO orders (id, customer, amount, scenario, updated_at)\nVALUES ($1, $2, $3, $4, now())\nON CONFLICT (id) DO UPDATE SET customer = EXCLUDED.customer, amount = EXCLUDED.amount,\n  scenario = EXCLUDED.scenario, updated_at = EXCLUDED.updated_at",
+      "summary": "INSERT orders"
+    },
+    {
+      "id": "demo.upsert_python",
+      "system": "postgresql",
+      "query": "INSERT INTO orders (id, customer, amount, scenario, updated_at) VALUES (%(id)s, %(customer)s, %(amount)s, %(scenario)s, now()) ON CONFLICT (id) DO UPDATE SET customer = EXCLUDED.customer, amount = EXCLUDED.amount, scenario = EXCLUDED.scenario, updated_at = EXCLUDED.updated_at",
+      "summary": "INSERT orders"
+    },
+    {
+      "id": "demo.select",
+      "system": "postgresql",
+      "query": "SELECT id, customer, amount, scenario, updated_at FROM orders WHERE id = $1",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "demo.schema",
+      "system": "postgresql",
+      "query": "-- Schema of the otel-libs demo (specs/demo-environment, DE-D3, DE-D4).\n-- Each language's backend applies this file at start, connected as its own\n-- role demo_<lang> to its own database demo_<lang>; every statement is\n-- idempotent, so a restart re-applies it safely.\n--\n-- Send it without bind parameters as one command. PostgreSQL runs a\n-- multi-statement simple-query string as one implicit transaction, so the\n-- advisory lock below is held until the last statement and two backends\n-- starting at once apply the schema one after the other. Drivers that split\n-- the text into statements (Npgsql sends a multi-statement command as an\n-- extended-protocol batch with one Sync, which is also one implicit\n-- transaction) must keep the dollar-quoted function body intact.\n\nSELECT pg_advisory_xact_lock(4242);\n\nCREATE TABLE IF NOT EXISTS orders (\n    id         text PRIMARY KEY,\n    customer   text,\n    amount     numeric,\n    scenario   text,\n    updated_at timestamptz\n);\n\n-- The db_error scenario inserts the row dup-<run>. This function raises\n-- SQLSTATE 23505 unconditionally, with the id in the PRIMARY message (every\n-- driver exposes it; DETAIL is not relied on). No seed row exists, so no\n-- insert of a dup- id ever succeeds and every db_error fails the same way.\nCREATE OR REPLACE FUNCTION orders_raise_dup() RETURNS trigger\nLANGUAGE plpgsql AS $$\nBEGIN\n    RAISE EXCEPTION USING\n        ERRCODE = '23505',\n        MESSAGE = format('duplicate order %s', NEW.id);\nEND;\n$$;\n\n-- Fires only for dup- ids: the ok upserts (ok-<seq mod 500>) never reach it.\nCREATE OR REPLACE TRIGGER orders_dup\n    BEFORE INSERT ON orders\n    FOR EACH ROW\n    WHEN (NEW.id LIKE 'dup-%')\n    EXECUTE FUNCTION orders_raise_dup();\n",
+      "summary": "SELECT CREATE TABLE orders CREATE FUNCTION orders_raise_dup CREATE TRIGGER orders_dup"
+    },
+    {
+      "id": "semconv.single_table",
+      "system": "postgresql",
+      "query": "SELECT * FROM wuser_table",
+      "summary": "SELECT wuser_table"
+    },
+    {
+      "id": "semconv.insert_select",
+      "system": "postgresql",
+      "query": "INSERT INTO shipping_details (order_id, address) SELECT order_id, address FROM orders",
+      "summary": "INSERT shipping_details SELECT orders"
+    },
+    {
+      "id": "semconv.two_tables",
+      "system": "postgresql",
+      "query": "SELECT * FROM songs, artists WHERE songs.artist_id = artists.id",
+      "summary": "SELECT songs artists"
+    },
+    {
+      "id": "semconv.quoted_identifier_kept_single_quoted_is_a_literal",
+      "system": "postgresql",
+      "query": "SELECT * FROM \"song list\", 'artists'",
+      "summary": "SELECT \"song list\""
+    },
+    {
+      "id": "semconv.subquery",
+      "system": "postgresql",
+      "query": "SELECT * FROM (SELECT * FROM orders) o JOIN customers c ON o.cid = c.id",
+      "summary": "SELECT SELECT orders customers"
+    },
+    {
+      "id": "comments_and_literals_skipped_case_kept",
+      "system": "postgresql",
+      "query": "-- leading\n/* block */ select id from Orders o where o.x = 'FROM fake'",
+      "summary": "select Orders"
+    },
+    {
+      "id": "cte",
+      "system": "postgresql",
+      "query": "WITH recent AS (SELECT * FROM orders WHERE ts > now()) SELECT count(*) FROM recent",
+      "summary": "SELECT orders SELECT recent"
+    },
+    {
+      "id": "from_inside_function_ignored",
+      "system": "postgresql",
+      "query": "SELECT EXTRACT(YEAR FROM created_at), REPLACE(name, 'a', 'b') FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "update",
+      "system": "postgresql",
+      "query": "UPDATE orders SET amount = 1 WHERE id = $1",
+      "summary": "UPDATE orders"
+    },
+    {
+      "id": "update_from",
+      "system": "postgresql",
+      "query": "UPDATE orders o SET x = c.x FROM customers c WHERE o.cid = c.id",
+      "summary": "UPDATE orders customers"
+    },
+    {
+      "id": "delete_mysql",
+      "system": "mysql",
+      "query": "DELETE FROM orders WHERE id = ?",
+      "summary": "DELETE orders"
+    },
+    {
+      "id": "delete_using",
+      "system": "postgresql",
+      "query": "DELETE FROM orders USING customers WHERE orders.cid = customers.id",
+      "summary": "DELETE orders customers"
+    },
+    {
+      "id": "upsert_mysql",
+      "system": "mysql",
+      "query": "INSERT INTO orders (id) VALUES (?) ON DUPLICATE KEY UPDATE id = id",
+      "summary": "INSERT orders"
+    },
+    {
+      "id": "select_for_update",
+      "system": "postgresql",
+      "query": "SELECT id FROM orders WHERE id = $1 FOR NO KEY UPDATE",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "merge_actions_not_operations",
+      "system": "microsoft.sql_server",
+      "query": "MERGE INTO orders t USING staged s ON t.id = s.id WHEN MATCHED THEN UPDATE SET amount = s.amount WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);",
+      "summary": "MERGE orders staged"
+    },
+    {
+      "id": "qualified_names",
+      "system": "postgresql",
+      "query": "SELECT a.id FROM public.orders a JOIN \"Sales\".\"Customers\" c ON a.cid = c.id",
+      "summary": "SELECT public.orders \"Sales\".\"Customers\""
+    },
+    {
+      "id": "sql_server_brackets",
+      "system": "microsoft.sql_server",
+      "query": "SELECT TOP 10 * FROM [dbo].[orders] WITH (NOLOCK)",
+      "summary": "SELECT [dbo].[orders]"
+    },
+    {
+      "id": "sqlite_brackets",
+      "system": "sqlite",
+      "query": "SELECT * FROM [order items]",
+      "summary": "SELECT [order items]"
+    },
+    {
+      "id": "mysql_backticks",
+      "system": "mysql",
+      "query": "SELECT * FROM `shop`.`orders`",
+      "summary": "SELECT `shop`.`orders`"
+    },
+    {
+      "id": "mysql_hash_comment",
+      "system": "mysql",
+      "query": "# note FROM x\nSELECT 1",
+      "summary": "SELECT"
+    },
+    {
+      "id": "postgres_hash_is_an_operator",
+      "system": "postgresql",
+      "query": "SELECT 1 # 2 FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "postgres_double_quote_identifier",
+      "system": "postgresql",
+      "query": "SELECT * FROM \"my orders\"",
+      "summary": "SELECT \"my orders\""
+    },
+    {
+      "id": "mysql_double_quote_string",
+      "system": "mysql",
+      "query": "SELECT * FROM \"my orders\"",
+      "summary": "SELECT"
+    },
+    {
+      "id": "postgres_dollar_quote",
+      "system": "postgresql",
+      "query": "SELECT $$FROM fake$$, $tag$ FROM x; $tag$, $1 FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "postgres_escape_string",
+      "system": "postgresql",
+      "query": "SELECT E'it\\'s FROM x' FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "mysql_backslash_string_fails_closed",
+      "system": "mysql",
+      "query": "SELECT 'it\\'s FROM x' FROM orders",
+      "summary": "SELECT"
+    },
+    {
+      "id": "postgres_nested_comment",
+      "system": "postgresql",
+      "query": "/* a /* b */ FROM x */ SELECT 1 FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "mysql_comment_does_not_nest",
+      "system": "mysql",
+      "query": "/* a /* b */ FROM x */ SELECT 1 FROM t",
+      "summary": null
+    },
+    {
+      "id": "ddl_index_modifiers",
+      "system": "postgresql",
+      "query": "CREATE UNIQUE INDEX IF NOT EXISTS orders_idx ON orders (id)",
+      "summary": "CREATE INDEX orders_idx"
+    },
+    {
+      "id": "ddl_unnamed_index",
+      "system": "postgresql",
+      "query": "CREATE INDEX ON orders (id)",
+      "summary": "CREATE INDEX orders"
+    },
+    {
+      "id": "ddl_drop_first_target",
+      "system": "postgresql",
+      "query": "DROP TABLE IF EXISTS a, b",
+      "summary": "DROP TABLE a"
+    },
+    {
+      "id": "ddl_materialized_view",
+      "system": "postgresql",
+      "query": "CREATE MATERIALIZED VIEW mv AS SELECT * FROM orders",
+      "summary": "CREATE MATERIALIZED VIEW mv"
+    },
+    {
+      "id": "ddl_truncate",
+      "system": "postgresql",
+      "query": "TRUNCATE orders",
+      "summary": "TRUNCATE orders"
+    },
+    {
+      "id": "ddl_truncate_table_case_kept",
+      "system": "postgresql",
+      "query": "truncate table Orders",
+      "summary": "truncate table Orders"
+    },
+    {
+      "id": "ddl_alter",
+      "system": "postgresql",
+      "query": "ALTER TABLE orders ADD COLUMN x int",
+      "summary": "ALTER TABLE orders"
+    },
+    {
+      "id": "call",
+      "system": "postgresql",
+      "query": "CALL refresh_orders($1)",
+      "summary": "CALL refresh_orders"
+    },
+    {
+      "id": "exec_sql_server",
+      "system": "microsoft.sql_server",
+      "query": "EXEC dbo.usp_orders @id = 1",
+      "summary": "EXEC dbo.usp_orders"
+    },
+    {
+      "id": "command_begin",
+      "system": "postgresql",
+      "query": "BEGIN",
+      "summary": "BEGIN"
+    },
+    {
+      "id": "command_set",
+      "system": "postgresql",
+      "query": "SET search_path TO app",
+      "summary": "SET"
+    },
+    {
+      "id": "command_explain",
+      "system": "postgresql",
+      "query": "EXPLAIN SELECT * FROM orders",
+      "summary": "EXPLAIN"
+    },
+    {
+      "id": "multi_statement",
+      "system": "postgresql",
+      "query": "BEGIN; INSERT INTO a VALUES (1); COMMIT",
+      "summary": "BEGIN INSERT a COMMIT"
+    },
+    {
+      "id": "unknown_word",
+      "system": "other_sql",
+      "query": "mysql",
+      "summary": null
+    },
+    {
+      "id": "empty",
+      "system": "postgresql",
+      "query": "",
+      "summary": null
+    },
+    {
+      "id": "comment_only",
+      "system": "postgresql",
+      "query": "   -- only a comment",
+      "summary": null
+    },
+    {
+      "id": "values_only",
+      "system": "postgresql",
+      "query": "VALUES (1)",
+      "summary": null
+    },
+    {
+      "id": "unterminated_string_ends_tokens",
+      "system": "postgresql",
+      "query": "SELECT * FROM orders WHERE x = 'abc",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "unterminated_comment_ends_tokens",
+      "system": "postgresql",
+      "query": "SELECT /* x FROM y",
+      "summary": "SELECT"
+    },
+    {
+      "id": "clause_keyword_is_never_a_target",
+      "system": "sqlite",
+      "query": "select from where 'x'",
+      "summary": "select"
+    },
+    {
+      "id": "truncated_at_255_on_a_part_boundary",
+      "system": "postgresql",
+      "query": "SELECT * FROM table_001, table_002, table_003, table_004, table_005, table_006, table_007, table_008, table_009, table_010, table_011, table_012, table_013, table_014, table_015, table_016, table_017, table_018, table_019, table_020, table_021, table_022, table_023, table_024, table_025, table_026, table_027, table_028, table_029, table_030",
+      "summary": "SELECT table_001 table_002 table_003 table_004 table_005 table_006 table_007 table_008 table_009 table_010 table_011 table_012 table_013 table_014 table_015 table_016 table_017 table_018 table_019 table_020 table_021 table_022 table_023 table_024"
+    },
+    {
+      "id": "non_ascii_name",
+      "system": "postgresql",
+      "query": "SELECT * FROM pedidos_ação",
+      "summary": "SELECT pedidos_ação"
+    },
+    {
+      "id": "limit_counts_code_points_fits",
+      "system": "postgresql",
+      "query": "SELECT * FROM 𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸",
+      "summary": "SELECT 𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸"
+    },
+    {
+      "id": "limit_counts_code_points_too_long",
+      "system": "postgresql",
+      "query": "SELECT * FROM 𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸𝔸",
+      "summary": "SELECT"
+    },
+    {
+      "id": "replace_mysql",
+      "system": "mysql",
+      "query": "REPLACE INTO orders VALUES (?)",
+      "summary": "REPLACE orders"
+    },
+    {
+      "id": "insert_ignore_mysql",
+      "system": "mysql",
+      "query": "INSERT IGNORE INTO orders VALUES (?)",
+      "summary": "INSERT orders"
+    },
+    {
+      "id": "union",
+      "system": "postgresql",
+      "query": "SELECT id FROM a UNION ALL SELECT id FROM b",
+      "summary": "SELECT a SELECT b"
+    },
+    {
+      "id": "in_subquery",
+      "system": "postgresql",
+      "query": "DELETE FROM orders WHERE cid IN (SELECT id FROM customers)",
+      "summary": "DELETE orders SELECT customers"
+    },
+    {
+      "id": "aliases_with_as",
+      "system": "postgresql",
+      "query": "SELECT * FROM orders AS o, customers AS c",
+      "summary": "SELECT orders customers"
+    },
+    {
+      "id": "parenthesized_statement",
+      "system": "postgresql",
+      "query": "(SELECT 1) UNION (SELECT 2)",
+      "summary": "SELECT SELECT"
+    },
+    {
+      "id": "join_using",
+      "system": "postgresql",
+      "query": "SELECT * FROM a JOIN b USING (id)",
+      "summary": "SELECT a b"
+    },
+    {
+      "id": "insert_returning",
+      "system": "postgresql",
+      "query": "INSERT INTO orders (id) VALUES ($1) RETURNING id",
+      "summary": "INSERT orders"
+    },
+    {
+      "id": "from_only",
+      "system": "postgresql",
+      "query": "SELECT * FROM ONLY orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "fix1.select_parenthesized_expression",
+      "system": "postgresql",
+      "query": "SELECT (price*qty) AS total FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "fix1.select_paren_no_space",
+      "system": "postgresql",
+      "query": "SELECT(1) FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "fix1.scalar_subquery_in_select_list",
+      "system": "postgresql",
+      "query": "SELECT (SELECT 1), id FROM orders",
+      "summary": "SELECT SELECT orders"
+    },
+    {
+      "id": "fix1.update_parenthesized_target",
+      "system": "postgresql",
+      "query": "UPDATE (orders) SET x = 1",
+      "summary": "UPDATE orders"
+    },
+    {
+      "id": "fix1.replace_function_after_distinct",
+      "system": "postgresql",
+      "query": "SELECT DISTINCT REPLACE(a, 'b', 'c') FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "fix1.mysql_insert_function",
+      "system": "mysql",
+      "query": "SELECT DISTINCT INSERT(a, 1, 1, 'x') FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "fix1.postgres_has_no_insert_function",
+      "system": "postgresql",
+      "query": "SELECT DISTINCT INSERT(a, 1, 1, 'x') FROM t",
+      "summary": "SELECT INSERT t"
+    },
+    {
+      "id": "fix3.merge_as_column",
+      "system": "postgresql",
+      "query": "SELECT id, merge FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "fix3.insert_as_alias",
+      "system": "postgresql",
+      "query": "SELECT count(*) AS insert FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "fix3.update_as_qualified_column",
+      "system": "postgresql",
+      "query": "SELECT o.update, o.id FROM orders o",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "fix3.update_as_set_column",
+      "system": "postgresql",
+      "query": "UPDATE t SET update = 1",
+      "summary": "UPDATE t"
+    },
+    {
+      "id": "fix3.replace_as_where_column",
+      "system": "postgresql",
+      "query": "SELECT * FROM orders WHERE replace = 1",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "fix3.update_after_order_by",
+      "system": "postgresql",
+      "query": "SELECT a FROM t ORDER BY update",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "fix4.cap_65536_code_points_fits",
+      "system": "postgresql",
+      "repeat": [
+        [
+          "SELECT * FROM t /*",
+          1
+        ],
+        [
+          "𝔸",
+          65509
+        ],
+        [
+          "*/ JOIN u",
+          1
+        ]
+      ],
+      "summary": "SELECT t u"
+    },
+    {
+      "id": "fix4.cap_65536_code_points_cut",
+      "system": "postgresql",
+      "repeat": [
+        [
+          "SELECT * FROM t /*",
+          1
+        ],
+        [
+          "𝔸",
+          65510
+        ],
+        [
+          "*/ JOIN u",
+          1
+        ]
+      ],
+      "summary": "SELECT t"
+    },
+    {
+      "id": "fix6.postgres_backslash_string_fails_closed",
+      "system": "postgresql",
+      "query": "UPDATE t SET v = 'a\\b' FROM u WHERE x = 1",
+      "summary": "UPDATE t"
+    },
+    {
+      "id": "fix6.mysql_backslash_string_fails_closed",
+      "system": "mysql",
+      "query": "UPDATE t SET v = 'a\\b' FROM u WHERE x = 1",
+      "summary": "UPDATE t"
+    },
+    {
+      "id": "fix6.postgres_nonstandard_strings_never_leak",
+      "system": "postgresql",
+      "query": "SELECT * FROM t WHERE c = 'It\\'s from Paris'",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "fix6.dollar_tag_non_ascii",
+      "system": "postgresql",
+      "query": "SELECT $ação$ FROM leak $ação$ FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "fix8.table_function_is_no_target",
+      "system": "postgresql",
+      "query": "SELECT * FROM generate_series(1, 10) g",
+      "summary": "SELECT"
+    },
+    {
+      "id": "fix8.lateral_function_is_no_target",
+      "system": "postgresql",
+      "query": "SELECT * FROM t JOIN LATERAL unnest(t.a) u ON true",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "fix8.mysql_double_dash_needs_whitespace",
+      "system": "mysql",
+      "query": "SELECT 1--2 FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "fix8.postgres_double_dash_comment",
+      "system": "postgresql",
+      "query": "SELECT 1--2 FROM t",
+      "summary": "SELECT"
+    },
+    {
+      "id": "fix8.nbsp_is_whitespace",
+      "system": "postgresql",
+      "query": "SELECT * FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "fix8.leading_bom_ignored",
+      "system": "postgresql",
+      "query": "﻿SELECT * FROM orders",
+      "summary": "SELECT orders"
+    },
+    {
+      "id": "fix8.postgres_table_statement",
+      "system": "postgresql",
+      "query": "TABLE orders",
+      "summary": "TABLE orders"
+    },
+    {
+      "id": "fix8.sqlite_insert_or_replace",
+      "system": "sqlite",
+      "query": "INSERT OR REPLACE INTO t (a) VALUES (?)",
+      "summary": "INSERT t"
+    },
+    {
+      "id": "fix8.sqlite_update_or_ignore",
+      "system": "sqlite",
+      "query": "UPDATE OR IGNORE t SET a = 1",
+      "summary": "UPDATE t"
+    },
+    {
+      "id": "fix8.data_modifying_cte",
+      "system": "postgresql",
+      "query": "WITH ins AS (INSERT INTO t (a) VALUES (1) RETURNING a) SELECT * FROM ins",
+      "summary": "INSERT t SELECT ins"
+    },
+    {
+      "id": "fix8.start_transaction",
+      "system": "mysql",
+      "query": "START TRANSACTION",
+      "summary": "START"
+    },
+    {
+      "id": "fix8.rollback",
+      "system": "postgresql",
+      "query": "ROLLBACK",
+      "summary": "ROLLBACK"
+    },
+    {
+      "id": "fix8.savepoint",
+      "system": "postgresql",
+      "query": "SAVEPOINT s1",
+      "summary": "SAVEPOINT"
+    },
+    {
+      "id": "fix8.execute_prepared",
+      "system": "postgresql",
+      "query": "EXECUTE get_order (1)",
+      "summary": "EXECUTE get_order"
+    },
+    {
+      "id": "fix8.tsql_temp_table_is_no_target",
+      "system": "microsoft.sql_server",
+      "query": "SELECT * FROM #tmp",
+      "summary": "SELECT"
+    },
+    {
+      "id": "r2.sqlite_pragma",
+      "system": "sqlite",
+      "query": "PRAGMA journal_mode = WAL",
+      "summary": "PRAGMA"
+    },
+    {
+      "id": "r2.sqlite_attach_path_is_a_literal",
+      "system": "sqlite",
+      "query": "ATTACH DATABASE '/data/secret.db' AS other",
+      "summary": "ATTACH"
+    },
+    {
+      "id": "r2.sqlite_detach",
+      "system": "sqlite",
+      "query": "DETACH DATABASE other",
+      "summary": "DETACH"
+    },
+    {
+      "id": "fuzz.mysql_comment_ends_at_first_star_slash",
+      "system": "mysql",
+      "query": "/* /*/ SELECT 1 FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "fuzz.escape_string_after_nbsp",
+      "system": "postgresql",
+      "query": "SELECT 1 E'x\\'y' FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "rr.dml_words_in_insert_column_list",
+      "system": "postgresql",
+      "query": "INSERT INTO t (update, delete) VALUES (1, 2)",
+      "summary": "INSERT t"
+    },
+    {
+      "id": "rr.dml_after_paren_without_as_is_no_query_level",
+      "system": "postgresql",
+      "query": "SELECT * FROM t WHERE x IN (update) AND y = 1",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "rr.update_parenthesized_target_not_a_name",
+      "system": "postgresql",
+      "query": "UPDATE (SELECT 1) SET x = 1",
+      "summary": "UPDATE SELECT"
+    },
+    {
+      "id": "rr.sql_server_backslash_string_fails_closed",
+      "system": "microsoft.sql_server",
+      "query": "SELECT * FROM t WHERE c = 'I\\'m from London'",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "rr.sqlite_backslash_string_fails_closed",
+      "system": "sqlite",
+      "query": "SELECT * FROM t WHERE c = 'I\\'m from London'",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "rr.other_sql_backslash_ends_after_the_string",
+      "system": "other_sql",
+      "query": "UPDATE t SET v = 'a\\b' FROM u",
+      "summary": "UPDATE t"
+    },
+    {
+      "id": "cr.mysql_no_backslash_escapes_never_leaks",
+      "system": "mysql",
+      "query": "SELECT * FROM t WHERE p = 'C:\\' OR q = ' JOIN bob_secret'",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "cr.mysql_double_quoted_backslash_fails_closed",
+      "system": "mysql",
+      "query": "SELECT * FROM t WHERE p = \"C:\\\" OR q = \" JOIN bob_secret\"",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "cr.parts_before_a_backslash_string_kept",
+      "system": "mysql",
+      "query": "INSERT INTO t (a) VALUES ('x\\y') ON DUPLICATE KEY UPDATE a = 'z'",
+      "summary": "INSERT t"
+    },
+    {
+      "id": "cr.create_user_drops_the_principal",
+      "system": "postgresql",
+      "query": "CREATE USER alice WITH PASSWORD 'secret'",
+      "summary": "CREATE USER"
+    },
+    {
+      "id": "cr.alter_role_drops_the_principal",
+      "system": "postgresql",
+      "query": "ALTER ROLE IF EXISTS bob RENAME TO carol",
+      "summary": "ALTER ROLE"
+    },
+    {
+      "id": "cr.drop_login_drops_the_principal",
+      "system": "microsoft.sql_server",
+      "query": "DROP LOGIN carol",
+      "summary": "DROP LOGIN"
+    },
+    {
+      "id": "cr.create_group_drops_the_principal",
+      "system": "postgresql",
+      "query": "CREATE GROUP staff",
+      "summary": "CREATE GROUP"
+    },
+    {
+      "id": "edge.01",
+      "system": "postgresql",
+      "query": "SELECT 1 --",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.02",
+      "system": "postgresql",
+      "query": "SELECT $",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.03",
+      "system": "postgresql",
+      "query": "SELECT $a",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.04",
+      "system": "postgresql",
+      "query": "SELECT $$x",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.05",
+      "system": "postgresql",
+      "query": "SELECT E'x",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.06",
+      "system": "postgresql",
+      "query": "SELECT \"x",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.07",
+      "system": "mysql",
+      "query": "SELECT \"x",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.08",
+      "system": "sqlite",
+      "query": "SELECT * FROM [x",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.09",
+      "system": "postgresql",
+      "query": "SELECT * FROM \"a\"\"b\"",
+      "summary": "SELECT \"a\"\"b\""
+    },
+    {
+      "id": "edge.10",
+      "system": "postgresql",
+      "query": "SELECT 1.5e3 FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "edge.11",
+      "system": "postgresql",
+      "query": ") SELECT * FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "edge.12",
+      "system": "postgresql",
+      "query": "SELECT * FROM a AS",
+      "summary": "SELECT a"
+    },
+    {
+      "id": "edge.13",
+      "system": "postgresql",
+      "query": "SELECT * FROM a AS \"x\", b",
+      "summary": "SELECT a b"
+    },
+    {
+      "id": "edge.14",
+      "system": "postgresql",
+      "query": "SELECT * FROM a.",
+      "summary": "SELECT a"
+    },
+    {
+      "id": "edge.15",
+      "system": "postgresql",
+      "query": "CREATE",
+      "summary": "CREATE"
+    },
+    {
+      "id": "edge.16",
+      "system": "postgresql",
+      "query": "CREATE (",
+      "summary": "CREATE"
+    },
+    {
+      "id": "edge.17",
+      "system": "postgresql",
+      "query": "CREATE MATERIALIZED",
+      "summary": "CREATE MATERIALIZED"
+    },
+    {
+      "id": "edge.18",
+      "system": "postgresql",
+      "query": "TRUNCATE",
+      "summary": "TRUNCATE"
+    },
+    {
+      "id": "edge.19",
+      "system": "postgresql",
+      "query": "x; SELECT 1",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.20",
+      "system": "postgresql",
+      "query": "SELECT a FROM t WHERE e = E'\\\\' AND f FROM",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "edge.21",
+      "system": "postgresql",
+      "query": "SELECT * FROM t1, LATERAL (SELECT 1)",
+      "summary": "SELECT t1 SELECT"
+    },
+    {
+      "id": "edge.22",
+      "system": "postgresql",
+      "query": "SELECT * FROM t WHERE a = 'x\\y' AND b IN (SELECT 1 FROM u)",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "edge.23",
+      "system": "postgresql",
+      "query": "﻿",
+      "summary": null
+    },
+    {
+      "id": "edge.24",
+      "system": "postgresql",
+      "query": "SELECT /* a /* b */ c */ * FROM t",
+      "summary": "SELECT t"
+    },
+    {
+      "id": "edge.25",
+      "system": "postgresql",
+      "query": "SELECT /* a /* b */ c",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.26",
+      "system": "mysql",
+      "query": "SELECT 'a\\",
+      "summary": "SELECT"
+    },
+    {
+      "id": "edge.27",
+      "system": null,
+      "query": "SELECT * FROM [t]",
+      "summary": "SELECT [t]"
+    },
+    {
+      "id": "edge.cap_bmp_70000_spaces",
+      "system": "postgresql",
+      "repeat": [
+        [
+          "SELECT * FROM t ",
+          1
+        ],
+        [
+          " ",
+          70000
+        ],
+        [
+          "JOIN u",
+          1
+        ]
+      ],
+      "summary": "SELECT t"
+    }
+  ],
+  "names": [
+    {
+      "id": "namespace",
+      "attributes": {
+        "db.system.name": "postgresql",
+        "db.namespace": "demo_go"
+      },
+      "name": "demo_go"
+    },
+    {
+      "id": "sqlite_namespace_not_used",
+      "attributes": {
+        "db.system.name": "sqlite",
+        "db.namespace": "/data/app.db"
+      },
+      "name": "sqlite"
+    },
+    {
+      "id": "server_address_and_port",
+      "attributes": {
+        "db.system.name": "postgresql",
+        "server.address": "db",
+        "server.port": "5432"
+      },
+      "name": "db:5432"
+    },
+    {
+      "id": "server_address",
+      "attributes": {
+        "db.system.name": "mysql",
+        "server.address": "db"
+      },
+      "name": "db"
+    },
+    {
+      "id": "system_last",
+      "attributes": {
+        "db.system.name": "postgresql"
+      },
+      "name": "postgresql"
+    },
+    {
+      "id": "stored_procedure_first",
+      "attributes": {
+        "db.system.name": "microsoft.sql_server",
+        "db.stored_procedure.name": "dbo.usp_orders",
+        "db.namespace": "shop"
+      },
+      "name": "dbo.usp_orders"
+    },
+    {
+      "id": "collection_first",
+      "attributes": {
+        "db.system.name": "postgresql",
+        "db.collection.name": "orders",
+        "db.namespace": "shop"
+      },
+      "name": "orders"
+    },
+    {
+      "id": "operation_name_ignored",
+      "attributes": {
+        "db.system.name": "postgresql",
+        "db.operation.name": "INSERT demo_python",
+        "db.namespace": "demo_python"
+      },
+      "name": "demo_python"
+    }
+  ]
+}

@@ -353,11 +353,13 @@ def test_sqlite_failures_end_to_end():
     assert len(connect) == 1 and connect[0]["attributes"]["error.type"] == "_OTHER"
     ok = [s for s in spans if s["code"] != "ERROR"]
     assert ok and all("error.type" not in s["attributes"] for s in ok)
-    # Documented residual (D16 Rules): contrib's file-path db.namespace / db.name and span name are kept.
+    # Documented residual (D16 Rules): contrib's file-path db.namespace / db.name is kept; since A57
+    # (2026-12-01) the span is named by its db.query.summary, never by that path.
     statement = by_statement["insert into t values ('bound-secret-x')"]
     names = {statement["attributes"].get("db.namespace"), statement["attributes"].get("db.name")}
     assert result["path"] in names, statement
-    assert result["path"] in statement["name"], statement
+    assert statement["name"] == "insert t" == statement["attributes"]["db.query.summary"], statement
+    assert result["path"] not in statement["name"], statement
     # The exception was captured on every failed span (statements through handle_error, connect through
     # record_exception), with the system from the span; the preset span returns before reading one.
     assert sorted(result["seen"]) == [["IntegrityError", "sqlite"], ["OperationalError", "sqlite"],

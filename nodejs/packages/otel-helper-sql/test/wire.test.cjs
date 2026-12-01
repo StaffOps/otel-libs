@@ -175,9 +175,9 @@ test('D16 (A44) pg on a wire stub: callback 23505, promise 42P01, pool.query 235
   const rows = failed();
   const has = (row) => rows.some((r) => JSON.stringify(r) === JSON.stringify(row));
   for (const row of [
-    ['pg.query:INSERT', '23505', '23505'],
-    ['pg.query:SELECT', '42P01', '42P01'],
-    ['pg.query:UPDATE', '23505', '23505'],
+    ['INSERT', '23505', '23505'],
+    ['SELECT', '42P01', '42P01'],
+    ['UPDATE', '23505', '23505'],
     ['pg.connect', '3D000', '3D000'],
     ['pg.connect', '28P01', '28P01'],
     ['pg.connect', undefined, '_OTHER'],

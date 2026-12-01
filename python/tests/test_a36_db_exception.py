@@ -345,6 +345,8 @@ def test_sqlalchemy_sqlite_end_to_end_stdout_fallback():
     assert "ERR (sqlite3.OperationalError) unable to open database: /nonexistent-a36/bound-secret-a36.db" in proc.stdout
     spans = json.loads(next(x for x in proc.stdout.splitlines() if x.startswith("SPANS "))[6:])
     failed = [s for s in spans if s["code"] == "ERROR"]
+    # A57 (2026-12-01, ruling R2): named by db.query.summary "ATTACH" (the path is a literal, never a
+    # target); contrib named it "ATTACH <path>".
     assert sorted(s["name"] for s in failed) == ["ATTACH", "connect"], spans
     for s in failed:
         assert s["description"] is None

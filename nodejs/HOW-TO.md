@@ -769,8 +769,22 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
   `server.address`, `server.port` and `db.query.text` **as written**
   (placeholders kept, never the bound values; a literal you inline is kept).
   No connection string, user or password.
-- Span names: pg `pg.query:<OPERATION> <database>`, `pg.connect`,
-  `pg-pool.connect`; mysql2 the statement's first word (`SELECT`).
+- Span names (contract task A57, design D16 amendment of 2026-12-01; the
+  same in Go, Python and .NET): a query span (pg `pg.query*`, every mysql2
+  span) carries `db.query.summary` — the statement's operations and tables
+  in order, as written, at most 255 characters (`INSERT orders`,
+  `SELECT orders customers`, `CREATE TABLE orders`; comments and literals
+  never count) — and is named by it; without a summary (an unrecognized
+  statement, a comment only) it is named after `db.namespace`, else
+  `server.address:server.port`, else `db.system.name`. `pg.connect` and
+  `pg-pool.connect` keep their names (spans started through `startActiveSpan`
+  are named the same way). Only the first 65 536 characters are read, and a
+  `'…'` string (or a MySQL `"…"` string) with a backslash ends what is read,
+  in every dialect (whether the backslash escapes the quote depends on server
+  settings). Before A57: `pg.query:<FIRST WORD> <database>` and the mysql2
+  first word. The helper never derives `db.operation.name`;
+  instrumentation-pg's `db.client.operation.duration` still carries its first
+  word (A54/A55).
 - Metrics: pg `db.client.operation.duration` and the pool instruments
   `db.client.connection.count` (`state` `used`/`idle`),
   `db.client.connection.max`, `db.client.connection.pending_requests`,

@@ -88,7 +88,7 @@ export const registry = contribRegistry<Library>({
   packages: { pg: ['pg'], mysql2: ['mysql2'] },
   build,
   patchedFiles: PATCHED_FILES,
-  tracerProvider: (library, provider) => dbTracerProvider(provider, { legacyKeys: legacyKeysMode(), normalizeSpanName: library === 'mysql2', statusCodes: library }),
+  tracerProvider: (library, provider) => dbTracerProvider(provider, { legacyKeys: legacyKeysMode(), querySpans: library, statusCodes: library }),
   // Always a new bind (core): instrumentation-pg re-creates its instruments
   // and moves the pool max onto them; the older instruments go quiet.
   meterProvider: (_library, provider, current) => dbMeterProvider(provider, { legacyKeys: legacyKeysMode(), current }),

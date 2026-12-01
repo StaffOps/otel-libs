@@ -46,8 +46,15 @@ the wrapped ``set_status(ERROR)`` from ``sys.exc_info()`` when its ``str()``
 equals the status description (contrib sqlalchemy calls it from SQLAlchemy's
 ``handle_error``, inside the ``except``), and in a wrapped ``record_exception``
 (the ``connect`` span). Values already on the span are never overwritten.
-SQLite spans keep contrib's ``db.namespace`` / ``db.name`` (the file path)
-and span name (documented residual).
+SQLite spans keep contrib's ``db.namespace`` / ``db.name`` (the file path,
+documented residual), never used as a span name.
+
+SQL query spans (the ones carrying the query text) get ``db.query.summary``
+and are named by it, else by the target or ``db.system.name``, at ``end()``
+(:func:`_name_query_span`; contract design D16, amendment of 2026-12-01,
+task A57). Contrib's ``db.operation.name`` (its first word plus the database
+name) is dropped on SQL spans (:func:`_drop_sql_operation_name`, owner ruling
+R1 of 2026-12-01).
 
 SQL spans also follow ADR-014 (task A36): a recorded exception (the
 ``connect`` span; contrib records none on statement spans) becomes an
@@ -82,6 +89,7 @@ from staffops_otel_helper._failure import (
     error_type,
     is_cancellation,
 )
+from staffops_otel_helper._sql_summary import query_span_name, query_summary
 
 # Set on a contrib instrumentor singleton when the helper instrumented it with the wrapper.
 _WRAPPED_MARK = "_staffops_error_status_dropped"
@@ -426,6 +434,67 @@ def _in_context_chain(exception: BaseException, head: BaseException | None) -> b
     return False
 
 
+def _name_query_span(span: Span) -> None:
+    """Name a SQL query span per semconv v1.43 (contract design D16, amendment of 2026-12-01, task A57).
+
+    A span that carries the query text (``db.query.text``, else the legacy
+    ``db.statement``) gets ``db.query.summary`` (:func:`query_summary`, unless
+    already set) and that summary as its name; without one, the
+    :func:`query_span_name` fallback (``db.namespace``, else ``server.address``,
+    else ``db.system.name``). Contrib names it ``{first word} {db name}``
+    (``engine.py`` ``_operation_name``). The ``connect`` span carries no text and
+    keeps its name. Called at ``end()``, before the SDK freezes the span.
+    """
+    if not span.is_recording():
+        return
+    attributes = getattr(span, "attributes", None)
+    if attributes is None:
+        return
+    text = attributes.get("db.query.text")
+    if text is None:
+        text = attributes.get("db.statement")
+    if not isinstance(text, str):
+        return
+    summary = attributes.get("db.query.summary")
+    if not isinstance(summary, str) or not summary:
+        system = attributes.get("db.system.name") or attributes.get("db.system")
+        summary = query_summary(text, system)
+        if summary:
+            span.set_attribute("db.query.summary", summary)
+    name = summary or query_span_name(attributes)
+    if name:
+        span.update_name(name)
+
+
+#: Contrib sqlalchemy's ``db.operation.name``: its span name, the statement's first word plus the
+#: database name (``engine.py`` ``_set_db_operation``); semconv says it SHOULD NOT be extracted from
+#: multi-operation SQL text. Dropped on SQL spans (owner ruling R1 of 2026-12-01, task A57).
+_SQL_DROPPED = "db.operation.name"
+
+
+def _drop_sql_operation_name(span: Span) -> None:
+    """Make ``set_attribute`` / ``set_attributes`` of a SQL span ignore ``db.operation.name`` (A57, ruling R1)."""
+    original_set = getattr(span, "set_attribute", None)
+    original_set_many = getattr(span, "set_attributes", None)
+    if original_set is None or original_set_many is None:
+        return
+
+    def set_attribute(key: str, value: Any) -> None:
+        if key != _SQL_DROPPED:
+            original_set(key, value)
+
+    def set_attributes(attributes: Any) -> None:
+        try:
+            kept = {k: v for k, v in dict(attributes).items() if k != _SQL_DROPPED}
+        except Exception:  # noqa: BLE001 - not a mapping: as given
+            original_set_many(attributes)
+            return
+        original_set_many(kept)
+
+    span.set_attribute = set_attribute  # type: ignore[method-assign]
+    span.set_attributes = set_attributes  # type: ignore[method-assign]
+
+
 def _drop_error_description(span: Span, redis: bool = False) -> Span:
     """Make ``span.set_status`` keep the ERROR code and drop its description (A25 R1, A26).
 
@@ -550,6 +619,14 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
         ended[0] = True
         end_exc[0] = sys.exc_info()[1]
         write_record()
+        try:
+            _name_query_span(span)
+        except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+            warn_once_per_process(
+                _log, "sql:span-name",
+                "[OtelHelper] a SQL query span could not be named from its statement (%s); it keeps "
+                "the instrumentation's name.", type(e).__name__,
+            )
         original_end(*args, **kwargs)
 
     def record_exception(exception: BaseException, attributes: Any = None, timestamp: int | None = None,
@@ -577,6 +654,7 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
         if not redis:
             if original_record is not None and original_add_event is not None:
                 span.record_exception = record_sql_exception  # type: ignore[method-assign]
+            _drop_sql_operation_name(span)
             if original_end is not None:
                 span.end = end_sql  # type: ignore[method-assign]
                 setattr(span, _ARM, arm_failure)

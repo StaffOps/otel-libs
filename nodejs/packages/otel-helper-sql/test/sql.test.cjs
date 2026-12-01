@@ -330,7 +330,7 @@ function tracerOf(opts) {
 }
 
 test('the DB tracer adds db.system at span start (startSpan and every startActiveSpan form)', () => {
-  const { exporter, wrapped } = tracerOf({ legacyKeys: true, normalizeSpanName: false });
+  const { exporter, wrapped } = tracerOf({ legacyKeys: true });
   const tracer = wrapped.getTracer('t', '1');
   const attrs = { 'db.system.name': 'postgresql' };
   tracer.startSpan('a', { attributes: attrs }).end();
@@ -344,13 +344,13 @@ test('the DB tracer adds db.system at span start (startSpan and every startActiv
   for (const name of ['a', 'f', 'g']) assert.equal(byName[name]['db.system'], 'postgresql', name);
   for (const name of ['b', 'c', 'd', 'e']) assert.equal(byName[name]['db.system'], undefined, name);
   assert.deepEqual(attrs, { 'db.system.name': 'postgresql' }, 'the caller attributes are not mutated');
-  const stable = tracerOf({ legacyKeys: false, normalizeSpanName: false });
+  const stable = tracerOf({ legacyKeys: false });
   stable.wrapped.getTracer('t').startSpan('s', { attributes: attrs }).end();
   assert.equal(stable.exporter.getFinishedSpans()[0].attributes['db.system'], undefined);
 });
 
 test('R1: an ERROR status keeps its code and drops the description; other statuses unchanged; exception events keep only exception.type (A36)', () => {
-  const { exporter, wrapped } = tracerOf({ legacyKeys: false, normalizeSpanName: false });
+  const { exporter, wrapped } = tracerOf({ legacyKeys: false });
   const tracer = wrapped.getTracer('t');
   const failed = tracer.startSpan('failed');
   assert.equal(failed.setStatus({ code: api.SpanStatusCode.ERROR, message: "Duplicate entry 'bound-secret-x'" }), failed, 'chainable');
@@ -375,40 +375,80 @@ test('R1: an ERROR status keeps its code and drops the description; other status
   typed.end();
   assert.equal(exporter.getFinishedSpans().find((s) => s.name === 'typed').attributes['error.type'], '23505', 'an existing error.type is kept');
   const frozen = Object.freeze({ setStatus() {} });
-  const tp = providers.dbTracerProvider({ getTracer: () => ({ startSpan: () => frozen }) }, { legacyKeys: false, normalizeSpanName: false });
+  const tp = providers.dbTracerProvider({ getTracer: () => ({ startSpan: () => frozen }) }, { legacyKeys: false });
   assert.equal(tp.getTracer('x').startSpan('y'), frozen, 'a frozen span is left as it is');
 });
 
-test('obs M3: mysql2 span names from the statement (whitespace, comments, case, length; fallback db.system.name)', () => {
-  const table = [
-    ['SELECT ? AS v', 'SELECT'],
-    ['\n    select *\n    from t', 'SELECT'],
-    ['/* tag */ UPDATE t SET v = ?', 'UPDATE'],
-    ['-- c\n# d\n  insert into t values (?)', 'INSERT'],
-    ['COMMIT', 'COMMIT'],
-    ['SELECT(1)', 'SELECT'],
-    ['SELECT\t1', 'SELECT'],
-    [`${'x'.repeat(50)} 1`, 'X'.repeat(providers.MAX_SPAN_NAME)],
-    ['/* never closed', 'mysql'],
-    ['-- only a comment', 'mysql'],
-    ['   ', 'mysql'],
-    ['(SELECT 1)', 'mysql'],
-  ];
-  for (const [text, want] of table) assert.equal(providers.statementSpanName(text, 'mysql'), want, JSON.stringify(text));
-  assert.equal(providers.statementSpanName(undefined, 'mysql'), 'mysql');
-  const { exporter, wrapped } = tracerOf({ legacyKeys: false, normalizeSpanName: true });
-  const tracer = wrapped.getTracer('t');
-  tracer.startSpan('upstream', { attributes: { 'db.system.name': 'mysql', 'db.query.text': '  delete from t' } }).end();
-  tracer.startSpan('upstream', { attributes: { 'db.query.text': '' } }).end();
+test('A57: query span names and db.query.summary (mysql2 at start, pg when the text arrives; fallback target / db.system.name)', () => {
+  const my = tracerOf({ legacyKeys: false, querySpans: 'mysql2' });
+  const tracer = my.wrapped.getTracer('t');
+  tracer.startSpan('upstream', { attributes: { 'db.system.name': 'mysql', 'db.namespace': 'shop', 'db.query.text': '  delete from t where id = ?' } }).end();
+  tracer.startSpan('upstream', { attributes: { 'db.system.name': 'mysql', 'db.namespace': 'shop', 'db.query.text': 'PING' } }).end();
+  tracer.startSpan('upstream', { attributes: { 'db.system.name': 'mysql', 'server.address': 'db', 'server.port': 3306, 'db.query.text': '' } }).end();
   tracer.startSpan('plain').end();
-  tracer.startActiveSpan('upstream', { attributes: { 'db.system.name': 'mysql', 'db.query.text': 'call p()' } }, (s) => s.end());
-  assert.deepEqual(exporter.getFinishedSpans().map((s) => s.name), ['DELETE', 'upstream', 'plain', 'CALL']);
+  tracer.startActiveSpan('active', { attributes: { 'db.system.name': 'mysql', 'db.query.text': 'call p()' } }, (s) => s.end());
+  const late = tracer.startSpan('upstream', { attributes: { 'db.system.name': 'mysql' } });
+  late.setAttributes({ 'db.query.text': 'SELECT * FROM `orders`' });
+  late.end();
+  const mySpans = my.exporter.getFinishedSpans();
+  assert.deepEqual(mySpans.map((s) => s.name), ['delete t', 'shop', 'db:3306', 'plain', 'call p', 'SELECT `orders`']);
+  assert.deepEqual(mySpans.map((s) => s.attributes['db.query.summary']), ['delete t', undefined, undefined, undefined, 'call p', 'SELECT `orders`']);
+  // startActiveSpan, every form: named through startSpan, the span handed to the callback
+  // (made active through context.with; no context manager is registered in this test).
+  assert.equal(tracer.startActiveSpan('a', (span) => (span.end(), typeof span.spanContext)), 'function');
+  assert.equal(tracer.startActiveSpan('c', {}, (span) => (span.end(), 'r2')), 'r2');
+  assert.equal(tracer.startActiveSpan('b', { attributes: { 'db.system.name': 'mysql', 'db.query.text': 'SELECT * FROM x' } }, api.context.active(), (span) => (span.end(), 'r')), 'r');
+  assert.equal(my.exporter.getFinishedSpans().at(-1).name, 'SELECT x');
+  // A failure while naming falls back to the instrumentation's own start.
+  const seen = [];
+  const bad = providers.querySpanTracerProvider({ getTracer: () => ({ startSpan: (n, o) => (seen.push([n, o]), api.trace.wrapSpanContext(api.INVALID_SPAN_CONTEXT)) }) }, 'mysql2');
+  const throwing = { get attributes() { throw new Error('boom'); } };
+  bad.getTracer('t').startSpan('upstream', throwing);
+  bad.getTracer('t').startSpan('upstream', throwing);
+  assert.equal(records.filter((l) => l.includes('could not be named from its statement') && l.includes('Error')).length, 1, records.join('\n'));
+  assert.deepEqual(seen.map(([n]) => n), ['upstream', 'upstream']);
+  assert.equal(seen[0][1], throwing);
+
+  const pg = tracerOf({ legacyKeys: true, querySpans: 'pg' });
+  const pgTracer = pg.wrapped.getTracer('t');
+  const attrs = { 'db.system.name': 'postgresql', 'db.namespace': 'demo_node', 'server.address': 'db', 'server.port': 5432 };
+  const q = pgTracer.startSpan('pg.query:INSERT demo_node', { kind: api.SpanKind.CLIENT, attributes: attrs });
+  q.setAttribute('db.query.text', 'INSERT INTO orders (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id');
+  q.setAttribute('db.query.text', 'SELECT * FROM other'); // only the first text names the span
+  q.end();
+  const none = pgTracer.startSpan('pg.query', { attributes: attrs }); // pg without a query config: no text
+  none.end();
+  const unknown = pgTracer.startSpan('pg.query:-- demo_node', { attributes: attrs });
+  unknown.setAttribute('db.query.text', '-- only a comment');
+  unknown.end();
+  pgTracer.startSpan('pg.connect', { attributes: attrs }).end();
+  pgTracer.startSpan('pg-pool.connect').end();
+  const pgSpans = pg.exporter.getFinishedSpans();
+  assert.deepEqual(pgSpans.map((s) => s.name), ['INSERT orders', 'demo_node', 'demo_node', 'pg.connect', 'pg-pool.connect']);
+  assert.equal(pgSpans[0].attributes['db.query.summary'], 'INSERT orders');
+  assert.equal(pgSpans[0].attributes['db.statement'], 'INSERT INTO orders (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id', 'the legacy copy still made by the core wrapper');
+  assert.equal(pgSpans[1].attributes['db.query.summary'], undefined);
+  assert.deepEqual(attrs, { 'db.system.name': 'postgresql', 'db.namespace': 'demo_node', 'server.address': 'db', 'server.port': 5432 }, 'the caller attributes are not mutated');
+
+  // A span without attributes or setAttributes (a frozen or foreign one) is left as it is.
+  const frozen = Object.freeze({ setStatus() {}, setAttribute() {}, setAttributes() {}, updateName() {} });
+  const tp = providers.dbTracerProvider({ getTracer: () => ({ startSpan: () => frozen }) }, { legacyKeys: false, querySpans: 'pg' });
+  assert.equal(tp.getTracer('x').startSpan('pg.query'), frozen);
+  // A non-recording span (no attributes): the library's default system selects the lexical rules.
+  const noop = providers.querySpanTracerProvider(new api.ProxyTracerProvider(), 'mysql2').getTracer('n').startSpan('upstream', { attributes: { 'db.query.text': 'PING' } });
+  noop.setAttribute('db.query.text', 'SELECT * FROM "x"');
+  noop.end();
+  // The naming wrapper forwards what it does not change (as the core wrappers, dev L5).
+  const inner = { getTracer: () => ({ startSpan: () => api.trace.wrapSpanContext(api.INVALID_SPAN_CONTEXT), extra: () => 'tracer-extra' }), getDelegate: () => 'delegate' };
+  const named = providers.dbTracerProvider(inner, { legacyKeys: false, querySpans: 'mysql2' });
+  assert.equal(named.getDelegate(), 'delegate');
+  assert.equal(named.getTracer('x').extra(), 'tracer-extra');
 });
 
 test('dev L5: wrappers forward the members they do not change (forceFlush, getDelegate, unknown ones)', async () => {
   let flushed = 0;
   const inner = { getTracer: () => ({ startSpan: () => api.trace.wrapSpanContext(api.INVALID_SPAN_CONTEXT), extra: () => 'tracer-extra' }), forceFlush: () => ((flushed += 1), Promise.resolve()), getDelegate: () => 'delegate' };
-  const tp = providers.dbTracerProvider(inner, { legacyKeys: false, normalizeSpanName: false });
+  const tp = providers.dbTracerProvider(inner, { legacyKeys: false });
   await tp.forceFlush();
   assert.equal(flushed, 1);
   assert.equal(tp.getDelegate(), 'delegate');

@@ -876,6 +876,23 @@ rdb := redis.NewClient(&redis.Options{
 
 (Node.js design D-JS14, A26 fix round.)
 
+Query spans (`ExecContext`, `QueryContext`, `QueryRowContext` and their
+prepared-statement forms) carry `db.query.summary` — the statement's
+operations and tables in order, as written, at most 255 characters
+(`INSERT orders`, `SELECT orders customers`, `CREATE TABLE orders`; comments
+and literals never count) — and are named by it (contract task A57, design
+D16 amendment of 2026-12-01; the same in Python, Node.js and .NET). Without a
+summary (an unrecognized statement such as `VALUES (1)`) the span is named
+after `db.namespace` (not for SQLite), else `db.system.name`. Only the first
+65 536 characters of a statement are read, and a `'…'` string (or a MySQL
+`"…"` string) with a backslash ends what is read, in every dialect (fail
+closed: whether the backslash escapes the quote depends on server settings). Summaries of statements up to
+4 KiB are cached (512 entries), so a repeated statement is parsed once. Before A57 they were
+`sql.conn.exec` / `sql.conn.query`; the other XSAM spans keep their names
+(`sql.conn.prepare`, `sql.rows`, `sql.connector.connect`,
+`sql.conn.reset_session`, `sql.conn.begin_tx`, `sql.tx.commit`). The
+duration metric keeps XSAM's `db.operation.name` (`sql.conn.exec`).
+
 SQL spans and metrics carry `db.namespace` (design D16): the
 `WithDBNamespace` name, else the database parsed from a PostgreSQL URL or
 keyword DSN, a go-sql-driver/mysql DSN or a SQL Server DSN, else `PGDATABASE`

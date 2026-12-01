@@ -146,11 +146,13 @@ test('pg: query spans carry db.system.name and db.system, the statement as writt
     await pool.end();
   }
   const spans = exporter.getFinishedSpans();
-  const queries = spans.filter((s) => s.name.startsWith('pg.query'));
+  const queries = spans.filter((s) => s.attributes['db.query.text'] !== undefined);
   assert.deepEqual(
     queries.map((s) => s.attributes['db.query.text']),
     ['SELECT $1::text AS v', 'SELECT $1::int + 1 AS n', 'SELECT 2 AS two'],
   );
+  // A57 (2026-12-01): named by db.query.summary (upstream: pg.query:SELECT <db>).
+  assert.deepEqual(queries.map((s) => [s.name, s.attributes['db.query.summary']]), [['SELECT', 'SELECT'], ['SELECT', 'SELECT'], ['SELECT', 'SELECT']]);
   for (const s of spans) {
     assert.equal(s.attributes['db.system.name'], 'postgresql', s.name);
     assert.equal(s.attributes['db.system'], 'postgresql', s.name);
@@ -201,7 +203,7 @@ test('pg: a failed query is an ERROR span with no bound value; error.type (SQLST
     await client.end();
     await pool.end();
   }
-  const failed = exporter.getFinishedSpans().filter((s) => s.name.startsWith('pg.query'));
+  const failed = exporter.getFinishedSpans().filter((s) => s.attributes['db.query.text'] !== undefined);
   assert.equal(failed.length, 2);
   for (const span of failed) assert.equal(span.status.code, 2 /* ERROR */);
   assertNoSecrets(exporter.getFinishedSpans(), PG_URL, ['bound-secret-2', 'bound-secret-8']);
@@ -361,7 +363,7 @@ test('M1: the pool max survives a re-setup (shutdown then setup on the same forw
     helper.setup({ instrumentations: [instrumentation], spanProcessors: [new SimpleSpanProcessor({ exporter: next })] });
     assert.match(maxLine(await scrape()) ?? '', / 3$/, 'not reset to 0 by the re-bind');
     await pool.query('SELECT 1');
-    assert.ok(next.getFinishedSpans().some((s) => s.name.startsWith('pg.query')), 'spans after the re-setup');
+    assert.ok(next.getFinishedSpans().some((s) => s.attributes['db.query.text'] !== undefined), 'spans after the re-setup');
   } finally {
     await pool.end();
   }
@@ -425,7 +427,7 @@ test('pg loaded before sqlInstrumentation() and setup() is still instrumented, a
   const out = runFixture([path.join(FIXTURES, 'pg-query.cjs')], { FIXTURE_PRELOAD_PG: '1' });
   assert.equal(out.status, 0, out.stderr);
   assert.ok(out.preloaded, 'pg was in require.cache first');
-  const queries = out.spans.filter((s) => s.name.startsWith('pg.query') && s.attributes['db.system'] === 'postgresql');
+  const queries = out.spans.filter((s) => s.attributes['db.query.text'] !== undefined && s.attributes['db.system'] === 'postgresql');
   assert.equal(queries.length, 2, JSON.stringify(out.spans));
 });
 
@@ -440,7 +442,7 @@ test('D-JS11: an ESM app with a custom preload (hooks + setup({ instrumentations
   const out = runFixture(['--import', path.join(FIXTURES, 'esm-preload.mjs'), path.join(FIXTURES, 'esm-app.mjs')], {});
   assert.equal(out.status, 0, out.stderr);
   assert.ok(out.hooks === 'sync' || out.hooks === 'async', `hooks mode ${out.hooks}`);
-  const query = out.spans.find((s) => s.name.startsWith('pg.query'));
+  const query = out.spans.find((s) => s.attributes['db.query.text'] !== undefined);
   assert.ok(query, JSON.stringify(out.spans));
   assert.equal(query.attributes['db.query.text'], 'SELECT $1::int AS n');
   assert.equal(query.attributes['db.system'], 'postgresql');
@@ -453,7 +455,7 @@ test('D-JS11 control: without the hooks the JS5 warning is printed, yet pg (Comm
   assert.equal(out.hooks, null);
   assert.match(out.stderr, /without the module hooks/);
   // An ES module import of a CommonJS package goes through require-in-the-middle.
-  assert.ok(out.spans.some((s) => s.name.startsWith('pg.query')), JSON.stringify(out.spans));
+  assert.ok(out.spans.some((s) => s.attributes['db.query.text'] !== undefined), JSON.stringify(out.spans));
 });
 
 test('D16 (A44): pg failures carry the SQLSTATE as db.response.status_code and error.type (42P01 promise, 23505 callback, connect)', pgOpts, async () => {
@@ -475,8 +477,8 @@ test('D16 (A44): pg failures carry the SQLSTATE as db.response.status_code and e
   assert.deepEqual(
     failed.map((s) => [s.name.split(' ')[0], s.attributes['db.response.status_code'], s.attributes['error.type']]),
     [
-      ['pg.query:SELECT', '42P01', '42P01'],
-      ['pg.query:INSERT', '23505', '23505'],
+      ['SELECT', '42P01', '42P01'],
+      ['INSERT', '23505', '23505'],
       ['pg.connect', '3D000', '3D000'],
     ],
   );
