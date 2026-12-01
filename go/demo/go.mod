@@ -66,8 +66,8 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc // indirect
 )
 
-// The demo apps (task DE3a) use the local helper modules, as the examples do
-// (go/example/go-api/go.mod:57). The core module gains no dependency.
+// The demo apps (task DE3a) use the local helper modules, as
+// go/example/go-custom-signals does. The core module gains no dependency.
 replace (
 	github.com/staffops/otel-libs/go => ../
 	github.com/staffops/otel-libs/go/ext/otelredis => ../ext/otelredis

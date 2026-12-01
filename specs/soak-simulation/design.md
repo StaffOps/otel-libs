@@ -938,6 +938,7 @@ the error shares or the rate after K-cal.
 **Alternatives**: the worker as the only load at a short interval (closed
 loop, not SR3); soak-owned apps (S2, never built, dropped); k6 outside the
 cluster (LAN latency, no route without platform changes, K-D2).
+*Corrected 2026-12-01 (demo DE19, soak K-go-int fix round):* with demo DE16 and DE19 the Go worker drives at t0, once its api answers `/health`, like the other languages; when the run's demo tag holds both changes — a content check, `GO_FIX_MARKERS` in `testing/k8s/soak/soak.py` (`git grep` of `const MaxSeconds` in `go/demo/internal/demokit/demokit.go` and `func driveEvery` in `go/demo/worker/worker.go` at the tag; code review 2026-12-01) — Go's first drive is read from the copy step like the others' (`cal.first_drives(..., go_measured=True)`, recorded with `first_drive_rule` = `observed`) and t1 and the next-drive check use it (`soakcount.window_t1`, `next_drive_ok`); a `workers.json` without a Go first drive (runs before DE19) keeps the startedAt rule when read offline.
 *(r6.2, 2026-11-23, after K0c: (1) corrected — only Go drives at start +
 interval; Python, Node.js and .NET drive immediately once their api answers
 (SR15 "Windows and drain (r6.2)", code lines there), so the "When it would be
@@ -1407,7 +1408,9 @@ languages. A repeat's delta is cut from one raw read per source at the
 quiesced boundaries with K-count's series rules; the repeats are written in
 `calibrate()`'s input shape (`kcal-input.json`), then `soak-cal.json`. Worker
 first drive: the first copy fixed-count step of the api or worker after the
-hook (non-Go); Go `unmeasured` (start + interval). Phase B: steps 2, 5, 10,
+hook (non-Go); Go `unmeasured` (start + interval) — *corrected 2026-12-01:*
+read like the others when the demo tag holds `GO_FIX_MARKERS`
+(demo DE16 + DE19, content check: Go drives at t0). Phase B: steps 2, 5, 10,
 20 req/s per language, 300 s each, a step clean when its windows are valid and
 `dropped_iterations` = 0; loaded rate = highest clean step minus one step;
 drain rate measured only while a backlog is left at a boundary.

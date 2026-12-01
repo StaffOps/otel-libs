@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
 namespace StaffOps.OtelLibs.Demo;
 
 /// <summary>
@@ -26,20 +29,107 @@ public static class DemoSettings
         return string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
     }
 
-    /// <summary>A positive number of seconds from <paramref name="name"/>; <paramref name="fallback"/> when unset or invalid.</summary>
-    public static TimeSpan Seconds(string name, double fallback, Func<string, string?>? env = null)
+    /// <summary>
+    /// Cap of every seconds variable (DE-D7 amendment 2026-12-01): the largest whole-second delay
+    /// Node.js <c>setInterval</c> takes (2^31 - 1 ms); the four languages share it.
+    /// </summary>
+    public const int MaxSeconds = 2147483;
+
+    private const double MinSeconds = 0.001;
+
+    // Plain decimal only: no sign, Infinity, NaN, hex or digit separators (double.TryParse takes several).
+    private static readonly Regex DecimalPattern = new(@"^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$", RegexOptions.CultureInvariant);
+    private static readonly Regex DigitsPattern = new("^[0-9]+$", RegexOptions.CultureInvariant);
+    private static readonly HashSet<string> Warned = [];
+
+    // What the number rules trim: ASCII whitespace only, the same set in the four languages
+    // (string.Trim() would also drop U+0085, U+00A0 and other Unicode spaces).
+    private static readonly char[] AsciiSpace = [' ', '\t', '\n', '\v', '\f', '\r'];
+
+    private static string RawNumber(string name, Func<string, string?>? env) =>
+        ((env ?? Environment.GetEnvironmentVariable)(name) ?? "").Trim(AsciiSpace);
+
+    /// <summary>
+    /// Seconds from <paramref name="name"/> (DE-D7 amendment 2026-12-01): unset or blank gives
+    /// <paramref name="fallback"/>; a plain decimal of at least 0.001 is used, capped at
+    /// <see cref="MaxSeconds"/> with one warning; anything else gives <paramref name="fallback"/> with one warning.
+    /// </summary>
+    public static TimeSpan Seconds(string name, double fallback, Func<string, string?>? env = null, Action<string>? warn = null)
     {
-        var raw = Get(name, "", env);
-        var seconds = double.TryParse(raw, System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > 0 ? parsed : fallback;
-        return TimeSpan.FromSeconds(seconds);
+        var raw = RawNumber(name, env);
+        if (raw.Length == 0)
+        {
+            return TimeSpan.FromSeconds(fallback);
+        }
+
+        if (DecimalPattern.IsMatch(raw)
+            && double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds))
+        {
+            // A well-formed overflow parses to infinity: the cap takes it.
+            if (seconds > MaxSeconds)
+            {
+                WarnOnce(name, $"{name} is above the maximum of {MaxSeconds} s, using {MaxSeconds}", warn);
+                return TimeSpan.FromSeconds(MaxSeconds);
+            }
+
+            if (seconds >= MinSeconds)
+            {
+                return TimeSpan.FromSeconds(seconds);
+            }
+        }
+
+        WarnOnce(name, $"invalid value for {name}, using the default {fallback.ToString(CultureInfo.InvariantCulture)}", warn);
+        return TimeSpan.FromSeconds(fallback);
     }
 
-    /// <summary>A TCP port from <paramref name="name"/>; <paramref name="fallback"/> when unset or invalid.</summary>
-    public static int Port(string name, int fallback, Func<string, string?>? env = null)
+    /// <summary>
+    /// A TCP port (1-65535, digits only) from <paramref name="name"/>: unset or blank gives
+    /// <paramref name="fallback"/>, anything else <paramref name="fallback"/> with one warning.
+    /// </summary>
+    public static int Port(string name, int fallback, Func<string, string?>? env = null, Action<string>? warn = null)
     {
-        var raw = Get(name, "", env);
-        return int.TryParse(raw, out var port) && port is > 0 and <= 65535 ? port : fallback;
+        var raw = RawNumber(name, env);
+        if (raw.Length == 0)
+        {
+            return fallback;
+        }
+
+        if (DigitsPattern.IsMatch(raw)
+            && int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is > 0 and <= 65535)
+        {
+            return port;
+        }
+
+        WarnOnce(name, $"invalid value for {name}, using the default {fallback.ToString(CultureInfo.InvariantCulture)}", warn);
+        return fallback;
+    }
+
+    // The port part of an address: 1-65535 digits, else the default port (DE18, the four languages).
+    private static int PortOr(string text, int defaultPort) =>
+        DigitsPattern.IsMatch(text) && int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            && port is > 0 and <= 65535 ? port : defaultPort;
+
+    /// <summary>Forgets the variables already warned about (tests only).</summary>
+    public static void ResetWarnings()
+    {
+        lock (Warned)
+        {
+            Warned.Clear();
+        }
+    }
+
+    // One line on standard error per variable: the name and the value used, never the value typed.
+    private static void WarnOnce(string name, string line, Action<string>? warn)
+    {
+        lock (Warned)
+        {
+            if (!Warned.Add(name))
+            {
+                return;
+            }
+        }
+
+        (warn ?? (l => Console.Error.WriteLine("demo-config: " + l)))(line);
     }
 
     /// <summary>
@@ -84,14 +174,14 @@ public static class DemoSettings
             {
                 var host = value[1..close];
                 var rest = value[(close + 1)..];
-                return (host, rest.StartsWith(':') && int.TryParse(rest[1..], out var p6) && p6 is > 0 and <= 65535 ? p6 : defaultPort);
+                return (host, rest.StartsWith(':') ? PortOr(rest[1..], defaultPort) : defaultPort);
             }
         }
 
         var colon = value.LastIndexOf(':');
         if (colon > 0 && value.IndexOf(':') == colon)
         {
-            return (value[..colon], int.TryParse(value[(colon + 1)..], out var p) && p is > 0 and <= 65535 ? p : defaultPort);
+            return (value[..colon], PortOr(value[(colon + 1)..], defaultPort));
         }
 
         return (value, defaultPort);

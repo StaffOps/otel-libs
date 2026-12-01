@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -90,7 +91,7 @@ func run() error {
 	}
 
 	srv := &http.Server{
-		Addr:              ":" + demokit.EnvOr("DEMO_HTTP_PORT", "8080"),
+		Addr:              ":" + strconv.Itoa(demokit.EnvPort("DEMO_HTTP_PORT", 8080)),
 		Handler:           a.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

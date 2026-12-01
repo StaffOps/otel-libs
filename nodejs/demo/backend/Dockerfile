@@ -52,7 +52,7 @@ COPY demo/proto/ /app/proto/
 # The schema at the default DEMO_SCHEMA_FILE path (DE-D7 r3.4).
 COPY demo/sql/schema.sql /etc/otel-libs-demo/schema.sql
 COPY nodejs/demo/lib/ /app/lib/
-COPY nodejs/demo/backend/main.js nodejs/demo/backend/app.js /app/backend/
+COPY nodejs/demo/backend/main.js nodejs/demo/backend/app.js nodejs/demo/backend/service.js /app/backend/
 
 USER node
 EXPOSE 50051

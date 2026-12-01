@@ -5293,6 +5293,47 @@ Unsupported instrumentation versions, task A10 (P18):
   that the Go demo worker caps `DEMO_INTERVAL_SECONDS` at 3600 s
   (`go/demo/internal/demokit/demokit.go`, to fix after the soak code
   freeze); the soak now refuses a longer interval.
+- **Demo batch DE16–DE22 and soak task K-go-int (2026-12-01; owner rulings O1,
+  O2; soak gap AG17).**
+  - **DE16, DE18 — one env rule in the four demo languages.** It applies to
+    `DEMO_INTERVAL_SECONDS`, `DEMO_POLL_SECONDS`, `DEMO_HTTP_PORT` and
+    `DEMO_GRPC_PORT`.
+    - Only ASCII whitespace is trimmed.
+    - Seconds: a plain decimal of at least 0.001 s, clamped at 2 147 483 s
+      with one warning.
+    - Ports: digits only, 1–65535. A `host:port` port outside that range or
+      with a sign gives the default port.
+    - An invalid value gives the default plus one warning that names the
+      variable, never the value typed (owner O1).
+    - The Go worker no longer drives every 5 s at intervals above 3600 s.
+  - **DE19 — worker scheduling and shutdown.**
+    - The Go and .NET workers drive at t0 and never merge ticks behind a slow
+      request.
+    - At most 32 drives run at once. A tick at the cap is skipped, with one
+      warning per minute and one more at stop.
+    - On SIGTERM/SIGINT the workers wait at most 8 s for drives in flight,
+      then flush telemetry for at most 5 s, inside the 15 s pod grace (.NET:
+      host shutdown timeout 10 s, then a bounded `ForceFlushOtelHelper`).
+    - The .NET demo api serves only `GET /health`.
+  - **K-go-int.** `soak.py` detects DE16 and DE19 by content at the run's demo
+    tag (`GO_FIX_MARKERS`, `git grep`). With them, it accepts Go worker
+    intervals above 3600 s, and Go's first drive is read from the copy like
+    the other languages', in `run`, `cal` and `shut`. Runs recorded before
+    keep the startedAt rule. `FREEZE_PATHS` covers every demo-tag input.
+  - **DE17 — hygiene.**
+    - `go/demo/cover.sh`: a 90 % coverage gate plus a race run, also in CI.
+    - Node.js demo logic moved into tested `service.js` modules.
+    - .NET demo `packages.lock.json` with locked restore.
+    - The Go runtime CA bundle comes from the pinned build stage.
+    - `demo-tag.sh` tracks `build-demo.sh`; package READMEs stay excluded
+      (owner O2).
+  - **DE20:** `verify.py record`, a read-only re-recording of the demo Tempo
+    fixtures. It goes through the Tempo guard, checks the full span set and
+    writes atomically. The Go, Node.js, Python and .NET fixtures are
+    re-recorded after the combined images are deployed.
+  - **DE21:** `python/example/python-custom-signals/Dockerfile.demo` installs
+    the prebuilt wheel, and CI builds it.
+  - **DE22:** stale references to the removed example apps are fixed.
 - **MongoDB opt-in instrumentation: spec and packaging ADR (A47, 2026-11-30;
   code after 0.3.0 final).**
   - **Spec:** `specs/mongodb-instrumentation/`, draft r3.1, reviewed in three

@@ -253,7 +253,7 @@ def main() -> None:  # pragma: no cover - process wiring, run by the image smoke
     staffops_otel_helper.instrument_fastapi(app)  # idempotent; the class was imported before setup
     try:
         # uvicorn turns SIGTERM into a lifespan shutdown, then returns here.
-        uvicorn.run(app, host="0.0.0.0", port=dc.env_int("DEMO_HTTP_PORT", 8080),
+        uvicorn.run(app, host="0.0.0.0", port=dc.env_port("DEMO_HTTP_PORT", 8080),
                     log_config=None, access_log=False)
     finally:
         try:

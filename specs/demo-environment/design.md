@@ -438,6 +438,107 @@ more image; the worker must exist for the queue anyway).
 > admin listener adds `GET /held` (`{"held": n, "evicted": m}`) so a run can
 > see that calls are held.
 
+> *Amended 2026-12-01 (tasks DE16, DE18, DE19; implementer's proposal, owner
+> confirmation pending on (1)'s "default + warning" over "fail fast"; not yet
+> reviewed):* the four workers and servers parse and schedule the same way.
+> *Corrected 2026-12-01 (later, after refutation and code review):* the owner
+> confirmed (1)'s default + one warning (ruling O1); items (1)–(5) are followed
+> by item (6), the in-flight cap, added in the fix round; (3) carries the one
+> shutdown budget of the fix round and the .NET flush bound.
+> (1) **Environment numbers (DE16, DE18).** *Seconds* (`DEMO_INTERVAL_SECONDS`,
+> `DEMO_POLL_SECONDS`): the value, trimmed of ASCII whitespace only
+> (`[ \t\n\v\f\r]`; not U+0085, U+00A0, U+FEFF or other Unicode spaces, the
+> same set in the four languages, fix round 2026-12-01), must be a plain decimal —
+> `^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$` (no sign, no `inf`, `nan`,
+> hex or `_`) — of at least 0.001 s; a value above **2 147 483 s** (≈ 24.8 days,
+> the largest whole-second delay Node.js `setInterval` takes, 2^31 − 1 ms;
+> Go, Python and .NET use the same cap for parity) is clamped to it with one
+> warning, `1e999` included; anything else (no match, below 0.001 s) gives the
+> default with one warning. The former Go cap (any value above 3600 s gave the
+> 5 s default, the soak's AG17) is gone. *Ports* (`DEMO_HTTP_PORT`,
+> `DEMO_GRPC_PORT`): `^[0-9]+$` in 1–65535, else the default with one warning
+> (Go gains the check; it passed the string to `net.Listen`). The port part of
+> a `host:port` address (`DEMO_REDIS_ADDR`, `DEMO_PG_HOST`): outside 1–65535 or
+> not digits gives the default port, as Go and .NET already did (Python gains
+> the range check; Node.js stops failing at start). Unset or blank is the
+> default, silently. The warning is one line per variable per process naming
+> the variable and the value used, never the value typed: `invalid value for
+> <NAME>, using the default <D>` / `<NAME> is above the maximum of 2147483 s,
+> using 2147483` — Go on standard error through the `log` package, Python on
+> logger `demo.config` (unchanged), Node.js and .NET one line on standard
+> error. *Why default + warning, not fail fast:* Python and .NET already fell
+> back, the soak sets these variables through `DEMO_ENV_FILE`, and a worker
+> that keeps running on a visible default is easier to diagnose than a
+> crash-looping pod; the owner may still pick fail fast (then every branch
+> above raises at start). A parity table of the same inputs is tested in each
+> language.
+> (2) **Drive scheduler (DE19 a).** The first `demo.drive` starts when the api
+> is ready (t0); the next ones at t0 + n × interval; each drive runs on its own,
+> so a slow request never delays or coalesces the next tick (Python's
+> `_every(..., concurrent=True)` and Node.js's fixed interval already did; Go
+> started one interval late and ran drives inline on a `time.Ticker`, .NET
+> awaited each drive before the next `PeriodicTimer` tick). The poller stays
+> sequential: an overrun skips the missed ticks, no burst.
+> (3) **Shutdown (DE19 b).** On SIGTERM or SIGINT no new drive or poll starts;
+> drives in flight are **not cancelled** and the worker waits for them **at most
+> 8 s**, then flushes telemetry for at most 5 s — about 13 s, below the app
+> pods' `terminationGracePeriodSeconds: 15` (`testing/k8s/demo/demo.sh`), so no
+> `demo.drive` is marked ERROR by the shutdown itself (Go marked it
+> `*errors.errorString` from `context.Canceled`; Node.js exited 1 s after the
+> signal). A drive still running after 8 s (the request timeout is 10 s) is
+> cut by the exit, its span unexported. Go: drives on `context.WithoutCancel`,
+> `driveGrace` 8 s, `demokit.FlushTimeout` 5 s; Node.js: `worker.stop()` 8 s,
+> `shutdown(5 s)`; .NET: `CancellationToken.None`, `Task.WhenAny(WhenAll,
+> Delay(8 s))`, `HostOptions.ShutdownTimeout` 10 s, then
+> `DemoHosting.FlushAtExit` — `ForceFlushOtelHelper` within
+> `DemoHosting.FlushTimeout` (5 s) overall, after the host stops and before its
+> disposal (code review 2026-12-01); Python: `asyncio.wait(pending,
+> timeout=8)`, `shutdown_telemetry(timeout_ms=5000)`, and a drive cancelled by
+> `asyncio.run` past the grace ends with no status and no outcome
+> (`CancelledError` caught in `drive_once`). Skipped ticks (item 6) are
+> reported once more at stop. `test_demo_apps.py`
+> `ShutdownBudget` reads the four constants against `demo.sh`. *(Fix round
+> 2026-12-01: the first text said "at most 11 s", above the pod grace.)*
+> (6) **Drives in flight are capped at 32** in the four workers: a tick at the
+> cap is skipped (the drive sequence does not advance) with one WARN record
+> `drive skipped: too many drives in flight` (`demo.drives_in_flight`,
+> `demo.ticks_skipped`) per minute at most (fix round 2026-12-01).
+> (4) **.NET api routes (DE19 c).** Only `GET /health`, as the other
+> languages; the extra `/ready` and `/healthz` routes are removed (no probe
+> or check uses them: `demo.sh` `app_probes` uses `/health` and TCP).
+> (5) **Node.js signals (DE19 d).** The stop sequence of each app moves to a
+> tested helper (`lib/lifecycle.js`: SIGTERM and SIGINT both call one
+> idempotent stop); the refutation's SIGINT finding is not reproduced from the
+> code, the test pins the behavior. **Reversal action** for (1)–(3): restore
+> the per-language parsers and schedulers (dated note; a DE-D11 re-run).
+
+> *Amended 2026-12-01 (task DE17, demo test and build hygiene; not yet
+> reviewed):* (a) **Go coverage gate**: `go/demo/cover.sh` runs `go test` with a
+> profile in Docker and fails under 90 % of statements, the profile without
+> `go/demo/gen/`, `internal/demotest/` and every `main.go` (wiring, as .NET
+> excludes `Program.cs`); measured 92.4 % at `4cbcbcc`, 93.6 % with DE16/DE19
+> (corrected 2026-12-01). `cover.sh` also runs `go test -race ./worker/` on the
+> digest-pinned Debian `golang:1.26` (outside the gate); both images by digest. `testing/verify.sh
+> demo-go` runs it after `gen.sh check`; the CI line is the owner's
+> (`.github/` is outside this task's edit scope). (b) **Node.js coverage scope**:
+> each app's logic moves out of `<app>/app.js` into factories tested with fakes
+> (`<app>/service.js`; `app.js` keeps the wiring — clients, listeners, signals
+> — and, as Go's `main.go`, stays out of the gate); the gate's include list is
+> `lib/`, `worker/`, `api/`, `backend/` with `**/app.js` and `**/main.js`
+> excluded. (c) **Demo tag inputs**: `demo-tag.sh` lists
+> `testing/k8s/build-demo.sh`. *(Owner ruling 2026-12-01: the npm packages'
+> `README.md` files stay excluded with every `*.md`, although `npm pack` puts
+> them in the Node.js images' tarballs — a README-only change keeps the tag;
+> the first draft of this amendment re-included them.)* `soak.py` `FREEZE_PATHS`
+> covers every `demo-tag.sh` input (`demo` and `testing/k8s/build-demo.sh`
+> added; a test parses the pathspecs). (d) **Go runtime
+> certificates**: the runtime stage copies `/etc/ssl/certs/ca-certificates.crt`
+> from the digest-pinned build image instead of an unpinned `apk add
+> ca-certificates`. (e) **.NET lock files**: `dotnet/demo/Directory.Build.props`
+> sets `RestorePackagesWithLockFile` and `RestoreLockedMode`; each demo project
+> commits its `packages.lock.json` (a dependency change restores once with
+> `-p:RestoreLockedMode=false`).
+
 ### DE-D8 — Exceptions in demo code follow ADR-014 by hand; instrumentations are left as they are
 **Choice**: demo spans use the tracer name `otel-libs-demo` (the scope check d
 selects them by).

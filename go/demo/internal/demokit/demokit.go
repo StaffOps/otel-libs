@@ -6,11 +6,15 @@ package demokit
 
 import (
 	"fmt"
+	"log"
+	"math"
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -117,18 +121,88 @@ func EnvOr(key, def string) string {
 	return def
 }
 
-// EnvSeconds reads a positive number of seconds (fractions allowed) from key;
-// unset, blank or invalid gives def.
+// MaxSeconds caps every seconds variable (DE-D7 amendment 2026-12-01): the
+// largest whole-second delay Node.js setInterval takes (2^31-1 ms); the four
+// languages share it.
+//
+// Soak marker: testing/k8s/soak/soak.py GO_FIX_MARKERS finds the text
+// "const MaxSeconds" in this file at a run's demo tag to know the tag has
+// DE16 (task K-go-int); keep the declaration in this file under this name.
+const MaxSeconds = 2147483
+
+// minSeconds is the smallest accepted seconds value (1 ms).
+const minSeconds = 0.001
+
+// decimalRE is the plain decimal every language accepts for a seconds value:
+// no sign, no inf/nan, no hex, no underscores.
+var decimalRE = regexp.MustCompile(`^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
+
+// asciiSpace is what the number rules trim (DE-D7 amendment 2026-12-01): ASCII
+// whitespace only, the same set in the four languages (strings.TrimSpace would
+// also drop U+0085, U+00A0 and other Unicode spaces).
+const asciiSpace = " \t\n\v\f\r"
+
+// portRE is the digits-only form of a port variable.
+var portRE = regexp.MustCompile(`^[0-9]+$`)
+
+var (
+	warnMu sync.Mutex
+	warned = map[string]bool{}
+	// warnf prints one configuration warning; a variable so tests can capture it.
+	warnf = log.Printf
+)
+
+// warnOnce prints the warning for key once per process. It names the
+// variable and the value used, never the value typed.
+func warnOnce(key, format string, args ...any) {
+	warnMu.Lock()
+	defer warnMu.Unlock()
+	if warned[key] {
+		return
+	}
+	warned[key] = true
+	warnf(format, args...)
+}
+
+// EnvSeconds reads a number of seconds (fractions allowed) from key (DE-D7
+// amendment 2026-12-01): unset or blank gives def; a plain decimal of at
+// least 0.001 is used, capped at MaxSeconds with one warning; anything else
+// gives def with one warning.
 func EnvSeconds(key string, def time.Duration) time.Duration {
-	v := strings.TrimSpace(os.Getenv(key))
+	v := strings.Trim(os.Getenv(key), asciiSpace)
 	if v == "" {
 		return def
 	}
-	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || f <= 0 || f > 3600 {
+	if decimalRE.MatchString(v) {
+		// A well-formed value too large for a float64 parses to +Inf with
+		// ErrRange; the cap below takes it.
+		f, _ := strconv.ParseFloat(v, 64)
+		if f > MaxSeconds {
+			warnOnce(key, "%s is above the maximum of %d s, using %d", key, MaxSeconds, MaxSeconds)
+			return MaxSeconds * time.Second
+		}
+		if f >= minSeconds {
+			return time.Duration(math.Round(f * float64(time.Second)))
+		}
+	}
+	warnOnce(key, "invalid value for %s, using the default %s", key, strconv.FormatFloat(def.Seconds(), 'f', -1, 64))
+	return def
+}
+
+// EnvPort reads a TCP port (1-65535, digits only) from key: unset or blank
+// gives def; anything else gives def with one warning.
+func EnvPort(key string, def int) int {
+	v := strings.Trim(os.Getenv(key), asciiSpace)
+	if v == "" {
 		return def
 	}
-	return time.Duration(f * float64(time.Second))
+	if portRE.MatchString(v) {
+		if p, err := strconv.Atoi(v); err == nil && p >= 1 && p <= 65535 {
+			return p
+		}
+	}
+	warnOnce(key, "invalid value for %s, using the default %d", key, def)
+	return def
 }
 
 // ReadSecretFile returns the content of a mounted secret file without
@@ -178,8 +252,9 @@ func HostPort(addr string, defPort int) (string, int) {
 	if err != nil {
 		return addr, defPort
 	}
+	// 1-65535 digits only, as in the four languages (strconv.Atoi takes "+80", DE18).
 	port, err := strconv.Atoi(p)
-	if err != nil || port <= 0 || port > 65535 {
+	if !portRE.MatchString(p) || err != nil || port <= 0 || port > 65535 {
 		return host, defPort
 	}
 	return host, port

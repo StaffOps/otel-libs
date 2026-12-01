@@ -508,6 +508,8 @@ jobs:
           persist-credentials: false
       - name: Regenerate and diff
         run: go/demo/gen.sh check
+      - name: Go demo unit tests (coverage gate 90 %; gen/, demotest/, main.go excluded; demo DE17 (a))
+        run: go/demo/cover.sh
 
   demo-go-images:
     # specs/demo-environment DE3a: the three Go demo images build from the repo
@@ -528,7 +530,8 @@ jobs:
 
   demo-node:
     # specs/demo-environment DE3c: unit tests of the Node.js demo apps' logic
-    # (nodejs/demo/lib, line/branch/function coverage gate 90 %) on the
+    # (lib/, worker/, api/, backend/ without app.js and main.js since demo
+    # DE17 (b), 2026-12-01; line/branch/function coverage gate 90 %) on the
     # demo images' Node.js line. nodejs/demo is its own package with its own
     # lockfile, outside the npm workspace (the published packages' checks do
     # not see it).
@@ -547,7 +550,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - name: Syntax check of the three apps
-        run: for f in */main.js */app.js; do node --check "$f"; done
+        run: for f in */main.js */app.js */service.js; do node --check "$f"; done
       - name: Build the three demo images (root context, linux/amd64, not pushed)
         working-directory: .
         run: |
@@ -781,11 +784,15 @@ jobs:
           # installed over it (downloaded to artifact_path, HELPER_VERSION from
           # the core's package.json), so the image runs this commit. Added by
           # demo DE12 (owner, 2026-11-27), reverting the B13 exclusion of
-          # 2026-11-04; python-custom-signals has no Dockerfile.demo yet (demo DE21).
+          # 2026-11-04.
           - context: nodejs
             dockerfile: nodejs/example/node-custom-signals/Dockerfile.demo
             artifact: node-packages
             artifact_path: nodejs/tarballs
+          # demo DE21 (2026-12-01): the custom-signals example on build-lib's wheel
+          # (artifact "packages" downloaded to python/packages, the default path).
+          - context: python
+            dockerfile: python/example/python-custom-signals/Dockerfile.demo
     steps:
       - uses: actions/checkout@v4
         with:

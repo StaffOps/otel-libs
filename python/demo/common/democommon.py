@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 from urllib.parse import unquote
 
@@ -124,38 +125,72 @@ def split_host_port(addr: str, default_port: int) -> tuple[str, int]:
         host, port = addr, ""
     if not host:
         raise ValueError("empty host")
-    return host, int(port) if port else default_port
+    # A port that is not 1-65535 digits gives the default port, as in Go and .NET (DE18).
+    if _DIGITS.fullmatch(port) and 1 <= int(port) <= 65535:
+        return host, int(port)
+    return host, default_port
 
 
 _log = logging.getLogger("demo.config")
 _warned: set[str] = set()
 
+# Cap of every seconds variable (DE-D7 amendment 2026-12-01): the largest
+# whole-second delay Node.js setInterval takes (2**31 - 1 ms); the four
+# languages share it.
+MAX_SECONDS = 2_147_483
+_MIN_SECONDS = 0.001
+# Plain decimal only: no sign, inf, nan, hex or underscores (float() takes them all).
+_DECIMAL = re.compile(r"([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
+_DIGITS = re.compile(r"[0-9]+")
 
-def _env_number(name: str, default, parse, environ: dict[str, str] | None):
-    """Parse ``name``; unset → ``default``; invalid or not > 0 → ``default`` with one warning per name."""
-    env = os.environ if environ is None else environ
-    raw = env.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        value = parse(raw)
-        if value > 0:
-            return value
-    except ValueError:
-        pass
+
+def _warn_once(name: str, message: str, *args) -> None:
+    """One warning per variable; it names the variable and the value used, never the value typed."""
     if name not in _warned:
         _warned.add(name)
-        # The variable's name only; its value may be anything the operator typed.
-        _log.warning("invalid value for %s, using the default %s", name, default)
+        _log.warning(message, *args)
+
+
+# What the number rules trim: ASCII whitespace only, the same set in the four
+# languages (str.strip() would also drop U+0085, U+00A0, U+001C-U+001F...).
+_ASCII_SPACE = " \t\n\v\f\r"
+
+
+def _raw(name: str, environ: dict[str, str] | None) -> str:
+    env = os.environ if environ is None else environ
+    return env.get(name, "").strip(_ASCII_SPACE)
+
+
+def env_seconds(name: str, default: float, environ: dict[str, str] | None = None) -> float:
+    """Seconds from ``name`` (DE-D7 amendment 2026-12-01).
+
+    Unset or blank → ``default``; a plain decimal of at least 0.001 is used,
+    capped at ``MAX_SECONDS`` with one warning; anything else → ``default``
+    with one warning.
+    """
+    raw = _raw(name, environ)
+    if not raw:
+        return default
+    if _DECIMAL.fullmatch(raw):
+        value = float(raw)  # a well-formed overflow is inf: the cap takes it
+        if value > MAX_SECONDS:
+            _warn_once(name, "%s is above the maximum of %d s, using %d", name, MAX_SECONDS, MAX_SECONDS)
+            return float(MAX_SECONDS)
+        if value >= _MIN_SECONDS:
+            return value
+    _warn_once(name, "invalid value for %s, using the default %s", name, f"{default:g}")
     return default
 
 
-def env_int(name: str, default: int, environ: dict[str, str] | None = None) -> int:
-    return _env_number(name, default, int, environ)
-
-
-def env_float(name: str, default: float, environ: dict[str, str] | None = None) -> float:
-    return _env_number(name, default, float, environ)
+def env_port(name: str, default: int, environ: dict[str, str] | None = None) -> int:
+    """A TCP port (1-65535, digits only) from ``name``; unset or blank → ``default``, else ``default`` + one warning."""
+    raw = _raw(name, environ)
+    if not raw:
+        return default
+    if _DIGITS.fullmatch(raw) and 1 <= int(raw) <= 65535:
+        return int(raw)
+    _warn_once(name, "invalid value for %s, using the default %d", name, default)
+    return default
 
 
 @dataclass(frozen=True)

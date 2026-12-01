@@ -22,7 +22,8 @@ ARG TARGETARCH=amd64
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/demo-backend ./backend
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-RUN apk add --no-cache ca-certificates
+# CA bundle from the digest-pinned build image, not an unpinned `apk add` (DE17 (d)).
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 # The backend applies demo/sql/schema.sql at start (DE-D3, DE-D4).
 COPY demo/sql/schema.sql /etc/otel-libs-demo/schema.sql
 COPY --from=build /out/demo-backend /usr/local/bin/demo-backend

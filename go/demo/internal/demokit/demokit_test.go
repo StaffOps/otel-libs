@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -324,26 +325,94 @@ func TestReadSecretFile(t *testing.T) {
 	}
 }
 
-func TestEnvHelpers(t *testing.T) {
-	t.Setenv("DEMO_S", "")
-	if EnvSeconds("DEMO_S", 5*time.Second) != 5*time.Second {
-		t.Error("unset → default")
-	}
-	t.Setenv("DEMO_S", "0.5")
-	if EnvSeconds("DEMO_S", 5*time.Second) != 500*time.Millisecond {
-		t.Error("fraction")
-	}
-	for _, bad := range []string{"x", "0", "-1", "4000"} {
-		t.Setenv("DEMO_S", bad)
-		if EnvSeconds("DEMO_S", time.Second) != time.Second {
-			t.Errorf("EnvSeconds(%q) must fall back", bad)
+// envSecondsCases is the parity table of the seconds rule (DE-D7 amendment
+// 2026-12-01); Python, Node.js and .NET test the same inputs.
+var envSecondsCases = []struct {
+	in   string
+	want float64 // seconds; -1 = the default
+	warn bool
+}{
+	{"", -1, false}, {"   ", -1, false},
+	{"5", 5, false}, {" 0.5 ", 0.5, false}, {"10800", 10800, false}, {"21600", 21600, false},
+	{".25", 0.25, false}, {"3.", 3, false}, {"1e3", 1000, false}, {"0.001", 0.001, false},
+	{"2147483", 2147483, false},
+	{"2147484", 2147483, true}, {"1e999", 2147483, true},
+	{"0", -1, true}, {"0.0009", -1, true}, {"1e-10", -1, true}, {"-1", -1, true}, {"+5", -1, true},
+	{"NaN", -1, true}, {"inf", -1, true}, {"Infinity", -1, true}, {"0x10", -1, true},
+	{"1_000", -1, true}, {"5s", -1, true}, {"x", -1, true}, {"1e", -1, true},
+	// Trimming: ASCII whitespace only (DE-D7 amendment 2026-12-01).
+	{"\t5\n", 5, false}, {"\v5\f\r", 5, false},
+	{"\u00855", -1, true}, {"\x1c5", -1, true}, {"\u00a05", -1, true}, {"\ufeff5", -1, true},
+	{"\u20035", -1, true},
+}
+
+func captureWarnings(t *testing.T) *[]string {
+	t.Helper()
+	var got []string
+	prev := warnf
+	warnf = func(format string, args ...any) { got = append(got, fmt.Sprintf(format, args...)) }
+	warnMu.Lock()
+	warned = map[string]bool{}
+	warnMu.Unlock()
+	t.Cleanup(func() { warnf = prev })
+	return &got
+}
+
+func TestEnvSecondsParityTable(t *testing.T) {
+	for _, c := range envSecondsCases {
+		got := captureWarnings(t)
+		t.Setenv("DEMO_S", c.in)
+		want := 7 * time.Second
+		if c.want >= 0 {
+			want = time.Duration(math.Round(c.want * float64(time.Second)))
+		}
+		if d := EnvSeconds("DEMO_S", 7*time.Second); d != want {
+			t.Errorf("EnvSeconds(%q) = %v, want %v", c.in, d, want)
+		}
+		if (len(*got) == 1) != c.warn || len(*got) > 1 {
+			t.Errorf("EnvSeconds(%q) warnings = %q, want warn=%v", c.in, *got, c.warn)
 		}
 	}
+}
+
+func TestEnvWarningsOncePerVariable(t *testing.T) {
+	got := captureWarnings(t)
+	t.Setenv("DEMO_S", "x")
+	EnvSeconds("DEMO_S", time.Second)
+	EnvSeconds("DEMO_S", time.Second)
+	t.Setenv("DEMO_P", "0")
+	EnvPort("DEMO_P", 8080)
+	EnvPort("DEMO_P", 8080)
+	want := []string{"invalid value for DEMO_S, using the default 1", "invalid value for DEMO_P, using the default 8080"}
+	if fmt.Sprint(*got) != fmt.Sprint(want) {
+		t.Errorf("warnings = %q, want %q", *got, want)
+	}
+}
+
+func TestEnvPortParityTable(t *testing.T) {
+	for in, want := range map[string]struct {
+		port int
+		warn bool
+	}{
+		"": {8080, false}, "1": {1, false}, " 9000 ": {9000, false}, "65535": {65535, false},
+		"0": {8080, true}, "65536": {8080, true}, "-1": {8080, true}, "+80": {8080, true},
+		"80.0": {8080, true}, "http": {8080, true}, "99999999999999999999": {8080, true},
+	} {
+		got := captureWarnings(t)
+		t.Setenv("DEMO_P", in)
+		if p := EnvPort("DEMO_P", 8080); p != want.port || (len(*got) == 1) != want.warn {
+			t.Errorf("EnvPort(%q) = %d warnings %q, want %d warn=%v", in, p, *got, want.port, want.warn)
+		}
+	}
+}
+
+func TestEnvHelpers(t *testing.T) {
 	t.Setenv("DEMO_E", "  v ")
 	if EnvOr("DEMO_E", "d") != "v" || EnvOr("DEMO_UNSET_XYZ", "d") != "d" {
 		t.Error("EnvOr")
 	}
-	for in, want := range map[string]string{"h:1": "h/1", "h": "h/9", "h:x": "h/9", "h:0": "h/9", "[::1]:7": "::1/7"} {
+	for in, want := range map[string]string{"h:1": "h/1", "h": "h/9", "h:x": "h/9", "h:0": "h/9", "[::1]:7": "::1/7",
+		"h:+80": "h/9", "h:65536": "h/9", "[::1]:99999": "::1/9"} {
 		h, p := HostPort(in, 9)
 		if got := fmt.Sprintf("%s/%d", h, p); got != want {
 			t.Errorf("HostPort(%q) = %s, want %s", in, got, want)

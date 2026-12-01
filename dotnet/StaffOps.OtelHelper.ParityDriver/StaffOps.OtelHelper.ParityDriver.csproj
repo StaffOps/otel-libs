@@ -15,7 +15,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Same versions as dotnet/example; no Grpc.Tools, the test service uses raw marshallers. -->
+    <!-- Same versions as dotnet/demo; no Grpc.Tools, the test service uses raw marshallers. -->
     <PackageReference Include="Grpc.AspNetCore.Server" Version="2.62.0" />
     <PackageReference Include="Grpc.Net.Client" Version="2.62.0" />
   </ItemGroup>

@@ -140,6 +140,146 @@ public class WorkerTests
         Assert.True(Orders(handler) >= 2);
     }
 
+    [Fact]
+    public async Task ExecuteAsync_ASlowDriveNeverDelaysTheNextTick()
+    {
+        using var release = new SemaphoreSlim(0);
+        var handler = new AsyncStubHandler(async (request, count) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/orders" && count == 1)
+            {
+                await release.WaitAsync(); // the first order hangs
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.Created);
+        });
+        var driver = new Driver(new HttpClient(handler) { BaseAddress = new Uri("http://api:8080/") }, new RecordingLogger<Driver>(), TimeSpan.FromMilliseconds(20));
+
+        await driver.StartAsync(CancellationToken.None);
+        for (var i = 0; i < 300 && handler.Orders < 4; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(handler.Orders >= 4, $"orders behind a hanging drive: {handler.Orders}");
+        release.Release();
+        await driver.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task StopAsync_AwaitsTheDriveInFlightWithoutCancellingIt()
+    {
+        using var spans = new SpanCollector();
+        using var started = new SemaphoreSlim(0);
+        using var release = new SemaphoreSlim(0);
+        var cancelled = false;
+        var handler = new AsyncStubHandler(async (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/orders")
+            {
+                started.Release();
+                await release.WaitAsync();
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.Created);
+        }, token => cancelled |= token.IsCancellationRequested);
+        var driver = new Driver(new HttpClient(handler) { BaseAddress = new Uri("http://api:8080/") }, new RecordingLogger<Driver>(), TimeSpan.FromHours(1));
+
+        await driver.StartAsync(CancellationToken.None);
+        Assert.True(await started.WaitAsync(TimeSpan.FromSeconds(10)));
+        var stopping = driver.StopAsync(CancellationToken.None);
+        await Task.Delay(50);
+        Assert.False(stopping.IsCompleted, "StopAsync returned before the drive in flight ended");
+        release.Release();
+        await stopping;
+
+        Assert.False(cancelled, "the stop must not cancel the drive in flight");
+        var drive = spans.Single("demo.drive");
+        Assert.Equal("ok", drive.GetTagItem("demo.outcome"));
+        Assert.Equal(ActivityStatusCode.Unset, drive.Status);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_AnUnexpectedDriveFailureIsLoggedAndTheDriverGoesOn()
+    {
+        var logger = new RecordingLogger<Driver>();
+        var handler = new AsyncStubHandler((request, count) => request.RequestUri!.AbsolutePath == "/orders"
+            ? throw new InvalidOperationException("not a transport error")
+            : Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+        var driver = new Driver(new HttpClient(handler) { BaseAddress = new Uri("http://api:8080/") }, logger, TimeSpan.FromMilliseconds(20));
+
+        await driver.StartAsync(CancellationToken.None);
+        for (var i = 0; i < 300 && handler.Orders < 2; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        await driver.StopAsync(CancellationToken.None);
+        Assert.True(handler.Orders >= 2);
+        Assert.Contains(logger.Entries, e => e.Message == "drive cycle failed" && e.Exception is InvalidOperationException);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_SkipsTicksAtTheInFlightCapWithOneWarning()
+    {
+        using var hang = new SemaphoreSlim(0);
+        var logger = new RecordingLogger<Driver>();
+        var handler = new AsyncStubHandler(async (request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/orders")
+            {
+                await hang.WaitAsync();
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.Created);
+        });
+        var driver = new Driver(new HttpClient(handler) { BaseAddress = new Uri("http://api:8080/") }, logger,
+            TimeSpan.FromMilliseconds(5), maxInFlight: 2, driveGrace: TimeSpan.FromMilliseconds(50));
+
+        await driver.StartAsync(CancellationToken.None);
+        for (var i = 0; i < 300 && !logger.Entries.Any(e => e.Message.StartsWith("drive skipped", StringComparison.Ordinal)); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        await Task.Delay(50); // more ticks at the cap: no second warning within the minute
+        Assert.Equal(2, handler.Orders);
+        Assert.Single(logger.Entries, e => e.Message == "drive skipped: too many drives in flight");
+        var began = DateTime.UtcNow;
+        await driver.StopAsync(CancellationToken.None);
+        // One final report at stop for the ticks skipped since the warning.
+        Assert.Equal(2, logger.Entries.Count(e => e.Message == "drive skipped: too many drives in flight"));
+        Assert.True(DateTime.UtcNow - began < TimeSpan.FromSeconds(5), "a hanging drive is awaited at most the grace");
+        hang.Release(2);
+    }
+
+    [Fact]
+    public void ShutdownBudget_FitsThePodGrace()
+    {
+        // demo.sh sets terminationGracePeriodSeconds: 15 on the app pods (testing/k8s/demo/test_demo_apps.py).
+        Assert.Equal(TimeSpan.FromSeconds(8), Driver.DriveGrace);
+        Assert.Equal(TimeSpan.FromSeconds(10), Driver.HostShutdownTimeout);
+        Assert.True(Driver.DriveGrace < Driver.HostShutdownTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(5), DemoHosting.FlushTimeout);
+        Assert.True(Driver.DriveGrace + DemoHosting.FlushTimeout < TimeSpan.FromSeconds(15));
+        Assert.Equal(32, Driver.MaxInFlight);
+    }
+
+    private sealed class AsyncStubHandler(Func<HttpRequestMessage, int, Task<HttpResponseMessage>> respond, Action<CancellationToken>? onToken = null) : HttpMessageHandler
+    {
+        private int _orders;
+
+        public int Orders => Volatile.Read(ref _orders);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var count = request.RequestUri!.AbsolutePath == "/orders" ? Interlocked.Increment(ref _orders) : 0;
+            var response = await respond(request, count);
+            onToken?.Invoke(cancellationToken);
+            return response;
+        }
+    }
+
     private static int Orders(StubHandler handler)
     {
         lock (handler.Requests)

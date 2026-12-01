@@ -26,6 +26,20 @@ import soakcount  # noqa: E402
 from guard import sp  # noqa: E402
 from test_loop import RUN, Base, Clock, RealClock, hooked  # noqa: E402
 
+# Hermetic: the K-go-int content check runs git at the demo tag; the soak tests
+# answer "no DE16/DE19" by default (no git in the test image), and a test that
+# needs the fix patches tag_has_go_interval_fix itself.
+REAL_TAG_CHECK = soak.tag_has_go_interval_fix
+
+
+def setUpModule():
+    soak.tag_has_go_interval_fix = lambda tag: False
+
+
+def tearDownModule():
+    soak.tag_has_go_interval_fix = REAL_TAG_CHECK
+
+
 T0 = 1_795_000_000.0
 
 
@@ -1217,6 +1231,26 @@ class Mode(Base):
         self.assertIsNotNone(win["skew_s"])
         self.assertIn("deleted_after_post_s", win["phase"])
         self.assertIn("next: python3 -I testing/k8s/verify.py soak shut", out)
+
+    def test_shut_records_go_first_drive_with_the_observed_rule(self):
+        """Code review 2026-12-01 (HIGH): K-shut's window-start worker record
+        follows the same DE16/DE19 content check as run and cal (computed inside
+        worker_record): with the markers at the tag, Go carries first_drive_rule
+        = observed; without them it stays unmeasured."""
+        saved = soak.tag_has_go_interval_fix
+        try:
+            soak.tag_has_go_interval_fix = lambda tag: tag == "abc1234"
+            self.shut_run()
+        finally:
+            soak.tag_has_go_interval_fix = saved
+        start = json.loads((self.dir / "runs" / RUN / "workers.json").read_text())["start"]
+        self.assertEqual(start["workers"]["go"]["first_drive_rule"], "observed", start)
+
+    def test_shut_keeps_go_unmeasured_without_the_markers(self):
+        self.shut_run()
+        start = json.loads((self.dir / "runs" / RUN / "workers.json").read_text())["start"]
+        self.assertNotIn("first_drive_rule", start["workers"]["go"])
+        self.assertIn("predate demo DE16/DE19", start["workers"]["go"]["source"])
 
     def test_delete_failure_invalidates(self):
         rc, out, err, *_ = self.shut_run(delete_fails=True)

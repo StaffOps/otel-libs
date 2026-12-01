@@ -448,15 +448,25 @@ def scoped_gates(verdicts: list, extra: dict[str, tuple[bool, str]]) -> dict[str
 # ── windows and drain (SR15 "Windows and drain (r6.2)", K0e H6) ──
 
 
+def _go_legacy(lang: str, w: dict) -> bool:
+    """Go without a recorded first drive and without ``first_drive_rule`` =
+    "observed": images before demo DE16/DE19, whose worker drove first at start
+    + interval (corrected 2026-12-01: with DE16/DE19 Go drives at t0 and the
+    soak records its first drive like the others; offline re-reads of older
+    workers.json keep the startedAt rule)."""
+    return lang == "go" and w.get("first_drive") is None and w.get("first_drive_rule") != "observed"
+
+
 def window_t1(workers: dict[str, dict], quiesce: float) -> tuple[float, dict[str, float]]:
-    """t1 per language and overall (the latest): Go from the worker's
-    ``startedAt`` + quiesce (its first drive is at start + interval), the others
-    from their observed first ``demo.drive`` + quiesce."""
+    """t1 per language and overall (the latest): each language from its
+    observed first ``demo.drive`` + quiesce; Go without a recorded first drive
+    (pre-DE16/DE19 runs) from the worker's ``startedAt`` + quiesce."""
     per = {}
     for lang, w in workers.items():
-        base = w.get("startedAt") if lang == "go" else w.get("first_drive")
+        legacy = _go_legacy(lang, w)
+        base = w.get("startedAt") if legacy else w.get("first_drive")
         if base is None:
-            raise ValueError(f"{lang}: no {'startedAt' if lang == 'go' else 'first demo.drive'} for t1")
+            raise ValueError(f"{lang}: no {'startedAt' if legacy else 'first demo.drive'} for t1")
         per[lang] = float(base) + quiesce
     return max(per.values()), per
 
@@ -467,7 +477,7 @@ def next_drive_ok(workers: dict[str, dict], interval: float, t2: float, quiesce:
     bad = []
     end = t2 + quiesce
     for lang, w in workers.items():
-        nxt = (float(w["startedAt"]) + interval if lang == "go" else float(w["first_drive"]) + interval)
+        nxt = float(w["startedAt"] if _go_legacy(lang, w) else w["first_drive"]) + interval
         if nxt <= end:
             bad.append(f"{lang}: next demo.drive at {sp.iso(nxt)} <= t2 + quiesce {sp.iso(end)}")
     return bad

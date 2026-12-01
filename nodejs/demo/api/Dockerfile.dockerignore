@@ -12,6 +12,7 @@
 !nodejs/demo/lib/
 !nodejs/demo/api/main.js
 !nodejs/demo/api/app.js
+!nodejs/demo/api/service.js
 **/node_modules
 **/dist
 **/coverage

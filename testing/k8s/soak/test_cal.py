@@ -28,6 +28,20 @@ import soak  # noqa: E402
 import soakcount  # noqa: E402
 from test_loop import FAKE, RUN, FakeCluster  # noqa: E402
 
+# Hermetic: the K-go-int content check runs git at the demo tag; the soak tests
+# answer "no DE16/DE19" by default (no git in the test image), and a test that
+# needs the fix patches tag_has_go_interval_fix itself.
+REAL_TAG_CHECK = soak.tag_has_go_interval_fix
+
+
+def setUpModule():
+    soak.tag_has_go_interval_fix = lambda tag: False
+
+
+def tearDownModule():
+    soak.tag_has_go_interval_fix = REAL_TAG_CHECK
+
+
 NOW = 1_800_000_000.0
 # Fixed spans per request per app and scenario (what the simulated demo emits).
 K = {"api": {"ok": 3, "business_error": 2, "db_error": 2, "unhandled": 2},
@@ -239,12 +253,25 @@ class Derivations(unittest.TestCase):
         pods = [pod("go", NOW + 5), pod("python", NOW + 10), pod("node", NOW + 12)]
         w = cal.first_drives(s, pods, NOW, ("go", "python", "node", "dotnet"))
         self.assertIsNone(w["go"]["first_drive"])
-        self.assertIn("unmeasured: Go drives first at start + DEMO_INTERVAL_SECONDS", w["go"]["source"])
+        self.assertIn("predate demo DE16/DE19", w["go"]["source"])
+        self.assertNotIn("first_drive_rule", w["go"])
         self.assertEqual((w["python"]["first_drive"], w["python"]["first_drive_delay_s"]), (NOW + 45, 35.0))
         self.assertIn("upper bound", w["python"]["source"])
         self.assertIsNone(w["node"]["first_drive"])
         self.assertIn("unmeasured: no step", w["node"]["source"])
         self.assertEqual(w["dotnet"]["note"], "no Running worker pod")
+
+    def test_first_drives_reads_go_like_the_others_with_de16_de19(self):
+        """Corrected 2026-12-01: go_measured (the images contain DE16/DE19) reads
+        Go's first drive from the copy step, marked first_drive_rule=observed."""
+        s = [series({"service_name": "demo-go-api"}, [(NOW + 30, 3)])]
+        pods = [pod("go", NOW + 5)]
+        w = cal.first_drives(s, pods, NOW, ("go",), go_measured=True)
+        self.assertEqual((w["go"]["first_drive"], w["go"]["first_drive_delay_s"]), (NOW + 30, 25.0))
+        self.assertEqual(w["go"]["first_drive_rule"], "observed")
+        none = cal.first_drives([], pods, NOW, ("go",), go_measured=True)
+        self.assertIsNone(none["go"]["first_drive"])
+        self.assertIn("unmeasured: no step", none["go"]["source"])
 
     def test_drive_conflicts(self):
         w = {"go": {"startedAt": NOW}, "python": {"startedAt": NOW, "first_drive": NOW + 30},
@@ -655,6 +682,18 @@ class CliAndCluster(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.main("cal", "--run", RUN, "--steps", "a,b")
 
+    def test_cal_refuses_a_go_interval_above_3600_without_de16_in_the_tag(self):
+        """K-go-int: the DE16 check replaces K-cal's former warning; refused before any read or write."""
+        saved = soak.tag_has_go_interval_fix
+        soak.tag_has_go_interval_fix = lambda tag: False
+        try:
+            rc, out, err = self.main("cal", "--run", RUN, "--tag", "abc1234", "--langs", "go,python")
+        finally:
+            soak.tag_has_go_interval_fix = saved
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("does not contain demo task DE16", err)
+        self.assertIn("abc1234", err)
+
     def test_cal_mode_on_the_fake_cluster(self):
         """Pre-flight, gate, hook (worker interval 21600), the k6 windows through
         the loop, each Job deleted after its logs, the outputs written, and the
@@ -679,6 +718,9 @@ class CliAndCluster(unittest.TestCase):
         cal.CAL_MIX, cal.CAL_CLASSES = dict(plan.mix), dict(plan.classes)
         saved_mem = soak.k6_memory_check
         soak.k6_memory_check = lambda *a: None
+        # K-go-int: Go at the 21600 s interval needs demo DE16 in the tag; the tag here has it.
+        saved_fix = soak.tag_has_go_interval_fix
+        soak.tag_has_go_interval_fix = lambda tag: tag == "abc1234"
 
         class FakeReader:
             def __init__(self, kube):
@@ -742,6 +784,7 @@ class CliAndCluster(unittest.TestCase):
              guard.wait_copy_counts, guard.copy_totals, guard.window_read, soak.Loop, soak.CalOps,
              soak.Kube.apply, cal.CAL_MIX, cal.CAL_CLASSES, soak.KubeReader) = saved
             soak.k6_memory_check = saved_mem
+            soak.tag_has_go_interval_fix = saved_fix
         self.assertEqual(rc, 0, out + err)
         d = self.dir / "runs" / RUN
         self.assertIn("*/worker DEMO_INTERVAL_SECONDS=21600", (d / "soak.env").read_text())

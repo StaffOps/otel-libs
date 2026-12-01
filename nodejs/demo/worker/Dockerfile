@@ -49,7 +49,7 @@ RUN npm install --no-save --omit=dev --ignore-scripts --no-audit --no-fund /tmp/
  && npm cache clean --force && rm -rf /tmp/tarballs /tmp/deps-*
 
 COPY nodejs/demo/lib/ /app/lib/
-COPY nodejs/demo/worker/main.js nodejs/demo/worker/app.js /app/worker/
+COPY nodejs/demo/worker/main.js nodejs/demo/worker/app.js nodejs/demo/worker/service.js /app/worker/
 
 USER node
 CMD ["node", "worker/main.js"]

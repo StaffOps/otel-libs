@@ -20,6 +20,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -81,8 +82,8 @@ func run() error {
 		run:    demokit.RunID(),
 	}
 
-	port := demokit.EnvOr("DEMO_GRPC_PORT", "50051")
-	lis, err := net.Listen("tcp", ":"+port)
+	port := demokit.EnvPort("DEMO_GRPC_PORT", 50051)
+	lis, err := net.Listen("tcp", ":"+strconv.Itoa(port))
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}

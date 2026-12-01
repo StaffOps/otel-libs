@@ -46,6 +46,10 @@ async def drive_once(http, api_url: str, tracer: Tracer, seq: int) -> int | None
     ) as span:
         try:
             response = await http.post(f"{api_url}/orders", json=order.to_json())
+        except asyncio.CancelledError:
+            # Cut off at shutdown past the drive grace (DE-D7 amendment 2026-12-01 (3)): not a
+            # failure of the order, so the span keeps no status and no outcome; the task ends.
+            return None
         except Exception as e:  # noqa: BLE001 - transport failure: recorded as error.type, no event
             span.set_status(Status(StatusCode.ERROR))
             span.set_attribute("error.type", type(e).__name__)
@@ -152,18 +156,40 @@ async def _guarded(step) -> None:
         logger.warning("loop step failed", extra={"error.type": type(e).__name__})
 
 
-async def _every(seconds: float, stop: asyncio.Event, step, concurrent: bool = False) -> None:
+# Shutdown budget (DE-D7 amendment 2026-12-01): drives in flight get at most
+# DRIVE_GRACE_SECONDS, then the telemetry flush at most FLUSH_TIMEOUT_MS,
+# together below the pod's terminationGracePeriodSeconds (15 s, demo.sh).
+DRIVE_GRACE_SECONDS = 8.0
+FLUSH_TIMEOUT_MS = 5_000
+# Drives running at once; a tick at the cap is skipped, the same cap in the four languages.
+MAX_IN_FLIGHT = 32
+SKIP_WARN_EVERY_SECONDS = 60.0
+
+
+async def _every(seconds: float, stop: asyncio.Event, step, concurrent: bool = False,
+                 grace: float = DRIVE_GRACE_SECONDS, max_in_flight: int = MAX_IN_FLIGHT) -> None:
     """Run ``step`` at a fixed rate: ticks at start + n × ``seconds`` (DE-D7 r3.5).
 
     ``concurrent``: each tick starts the step as a task, so a slow request
-    never delays the next one (the driver); otherwise a step that overruns its
-    tick makes the missed ticks lapse (the poller), never a burst of catch-up runs.
+    never delays the next one (the driver); a tick with ``max_in_flight`` steps
+    running is skipped, with one warning per minute at most; when stopped, the
+    steps in flight get at most ``grace`` seconds (DE-D7 amendment 2026-12-01).
+    Otherwise a step that overruns its tick makes the missed ticks lapse (the
+    poller), never a burst of catch-up runs.
     """
     loop = asyncio.get_running_loop()
     pending: set[asyncio.Task] = set()
     deadline = loop.time()
+    last_warn: float | None = None
+    skipped = 0
     while not stop.is_set():
-        if concurrent:
+        if concurrent and len(pending) >= max_in_flight:
+            skipped += 1
+            if last_warn is None or loop.time() - last_warn >= SKIP_WARN_EVERY_SECONDS:
+                logger.warning("drive skipped: too many drives in flight",
+                               extra={"demo.drives_in_flight": max_in_flight, "demo.ticks_skipped": skipped})
+                last_warn, skipped = loop.time(), 0
+        elif concurrent:
             task = asyncio.create_task(_guarded(step))
             pending.add(task)
             task.add_done_callback(pending.discard)
@@ -177,8 +203,11 @@ async def _every(seconds: float, stop: asyncio.Event, step, concurrent: bool = F
             await asyncio.wait_for(stop.wait(), timeout=deadline - now)
         except asyncio.TimeoutError:
             pass
+    if skipped:  # the ticks skipped since the last warning, once at stop
+        logger.warning("drive skipped: too many drives in flight",
+                       extra={"demo.drives_in_flight": max_in_flight, "demo.ticks_skipped": skipped})
     if pending:
-        await asyncio.gather(*pending)
+        await asyncio.wait(pending, timeout=grace)
 
 
 async def run() -> None:  # pragma: no cover - process wiring, run by the image smoke
@@ -189,8 +218,8 @@ async def run() -> None:  # pragma: no cover - process wiring, run by the image 
     api_url = os.environ.get("DEMO_API_URL", f"http://demo-{dc.LANG}-api:8080").rstrip("/")
     host, port = dc.split_host_port(os.environ.get("DEMO_REDIS_ADDR", "demo-redis:6379"), 6379)
     password = dc.read_secret_file(os.environ.get("DEMO_REDIS_PASSWORD_FILE"), "DEMO_REDIS_PASSWORD_FILE")
-    interval = dc.env_float("DEMO_INTERVAL_SECONDS", 5.0)
-    poll = dc.env_float("DEMO_POLL_SECONDS", 2.0)
+    interval = dc.env_seconds("DEMO_INTERVAL_SECONDS", 5.0)
+    poll = dc.env_seconds("DEMO_POLL_SECONDS", 2.0)
     consumer = socket.gethostname()
 
     stop = asyncio.Event()
@@ -231,7 +260,7 @@ def main() -> None:  # pragma: no cover - process wiring, run by the image smoke
         asyncio.run(run())
     finally:
         try:
-            staffops_otel_helper.shutdown_telemetry(timeout_ms=5_000)
+            staffops_otel_helper.shutdown_telemetry(timeout_ms=FLUSH_TIMEOUT_MS)
         except RuntimeError as e:
             logger.warning("telemetry shutdown incomplete: %s", e)
 

@@ -36,10 +36,9 @@ app.MapPost("/orders", (OrderRequest? order, OrderEndpoint endpoint, Cancellatio
     endpoint.HandleAsync(order, cancellationToken));
 // Probe paths: excluded from traces by the helper's health-path filter (design D5).
 // GET /health (DE-D7 r3.4, DE-D11 r3.6): 200 only when Redis is connected and the backend answers
-// SERVING; the worker waits for it before its first order. /ready is the same; /healthz is liveness.
+// SERVING; the worker waits for it before its first order. The only probe path, as in the other
+// languages (DE19 (c)): liveness is the pod's TCP check.
 app.MapGet("/health", Ready);
-app.MapGet("/ready", Ready);
-app.MapGet("/healthz", () => Results.Ok("ok"));
 app.Run();
 
 static async Task<IResult> Ready(ApiHealth health, CancellationToken cancellationToken) =>

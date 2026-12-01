@@ -94,7 +94,12 @@ func run() error {
 		if !w.waitForAPI(ctx, time.Second) {
 			return
 		}
-		every(ctx, demokit.EnvSeconds("DEMO_INTERVAL_SECONDS", 5*time.Second), func(seq uint64) { w.drive(ctx, seq) })
+		// Drives in flight are not cancelled by SIGTERM: each ends under the
+		// client's 10 s timeout and driveEvery waits for it, at most driveGrace (DE-D7 amendment
+		// 2026-12-01, DE19).
+		driveCtx := context.WithoutCancel(ctx)
+		driveEvery(ctx, demokit.EnvSeconds("DEMO_INTERVAL_SECONDS", 5*time.Second), driveGrace,
+			func(seq uint64) { w.drive(driveCtx, seq) }, w.skippedDrives)
 	}()
 	go func() {
 		defer wg.Done()
@@ -103,22 +108,6 @@ func run() error {
 	logger.Info("demo worker started", "messaging.destination.name", demokit.StreamKey)
 	wg.Wait()
 	return nil
-}
-
-// every calls fn with 1, 2, 3, ... once per interval until ctx is done.
-func every(ctx context.Context, interval time.Duration, fn func(seq uint64)) {
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	var seq uint64
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			seq++
-			fn(seq)
-		}
-	}
 }
 
 // ensureGroup creates the consumer group (and the stream), waiting for Redis

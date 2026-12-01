@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	otelhelper "github.com/staffops/otel-libs/go"
@@ -43,6 +45,97 @@ type worker struct {
 	stream    stream
 	redisHost string
 	redisPort int
+}
+
+// Shutdown budget (DE-D7 amendment 2026-12-01): drives in flight get at most
+// driveGrace, then the telemetry flush at most FlushTimeout (demokit.Setup),
+// together below the pod's terminationGracePeriodSeconds (15 s, demo.sh).
+const driveGrace = 8 * time.Second
+
+// maxInFlight caps the drives running at once; a tick at the cap is skipped
+// (DE-D7 amendment 2026-12-01), the same cap in the four languages.
+const maxInFlight = 32
+
+// skipWarnEvery rate-limits the skipped-tick warning.
+const skipWarnEvery = time.Minute
+
+// driveEvery starts fn(1) at once and fn(n) at start + (n-1) x interval, each
+// in its own goroutine, so a slow drive never delays or coalesces the next one
+// (DE-D7 amendment 2026-12-01, DE19). A tick with maxInFlight drives running
+// is skipped (seq does not advance); skipped(n) reports the n ticks skipped
+// since the last report, at most once per skipWarnEvery, and once more at stop
+// for the ticks skipped since. When ctx is done it starts no more and waits
+// for the drives in flight, at most grace.
+//
+// Soak marker: testing/k8s/soak/soak.py GO_FIX_MARKERS finds the text
+// "func driveEvery" in this file at a run's demo tag to know the tag has DE19
+// (Go drives at t0, task K-go-int); keep the function in this file under this name.
+func driveEvery(ctx context.Context, interval, grace time.Duration, fn func(seq uint64), skipped func(n int)) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	var wg sync.WaitGroup
+	var running atomic.Int64
+	var seq uint64
+	var lastWarn time.Time
+	pending := 0
+	for ctx.Err() == nil {
+		if running.Load() >= maxInFlight {
+			pending++
+			if now := time.Now(); now.Sub(lastWarn) >= skipWarnEvery {
+				skipped(pending)
+				lastWarn, pending = now, 0
+			}
+		} else {
+			seq++
+			running.Add(1)
+			wg.Add(1)
+			go func(n uint64) {
+				defer wg.Done()
+				defer running.Add(-1)
+				fn(n)
+			}(seq)
+		}
+		select {
+		case <-ctx.Done():
+		case <-t.C:
+		}
+	}
+	if pending > 0 {
+		skipped(pending)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(grace):
+	}
+}
+
+// skippedDrives is the rate-limited warning of driveEvery's skipped ticks.
+func (w *worker) skippedDrives(n int) {
+	w.logger.Warn("drive skipped: too many drives in flight", "demo.drives_in_flight", maxInFlight,
+		"demo.ticks_skipped", n)
+}
+
+// every calls fn with 1, 2, 3, ... once per interval until ctx is done, one
+// call at a time; a call that overruns its tick lets the missed ticks lapse
+// (time.Ticker drops them), never a burst (the poller).
+func every(ctx context.Context, interval time.Duration, fn func(seq uint64)) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	var seq uint64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			seq++
+			fn(seq)
+		}
+	}
 }
 
 // drive sends the seq-th order of the cycle in a new root span demo.drive.
@@ -123,6 +216,9 @@ func (w *worker) fail(ctx context.Context, span trace.Span, errorType string, st
 func (w *worker) poll(ctx context.Context) {
 	msgs, err := w.stream.Read(demokit.Untraced(ctx))
 	if err != nil {
+		if ctx.Err() != nil {
+			return // shutting down: the cancelled read is not a failure
+		}
 		w.logger.WarnContext(ctx, "stream read failed", "error", err.Error())
 		if strings.HasPrefix(err.Error(), "NOGROUP") {
 			_ = w.stream.CreateGroup(ctx) // the stream or group was deleted: recreate it

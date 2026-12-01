@@ -148,8 +148,9 @@ step_demo_tests() {
 }
 
 # specs/demo-environment DE1: committed Go stubs match a regeneration; go/demo
-# module tidy, builds and vets (same command as the CI job demo-go-stubs).
-step_demo_go() { "$root/go/demo/gen.sh" check; }
+# module tidy, builds and vets (same command as the CI job demo-go-stubs); DE17
+# (a): unit tests with the 90 % coverage gate (gen, demotest and main.go excluded).
+step_demo_go() { "$root/go/demo/gen.sh" check && "$root/go/demo/cover.sh"; }
 
 # specs/demo-environment DE3c: unit tests (coverage gate 90 %) and syntax check of
 # the Node.js demo apps, on a copy (npm ci writes node_modules; the checkout stays
@@ -162,7 +163,7 @@ step_demo_node() {
     cd /w/nodejs/demo
     npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
     npm test
-    for f in */main.js */app.js; do node --check "$f"; done'
+    for f in */main.js */app.js */service.js; do node --check "$f"; done'
 }
 
 # specs/demo-environment DE3b: unit tests (coverage gate 90 %) of the Python demo

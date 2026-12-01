@@ -13,6 +13,7 @@
 !nodejs/demo/lib/
 !nodejs/demo/backend/main.js
 !nodejs/demo/backend/app.js
+!nodejs/demo/backend/service.js
 **/node_modules
 **/dist
 **/coverage

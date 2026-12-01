@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import httpx
 import pytest
@@ -48,6 +49,25 @@ def test_drive_non_2xx_sets_error_type_without_event(otel):
     assert rec.body == "order request failed" and rec.severity_number.value == 13
     assert rec.attributes["http.response.status_code"] == 422
     assert rec.span_id == drive.context.span_id
+
+
+def test_drive_cut_off_at_shutdown_is_not_an_error(otel):
+    async def go():
+        async def handler(request):
+            await asyncio.sleep(10)
+            return httpx.Response(201)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            task = asyncio.create_task(worker.drive_once(http, "http://api", otel.tracer, 1))
+            await asyncio.sleep(0.05)
+            task.cancel()
+            return await task
+
+    assert asyncio.run(go()) is None
+    (drive,) = otel.finished("demo.drive")
+    assert drive.status.status_code is StatusCode.UNSET
+    assert "demo.outcome" not in drive.attributes and "error.type" not in drive.attributes
+    assert not otel.records()
 
 
 def test_drive_transport_failure(otel):
@@ -164,6 +184,55 @@ def test_every_concurrent_keeps_the_rate_while_a_step_is_slow():
     assert len(starts) == 4
     assert starts[3] - t0 < 0.19  # four starts in ~0.15 s: no waiting for the slow steps
     assert end - starts[3] >= 0.19  # the pending steps are awaited before returning
+
+
+def test_every_concurrent_waits_for_steps_in_flight_at_most_the_grace():
+    async def go():
+        loop = asyncio.get_running_loop()
+        stop = asyncio.Event()
+
+        async def step():
+            stop.set()
+            await asyncio.sleep(10)  # hangs past the grace
+
+        t0 = loop.time()
+        await worker._every(0.05, stop, step, concurrent=True, grace=0.05)
+        return loop.time() - t0
+
+    assert asyncio.run(go()) < 1.0
+
+
+def test_every_concurrent_skips_ticks_at_the_in_flight_cap(caplog):
+    starts = []
+
+    async def go():
+        stop = asyncio.Event()
+        hang = asyncio.Event()
+
+        async def step():
+            starts.append(1)
+            await hang.wait()
+
+        async def stopper():
+            await asyncio.sleep(0.1)  # ~10 ticks at 0.01 s with the cap of 2 reached at once
+            stop.set()
+            hang.set()
+
+        await asyncio.gather(worker._every(0.01, stop, step, concurrent=True, max_in_flight=2), stopper())
+
+    with caplog.at_level(logging.WARNING, logger=worker.logger.name):
+        asyncio.run(go())
+    assert len(starts) == 2
+    skips = [r for r in caplog.records if r.getMessage() == "drive skipped: too many drives in flight"]
+    assert len(skips) == 2  # rate-limited: the first skip, then once more at stop
+    assert skips[1].__dict__["demo.ticks_skipped"] >= 1
+
+
+def test_shutdown_budget_fits_the_pod_grace():
+    # demo.sh sets terminationGracePeriodSeconds: 15 on the app pods (testing/k8s/demo/test_demo_apps.py).
+    assert worker.DRIVE_GRACE_SECONDS == 8.0
+    assert worker.DRIVE_GRACE_SECONDS + worker.FLUSH_TIMEOUT_MS / 1000 < 15
+    assert worker.MAX_IN_FLIGHT == 32
 
 
 def test_every_sequential_skips_missed_ticks():

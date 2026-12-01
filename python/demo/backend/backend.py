@@ -250,7 +250,7 @@ async def serve() -> None:  # pragma: no cover - process wiring, run by the imag
     health_servicer = health.HealthServicer()
     health_servicer.set("", health_pb2.HealthCheckResponse.SERVING)
     health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
-    port = dc.env_int("DEMO_GRPC_PORT", 50051)
+    port = dc.env_port("DEMO_GRPC_PORT", 50051)
     server.add_insecure_port(f"[::]:{port}")
 
     # SIGTERM → graceful stop, so main() flushes telemetry afterwards.

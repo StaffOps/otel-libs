@@ -131,11 +131,22 @@ READ_TIMEOUT_S = 25        # one kubectl / service-proxy call (review M5)
 READ_BUDGET = 0.8          # a guard read must end within this share of the interval
 STOP_BACKOFF_S = (5, 10, 20, 40, 60)
 TICK_MIN_S = 0.5           # the shortest sleep between two tick calls (K-shut)
-# The Go demo worker reads DEMO_INTERVAL_SECONDS with demokit.EnvSeconds, which
-# returns the 5 s default for any value above 3600 (go/demo/internal/demokit/
-# demokit.go:128, frozen). Python, Node.js and .NET take any positive value.
-# Measured in run kshut-20261126b: with 10800 the Go worker drove every 5 s.
+# Before demo task DE16 the Go demo worker read DEMO_INTERVAL_SECONDS with a
+# demokit.EnvSeconds that returned the 5 s default for any value above 3600
+# (measured in run kshut-20261126b: with 10800 the Go worker drove every 5 s,
+# soak AG17). DE16 makes the four languages take any positive value up to
+# 2147483 s (demo design DE-D7 amendment 2026-12-01), and DE19 makes the Go
+# worker drive at t0. Both are detected by content at the run's demo tag (task
+# K-go-int, code review 2026-12-01: survives squash and rebase): every marker
+# below must be found in its file at the tag. A Go interval above 3600 s needs
+# them, and they select the observed first-drive rule for Go
+# (go_first_drive_measured). The markers must stay in those files (a comment
+# next to each one says so).
 GO_MAX_WORKER_INTERVAL_S = 3600
+GO_FIX_MARKERS = (
+    ("go/demo/internal/demokit/demokit.go", "const MaxSeconds"),  # DE16: no 3600 s cap
+    ("go/demo/worker/worker.go", "func driveEvery"),              # DE19: drive at t0
+)
 K6_WAITING = ("ImagePullBackOff", "ErrImagePull", "InvalidImageName", "CreateContainerConfigError",
               "CreateContainerError", "CrashLoopBackOff")
 
@@ -1297,8 +1308,8 @@ def main(argv: list[str] | None = None) -> int:
     shp = sub.add_parser("shut", parents=[common], help="K-shut + K3 + K5 (design K-D22 draft)")
     shp.add_argument("--rate", type=int, required=True, help="req/s per language (the K8b rate)")
     shp.add_argument("--worker-interval", type=int, required=True,
-                     help="the hook's */worker DEMO_INTERVAL_SECONDS (at most 3600 with go: the Go "
-                          "worker ignores a larger value)")
+                     help="the hook's */worker DEMO_INTERVAL_SECONDS (above 3600 with go only when the "
+                          "demo tag contains demo task DE16, GO_FIX_MARKERS)")
     shp.add_argument("--kcal", type=Path, required=True, help="K-cal's soak-cal.json (recorded in shut-input.json)")
     shp.add_argument("--pre", type=int, default=shut.DEFAULT_PRE_S, help="seconds of the phase=pre scenario")
     shp.add_argument("--post", type=int, default=shut.DEFAULT_POST_S, help="seconds of the phase=post scenario")
@@ -1397,7 +1408,9 @@ def _state(args: argparse.Namespace, kube: Kube, record: dict, *, reservoir: boo
     return state
 
 
-FREEZE_PATHS = ("go", "python", "nodejs", "dotnet", "testing/k8s/demo")
+# The run-start dirty check: every input of the demo image tag (demo-tag.sh's
+# pathspecs, a test keeps them covered) plus testing/k8s/demo.
+FREEZE_PATHS = ("demo", "go", "python", "nodejs", "dotnet", "testing/k8s/demo", "testing/k8s/build-demo.sh")
 
 
 def provenance(kube: Kube, tag: str, langs: list[str]) -> dict:
@@ -1485,11 +1498,14 @@ def _setup(args: argparse.Namespace, kube: Kube, reader: "KubeReader", cfg: guar
 QUIESCE_GAP_SLACK_S = 30
 
 
-def worker_record(ops: "CalOps", hook_t: float, langs, *, start: bool) -> dict:
+def worker_record(ops: "CalOps", hook_t: float, langs, *, start: bool, tag: Callable[[], str]) -> dict:
     """The workers of the window (defect 2 of K8b run k8b-20261125). At the
     window start: ``cal.first_drives`` over the copy series since the hook
-    (pod, ``startedAt``, ``restartCount``, the first ``demo.drive`` — Go's is
-    ``unmeasured``, its t1 rule uses ``startedAt``); at t2: the Running
+    (pod, ``startedAt``, ``restartCount``, the first ``demo.drive``; Go's is
+    read like the others when ``go_first_drive_measured(langs, tag)`` — its
+    demo images contain DE16/DE19, corrected 2026-12-01; computed here so no
+    caller can leave it out — else ``unmeasured`` and its t1 rule uses
+    ``startedAt``); at t2: the Running
     workers' pod, ``startedAt`` and ``restartCount``, so ``verify.py soak
     count`` checks for a restart or a replacement against t2 and not against
     the pods the trap's restore made. A failed read is recorded as ``error``,
@@ -1497,7 +1513,9 @@ def worker_record(ops: "CalOps", hook_t: float, langs, *, start: bool) -> dict:
     at = ops.now()
     try:
         if start:
-            workers = cal.first_drives(ops.copy_series(hook_t, at), ops.pods(), hook_t, langs)
+            go_measured = go_first_drive_measured(langs, tag)
+            workers = cal.first_drives(ops.copy_series(hook_t, at), ops.pods(), hook_t, langs,
+                                       go_measured=go_measured)
         else:
             workers = soakcount.worker_state(ops.pods(), langs)
     except Exception as exc:  # noqa: BLE001 — the caller decides (refused at the start, recorded at t2)
@@ -1509,7 +1527,7 @@ def worker_start_problems(rec: dict, langs, t1: float, t2: float, *, quiesce: fl
                           interval: float) -> list[str]:
     """What would make ``verify.py soak count`` reject the worker window, read
     at minute 0 against the planned t2: the start record failed, a language
-    has no ``startedAt`` (Go) or first ``demo.drive`` (the others), t1 is
+    has no first ``demo.drive`` (Go before DE16/DE19: no ``startedAt``), t1 is
     before the t1 rule, or a next drive falls before t2 + quiesce (the same
     rule as ``count``)."""
     if "workers" not in rec:
@@ -1583,21 +1601,65 @@ def check_quiesce(args: argparse.Namespace) -> None:
     # count's --worker-interval can know.
     if args.hook and args.rate and not args.worker_interval:
         raise SoakError("--hook --rate needs --worker-interval (the workers' DEMO_INTERVAL_SECONDS; "
-                        "at most 3600 when go runs, see GO_MAX_WORKER_INTERVAL_S): without it the workers "
-                        "keep the app default")
-    go_interval_problem(args.langs, args.worker_interval if args.hook else None, refuse=True)
+                        "above 3600 with go needs demo DE16 in the tag, see GO_FIX_MARKERS): "
+                        "without it the workers keep the app default")
+    go_interval_problem(args.langs, args.worker_interval if args.hook else None, lambda: args.tag or demo_tag(),
+                        refuse=True)
 
 
-def go_interval_problem(langs, interval: float | None, *, refuse: bool) -> str | None:
-    """The Go worker ignores a DEMO_INTERVAL_SECONDS above 3600 and drives every
-    5 s (``GO_MAX_WORKER_INTERVAL_S``): a window that relies on no worker drive
-    would count them. ``refuse`` raises; otherwise the text is returned."""
+def tag_has_go_interval_fix(tag: str, *, run=subprocess.run) -> bool:
+    """True when the run's demo tag (a commit) holds every GO_FIX_MARKERS
+    marker in its file (``git grep -q -F <marker> <tag> -- <file>``; task
+    K-go-int, content check of the code review 2026-12-01). A tag that is not a
+    commit, or a git failure, is a SoakError."""
+    def git(*argv):
+        try:
+            return run(["git", "-C", str(HERE), *argv], capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise SoakError(f"git {' '.join(argv)} failed: {exc}") from exc
+
+    probe = git("rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}")
+    if probe.returncode != 0:
+        raise SoakError(f"the demo tag {tag!r} is not a commit of this checkout (pass --tag <commit>; fetch the "
+                        "history in a shallow clone)")
+    for path, marker in GO_FIX_MARKERS:
+        out = git("grep", "-q", "-F", marker, tag, "--", path)
+        if out.returncode == 1:
+            return False
+        if out.returncode != 0:
+            raise SoakError(f"git grep {marker!r} {tag} -- {path} failed (exit {out.returncode}): "
+                            f"{(out.stderr or '').strip()[:200]}")
+    return True
+
+
+def go_first_drive_measured(langs, tag: Callable[[], str]) -> bool:
+    """True when Go runs and the run's demo tag holds the DE16 and DE19 Go
+    worker changes (GO_FIX_MARKERS): Go then drives at t0 and its first drive
+    is read from the copy like the other languages' (corrected 2026-12-01);
+    otherwise the pre-DE19 startedAt rule. A git failure is a SoakError (the
+    rule must be known, not guessed). No go in ``langs``: False, no tag read."""
+    if "go" not in langs:
+        return False
+    return tag_has_go_interval_fix(tag())
+
+
+def go_interval_problem(langs, interval: float | None, tag: Callable[[], str] | str | None = None, *,
+                        refuse: bool, has_fix: Callable[[str], bool] | None = None) -> str | None:
+    """A Go worker interval above 3600 s needs demo task DE16 in the run's demo
+    tag (task K-go-int; before DE16 the Go worker drove every 5 s at such a
+    value). ``tag`` is the tag or a function returning it (read only when the
+    check needs it). ``refuse`` raises; otherwise the text is returned."""
     if interval is None or "go" not in langs or interval <= GO_MAX_WORKER_INTERVAL_S:
         return None
-    why = (f"--worker-interval {interval:g} is above {GO_MAX_WORKER_INTERVAL_S} s, which the Go demo worker "
-           "ignores (demokit.EnvSeconds falls back to 5 s; go/demo/internal/demokit/demokit.go:128): Go would "
-           f"drive every 5 s inside the window. Use --worker-interval {GO_MAX_WORKER_INTERVAL_S} or drop go "
-           "from --langs")
+    resolved = tag() if callable(tag) else tag
+    if resolved and (has_fix or tag_has_go_interval_fix)(resolved):
+        return None
+    why = (f"--worker-interval {interval:g} is above {GO_MAX_WORKER_INTERVAL_S} s and the demo tag "
+           f"{resolved or '(none)'} does not contain demo task DE16 (GO_FIX_MARKERS not all found at the "
+           "tag): its Go worker would drive every 5 s inside the window. "
+           f"Rebuild the demo images at a commit with DE16, use --worker-interval {GO_MAX_WORKER_INTERVAL_S}, "
+           "or drop go from --langs")
     if refuse:
         raise SoakError(why)
     return why
@@ -1646,7 +1708,8 @@ def run_mode(args: argparse.Namespace, kube: Kube, d: Path) -> int:
         ops = CalOps(args.run, kube, loop, reader, d)
         workers = None
         if hook_t is not None:
-            workers = {"start": worker_record(ops, hook_t, args.langs, start=True)}
+            workers = {"start": worker_record(ops, hook_t, args.langs, start=True,
+                                              tag=lambda: args.tag or demo_tag())}
             cal.write_json(d / "workers.json", workers)
             if plan is not None:
                 now = ops.now()
@@ -1669,7 +1732,8 @@ def run_mode(args: argparse.Namespace, kube: Kube, d: Path) -> int:
             q = quiesce_window(args, loop, res)
             completion = job_completion(kube, render.k6_name(args.window)) if done else None
             if workers is not None:
-                workers["t2"] = worker_record(ops, hook_t, args.langs, start=False)
+                workers["t2"] = worker_record(ops, hook_t, args.langs, start=False,
+                                             tag=lambda: args.tag or demo_tag())
                 cal.write_json(d / "workers.json", workers)
             inputs = count_inputs(args, res, q, hooked=workers is not None, k6_completion=completion,
                                   interval=interval)
@@ -1760,9 +1824,8 @@ def cal_mode(args: argparse.Namespace, kube: Kube, d: Path) -> int:
     always applied: the copy only sees the hooked demo)."""
     plan = cal_plan(args)
     args.hook, args.window = True, "cal"
-    warn = go_interval_problem(args.langs, args.worker_interval, refuse=False)
-    if warn:  # K-cal keeps Go as a language whose cells the calibration names as excluded
-        print(f"cal: WARNING {warn}; Go's cells will carry the 5 s drives")
+    # K-go-int: the same DE16 check as `run` replaces K-cal's former warning.
+    go_interval_problem(args.langs, args.worker_interval, lambda: args.tag or demo_tag(), refuse=True)
     started = _start(args, kube, d)
     if started is None:
         return 1
@@ -1775,7 +1838,9 @@ def cal_mode(args: argparse.Namespace, kube: Kube, d: Path) -> int:
     state = _state(args, kube, record, reservoir=False)
     with _session(kube, args.run, d, state):
         hook_t = _setup(args, kube, reader, cfg, d, state, record)
-        rc = cal.Calibrator(CalOps(args.run, kube, loop, reader, d), plan, d).run(hook_t)
+        go_measured = go_first_drive_measured(args.langs, lambda: args.tag or demo_tag())
+        calibrator = cal.Calibrator(CalOps(args.run, kube, loop, reader, d), plan, d, go_measured=go_measured)
+        rc = calibrator.run(hook_t)
     return rc
 
 
@@ -1896,7 +1961,8 @@ def shut_mode(args: argparse.Namespace, kube: Kube, d: Path) -> int:
             sh.before_hook()
             hook_t = _setup(args, kube, reader, cfg, d, state, record)
             sh.after_hook(hook_t)
-            workers = {"start": worker_record(ops, hook_t, args.langs, start=True)}
+            workers = {"start": worker_record(ops, hook_t, args.langs, start=True,
+                                              tag=lambda: args.tag or demo_tag())}
             cal.write_json(d / "workers.json", workers)
             now = ops.now()
             t2_plan = now + k6plan.deadline_s + loop.interval + READ_BUDGET * loop.interval + args.quiesce
@@ -1922,7 +1988,8 @@ def shut_mode(args: argparse.Namespace, kube: Kube, d: Path) -> int:
                 loop.read_filter = None
             done = res.valid and res.ended == "load done"
             completion = job_completion(kube, render.k6_name(args.window)) if done else None
-            workers["t2"] = worker_record(ops, hook_t, args.langs, start=False)
+            workers["t2"] = worker_record(ops, hook_t, args.langs, start=False,
+                                         tag=lambda: args.tag or demo_tag())
             cal.write_json(d / "workers.json", workers)
             inputs = count_inputs(args, res, q, hooked=True, k6_completion=completion,
                                   interval=float(args.worker_interval))

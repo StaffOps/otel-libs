@@ -18,8 +18,7 @@ grpcio-tools>=1.76,<2
 # Build stage only: the helper's build backend, pinned and hashed so the local
 # helper installs with --no-build-isolation (nothing fetched outside the lock).
 hatchling>=1.27,<2
-# googleapis-common-protos (pulled by the OTLP exporters) needs protobuf >= 6.33.5
-# (see python/example/python-api/requirements.txt).
+# googleapis-common-protos (pulled by the OTLP exporters) needs protobuf >= 6.33.5.
 protobuf>=6.33.5,<7
 redis>=5.0,<7
 # The contrib SQLAlchemy instrumentation supports < 2.1 (P18).

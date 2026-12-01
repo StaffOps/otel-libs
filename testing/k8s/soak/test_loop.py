@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -31,6 +32,20 @@ import soakcount  # noqa: E402
 from soak import Loop  # noqa: E402
 from guard import sp  # noqa: E402
 from test_guard import NOW, Blind, healthy, soak_reader, tp  # noqa: E402
+
+# Hermetic: the K-go-int content check runs git at the demo tag; the soak tests
+# answer "no DE16/DE19" by default (no git in the test image), and a test that
+# needs the fix patches tag_has_go_interval_fix itself.
+REAL_TAG_CHECK = soak.tag_has_go_interval_fix
+
+
+def setUpModule():
+    soak.tag_has_go_interval_fix = lambda tag: False
+
+
+def tearDownModule():
+    soak.tag_has_go_interval_fix = REAL_TAG_CHECK
+
 
 RUN = "r1"
 IMG = "harbor.staffops.space/development/otel-libs-fakeotlp:abc@sha256:" + "b" * 64
@@ -1721,18 +1736,95 @@ class Cli(Base):
         # (the former upper bound -4 failed about one run in five, L4).
         self.assertTrue(-6 < inp["k6_completion_skew_s"] < -3, inp["k6_completion_skew_s"])
 
-    def test_an_interval_the_go_worker_ignores_is_refused(self):
-        """Run kshut-20261126b: the Go demo worker treats DEMO_INTERVAL_SECONDS
-        above 3600 as unset and drives every 5 s (demokit.EnvSeconds)."""
+    def test_freeze_paths_cover_every_demo_tag_input(self):
+        """Every positive pathspec of demo-tag.sh lies under a FREEZE_PATHS entry (refutation 2026-12-01)."""
+        text = soak.DEMO_TAG.read_text()
+        block = text.split("log -1 --format=%h --", 1)[1].split('[ -n "$tag" ]', 1)[0]
+        specs = [w.strip("'\")") for w in shlex.split(block.replace("\\\n", " "))]
+        specs = [s for s in specs if s and not s.startswith(":(")]
+        self.assertIn("testing/k8s/build-demo.sh", specs)
+        self.assertIn("demo", specs)
+        for spec in specs:
+            base = spec.split("*", 1)[0].rstrip("/.") or spec
+            self.assertTrue(any(base == f or base.startswith(f + "/") for f in soak.FREEZE_PATHS),
+                            f"{spec} not under FREEZE_PATHS {soak.FREEZE_PATHS}")
+
+    def test_a_go_interval_above_3600_needs_de16_in_the_tag(self):
+        """K-go-int: before demo DE16 the Go worker treated DEMO_INTERVAL_SECONDS
+        above 3600 as unset and drove every 5 s (run kshut-20261126b). Above
+        3600 with go passes only when the run's demo tag contains the DE16
+        commit (git merge-base --is-ancestor), and is refused otherwise."""
         self.runs_env()
-        rc, out, err = self.main("run", "--run", RUN, "--hook", "--rate", "2", "--worker-interval", "10800",
-                                 "--langs", "go,python")
-        self.assertEqual(rc, 1)
-        self.assertIn("above 3600 s, which the Go demo worker ignores", err)
-        self.assertIsNone(soak.go_interval_problem(["python"], 10800, refuse=True))
-        self.assertIsNone(soak.go_interval_problem(["go"], 3600, refuse=True))
-        self.assertIsNone(soak.go_interval_problem(["go"], None, refuse=True))
-        self.assertIn("drop go", soak.go_interval_problem(["go"], 21600, refuse=False))
+        saved = soak.tag_has_go_interval_fix
+        try:
+            soak.tag_has_go_interval_fix = lambda tag: False
+            rc, out, err = self.main("run", "--run", RUN, "--hook", "--rate", "2", "--worker-interval", "10800",
+                                     "--tag", "abc1234", "--langs", "go,python")
+            self.assertEqual(rc, 1)
+            self.assertIn("does not contain demo task DE16", err)
+            self.assertIn("abc1234", err)
+        finally:
+            soak.tag_has_go_interval_fix = saved
+        with_fix = lambda tag: tag == "abc1234"  # noqa: E731
+        self.assertIsNone(soak.go_interval_problem(["go"], 10800, "abc1234", refuse=True, has_fix=with_fix))
+        self.assertIsNone(soak.go_interval_problem(["go"], 21600, lambda: "abc1234", refuse=True, has_fix=with_fix))
+        self.assertIn("DE16", soak.go_interval_problem(["go"], 21600, "old0000", refuse=False, has_fix=with_fix))
+        with self.assertRaises(soak.SoakError):
+            soak.go_interval_problem(["go"], 10800, "old0000", refuse=True, has_fix=with_fix)
+        # Not needed: no tag is read at all.
+        never = lambda: self.fail("the tag must not be read")  # noqa: E731
+        self.assertIsNone(soak.go_interval_problem(["python"], 10800, never, refuse=True))
+        self.assertIsNone(soak.go_interval_problem(["go"], 3600, never, refuse=True))
+        self.assertIsNone(soak.go_interval_problem(["go"], None, never, refuse=True))
+        self.assertIn("drop go", soak.go_interval_problem(["go"], 21600, None, refuse=False))
+
+    def test_go_first_drive_rule_follows_the_content_check(self):
+        """Corrected 2026-12-01: the DE16 and DE19 markers at the tag select the
+        observed first-drive rule for Go; no go in --langs reads no tag."""
+        never = lambda: self.fail("the tag must not be read")  # noqa: E731
+        saved = soak.tag_has_go_interval_fix
+        try:
+            soak.tag_has_go_interval_fix = lambda tag: tag == "new1234"
+            self.assertTrue(soak.go_first_drive_measured(["go", "python"], lambda: "new1234"))
+            self.assertFalse(soak.go_first_drive_measured(["go"], lambda: "old1234"))
+            self.assertFalse(soak.go_first_drive_measured(["python"], never))
+        finally:
+            soak.tag_has_go_interval_fix = saved
+
+    def test_tag_has_go_interval_fix_greps_every_marker_at_the_tag(self):
+        """K-go-int content check: rev-parse the tag as a commit, then git grep
+        -q -F each marker at the tag in its file; exit 1 = not there, other
+        exits or no git = SoakError; a tag that is not a commit names --tag."""
+        calls = []
+
+        def run_with(present: set[str], bad_tag: str = "", grep_fail: bool = False):
+            def run(cmd, **kw):
+                calls.append(cmd)
+                if "rev-parse" in cmd:
+                    rc = 1 if cmd[-1].startswith(bad_tag + "^") and bad_tag else 0
+                else:
+                    rc = 2 if grep_fail else (0 if cmd[cmd.index("-F") + 1] in present else 1)
+                return subprocess.CompletedProcess(cmd, rc, "", "fatal: bad")
+            return run
+
+        both = {m for _, m in soak.GO_FIX_MARKERS}
+        self.assertTrue(REAL_TAG_CHECK("abc1234", run=run_with(both)))
+        grep = [c for c in calls if "grep" in c]
+        self.assertEqual([c[-4:] for c in grep], [["const MaxSeconds", "abc1234", "--",
+                                                   "go/demo/internal/demokit/demokit.go"],
+                                                  ["func driveEvery", "abc1234", "--", "go/demo/worker/worker.go"]])
+        self.assertFalse(REAL_TAG_CHECK("abc1234", run=run_with({"const MaxSeconds"})))
+        self.assertFalse(REAL_TAG_CHECK("abc1234", run=run_with(set())))
+        with self.assertRaisesRegex(soak.SoakError, "'nope' is not a commit .*--tag"):
+            REAL_TAG_CHECK("nope", run=run_with(both, bad_tag="nope"))
+        with self.assertRaisesRegex(soak.SoakError, "exit 2"):
+            REAL_TAG_CHECK("abc1234", run=run_with(both, grep_fail=True))
+
+        def no_git(cmd, **kw):
+            raise FileNotFoundError("git")
+
+        with self.assertRaisesRegex(soak.SoakError, "failed"):
+            REAL_TAG_CHECK("abc1234", run=no_git)
 
     def test_run_mode_hook_and_rate_need_the_worker_interval(self):
         """Round 2 MEDIUM-B: refused before any read or write."""
@@ -1795,7 +1887,7 @@ class Cli(Base):
 
             def pods(self):
                 raise soak.SoakError("api unreachable")
-        rec = soak.worker_record(Ops(), NOW - 100, ["go"], start=False)
+        rec = soak.worker_record(Ops(), NOW - 100, ["go"], start=False, tag=lambda: "abc1234")
         self.assertEqual(rec, {"at": NOW, "error": "SoakError: api unreachable"})
 
     def test_job_completion(self):

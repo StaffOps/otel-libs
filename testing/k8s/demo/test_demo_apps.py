@@ -470,3 +470,54 @@ class Delete(FakeCluster):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShutdownBudget(unittest.TestCase):
+    """DE-D7 amendment 2026-12-01: in all four workers, drive grace (8 s) + the
+    telemetry flush (5 s) stays below the app pods' terminationGracePeriodSeconds."""
+
+    ROOT = HERE.parents[2]
+
+    def pod_grace(self) -> int:
+        text = (HERE / "demo.sh").read_text()
+        app = text[text.index("app_labels '        ' \"$name\" \"$lang\")"):]
+        return int(re.search(r"terminationGracePeriodSeconds: (\d+)", app).group(1))
+
+    def grab(self, rel: str, pattern: str) -> float:
+        m = re.search(pattern, (self.ROOT / rel).read_text())
+        self.assertIsNotNone(m, f"{rel}: {pattern}")
+        return float(m.group(1).replace("_", ""))
+
+    def test_grace_plus_flush_below_the_pod_grace(self):
+        grace = self.pod_grace()
+        self.assertEqual(grace, 15)
+        budgets = {
+            "go": self.grab("go/demo/worker/worker.go", r"const driveGrace = (\d+) \* time\.Second")
+            + self.grab("go/demo/internal/demokit/setup.go", r"const FlushTimeout = (\d+) \* time\.Second"),
+            "python": self.grab("python/demo/worker/worker.py", r"DRIVE_GRACE_SECONDS = ([\d.]+)")
+            + self.grab("python/demo/worker/worker.py", r"FLUSH_TIMEOUT_MS = ([\d_]+)") / 1000,
+            "node": (self.grab("nodejs/demo/worker/service.js", r"const DRIVE_GRACE_MS = ([\d_]+);")
+                     + self.grab("nodejs/demo/worker/service.js", r"const FLUSH_TIMEOUT_MS = ([\d_]+);")) / 1000,
+            "dotnet": self.grab("dotnet/demo/Worker/Driver.cs", r"DriveGrace = TimeSpan\.FromSeconds\((\d+)\)")
+            + self.grab("dotnet/demo/Common/DemoHosting.cs", r"FlushTimeout = TimeSpan\.FromSeconds\((\d+)\)"),
+        }
+        self.assertLessEqual(self.grab("dotnet/demo/Worker/Driver.cs",
+                                       r"HostShutdownTimeout = TimeSpan\.FromSeconds\((\d+)\)"), 10)
+        self.assertIn("DemoHosting.FlushAtExit(host.Services);",
+                      (self.ROOT / "dotnet/demo/Worker/Program.cs").read_text())
+        for lang, total in budgets.items():
+            self.assertLessEqual(total, grace, f"{lang}: shutdown budget {total} s exceeds the pod grace {grace} s")
+        drive = {
+            "go": self.grab("go/demo/worker/worker.go", r"const driveGrace = (\d+) \* time\.Second"),
+            "python": self.grab("python/demo/worker/worker.py", r"DRIVE_GRACE_SECONDS = ([\d.]+)"),
+            "node": self.grab("nodejs/demo/worker/service.js", r"const DRIVE_GRACE_MS = ([\d_]+);") / 1000,
+            "dotnet": self.grab("dotnet/demo/Worker/Driver.cs", r"DriveGrace = TimeSpan\.FromSeconds\((\d+)\)"),
+        }
+        self.assertEqual(set(drive.values()), {8.0}, drive)
+        caps = {
+            "go": self.grab("go/demo/worker/worker.go", r"const maxInFlight = (\d+)"),
+            "python": self.grab("python/demo/worker/worker.py", r"MAX_IN_FLIGHT = (\d+)"),
+            "node": self.grab("nodejs/demo/worker/service.js", r"const MAX_IN_FLIGHT = (\d+);"),
+            "dotnet": self.grab("dotnet/demo/Worker/Driver.cs", r"public const int MaxInFlight = (\d+);"),
+        }
+        self.assertEqual(set(caps.values()), {32.0}, caps)

@@ -16,22 +16,108 @@ public class DemoSettingsTests
         Assert.Equal("d", DemoSettings.Get("A", "d", Env()));
     }
 
+    // Parity table of the seconds rule (DE-D7 amendment 2026-12-01); Go, Python and Node.js test the
+    // same inputs. expected -1 = the default (7 s).
     [Theory]
-    [InlineData("2.5", 2.5)]
-    [InlineData("0", 5)]
-    [InlineData("-1", 5)]
-    [InlineData("abc", 5)]
-    [InlineData("", 5)]
-    public void Seconds_AcceptsPositiveNumbersOnly(string raw, double expected) =>
-        Assert.Equal(TimeSpan.FromSeconds(expected), DemoSettings.Seconds("S", 5, Env(("S", raw))));
+    [InlineData("", -1, false)]
+    [InlineData("   ", -1, false)]
+    [InlineData("5", 5, false)]
+    [InlineData(" 0.5 ", 0.5, false)]
+    [InlineData("10800", 10800, false)]
+    [InlineData("21600", 21600, false)]
+    [InlineData(".25", 0.25, false)]
+    [InlineData("3.", 3, false)]
+    [InlineData("1e3", 1000, false)]
+    [InlineData("0.001", 0.001, false)]
+    [InlineData("2147483", 2147483, false)]
+    [InlineData("2147484", 2147483, true)]
+    [InlineData("1e999", 2147483, true)]
+    [InlineData("0", -1, true)]
+    [InlineData("0.0009", -1, true)]
+    [InlineData("1e-10", -1, true)]
+    [InlineData("-1", -1, true)]
+    [InlineData("+5", -1, true)]
+    [InlineData("NaN", -1, true)]
+    [InlineData("inf", -1, true)]
+    [InlineData("Infinity", -1, true)]
+    [InlineData("0x10", -1, true)]
+    [InlineData("1_000", -1, true)]
+    [InlineData("5s", -1, true)]
+    [InlineData("x", -1, true)]
+    [InlineData("1e", -1, true)]
+    [InlineData("\t5\n", 5, false)]
+    [InlineData("\v5\f\r", 5, false)]
+    [InlineData("\u00855", -1, true)]
+    [InlineData("\u001c5", -1, true)]
+    [InlineData("\u00a05", -1, true)]
+    [InlineData("\ufeff5", -1, true)]
+    [InlineData("\u20035", -1, true)]
+    public void Seconds_FollowsTheSharedParityTable(string raw, double expected, bool warns)
+    {
+        var lines = new List<string>();
+        var name = "S_" + Guid.NewGuid().ToString("N");
+        var got = DemoSettings.Seconds(name, 7, Env((name, raw)), lines.Add);
+        Assert.Equal(TimeSpan.FromSeconds(expected < 0 ? 7 : expected), got);
+        Assert.Equal(warns ? 1 : 0, lines.Count);
+    }
 
     [Theory]
-    [InlineData("9090", 9090)]
-    [InlineData("0", 8080)]
-    [InlineData("70000", 8080)]
-    [InlineData("x", 8080)]
-    public void Port_AcceptsValidPortsOnly(string raw, int expected) =>
-        Assert.Equal(expected, DemoSettings.Port("P", 8080, Env(("P", raw))));
+    [InlineData("", 8080, false)]
+    [InlineData("1", 1, false)]
+    [InlineData(" 9000 ", 9000, false)]
+    [InlineData("65535", 65535, false)]
+    [InlineData("0", 8080, true)]
+    [InlineData("65536", 8080, true)]
+    [InlineData("-1", 8080, true)]
+    [InlineData("+80", 8080, true)]
+    [InlineData("80.0", 8080, true)]
+    [InlineData("http", 8080, true)]
+    [InlineData("99999999999999999999", 8080, true)]
+    public void Port_FollowsTheSharedParityTable(string raw, int expected, bool warns)
+    {
+        var lines = new List<string>();
+        var name = "P_" + Guid.NewGuid().ToString("N");
+        Assert.Equal(expected, DemoSettings.Port(name, 8080, Env((name, raw)), lines.Add));
+        Assert.Equal(warns ? 1 : 0, lines.Count);
+    }
+
+    [Fact]
+    public void Warnings_OncePerVariable_NameAndValueUsed_NeverTheValueTyped()
+    {
+        DemoSettings.ResetWarnings();
+        var lines = new List<string>();
+        DemoSettings.Seconds("DEMO_POLL_SECONDS", 2, Env(("DEMO_POLL_SECONDS", "two")), lines.Add);
+        DemoSettings.Seconds("DEMO_POLL_SECONDS", 2, Env(("DEMO_POLL_SECONDS", "-1")), lines.Add);
+        DemoSettings.Port("DEMO_HTTP_PORT", 8080, Env(("DEMO_HTTP_PORT", "0")), lines.Add);
+        DemoSettings.Seconds("DEMO_INTERVAL_SECONDS", 5, Env(("DEMO_INTERVAL_SECONDS", "9e9")), lines.Add);
+        Assert.Equal(
+            [
+                "invalid value for DEMO_POLL_SECONDS, using the default 2",
+                "invalid value for DEMO_HTTP_PORT, using the default 8080",
+                "DEMO_INTERVAL_SECONDS is above the maximum of 2147483 s, using 2147483",
+            ],
+            lines);
+        Assert.Equal(2147483, DemoSettings.MaxSeconds);
+    }
+
+    [Fact]
+    public void Warnings_GoToStandardErrorByDefault()
+    {
+        var name = "S_" + Guid.NewGuid().ToString("N");
+        var previous = Console.Error;
+        using var captured = new StringWriter();
+        Console.SetError(captured);
+        try
+        {
+            DemoSettings.Seconds(name, 5, Env((name, "x")));
+        }
+        finally
+        {
+            Console.SetError(previous);
+        }
+
+        Assert.Contains($"demo-config: invalid value for {name}, using the default 5{Environment.NewLine}", captured.ToString(), StringComparison.Ordinal);
+    }
 
     [Fact]
     public void ReadSecretFile_TrimsTheTrailingNewline()
@@ -78,6 +164,9 @@ public class DemoSettingsTests
     [InlineData("[::1]:7000", "::1", 7000)]
     [InlineData("[::1]", "::1", 6379)]
     [InlineData("::1", "::1", 6379)]
+    [InlineData("demo-redis:0", "demo-redis", 6379)]
+    [InlineData("demo-redis:+80", "demo-redis", 6379)]
+    [InlineData("[::1]:99999", "::1", 6379)]
     [InlineData(" 10.0.0.1:1 ", "10.0.0.1", 1)]
     public void HostPort_SplitsHostAndPort(string address, string host, int port) =>
         Assert.Equal((host, port), DemoSettings.HostPort(address, 6379));

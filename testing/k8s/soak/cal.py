@@ -25,11 +25,14 @@ goes to its ``invalid`` list instead (so the cell has fewer than two repeats
 and ``calibrate`` excludes it, by name). Then ``soak-cal.json``: calibrate's
 output (what ``verify.py soak count --kcal`` reads) plus a ``driver`` section.
 
-Worker timing: each non-Go worker's first ``demo.drive`` is read as the first
-step of the copy's fixed count of its api or worker after the hook (an upper
-bound: the drive precedes the step by up to one export interval and one copy
-scrape); Go's first drive is at start + ``DEMO_INTERVAL_SECONDS``, outside the
-calibration, so it is ``unmeasured`` with that reason. The worker interval of
+Worker timing: each worker's first ``demo.drive`` is read as the first step of
+the copy's fixed count of its api or worker after the hook (an upper bound: the
+drive precedes the step by up to one export interval and one copy scrape). Go
+is read the same way when its demo images contain demo tasks DE16 and DE19
+(``go_measured``: the Go worker then drives at t0, once the api is ready;
+corrected 2026-12-01); before them Go's first drive was at start +
+``DEMO_INTERVAL_SECONDS``, outside the calibration, so it stays ``unmeasured``
+with that reason. The worker interval of
 the hook keeps every next drive after the calibration's end; a drive that
 would fall inside it stops the driver.
 
@@ -69,7 +72,7 @@ DEFAULT_RATE = 2
 DEFAULT_STEPS = (2, 5, 10, 20)
 DEFAULT_STEP_S = 300
 # The hook's worker interval during the calibration: 6 h, so no worker drive
-# (Go: start + interval; the others: first drive + interval) lands inside it.
+# (first drive + interval; Go before DE16/DE19: start + interval) lands inside it.
 CAL_WORKER_INTERVAL_S = 21600
 DRAIN_WAIT_S = 900
 GUARD_INTERVAL_S = 60
@@ -81,8 +84,8 @@ HOOK_WAIT_S = (600, 1260)
 # The K8b plan's cells (k6script defaults); the tests may narrow these.
 CAL_MIX = dict(k6script.DEFAULT_MIX)
 CAL_CLASSES = dict(k6script.DEFAULT_CLASSES)
-GO_FIRST_DRIVE = ("unmeasured: Go drives first at start + DEMO_INTERVAL_SECONDS "
-                  "(go/demo/worker/main.go:97, :108-121), after the calibration")
+GO_FIRST_DRIVE = ("unmeasured: the Go demo images predate demo DE16/DE19 (soak.GO_FIX_MARKERS): Go drives "
+                  "first at start + DEMO_INTERVAL_SECONDS, after the calibration")
 DRIVE_SOURCE = ("first step of otel_libs_soak_fixed_spans_total for the api or the worker after the hook "
                 "(upper bound: the drive precedes it by up to one export interval + one copy scrape)")
 LOADED_RULE = "the highest clean step minus one step (SR15 Load / K-cal)"
@@ -270,8 +273,11 @@ def first_increase(series: list[dict], since: float) -> dict[str, float]:
     return out
 
 
-def first_drives(series: list[dict], pods: list[dict], hook_t: float, langs) -> dict[str, dict]:
-    """lang -> {pod, startedAt, restartCount, first_drive, first_drive_delay_s, source}."""
+def first_drives(series: list[dict], pods: list[dict], hook_t: float, langs, *,
+                 go_measured: bool = False) -> dict[str, dict]:
+    """lang -> {pod, startedAt, restartCount, first_drive, first_drive_delay_s, source}.
+    ``go_measured``: the Go images contain DE16/DE19 (Go drives at t0), so Go's
+    first drive is read from the copy like the others; else it is unmeasured."""
     state = soakcount.worker_state(pods, langs)
     steps = first_increase(series, hook_t)
     out = {}
@@ -279,9 +285,12 @@ def first_drives(series: list[dict], pods: list[dict], hook_t: float, langs) -> 
         w = dict(state.get(lang) or {"pod": None, "startedAt": None, "restartCount": None})
         if w["pod"] is None:
             w["note"] = "no Running worker pod"
-        if lang == "go":
+        if lang == "go" and not go_measured:
             w.update(first_drive=None, source=GO_FIRST_DRIVE)
         else:
+            if lang == "go":
+                # soakcount: an observed-rule Go worker without a first drive is an error, not the startedAt rule.
+                w["first_drive_rule"] = "observed"
             seen = [steps[s] for s in (f"demo-{lang}-api", f"demo-{lang}-worker") if s in steps]
             if seen:
                 w.update(first_drive=min(seen), source=DRIVE_SOURCE)
@@ -295,8 +304,9 @@ def first_drives(series: list[dict], pods: list[dict], hook_t: float, langs) -> 
 
 
 def drive_conflicts(workers: dict[str, dict], interval: float, end: float, quiesce: float) -> list[str]:
-    """``soakcount.next_drive_ok`` over the recorded workers; a non-Go worker
-    without an observed first drive uses its start (the earliest it can be)."""
+    """``soakcount.next_drive_ok`` over the recorded workers; a worker without
+    an observed first drive uses its start (the earliest it can be; for Go
+    before DE16/DE19 its first drive is at start + interval, the same bound)."""
     proxy, bad = {}, []
     for lang, w in workers.items():
         base = w.get("startedAt")
@@ -405,8 +415,10 @@ class Calibrator:
     ``copy_series(t1, t2)``, ``gateway_series(t1, t2)``, ``copy_gate(t1, t2) ->
     {clean, reasons}``, ``pods()``."""
 
-    def __init__(self, ops, plan: CalPlan, d: Path, log: Callable[[str], None] = print):
+    def __init__(self, ops, plan: CalPlan, d: Path, log: Callable[[str], None] = print, *,
+                 go_measured: bool = False):
         self.ops, self.plan, self.d, self.log = ops, plan, d, log
+        self.go_measured = go_measured  # Go images with DE16/DE19: Go's first drive read like the others
         self.langs = plan.langs
         self.last_end: float | None = None
         self.repeats: list[dict] = []
@@ -523,7 +535,8 @@ class Calibrator:
     # workers ---------------------------------------------------------------
     def workers(self, hook_t: float) -> dict[str, dict]:
         now = self.ops.now()
-        return first_drives(self.ops.copy_series(hook_t, now), self.ops.pods(), hook_t, self.langs)
+        return first_drives(self.ops.copy_series(hook_t, now), self.ops.pods(), hook_t, self.langs,
+                            go_measured=self.go_measured)
 
     # phase B ---------------------------------------------------------------
     def phase_b(self, boundary: float) -> None:

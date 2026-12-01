@@ -35,6 +35,10 @@ Modes:
                      cal (K-cal k values), extras (K8b service
                      graph, canary, SR9 orphans, SR10, severities; soakextras.py), report
                      (the summary after the secret scan). Writes runs/<run>/soak-<action>.json.
+  record --run <id> --lang <lang> the demo Tempo fixtures of one language (DE20,
+                     demofixtures.py): the newest worker trace per scenario, strings
+                     cut at 240, Tempo read sequentially at most 10 times per minute;
+                     writes testing/k8s/demo/fixtures/tempo-<lang>-<scenario>.json.
 
 smoke: one PASS/FAIL line per check; exit 1 when any check fails. Every
 mode exits 2 on usage errors.
@@ -1991,6 +1995,8 @@ def main(argv: list[str] | None = None) -> int:
     soakplatform.add_parser(sub)
     import soakcount
     soakcount.add_parser(sub)
+    import demofixtures  # DE20: the fixture record path
+    demofixtures.add_parser(sub)
     args = parser.parse_args(argv)
 
     b = Backends(
@@ -2007,6 +2013,8 @@ def main(argv: list[str] | None = None) -> int:
         return soakplatform.main_platform(b, args, end)
     if args.mode == "soak":
         return soakcount.main_soak(b, args, end)
+    if args.mode == "record":
+        return demofixtures.main_record(b, args, end)
     start = end - args.since
     rep = Report()
     verify_smoke(b, args.namespace, args.run, args.langs, start, end, rep)

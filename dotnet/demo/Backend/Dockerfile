@@ -14,8 +14,8 @@ COPY dotnet/Directory.Build.props dotnet/Directory.Build.targets dotnet/
 COPY dotnet/StaffOps.OtelHelper/StaffOps.OtelHelper.csproj dotnet/StaffOps.OtelHelper/
 COPY dotnet/StaffOps.OtelHelper.Sql/StaffOps.OtelHelper.Sql.csproj dotnet/StaffOps.OtelHelper.Sql/
 COPY dotnet/demo/Directory.Build.props dotnet/demo/
-COPY dotnet/demo/Common/Demo.Common.csproj dotnet/demo/Common/
-COPY dotnet/demo/Backend/Demo.Backend.csproj dotnet/demo/Backend/
+COPY dotnet/demo/Common/Demo.Common.csproj dotnet/demo/Common/packages.lock.json dotnet/demo/Common/
+COPY dotnet/demo/Backend/Demo.Backend.csproj dotnet/demo/Backend/packages.lock.json dotnet/demo/Backend/
 RUN dotnet restore dotnet/demo/Backend/Demo.Backend.csproj
 COPY demo/proto/ demo/proto/
 COPY demo/sql/ demo/sql/

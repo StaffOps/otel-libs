@@ -394,6 +394,22 @@ class Drain(unittest.TestCase):
         with self.assertRaises(ValueError):
             sc.window_t1({"dotnet": {"startedAt": T0}}, 120)
 
+    def test_t1_go_observed_first_drive_after_de19(self):
+        """Corrected 2026-12-01: with DE16/DE19 Go drives at t0 and its recorded
+        first drive is the t1 base, like the others; a pre-DE19 workers.json
+        (Go first_drive null, no rule) keeps the startedAt rule; an observed-rule
+        Go worker without a first drive is an error, never the startedAt rule."""
+        t1, per = sc.window_t1({"go": {"startedAt": T0, "first_drive": T0 + 40,
+                                       "first_drive_rule": "observed"}}, 120)
+        self.assertEqual(per["go"], T0 + 160)
+        _, per = sc.window_t1({"go": {"startedAt": T0, "first_drive": T0 + 40}}, 120)
+        self.assertEqual(per["go"], T0 + 160)  # a recorded first drive wins
+        with self.assertRaisesRegex(ValueError, "go: no first demo.drive"):
+            sc.window_t1({"go": {"startedAt": T0, "first_drive": None, "first_drive_rule": "observed"}}, 120)
+        self.assertEqual(sc.next_drive_ok({"go": {"startedAt": T0, "first_drive": T0 + 40}}, 10800, T0 + 10780), [])
+        self.assertEqual(len(sc.next_drive_ok({"go": {"startedAt": T0, "first_drive": T0 + 40}},
+                                              10800, T0 + 10850)), 1)
+
     def test_window_between_drives(self):
         workers = {"go": {"startedAt": T0}, "python": {"first_drive": T0 + 50}}
         self.assertEqual(sc.next_drive_ok(workers, 10800, T0 + 7200), [])

@@ -8,7 +8,7 @@
     "node": ">=22.15.0"
   },
   "scripts": {
-    "test": "node --test --experimental-test-coverage --test-coverage-include=lib/**/*.js --test-coverage-lines=90 --test-coverage-branches=90 --test-coverage-functions=90 \"test/*.test.js\""
+    "test": "node --test --experimental-test-coverage --test-coverage-include=lib/**/*.js --test-coverage-include=worker/**/*.js --test-coverage-include=api/**/*.js --test-coverage-include=backend/**/*.js --test-coverage-exclude=**/app.js --test-coverage-exclude=**/main.js --test-coverage-lines=90 --test-coverage-branches=90 --test-coverage-functions=90 \"test/*.test.js\""
   },
   "dependencies": {
     "@grpc/grpc-js": "1.14.7",

@@ -3,7 +3,9 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { DEFAULT_RUN, LANG, envOr, parseHostPort, portEnv, readSecretFile, requireEnv, runId, secondsEnv } = require('../lib/config');
+const {
+  DEFAULT_RUN, LANG, MAX_SECONDS, envOr, parseHostPort, portEnv, readSecretFile, requireEnv, resetWarnings, runId, secondsEnv,
+} = require('../lib/config');
 
 test('LANG is node', () => {
   assert.equal(LANG, 'node');
@@ -34,20 +36,68 @@ test('requireEnv returns the trimmed value or names the variable', () => {
   assert.throws(() => requireEnv({ X: ' ' }, 'X'), { message: 'X is not set' });
 });
 
-test('secondsEnv parses positive seconds', () => {
-  assert.equal(secondsEnv({}, 'S', 5), 5);
-  assert.equal(secondsEnv({ S: '0.5' }, 'S', 5), 0.5);
-  for (const bad of ['0', '-1', 'abc', 'Infinity']) {
-    assert.throws(() => secondsEnv({ S: bad }, 'S', 5), /S must be a positive number of seconds/);
+// Parity table of the seconds rule (DE-D7 amendment 2026-12-01); Go, Python
+// and .NET test the same inputs. want null = the default; warn = one warning.
+const SECONDS_CASES = [
+  ['', null, false], ['   ', null, false],
+  ['5', 5, false], [' 0.5 ', 0.5, false], ['10800', 10800, false], ['21600', 21600, false],
+  ['.25', 0.25, false], ['3.', 3, false], ['1e3', 1000, false], ['0.001', 0.001, false],
+  ['2147483', 2147483, false],
+  ['2147484', 2147483, true], ['1e999', 2147483, true],
+  ['0', null, true], ['0.0009', null, true], ['1e-10', null, true], ['-1', null, true], ['+5', null, true],
+  ['NaN', null, true], ['inf', null, true], ['Infinity', null, true], ['0x10', null, true],
+  ['1_000', null, true], ['5s', null, true], ['x', null, true], ['1e', null, true],
+  // Trimming: ASCII whitespace only (DE-D7 amendment 2026-12-01).
+  ['\t5\n', 5, false], ['\v5\f\r', 5, false],
+  ['\u00855', null, true], ['\x1c5', null, true], ['\u00a05', null, true], ['\ufeff5', null, true],
+  ['\u20035', null, true],
+];
+
+test('secondsEnv follows the shared parity table', () => {
+  for (const [raw, want, warn] of SECONDS_CASES) {
+    resetWarnings();
+    const lines = [];
+    assert.equal(secondsEnv({ S: raw }, 'S', 7, (l) => lines.push(l)), want ?? 7, `secondsEnv(${JSON.stringify(raw)})`);
+    assert.equal(lines.length, warn ? 1 : 0, `warnings for ${JSON.stringify(raw)}: ${lines}`);
+  }
+  assert.equal(MAX_SECONDS, 2147483);
+});
+
+test('portEnv follows the shared parity table', () => {
+  const cases = [
+    ['', 8080, false], ['1', 1, false], [' 9000 ', 9000, false], ['65535', 65535, false],
+    ['0', 8080, true], ['65536', 8080, true], ['-1', 8080, true], ['+80', 8080, true],
+    ['80.0', 8080, true], ['http', 8080, true], ['99999999999999999999', 8080, true],
+  ];
+  for (const [raw, want, warn] of cases) {
+    resetWarnings();
+    const lines = [];
+    assert.equal(portEnv({ P: raw }, 'P', 8080, (l) => lines.push(l)), want, `portEnv(${JSON.stringify(raw)})`);
+    assert.equal(lines.length, warn ? 1 : 0);
   }
 });
 
-test('portEnv parses a TCP port', () => {
-  assert.equal(portEnv({}, 'P', 8080), 8080);
-  assert.equal(portEnv({ P: '50051' }, 'P', 1), 50051);
-  for (const bad of ['0', '65536', '1.5', 'x']) {
-    assert.throws(() => portEnv({ P: bad }, 'P', 1), /P must be a TCP port/);
-  }
+test('env warnings: once per variable, the name and the value used, never the value typed', () => {
+  resetWarnings();
+  const lines = [];
+  const warn = (l) => lines.push(l);
+  secondsEnv({ DEMO_POLL_SECONDS: 'two' }, 'DEMO_POLL_SECONDS', 2, warn);
+  secondsEnv({ DEMO_POLL_SECONDS: '-1' }, 'DEMO_POLL_SECONDS', 2, warn);
+  portEnv({ DEMO_HTTP_PORT: '0' }, 'DEMO_HTTP_PORT', 8080, warn);
+  secondsEnv({ DEMO_INTERVAL_SECONDS: '9e9' }, 'DEMO_INTERVAL_SECONDS', 5, warn);
+  assert.deepEqual(lines, [
+    'invalid value for DEMO_POLL_SECONDS, using the default 2',
+    'invalid value for DEMO_HTTP_PORT, using the default 8080',
+    'DEMO_INTERVAL_SECONDS is above the maximum of 2147483 s, using 2147483',
+  ]);
+});
+
+test('the default warning sink writes one line on standard error', (t) => {
+  resetWarnings();
+  const written = [];
+  t.mock.method(process.stderr, 'write', (chunk) => { written.push(String(chunk)); return true; });
+  assert.equal(secondsEnv({ S: 'x' }, 'S', 5), 5);
+  assert.deepEqual(written, ['demo-config: invalid value for S, using the default 5\n']);
 });
 
 test('parseHostPort splits host and port', () => {
@@ -62,8 +112,11 @@ test('parseHostPort rejects malformed addresses, naming the variable', () => {
   assert.throws(() => parseHostPort('[::1', 1, 'A'), /A has an unclosed IPv6 bracket/);
   assert.throws(() => parseHostPort('[::1]x', 1, 'A'), /A must be host\[:port\]/);
   assert.throws(() => parseHostPort(':80', 1, 'A'), /A has no host/);
-  assert.throws(() => parseHostPort('h:99999', 1, 'A'), /A has an invalid port/);
-  assert.throws(() => parseHostPort('h:x', 1), /address has an invalid port/);
+});
+
+test('parseHostPort: a port that is not 1-65535 digits gives the default port (DE18, as Go and .NET)', () => {
+  for (const addr of ['h:99999', 'h:x', 'h:0', 'h:1.5', 'h:+1']) assert.deepEqual(parseHostPort(addr, 9, 'A'), { host: 'h', port: 9 });
+  assert.deepEqual(parseHostPort('[::1]:70000', 9), { host: '::1', port: 9 });
 });
 
 test('readSecretFile strips one trailing line break', () => {

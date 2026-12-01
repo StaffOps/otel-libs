@@ -8,6 +8,10 @@ using StaffOps.OtelLibs.Demo;
 using StaffOps.OtelLibs.Demo.Worker;
 
 var builder = Host.CreateApplicationBuilder(args);
+// Shutdown budget (DE-D7 amendment 2026-12-01): the host stop (drives in flight at most
+// Driver.DriveGrace, 8 s) inside 10 s, then the flush at most DemoHosting.FlushTimeout (5 s), below the
+// pod's 15 s terminationGracePeriodSeconds.
+builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = Driver.HostShutdownTimeout);
 // The helper's exporter (or its stdout fallback) is the only log output.
 builder.Logging.ClearProviders();
 
@@ -28,3 +32,5 @@ builder.Services.AddHostedService<Consumer>();
 
 using var host = builder.Build();
 await host.RunAsync();
+// Bounded flush before disposal: drive grace (8 s) + this (5 s) < the 15 s pod grace.
+DemoHosting.FlushAtExit(host.Services);

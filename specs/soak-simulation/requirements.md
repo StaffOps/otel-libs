@@ -589,6 +589,7 @@ form of SR3–SR7, SR10 and SR12.
   before `startedAt` + 10800 s; the worker's restart count unchanged over the
   window. Go drives first at start + interval (`go/demo/worker/main.go:109-121`,
   a `time.Ticker`); the other languages' first-drive timing is read at K-cal.
+  *Corrected 2026-12-01 (demo DE19, soak K-go-int fix round):* with demo DE16 and DE19 the Go worker drives at t0, once its api answers `/health`, like the other languages; when the run's demo tag holds both changes — a content check, `GO_FIX_MARKERS` in `testing/k8s/soak/soak.py` (`git grep` of `const MaxSeconds` in `go/demo/internal/demokit/demokit.go` and `func driveEvery` in `go/demo/worker/worker.go` at the tag; code review 2026-12-01) — Go's first drive is read from the copy step like the others' (`cal.first_drives(..., go_measured=True)`, recorded with `first_drive_rule` = `observed`) and t1 and the next-drive check use it (`soakcount.window_t1`, `next_drive_ok`); a `workers.json` without a Go first drive (runs before DE19) keeps the startedAt rule when read offline.
   *(r6.1, 2026-11-20, owner ruling 5:)* WHEN a platform pod the window relies
   on (`soak-agent`, the shared agent or gateway, Tempo, Loki, Prometheus)
   changes name or start time during a window THEN the report SHALL flag the
@@ -1004,7 +1005,7 @@ stays as dated history.
   (`python/demo/worker/worker.py:155-169`, `:216-219`), Node.js
   (`nodejs/demo/worker/app.js:91-99`, `:175-184`) and .NET
   (`dotnet/demo/Worker/Driver.cs:91-101`) drive immediately once their api
-  answers its health check, then every interval. t1 SHALL follow the
+  answers its health check, then every interval. *Corrected 2026-12-01 (demo DE19, soak K-go-int fix round):* with demo DE16 and DE19 the Go worker drives at t0, once its api answers `/health`, like the other languages; when the run's demo tag holds both changes — a content check, `GO_FIX_MARKERS` in `testing/k8s/soak/soak.py` (`git grep` of `const MaxSeconds` in `go/demo/internal/demokit/demokit.go` and `func driveEvery` in `go/demo/worker/worker.go` at the tag; code review 2026-12-01) — Go's first drive is read from the copy step like the others' (`cal.first_drives(..., go_measured=True)`, recorded with `first_drive_rule` = `observed`) and t1 and the next-drive check use it (`soakcount.window_t1`, `next_drive_ok`); a `workers.json` without a Go first drive (runs before DE19) keeps the startedAt rule when read offline. t1 SHALL follow the
   observed first `demo.drive` of every worker (read in Tempo or the copy
   count step it causes) plus the quiesce, and SHALL be taken at most 4 min
   after the last traffic of each service, so every copy series still exists

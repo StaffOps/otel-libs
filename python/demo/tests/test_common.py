@@ -53,6 +53,11 @@ def test_read_secret_file_errors_name_the_variable_not_the_content(tmp_path):
     ("[::1]:7000", ("::1", 7000)),
     ("[::1]", ("::1", 1)),
     ("::1", ("::1", 1)),
+    # DE18: a port that is not 1-65535 digits gives the default port (as Go and .NET).
+    ("demo-redis:0", ("demo-redis", 1)),
+    ("demo-redis:65536", ("demo-redis", 1)),
+    ("demo-redis:x", ("demo-redis", 1)),
+    ("[::1]:99999", ("::1", 1)),
 ])
 def test_split_host_port(addr, expected):
     assert dc.split_host_port(addr, 1) == expected
@@ -63,23 +68,64 @@ def test_split_host_port_rejects_empty_host():
         dc.split_host_port(":80", 1)
 
 
-def test_env_numbers():
-    assert dc.env_int("X", 7, {}) == 7
-    assert dc.env_int("X", 7, {"X": " 9 "}) == 9
-    assert dc.env_float("X", 2.0, {"X": ""}) == 2.0
-    assert dc.env_float("X", 2.0, {"X": "0.5"}) == 0.5
+# Parity table of the seconds rule (DE-D7 amendment 2026-12-01); Go, Node.js
+# and .NET test the same inputs. None = the default; warn = one warning.
+ENV_SECONDS_CASES = [
+    ("", None, False), ("   ", None, False),
+    ("5", 5.0, False), (" 0.5 ", 0.5, False), ("10800", 10800.0, False), ("21600", 21600.0, False),
+    (".25", 0.25, False), ("3.", 3.0, False), ("1e3", 1000.0, False), ("0.001", 0.001, False),
+    ("2147483", 2147483.0, False),
+    ("2147484", 2147483.0, True), ("1e999", 2147483.0, True),
+    ("0", None, True), ("0.0009", None, True), ("1e-10", None, True), ("-1", None, True), ("+5", None, True),
+    ("NaN", None, True), ("inf", None, True), ("Infinity", None, True), ("0x10", None, True),
+    ("1_000", None, True), ("5s", None, True), ("x", None, True), ("1e", None, True),
+    # Trimming: ASCII whitespace only (DE-D7 amendment 2026-12-01).
+    ("\t5\n", 5.0, False), ("\v5\f\r", 5.0, False),
+    ("\x855", None, True), ("\x1c5", None, True), ("\xa05", None, True), ("\ufeff5", None, True),
+    ("\u20035", None, True),
+]
 
 
-def test_env_numbers_fall_back_with_one_warning(caplog, monkeypatch):
+@pytest.mark.parametrize("raw, want, warn", ENV_SECONDS_CASES)
+def test_env_seconds_parity_table(raw, want, warn, caplog, monkeypatch):
     monkeypatch.setattr(dc, "_warned", set())
     with caplog.at_level(logging.WARNING, logger="demo.config"):
-        assert dc.env_float("DEMO_POLL_SECONDS", 2.0, {"DEMO_POLL_SECONDS": "two"}) == 2.0
-        assert dc.env_float("DEMO_POLL_SECONDS", 2.0, {"DEMO_POLL_SECONDS": "-1"}) == 2.0
-        assert dc.env_int("DEMO_HTTP_PORT", 8080, {"DEMO_HTTP_PORT": "0"}) == 8080
+        got = dc.env_seconds("DEMO_S", 7.0, {"DEMO_S": raw})
+    assert got == (7.0 if want is None else want)
+    assert len(caplog.records) == (1 if warn else 0)
+
+
+@pytest.mark.parametrize("raw, want, warn", [
+    ("", 8080, False), ("1", 1, False), (" 9000 ", 9000, False), ("65535", 65535, False),
+    ("0", 8080, True), ("65536", 8080, True), ("-1", 8080, True), ("+80", 8080, True),
+    ("80.0", 8080, True), ("http", 8080, True), ("99999999999999999999", 8080, True),
+])
+def test_env_port_parity_table(raw, want, warn, caplog, monkeypatch):
+    monkeypatch.setattr(dc, "_warned", set())
+    with caplog.at_level(logging.WARNING, logger="demo.config"):
+        assert dc.env_port("DEMO_P", 8080, {"DEMO_P": raw}) == want
+    assert len(caplog.records) == (1 if warn else 0)
+
+
+def test_env_numbers_read_the_process_environment(monkeypatch):
+    monkeypatch.setenv("DEMO_S", "10800")
+    monkeypatch.delenv("DEMO_P", raising=False)
+    assert dc.env_seconds("DEMO_S", 5.0) == 10800.0
+    assert dc.env_port("DEMO_P", 8080) == 8080
+
+
+def test_env_numbers_warn_once_per_variable_without_the_value(caplog, monkeypatch):
+    monkeypatch.setattr(dc, "_warned", set())
+    with caplog.at_level(logging.WARNING, logger="demo.config"):
+        assert dc.env_seconds("DEMO_POLL_SECONDS", 2.0, {"DEMO_POLL_SECONDS": "two"}) == 2.0
+        assert dc.env_seconds("DEMO_POLL_SECONDS", 2.0, {"DEMO_POLL_SECONDS": "-1"}) == 2.0
+        assert dc.env_port("DEMO_HTTP_PORT", 8080, {"DEMO_HTTP_PORT": "0"}) == 8080
+        assert dc.env_seconds("DEMO_INTERVAL_SECONDS", 5.0, {"DEMO_INTERVAL_SECONDS": "9e9"}) == 2147483.0
     msgs = [r.getMessage() for r in caplog.records]
-    assert msgs == ["invalid value for DEMO_POLL_SECONDS, using the default 2.0",
-                    "invalid value for DEMO_HTTP_PORT, using the default 8080"]
-    assert not any("two" in m for m in msgs)
+    assert msgs == ["invalid value for DEMO_POLL_SECONDS, using the default 2",
+                    "invalid value for DEMO_HTTP_PORT, using the default 8080",
+                    "DEMO_INTERVAL_SECONDS is above the maximum of 2147483 s, using 2147483"]
+    assert not any("two" in m or "9e9" in m for m in msgs)
 
 
 def test_cycle_matches_de_d7():

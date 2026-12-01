@@ -50,25 +50,75 @@ function requireEnv(env, name) {
   return value;
 }
 
-/** A positive number of seconds (fractions allowed), else `fallback`; an invalid value is an error. */
-function secondsEnv(env, name, fallback) {
-  const raw = (env[name] ?? '').trim();
-  if (raw === '') return fallback;
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value <= 0) throw new Error(`${name} must be a positive number of seconds`);
-  return value;
+/**
+ * Cap of every seconds variable (DE-D7 amendment 2026-12-01): the largest
+ * whole-second delay setInterval takes (2^31 - 1 ms); the four languages share it.
+ */
+const MAX_SECONDS = 2_147_483;
+const MIN_SECONDS = 0.001;
+// Plain decimal only: no sign, Infinity, NaN, hex or underscores (Number() takes several).
+const DECIMAL = /^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
+const DIGITS = /^[0-9]+$/;
+
+// What the number rules trim: ASCII whitespace only, the same set in the four
+// languages (String.prototype.trim would also drop U+FEFF, U+00A0, U+0085...).
+const ASCII_SPACE = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g;
+
+function asciiTrim(text) {
+  return (text ?? '').replace(ASCII_SPACE, '');
 }
 
-/** A TCP port in [1, 65535], else `fallback`; an invalid value is an error. */
-function portEnv(env, name, fallback) {
-  const raw = (env[name] ?? '').trim();
-  if (raw === '') return fallback;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1 || value > 65535) throw new Error(`${name} must be a TCP port (1-65535)`);
-  return value;
+const warned = new Set();
+
+/** One line on standard error per variable: the name and the value used, never the value typed. */
+function stderrWarn(line) {
+  process.stderr.write(`demo-config: ${line}\n`);
 }
 
-/** `host:port` (or `[v6]:port`) split into its parts; a missing port is `defaultPort`. */
+function warnOnce(name, line, warn) {
+  if (warned.has(name)) return;
+  warned.add(name);
+  warn(line);
+}
+
+/**
+ * Seconds from `env[name]` (DE-D7 amendment 2026-12-01): unset or blank gives
+ * `fallback`; a plain decimal of at least 0.001 is used, capped at
+ * MAX_SECONDS with one warning; anything else gives `fallback` with one warning.
+ */
+function secondsEnv(env, name, fallback, warn = stderrWarn) {
+  const raw = asciiTrim(env[name]);
+  if (raw === '') return fallback;
+  if (DECIMAL.test(raw)) {
+    const value = Number(raw); // a well-formed overflow is Infinity: the cap takes it
+    if (value > MAX_SECONDS) {
+      warnOnce(name, `${name} is above the maximum of ${MAX_SECONDS} s, using ${MAX_SECONDS}`, warn);
+      return MAX_SECONDS;
+    }
+    if (value >= MIN_SECONDS) return value;
+  }
+  warnOnce(name, `invalid value for ${name}, using the default ${fallback}`, warn);
+  return fallback;
+}
+
+/** A TCP port (1-65535, digits only) from `env[name]`: unset or blank gives `fallback`, else `fallback` with one warning. */
+function portEnv(env, name, fallback, warn = stderrWarn) {
+  const raw = asciiTrim(env[name]);
+  if (raw === '') return fallback;
+  if (DIGITS.test(raw)) {
+    const value = Number(raw);
+    if (value >= 1 && value <= 65535) return value;
+  }
+  warnOnce(name, `invalid value for ${name}, using the default ${fallback}`, warn);
+  return fallback;
+}
+
+/** Forgets the variables already warned about (tests only). */
+function resetWarnings() {
+  warned.clear();
+}
+
+/** `host:port` (or `[v6]:port`) split into its parts; a missing or invalid port is `defaultPort`. */
 function parseHostPort(value, defaultPort, name = 'address') {
   const text = value.trim();
   let host = text;
@@ -90,9 +140,9 @@ function parseHostPort(value, defaultPort, name = 'address') {
     }
   }
   if (host === '') throw new Error(`${name} has no host`);
-  if (portText === '') return { host, port: defaultPort };
+  // A port that is not 1-65535 digits gives the default port, as in Go and .NET (DE18).
   const port = Number(portText);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`${name} has an invalid port`);
+  if (!DIGITS.test(portText) || port < 1 || port > 65535) return { host, port: defaultPort };
   return { host, port };
 }
 
@@ -114,4 +164,6 @@ function readSecretFile(env, name, readFile = fs.readFileSync) {
   return secret;
 }
 
-module.exports = { DEFAULT_RUN, LANG, envOr, parseHostPort, portEnv, readSecretFile, requireEnv, runId, secondsEnv };
+module.exports = {
+  DEFAULT_RUN, LANG, MAX_SECONDS, envOr, parseHostPort, portEnv, readSecretFile, requireEnv, resetWarnings, runId, secondsEnv,
+};

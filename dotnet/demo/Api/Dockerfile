@@ -14,8 +14,8 @@ COPY dotnet/Directory.Build.props dotnet/Directory.Build.targets dotnet/
 COPY dotnet/StaffOps.OtelHelper/StaffOps.OtelHelper.csproj dotnet/StaffOps.OtelHelper/
 COPY dotnet/StaffOps.OtelHelper.Redis/StaffOps.OtelHelper.Redis.csproj dotnet/StaffOps.OtelHelper.Redis/
 COPY dotnet/demo/Directory.Build.props dotnet/demo/
-COPY dotnet/demo/Common/Demo.Common.csproj dotnet/demo/Common/
-COPY dotnet/demo/Api/Demo.Api.csproj dotnet/demo/Api/
+COPY dotnet/demo/Common/Demo.Common.csproj dotnet/demo/Common/packages.lock.json dotnet/demo/Common/
+COPY dotnet/demo/Api/Demo.Api.csproj dotnet/demo/Api/packages.lock.json dotnet/demo/Api/
 RUN dotnet restore dotnet/demo/Api/Demo.Api.csproj
 COPY demo/proto/ demo/proto/
 

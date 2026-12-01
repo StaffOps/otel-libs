@@ -14,5 +14,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Committed packages.lock.json per demo project, restored in locked mode (DE17 (e)): a
+         dependency change restores once with -p:RestoreLockedMode=false and commits the new lock files. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode>true</RestoreLockedMode>
   </PropertyGroup>
 </Project>

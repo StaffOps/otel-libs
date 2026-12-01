@@ -51,7 +51,7 @@ RUN npm install --no-save --omit=dev --ignore-scripts --no-audit --no-fund /tmp/
 COPY demo/proto/ /app/proto/
 
 COPY nodejs/demo/lib/ /app/lib/
-COPY nodejs/demo/api/main.js nodejs/demo/api/app.js /app/api/
+COPY nodejs/demo/api/main.js nodejs/demo/api/app.js nodejs/demo/api/service.js /app/api/
 
 USER node
 EXPOSE 8080
