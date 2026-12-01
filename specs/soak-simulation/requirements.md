@@ -1290,6 +1290,65 @@ stays as dated history.
     .NET worker, which is deliberately quiet during K8b (worker interval
     10800).
   - **Tag:** one local tag `soak/dotnet-<date>` covers the three runs.
+  *(Note 2026-11-30, later, owner — not yet reviewed: the .NET re-soak above
+  is superseded by the combined re-soak.)* Contract tasks A54–A59, demo
+  tasks DE16–DE22 and .NET C0 (`net10.0` only) land before `0.3.0` final,
+  so one **combined re-soak of all four languages** on the final commit
+  replaces the .NET-only re-soak and the per-line checks above (contract
+  design D10, correction to rule (2) of 2026-11-30, later, with the
+  reopened paths per task). Rules of the combined run:
+  - **Shape.** One `demo-tag.sh` tag for all four rebuilt languages, one
+    `soak/<run>` tag; all four languages hooked to the copy and loaded by
+    k6 (no mixed tags). The image-tag check and the `FREEZE_PATHS` dirty
+    check read that one tag; K11's freeze diff runs over the library paths
+    and `demo-tag.sh`'s input list at that tag.
+  - **Order:** K-cal → K8b + K8b-x → K-shut + K3 + K5 → K8a, then K11.
+  - **K8a: 2 h** = 30 min warm-up + 90 min judged (owner ruling 2026-11-30,
+    later); the K11 report states the window next to every K8a verdict.
+  - **K-cal: re-run in full** for all four languages on the combined tag;
+    `kcal-20261125d` is not reused. The fixed families (SERVER, CONSUMER,
+    PRODUCER, `demo.order.accept` / `demo.order.process`, RPC CLIENT —
+    `testing/k8s/soakcount.py:67-69`, `:218-226`) do not include the spans
+    A57 renames or A59 may remove, so no k changes for that reason; K-cal
+    is re-run because Go is calibrated for the first time (DE16, worker
+    interval ≥ 21 600 s, `testing/k8s/soak/cal.py:73`), the drain and
+    loaded rate were measured on the old images, and DE18/DE19 change
+    worker behavior.
+  - **Go worker interval (owner ruling 2026-11-30, later).** The `soak.py`
+    refusal of `--worker-interval` > 3600 while `go` is in `--langs` is
+    lifted together with DE16, replaced by a check that the run's tag
+    contains the DE16 commit (task K-go-int).
+  - **A56 / A58 measuring window.** WHEN the combined run's K8b holds every
+    worker quiet (worker interval 10 800 s, so no worker → api HTTP CLIENT
+    traffic in any language), THEN the SR10 items for
+    `http.client.request.duration` `error.type` (A56) and the HTTP CLIENT
+    span name (A58) SHALL be read over the K8a judged window, where every
+    worker drives at its default interval, and SHALL be measured — not
+    UNMEASURED — in all four languages. `verify.py soak extras` cannot
+    read a passive K8a window today: `action_extras` requires the k6 log
+    and `--kcal` (`testing/k8s/soakextras.py:1505-1508`) and the graph and
+    orphan checks are k6-based, while `parity_check` (`:1368-1400`) needs
+    only t1 and t2; K8b-x adds a parity-only mode. Because the A50 gaps
+    rows land after the re-soak (contract `tasks.md:131`), the SR10 verdict
+    is re-judged offline with `--rejudge` (`soakextras.py:1224`, option at
+    `:1629`) once those rows exist.
+  - **Allowlist for SR10 (`testing/k8s/soak/sr10-gaps.json`).** Before the
+    combined K8b-x verdict the allowlist SHALL be re-classified: the
+    run-scoped entries of `k8b-20261125` do not carry over; span-name entries
+    are re-keyed for the A57 names; `needs-row` entries become `accepted`
+    once their A50 gaps rows exist; a new run-scoped `unmeasured` entry needs
+    owner acceptance. Expected removals: AG14–AG16, AG18, AG19 by A54–A58
+    (in that order: AG14 A54, AG15 A55, AG16 A56, AG18 A57, AG19 A58), AG17
+    by DE16, and A59 removes the 2 Python ASGI `needs-row` entries (or turns
+    them into a documented row if the evaluation keeps the spans). An item
+    that still fails stays an accepted gap with its cause, by owner ruling.
+  - **Stopped run.** Run `dn-k8b-20261130` (.NET only, image `8d01d10`, tag
+    `soak/dotnet-20261130` at `7c3e67d`) started 2026-11-30T20:50:46Z
+    (`runs/dn-k8b-20261130/state.json` `started`) and was stopped on the
+    owner's order ≈ 19 min in, before t2: SIGINT sent by the operator
+    session at ≈ 21:09Z (`trap.jsonl` does not log the signal); the trap ran
+    at 21:09:15Z (`trap.jsonl` `at`), restored the demo and left no soak-run
+    object. No verdict; kept as history.
 - **K0e corrections (r6.2, 2026-11-23).** After the K0e review (NOT READY:
   2 BLOCKING, 6 HIGH). They take precedence over the r6.2 bullets above.
   - *Baseline and entry gate (B1)*: K1 SHALL read a 24 h baseline of every
@@ -1373,6 +1432,9 @@ stays as dated history.
       limit with node-worker and dotnet-worker still stepping inside the
       judged span (design S-D5); the start-of-window `verify.py demo` is
       accepted gap AG20.)*
+      *(Amended 2026-11-30, later, owner: the combined re-soak's K8a is
+      2 h = 30 min warm-up + 90 min judged; weaker SR4 verdict, stated next
+      to each K8a verdict.)*
 - [ ] K-cal: the fixed-family k values are integers and stable across two
       repeats, or the failing families are excluded and named; the drain
       rate and the loaded rate are recorded.
@@ -1394,6 +1456,14 @@ stays as dated history.
       tasks.md "Deferred in r6.2".)*
       *(Amended 2026-11-27, owner: AG1–AG19, with AG18 A57 and AG19 A58;
       then AG1–AG20, with AG20 the K8a start-of-window `verify.py demo`.)*
+      *(Note 2026-11-30, later, owner: AG14–AG19 are promoted — A54–A58
+      and DE16 are fixed before the combined re-soak; each gap closes when
+      its SR10 item passes there, else it stays accepted with the cause;
+      "Evidence (r6.2)" note of that date.)*
+- [ ] *(Added 2026-11-30, later, owner.)* In the combined re-soak the A56
+      and A58 SR10 items (`http.client.request.duration` `error.type`, HTTP
+      CLIENT span name) are measured in all four languages, over the K8a
+      judged window ("Evidence (r6.2)" note of that date).
 - [ ] The code freeze held (no change under `go/`, `python/`,
       `nodejs/packages/`, `dotnet/` since the local tag `soak/<run>`), and the `0.3.0`
       commit differs from the soaked commit only in version strings,
@@ -1406,6 +1476,9 @@ stays as dated history.
       Go, Python and Node.js against `soak/<run>`, .NET against
       `soak/<dotnet-run>`, whose run covers the .NET cells of K8a, K8b and
       K-shut + K3 + K5; "Evidence (r6.2)" amendment of the same date.)*
+      *(Superseded 2026-11-30, later, owner: one combined four-language
+      re-soak, one tag — the list at the new `soak/<run>`; "Evidence (r6.2)"
+      note of that date.)*
 - [ ] The summary `reports/<run>.md` passed the secret scan, is committed,
       refuted by `observability` + `dev`, and linked from D10 and the
       CHANGELOG.

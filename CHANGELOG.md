@@ -5089,6 +5089,36 @@ Unsupported instrumentation versions, task A10 (P18):
   that the Go demo worker caps `DEMO_INTERVAL_SECONDS` at 3600 s
   (`go/demo/internal/demokit/demokit.go`, to fix after the soak code
   freeze); the soak now refuses a longer interval.
+- **Release order: the post-0.3.0 fixes move before the release, with one
+  combined re-soak (owner, 2026-11-30).** These tasks now land before
+  `0.3.0` final:
+  - contract A54–A59:
+    - the Python DB duration metric;
+    - the .NET DB duration attributes;
+    - the Go HTTP client `error.type` and span name;
+    - SQL query span names in all four languages;
+    - the Python ASGI INTERNAL spans;
+  - demo DE16–DE22;
+  - .NET C0 (`net10.0`).
+
+  The code freeze (D10 rule (2)) reopens for them. One combined re-soak of
+  all four languages on the final commit replaces the .NET-only re-soak. That
+  supersedes "The .NET re-soak runs on this rc" in the `0.3.0-rc.3` item.
+  - **Order:** K-cal, re-run in full, with Go calibrated for the first time.
+    Then K8b + K8b-x, then K-shut + K3 + K5, then K8a (2 h: 30 min warm-up +
+    90 min judged), then K11.
+  - **Go worker intervals:** the soak tool's refusal of intervals above 3600 s
+    is lifted with DE16, behind a check that the image contains DE16 (soak
+    task K-go-int).
+  - **SR10:** re-judged, with the allowlist re-classified for the new span
+    names. The accepted gaps AG14–AG19 close when their items pass.
+  - **.NET:** the release that ships is an rc later than `0.3.0-rc.3`, built
+    for `net10.0`.
+  - **Run `dn-k8b-20261130`** (.NET only) was stopped by the owner before t2,
+    with no verdict.
+
+  Records: contract design D10 (correction of 2026-11-30, later) and
+  `specs/soak-simulation/requirements.md` "Evidence (r6.2)".
 - **`verify.py demo`: expectations for the .NET C20/A42 demo image (DE23,
   2026-11-30).** The new .NET demo images are deployed at `8d01d10`; the
   other languages stay at `7080d19`.

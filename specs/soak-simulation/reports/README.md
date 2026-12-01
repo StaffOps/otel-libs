@@ -196,6 +196,16 @@ language; Go XSAM `sql.rows` / `sql.conn.reset_session`.
 - 2026-11-27: the missing start-of-window `verify.py demo` of K8a is
   accepted gap AG20 (the end-of-window check passed; guards and sentinels
   clean for the 12 h).
+- 2026-11-30: .NET freeze opened for C20–C23 with a .NET-only re-soak;
+  run `dn-k8b-20261130` (started 20:50:46Z) stopped on the owner's order at
+  21:09Z before t2, no verdict.
+- 2026-11-30 (later): A54–A59, demo DE16–DE22 and .NET C0 move before
+  `0.3.0` final; one combined four-language re-soak on the final commit
+  replaces the .NET-only re-soak and supersedes this summary as the D10
+  evidence (order K-cal → K8b + K8b-x → K-shut + K3 + K5 → K8a 2 h, K-cal
+  re-run in full, the Go interval refusal lifted with DE16, SR10 re-judged
+  with AG14–AG19 expected to close); contract D10 correction to rule (2) of
+  that date, soak requirements "Evidence (r6.2)" note of that date.
 
 ## Platform findings
 

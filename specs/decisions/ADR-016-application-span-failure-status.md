@@ -105,7 +105,8 @@ ERROR.
   `ActivitySource.WithSpan` / `WithSpanAsync`, `Failures.RecordFailure`,
   same rule, record category `StaffOps.OtelHelper.Failure`). Pending its
   review, a new .NET rc and the .NET re-soak (contract D10 correction of
-  2026-11-30). The site row "Failure helper" in
+  2026-11-30; *note 2026-11-30, later: now the combined four-language
+  re-soak, correction to rule (2) of that date, later*). The site row "Failure helper" in
   `docs/site/library/overview.md` still says .NET is parked; it is updated
   in the documentation pass (A50), not here.
 

@@ -854,6 +854,77 @@ and `opentelemetry-instrumentation-logging`) `>=0.63b0,<0.67b0`. CI: py
 > `dotnet/demo/` and `demo-tag.sh`'s non-.NET inputs and must stay empty;
 > a library change under `dotnet/StaffOps.*` moves the .NET demo image tag,
 > which the .NET re-soak uses.
+> *Superseded in part 2026-11-30 (later, owner), by the next correction:*
+> the .NET-only re-soak (`soak/<dotnet-run>`), the per-line freeze check,
+> and the sentences "Go, Python and Node.js stay frozen (`go/`, `python/`,
+> `nodejs/packages/`, the check above unchanged)" and "`dotnet/demo/` stays
+> frozen too: … If one turns out to be needed it is raised to the owner, not
+> made" no longer hold. The .NET library opening for C20–C23 stands.
+>
+> *Correction to rule (2), 2026-11-30 (later; owner rulings: the tasks
+> scheduled "after 0.3.0 final" / "after K11" move before the release, and
+> .NET C0 lands before the re-soak) — not yet reviewed:* the freeze is
+> reopened for contract tasks A54–A59, demo tasks DE16–DE22
+> ([`tasks.md`](tasks.md), [`specs/demo-environment/tasks.md`](../demo-environment/tasks.md),
+> rows marked "Promoted 2026-11-30") and .NET task C0 (`net10.0` only,
+> [`specs/dotnet-otel-helper/tasks.md`](../dotnet-otel-helper/tasks.md)), so
+> the soaked .NET line is `net10.0`. Reopened paths, each with its tests,
+> specs and `parity/cases.json` cases:
+>
+> | Task | Paths |
+> |---|---|
+> | A54 Python | `python/staffops_otel_helper/` (SQL extra) |
+> | A55 .NET | `dotnet/StaffOps.OtelHelper.Sql/`, `dotnet/StaffOps.OtelHelper.Tests/` |
+> | A56, A58 Go | `go/` helper sources (otelhttp transport options) |
+> | A57 all four | `go/ext/otelsql/`, `python/staffops_otel_helper/`, `nodejs/packages/otel-helper-sql/`, `dotnet/StaffOps.OtelHelper.Sql/` (or `dotnet/StaffOps.OtelHelper/` if the fix is a core processor), and `nodejs/demo/backend/app.js` (the schema sent as one query) |
+> | A59 Python | `python/staffops_otel_helper/` or `python/demo/api/`, whichever the evaluation picks |
+> | C0 .NET | `dotnet/StaffOps.*/*.csproj` target frameworks (and `dotnet/Directory.Build.*` if needed); already outside rule (2): `testing/docker-compose.yml` (sdk 8.0 at `:137-138`, `:370`), `dotnet/example/*/Dockerfile*`, `.github/`; the demo images need no base-image change (already sdk/aspnet 10.0 and `net10.0`, `dotnet/demo/Directory.Build.props:12`) |
+> | DE16, DE18, DE19 | `go/demo/`, `python/demo/`, `nodejs/demo/`, `dotnet/demo/` (worker env parsing, scheduling, shutdown) |
+> | DE17 | the Go and Node.js demo test setup (`go/demo/`, `nodejs/demo/package.json`), `go/demo/*/Dockerfile`, `dotnet/demo/` lock files, and (c) `testing/k8s/demo/demo-tag.sh`'s own input list |
+> | DE20 | `testing/k8s/demo/` fixtures and `verify.py` (already outside rule (2)) |
+> | DE21 | `python/example/` (already allowed, correction of 2026-11-27) |
+> | DE22 | `go/demo/go.mod`, `python/demo/`, `dotnet/StaffOps.OtelHelper.ParityDriver/`, `go/.dockerignore`, `python/.dockerignore`, `dotnet/.dockerignore` |
+>
+> **Consequence: one combined re-soak of all four languages on the final
+> commit** replaces the .NET-only re-soak and the per-line freeze check of
+> the correction above. With DE16 (the Go demo accepts intervals > 3600 s;
+> the `soak.py` refusal is lifted with it, soak task K-go-int) and one
+> `demo-tag.sh` tag for all four rebuilt languages, the normal soak tooling
+> runs all four languages hooked to the copy and loaded by k6 (no mixed
+> tags). Order: **K-cal → K8b + K8b-x → K-shut + K3 + K5 → K8a (2 h** =
+> 30 min warm-up + 90 min judged, owner ruling 2026-11-30, later**)**, then
+> K11.
+> - K-cal is re-run in full for all four languages on the combined tag;
+>   `kcal-20261125d` is not reused. Not because A57/A59 change k — the fixed
+>   families are SERVER, CONSUMER, PRODUCER, `demo.order.accept` /
+>   `demo.order.process` and RPC CLIENT spans (`testing/k8s/soakcount.py:67-69`,
+>   `:218-226`), which neither SQL CLIENT nor ASGI INTERNAL spans are — but
+>   because Go is calibrated for the first time (DE16, worker interval
+>   ≥ 21 600 s, `testing/k8s/soak/cal.py:73`), the drain and loaded rate were
+>   measured on the old images, and DE18/DE19 change worker behavior.
+> - K11 runs against the new `soak/<run>` tag: the freeze diff over the
+>   library paths and `demo-tag.sh`'s input list **at that tag**, as before the
+>   .NET correction. The run-start dirty check is `soak.py`'s `FREEZE_PATHS`
+>   (`go`, `python`, `nodejs`, `dotnet`, `testing/k8s/demo`); K11's diff is
+>   the library paths plus that list.
+> - SR10 is re-judged on that run (allowlist rules and the A56/A58 measuring
+>   window: soak requirements "Evidence (r6.2)", note of this date). The
+>   run-scoped `sr10-gaps.json` entries of `k8b-20261125` do not carry over.
+>
+> Rule (2), as corrected 2026-11-26 and 2026-11-27 (tooling, CI, specs,
+> `*/example/` and `dotnet/StaffOps.OtelHelper.sln` may also differ), then
+> applies between the re-soaked commit and `0.3.0`.
+> *Trade-offs:* the 2026-11-23…26 soak evidence (12 h K8a, Go/Python/Node.js
+> verdicts) no longer covers the shipped commit; the 2 h K8a gives a weaker
+> leak (SR4) verdict than the 12 h window, so the K11 report states the
+> window next to each K8a verdict; more change lands before the release.
+> *When wrong:* a promoted task takes long enough to hold back the release
+> for every language, or the combined run fails on one language for a cause
+> outside the promoted tasks. *Reversal action:* revert that language's
+> promoted tasks (or C0) and re-run only that language's cells on the same
+> tooling, or the owner rules the item an accepted gap with its cause. Soak
+> record: `specs/soak-simulation/requirements.md` "Evidence (r6.2)", note of
+> this date.
 
 **Choice**: one coordinated `0.3.0` for Go + Python, preceded by
 `0.3.0-rc.1` soaked in DEV/HML; no legacy-behavior flag; .NET stays on 0.2.x

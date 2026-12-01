@@ -1738,7 +1738,13 @@ the application built).
 
 **C21 — ruled (a) by the owner on 2026-11-30** (keep it documented; the
 contract D15 amendment table has a ".NET gRPC SERVER" row; the .NET re-soak
-treats it as a documented difference in SR10). The question as it was put:
+treats it as a documented difference in SR10).
+*Corrected 2026-11-30 (later):* not an SR10 item — SR10 reads metrics and
+spans, never log records; the difference is recorded in the K8b-x
+per-severity Loki counts (report-only) and the A50 overview gap row (soak
+requirements "Evidence (r6.2)", correction M2 of 2026-11-30). And "the .NET
+re-soak" is now the combined four-language re-soak (contract D10,
+correction to rule (2) of 2026-11-30, later). The question as it was put:
 A helper record for a gRPC server failure
 (Python and Node.js write one for `UNKNOWN`, `INTERNAL`, … ) needs the
 exception object, which only a gRPC server interceptor sees. Options:
