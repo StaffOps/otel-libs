@@ -29,8 +29,13 @@ Planning artefacts for `otel-libs`. Conventions and principles live in
    [design](demo-environment/design.md) · [tasks](demo-environment/tasks.md)
 5. [`repo-tooling/`](repo-tooling/) — **active**. Hooks, spec lint,
    traceability, local verify, skills.
-6. [`decisions/`](decisions/) — decision records (index below).
-7. Shipped (historical, older user-story format; superseded wherever
+6. [`mongodb-instrumentation/`](mongodb-instrumentation/) — **draft r3.1**
+   (2026-11-30; review rounds 1, 2 and spot check done, no blocking or high finding left; ADR-017 accepted, design Q1–Q10 open). Task A47: opt-in MongoDB instrumentation
+   for Go, Python and Node.js (.NET parked); code after `0.3.0` final.
+   [requirements](mongodb-instrumentation/requirements.md) ·
+   [design](mongodb-instrumentation/design.md) · [tasks](mongodb-instrumentation/tasks.md)
+7. [`decisions/`](decisions/) — decision records (index below).
+8. Shipped (historical, older user-story format; superseded wherever
    `config-contract-v0.3` differs — e.g. health paths D5, gRPC API ADR-005):
    [`metrics-exporter-contract/`](metrics-exporter-contract/) (0.1.0),
    [`go-otel-helper/`](go-otel-helper/) (0.1.0).
@@ -55,6 +60,7 @@ Planning artefacts for `otel-libs`. Conventions and principles live in
 | [014](decisions/ADR-014-exception-detail-in-correlated-logs.md) | Exception detail goes to a correlated log; spans carry only the exception type | Accepted |
 | [015](decisions/ADR-015-dotnet-profiles-push-to-pyroscope.md) | .NET continuous profiles push directly to Pyroscope (second exception to "everything via Collector") | Accepted |
 | [016](decisions/ADR-016-application-span-failure-status.md) | Application spans: Error on a failure, Unset on success, never Ok — one rule in every language | Accepted |
+| [017](decisions/ADR-017-ship-new-opt-ins-in-the-next-minor.md) | A new opt-in package ships in the next minor of its own language line; Go `ext` modules keep their own tags | Accepted |
 
 ## Format
 

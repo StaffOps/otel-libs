@@ -5089,6 +5089,26 @@ Unsupported instrumentation versions, task A10 (P18):
   that the Go demo worker caps `DEMO_INTERVAL_SECONDS` at 3600 s
   (`go/demo/internal/demokit/demokit.go`, to fix after the soak code
   freeze); the soak now refuses a longer interval.
+- **MongoDB opt-in instrumentation: spec and packaging ADR (A47, 2026-11-30;
+  code after 0.3.0 final).**
+  - **Spec:** `specs/mongodb-instrumentation/`, draft r3.1, reviewed in three
+    rounds by spec-refuter and observability. It covers:
+    - Go `ext/otelmongo`, with the helper's own command monitor for driver v2;
+    - the Python `[mongo]` extra;
+    - Node.js `@staffops/otel-helper-mongo`;
+    - .NET, parked.
+  - **Behavior it specifies:**
+    - write errors in an `ok: 1` reply count as failures;
+    - `server.address` is the configured address;
+    - no query text by default;
+    - ADR-014 correlated records;
+    - the helper's own `db.client.operation.duration`.
+  - **ADR-017 accepted (owner):**
+    - Go `ext` modules release on their own tag, mirroring the core version;
+    - Python, Node.js and .NET keep one version per language, and a new opt-in
+      ships in that language's next minor (Python `0.4.0`);
+    - `go/**` tags get a CI trigger with a release gate (task MT10).
+  - **Still open:** design questions Q1–Q10, task MT2.
 - **Release order: the post-0.3.0 fixes move before the release, with one
   combined re-soak (owner, 2026-11-30).** These tasks now land before
   `0.3.0` final:
