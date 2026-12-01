@@ -373,7 +373,7 @@ failed):
 |---|---|
 | Go examples have no gRPC hop | `go-api` calls `go-backend` over HTTP; the Go process has no client, so `curl` drives `go-api` |
 | Go api/backend send no OTel logs | They log with the standard library; only `example-go-process` had log lines with a trace_id in Loki |
-| Go client span name `HTTP <method>` | e.g. `HTTP GET`; the other languages name client spans by the method alone (`GET`, `POST`) |
+| Go client span name `HTTP <method>` | e.g. `HTTP GET`; the other languages name client spans by the method alone (`GET`, `POST`). *Fixed in code 2026-11-30 (contract task A58); deployed Go images built before it still emit `HTTP POST` (demo DE24).* |
 | Python framework spans | The ASGI instrumentation adds `POST /notify http receive` / `http send` internal spans under each server span |
 | Node.js framework spans | instrumentation-express adds `request handler - /notify` under each server span |
 | Python `/health` access log carries a trace_id | uvicorn's access line for a probe has the trace_id of the filtered health span, trace flags `2` (not sampled): the trace is not in Tempo by design |

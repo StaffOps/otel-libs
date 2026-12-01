@@ -11,7 +11,9 @@ each owning demo span (``demo.order.process`` / ``demo.order.accept``, scope
 write it; every other span, DB spans included, is as recorded. Go re-recorded
 2026-11-18 from the cluster (images ``ea25d10``, Go D16 and A45, traces after
 05:30 UTC), Python and Node.js the same day (images ``2eb28e6``, D16 and A45,
-traces after 07:25 UTC); none of the three edited.
+traces after 07:25 UTC); none of the three edited. Edited 2026-11-30 (A58): worker
+CLIENT span ``HTTP POST`` → ``POST`` in the four Go fixtures, everything else as
+recorded (image ``ea25d10``).
 """
 
 from __future__ import annotations
@@ -1000,6 +1002,16 @@ class CheckETest(unittest.TestCase):
     def test_ok_traces_match(self) -> None:
         for lang in ("go", "python", "node", "dotnet"):
             self.assertEqual(verify.match_ok_trace(spans_of(lang, "ok"), lang), [], lang)
+
+    def test_go_client_span_pre_a58_name_still_accepted(self) -> None:
+        # Pins the "(HTTP )?" half of verify.py match_ok_trace item 2: deployed
+        # Go images built before A58 emit "HTTP POST". Drop this test when demo
+        # DE24 tightens the pattern to "POST".
+        spans = spans_of("go", "ok")
+        client = [s for s in spans if s.kind == "client" and s.name == "POST"]
+        self.assertEqual(len(client), 1)
+        client[0].name = "HTTP POST"
+        self.assertEqual(verify.match_ok_trace(spans, "go"), [])
 
     def test_consumer_link_and_parent_required(self) -> None:
         spans = spans_of("go", "ok")

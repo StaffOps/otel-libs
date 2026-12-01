@@ -211,19 +211,20 @@ go-backend (HTTP :50051 — a net/http server; the port is historical)
 
 ### Traces
 
-Recorded from the Collector (otelhttp v0.72: server spans `<METHOD> <route>`,
-client spans `HTTP <METHOD>`):
+Recorded from the Collector (otelhttp v0.72: server spans `<METHOD> <route>`;
+client spans `<METHOD>`, the helper's name since 0.3.0 — otelhttp's own is
+`HTTP <METHOD>`):
 
 ```
 POST /detect                  (go-api, Server)
 └── detect.submit             (go-api, Internal)
-    └── HTTP POST             (go-api, Client)
+    └── POST                  (go-api, Client)
         └── POST /detect      (go-backend, Server)
             └── backend.detect
 
 GET /status/{id}              (go-api, Server)
 └── detect.status             (go-api, Internal)
-    └── HTTP GET              (go-api, Client)
+    └── GET                   (go-api, Client)
         └── GET /status/{id}  (go-backend, Server)
             └── backend.get_status
 ```

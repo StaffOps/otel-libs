@@ -229,7 +229,9 @@ class Families(unittest.TestCase):
         self.assertEqual(sc.fixed_family("SPAN_KIND_INTERNAL", "demo.order.accept"), "demo:demo.order.accept")
         self.assertEqual(sc.fixed_family("SPAN_KIND_CLIENT", "demo.v1.OrderService/PlaceOrder"),
                          "rpc-client:demo.v1.OrderService/PlaceOrder")
+        # HTTP CLIENT spans: "HTTP POST" (Go before A58) and "POST" (every language).
         for kind, name in (("SPAN_KIND_CLIENT", "XADD"), ("SPAN_KIND_CLIENT", "HTTP POST"),
+                           ("SPAN_KIND_CLIENT", "POST"),
                            ("SPAN_KIND_INTERNAL", "demo.drive"), ("SPAN_KIND_CLIENT", "sql.conn.exec")):
             self.assertIsNone(sc.fixed_family(kind, name), name)
 

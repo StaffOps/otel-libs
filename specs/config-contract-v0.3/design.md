@@ -2071,6 +2071,111 @@ in the A43 row.
   values; a new check that the PlaceOrder CLIENT span carries `error.type`
   in all four languages (owned by A46).
 
+### Amendment 2026-11-30 — Go HTTP client: metric `error.type` and span name (tasks A56, A58)
+
+*Refuted 2026-11-30 (observability + dev, two rounds; MEDIUMs fixed); code-reviewed 2026-11-30 (approve with changes, applied). Open: the combined re-soak measures AG16/AG19 (A56/A58).*
+Found by the soak (`k8b-20261125`, SR10; soak accepted gaps AG16, AG19).
+
+**Choice.**
+- *A56:* `NewHTTPTransport` gives `http.client.request.duration` the
+  `error.type` otelhttp writes on the CLIENT span: the status code as a
+  string when the response status is 400 or more, or below 100 (otelhttp
+  v0.72.0 `isErrorStatusCode`, `internal/semconv/client.go:356-358`, used by
+  `ResponseTraceAttrs`, `:175-178`). A transport error keeps what otelhttp
+  already records on the metric, the Go type name of the error
+  (`net.OpError`; `MetricOptions` / `ErrorType`, `:281-324`). An `error.type`
+  the application put in the client Labeler
+  (`otelhttp.ContextWithClientLabeler`) wins on the metric on a status-code
+  failure, as on the server side (rules of this decision); on a transport
+  error otelhttp's Go type name wins (it appends `ErrorType(err)` after the
+  Labeler attributes, `client.go:281-286`, and `attribute.NewSet` keeps the
+  last value of a key). So span and metric agree unless the application sets
+  `error.type` in its Labeler. The application's Labeler is copied when the
+  request starts (a snapshot) and never modified: a status code never leaks
+  into the next request that reuses it, and attributes the application adds
+  to its own Labeler after the request starts do not reach that request's
+  metric.
+- *A58:* CLIENT spans are named `{method}` (semconv v1.43 HTTP client span
+  name, no `url.template` known): the method upper-cased when it is one of
+  the nine standard methods, else `HTTP` (the semconv rule for a method
+  recorded as `_OTHER`, and the rule otelhttp applies to server span names,
+  `internal/semconv/server.go:282-293`). Server span names stay otelhttp's
+  `{method} {route}`.
+
+**Mechanism (Go).** Two `http.RoundTripper` wrappers around otelhttp's
+`Transport`: an inner one around the base RoundTripper adds
+`error.type=<code>` to the client Labeler of the request context after the
+base `RoundTrip` returns; otelhttp builds the metric attributes from that
+Labeler afterwards (`transport.go:249-283`, `labeler.Get()` read after
+`t.rt.RoundTrip`). An outer one, only when the incoming context already has
+a client Labeler, replaces it with a per-request copy before otelhttp looks
+it up (`transport.go:249`). The name uses `otelhttp.WithSpanNameFormatter`;
+otelhttp's default is `"HTTP " + r.Method` (`transport.go:81-83`).
+`NewHTTPTransport`'s return value is no longer an `*otelhttp.Transport`
+(its declared type, `http.RoundTripper`, is unchanged); the outer wrapper
+forwards `CloseIdleConnections` to the base RoundTripper when the base has
+it (otelhttp v0.72.0's `Transport` has no such method).
+
+**Other languages (unchanged; evidence; refuters' review 2026-11-30).**
+| Language | Client metric `error.type` on a status | Client span name |
+|---|---|---|
+| Python (contrib `requests` / `httpx`, stable HTTP semconv, D12) | the status string when the client status maps to ERROR: below 100 and 400 and up, 600+ included (contrib `utils.py` `http_status_to_status_code(server_span=False)`, used by `requests` through `_set_http_status_code_attribute` with the metric labels) — the same rule as Go | `{method}`; `HTTP` for `_OTHER` |
+| Node.js (`instrumentation-http` stable) | the status string for 400–599 only (`getOutgoingStableRequestMetricAttributesOnResponse` → `parseErrorType(SpanKind.CLIENT, statusCode)`, lower bound 400 for CLIENT, below 600); the client span is still ERROR for codes outside that range | `{method}`; an extension method raw (`PURGE`), an empty method `GET` |
+| .NET (`System.Net.Http` runtime metrics, which the helper subscribes to: `dotnet/StaffOps.OtelHelper/MetricsSetup.cs:26,70`) | the status string for 400–599 only (dotnet/runtime `DiagnosticsHelper.TryGetErrorType`); transport failures the snake_case `HttpRequestError` name, else the exception's full type name | `{method}`; `HTTP` for `_OTHER` |
+
+**Documented difference:** for a status below 100 or of 600 and up, Go and
+Python write `error.type` (span and metric), Node.js and .NET write none on
+the metric. Span names of non-standard methods: Go, Python and .NET give
+`HTTP`, Node.js the raw method (and `GET` for an empty one).
+Transport-error values differ per language (Go type name, Python exception
+qualified name, .NET `HttpRequestError` name), as before; out of scope.
+
+**Justification.** Semconv v1.43 makes `error.type` Conditionally Required on
+`http.client.request.duration` when the request fails; the gateway span
+metrics already break Go client failures down by it (409/422/500/502), so
+the metric and the span disagreed. The span name follows semconv and makes
+the four languages' client spans group together.
+
+**Trade-offs.** Two thin wrappers per request (a Labeler entry on a failed
+response; a request and Labeler copy only when the application uses a
+client Labeler). The helper mirrors
+an otelhttp rule (`isErrorStatusCode`) that a future otelhttp could change;
+a test pins span = metric for each status. An application that relied on
+`HTTP POST` span names (queries, dashboards) must update them; one that
+type-asserted the return value to `*otelhttp.Transport` breaks. The demo's
+`verify.py` accepts both names until the combined-tag Go demo image is
+deployed (demo task DE24).
+
+**When it would be wrong.** otelhttp starts writing `error.type` on the
+client metric itself (then the helper's value is a duplicate key, still one
+attribute, last value wins — remove the inner wrapper), or reads the Labeler
+before the base RoundTrip returns (the metric loses the value; the unit test
+catches it).
+
+**Reversal action.** Drop the two wrappers and the formatter option in
+`go/middleware.go` `NewHTTPTransport` (one function); the gaps rows return.
+
+**Alternatives.** `WithMetricAttributesFn` (deprecated in v0.72.0, and it
+sees only the request, not the response); a metric view (cannot derive
+`error.type` from `http.response.status_code`); an upstream otelhttp change
+(still worth raising; the helper cannot wait for it before the re-soak).
+
+**Tests.** Go unit tests (`go/httpclient_test.go`): span name table
+(standard methods, lower case, unknown and empty → `HTTP`); one POST per
+status 200/404/409/422/500/502 through a real server — span `POST`, metric
+`error.type` = span `error.type`, none below 400; a refused connection keeps
+`net.OpError`; an application Labeler `error.type` wins on a 500 and stays
+unmodified, and loses to `net.OpError` on a refused connection; a reused
+application Labeler gives a 200 after a 500 no `error.type`; an attribute
+added to the application's Labeler during the request does not reach the
+metric (snapshot); `CloseIdleConnections` reaches a base that has it;
+RoundTripper edges (nil response, error, status 42, 399, 400,
+no Labeler); the server span name unchanged. No parity case: the fixture has
+no HTTP client kind (`parity/README.md` kinds table), and adding one needs a
+driver in all four languages; the combined re-soak measures both items in
+all four languages over the K8a window (soak requirements "Evidence (r6.2)",
+note of 2026-11-30).
+
 ## D11 — Collector / platform prerequisites (reference checklist)
 
 Owned outside this repo; each item blocks the 0.3.0 **rollout** (not the rc).

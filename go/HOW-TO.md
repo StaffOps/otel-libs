@@ -127,8 +127,29 @@ server's does.
 client := &http.Client{Transport: otelhelper.NewHTTPTransport(nil)} // wraps http.DefaultTransport
 
 req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://backend/process", body)
-resp, err := client.Do(req) // client span "HTTP POST", traceparent injected
+resp, err := client.Do(req) // client span "POST", traceparent injected
 ```
+
+Client spans are named by the method (`POST`; `HTTP` for a method outside the
+nine standard ones), as in Python and .NET (Node.js keeps an extension method
+raw). Before 0.3.0 the name was otelhttp's `HTTP POST`: update queries and
+dashboards that match it.
+
+A response with status 400 or more (or below 100) gives
+`http.client.request.duration` `error.type` = the status code (`502`), the same
+value as the client span; a transport error gives the Go error type
+(`net.OpError`). Node.js and .NET write no `error.type` on the metric for a
+status below 100 or of 600 and up; Go and Python do. An `error.type` you add to
+the client Labeler (`otelhttp.ContextWithClientLabeler`) wins on the metric for
+a status-code failure; on a transport error otelhttp's Go type name wins. The
+helper copies that Labeler when the request starts (a snapshot) and never
+modifies it: attributes added to your own Labeler after the request starts do
+not reach that request's metric, and reusing one Labeler across requests does
+not carry a status code from one to the next.
+
+`NewHTTPTransport` returns an `http.RoundTripper` that is no longer an
+`*otelhttp.Transport`; `client.CloseIdleConnections()` still reaches the
+transport you wrapped.
 
 Pass the **span's** `ctx` (the one returned by `tracer.Start`), not
 `r.Context()`, or the client span becomes a sibling of your span instead of its
@@ -519,7 +540,7 @@ Resulting trace for `POST /detect` in the [example apps](example/README.md)
 ```
 POST /detect                (go-api, Server)     ← NewHTTPHandler
 └── detect.submit           (go-api, Internal)   ← manual span
-    └── HTTP POST           (go-api, Client)     ← NewHTTPTransport
+    └── POST                (go-api, Client)     ← NewHTTPTransport
         └── POST /detect    (go-backend, Server) ← NewHTTPHandler, parent via traceparent
             └── backend.detect (go-backend, Internal)
 ```

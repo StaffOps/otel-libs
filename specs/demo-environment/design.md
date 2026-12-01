@@ -1205,7 +1205,7 @@ but is not the owning span.
 | # | Service | Kind | Name (pattern) | Parent | Key attributes |
 |---|---|---|---|---|---|
 | 1 | worker | INTERNAL | `demo.drive` | none | `demo.scenario=ok`, scope `otel-libs-demo` |
-| 2 | worker | CLIENT | `POST` (Go `HTTP POST`, `specs/config-contract-v0.3/tasks.md:103`) | 1 | `http.request.method` |
+| 2 | worker | CLIENT | `POST` (Go `HTTP POST`, contract task A58; *2026-11-30: contract A58 names it `POST` in Go too; `verify.py` accepts both until the combined-tag Go image is deployed, task DE24*) | 1 | `http.request.method` |
 | 3 | api | SERVER | `POST /orders` | 2 | `http.route=/orders` |
 | 4 | api | INTERNAL | `demo.order.accept` | 3 | scope `otel-libs-demo` |
 | 5 | api | CLIENT | Redis `GET` / `SET` | 4 | `db.system.name=redis` |
@@ -1229,7 +1229,7 @@ Exemplar selectors are the `_bucket` series of each duration (DE-D10).
 | DB client duration (backend) | `db_client_operation_duration_seconds_bucket` (XSAM v0.44.0 `dbconv.ClientOperationDuration`, `instruments.go:22,41,48`) | `n/a`: contrib SQLAlchemy has no operation duration — `unmeasured`, DE6 confirms | `db_client_operation_duration_seconds_bucket` (`nodejs/HOW-TO.md:627`) | same, meter `Npgsql` (`dotnet/README.md:618`, `dotnet/TESTS.md:776`) |
 | Custom histogram | `demo_order_duration_seconds_bucket` | same | same | same |
 | SDK exemplars | yes — measured end to end on the Go examples (DE-D10) | yes (`metrics.py:498`), `unmeasured` | `n/a:upstream-no-sdk-exemplars` (`README.md:329`) | yes (`dotnet/HOW-TO.md:613`), `unmeasured` |
-| HTTP client span name (worker) | `HTTP POST` (otelhttp v0.72.0 default formatter; `specs/config-contract-v0.3/tasks.md:103`) | `POST` | `POST` | `POST` |
+| HTTP client span name (worker) | `HTTP POST` (otelhttp v0.72.0 default formatter; contract task A58); *2026-11-30: `POST` from contract A58 (`otelhttp.WithSpanNameFormatter`), on images built at or after that change (DE24)* | `POST` | `POST` | `POST` |
 | DB span names | XSAM method names, e.g. `sql.conn.exec`, `sql.conn.query` (`conn.go:104,143`) — recorded at DE6 | contrib SQLAlchemy names — `unmeasured` | `pg.query:<OPERATION> demo_node` (`nodejs/HOW-TO.md:625`) | Npgsql names — `unmeasured` |
 | PostgreSQL edge | DE-D4 table | | | |
 | DB span `error.type` on `23505` | `unmeasured` | `unmeasured` | `_OTHER` (`nodejs/HOW-TO.md:617-620`) | the SQLSTATE expected (`dotnet/TESTS.md:776`: `22P02` as `error.type`) |

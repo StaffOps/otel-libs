@@ -47,17 +47,35 @@ func NewHTTPHandler(handler http.Handler, operation string) http.Handler {
 // (otelhttp v0.72 records url.path only). With only a remote parent in the
 // request context, otelhttp records no client span: start a local span after
 // extracting the incoming context.
+//
+// Client spans are named "{method}" ("POST"; "HTTP" for a method outside the
+// nine standard ones), as in the other languages (design D16 amendment
+// 2026-11-30, A58). A response with a status of 400 or more (or below 100)
+// gives http.client.request.duration error.type = the status code ("502"),
+// the value otelhttp writes on the client span; a transport error keeps
+// otelhttp's Go type name ("net.OpError"). An error.type the application put
+// in the client Labeler (otelhttp.ContextWithClientLabeler) wins on the
+// metric for a status-code failure; on a transport error otelhttp's Go type
+// name wins (it appends its value after the Labeler's). That Labeler is
+// copied when the request starts (a snapshot) and never modified: attributes
+// added to it after the request starts do not reach that request's metric
+// (A56).
+//
+// The returned RoundTripper is not an *otelhttp.Transport (since 0.3.0); it
+// implements CloseIdleConnections by forwarding to base when base does.
 func NewHTTPTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return otelhttp.NewTransport(base,
+	return clientLabelerScope{base: base, next: otelhttp.NewTransport(clientErrorTypeTransport{next: base},
 		otelhttp.WithFilter(func(r *http.Request) bool {
 			return !isClientHealthPath(r.URL.Path)
 		}),
 		// url.full with the RedactedQueryParams values redacted (A28).
 		otelhttp.WithTracerProvider(redactingProvider{}),
-	)
+		// "{method}" instead of otelhttp's "HTTP {method}" (A58).
+		otelhttp.WithSpanNameFormatter(httpClientSpanName),
+	)}
 }
 
 // GRPCServerHandler returns a gRPC stats.Handler that traces and meters server

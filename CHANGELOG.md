@@ -2848,6 +2848,32 @@ renamed span or a dropped metric.
 
 ### Go — detailed changes
 
+- **Go HTTP client: `error.type` on the client metric, and client span name
+  `{method}` (tasks A56, A58, 2026-11-30; soak gaps AG16, AG19).**
+  - **Fixed, `error.type` (A56):** `NewHTTPTransport` now records `error.type`
+    on `http.client.request.duration` when the response status is 400 or more
+    (or below 100). The value is the status code, the same as on the client
+    span. For 4xx and 5xx this matches Python, Node.js and .NET.
+  - **Transport errors** keep the Go error type (`net.OpError`).
+  - **An application `error.type`** set in the client Labeler
+    (`otelhttp.ContextWithClientLabeler`) wins on the metric when the request
+    fails on its status code. On a transport error, otelhttp's type name wins.
+  - **The application's Labeler** is copied when the request starts and is
+    never modified. Attributes added to it later do not reach that request's
+    metric.
+  - **Changed, span name (A58):** HTTP client spans are named `{method}`
+    (`POST`) instead of otelhttp's `HTTP POST`, as in the other languages. A
+    non-standard method gives `HTTP`. Server span names are unchanged. Update
+    queries and dashboards that match `HTTP <method>`. The demo dashboards do
+    not.
+  - **Return type:** `NewHTTPTransport` no longer returns an
+    `*otelhttp.Transport`; the declared type is still `http.RoundTripper`. It
+    implements `CloseIdleConnections` and forwards it to the wrapped transport.
+  - **Documented difference:** for a status below 100 or of 600 and up, Go
+    and Python write `error.type` on the client metric. Node.js and .NET do
+    not.
+  - **Not yet tightened:** `verify.py demo` accepts both span names until the
+    new Go demo image is deployed (demo DE24).
 - **gRPC spans carry no status description (task A37, ADR-014 decision 4;
   contract design D15, amendment 2026-11-19).** otelgrpc v0.72.0 wrote the
   gRPC status message as the span status description — on CLIENT spans for
