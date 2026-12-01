@@ -10,11 +10,11 @@ Audience: developers instrumenting a Node.js service. The practical guide is
 [HOW-TO.md](HOW-TO.md); runnable examples are in [example/](example/README.md);
 how to test the library is in [TESTS.md](TESTS.md).
 
-> **Status: release candidate `0.3.0-rc.1`**, the first npm release (tag
-> `nodejs/v0.3.0-rc.1`): the six packages at the same version, published to
+> **Status: release candidate `0.3.0-rc.2`** (tag `nodejs/v0.3.0-rc.2`; the
+> first npm release was `0.3.0-rc.1`): the six packages at the same version, published to
 > npmjs (dist-tag `next`, with provenance through trusted publishing) and to
 > GitHub Packages. Install an exact version, e.g.
-> `npm install @staffops/otel-helper@0.3.0-rc.1`; never a bare
+> `npm install @staffops/otel-helper@0.3.0-rc.2`; never a bare
 > `npm install @staffops/otel-helper`: until the first stable release,
 > `latest` on npmjs is a deprecated `0.0.0-bootstrap.0` placeholder. See
 > [Installation](#installation).
@@ -52,7 +52,7 @@ From npmjs, always at an exact version; every opt-in package at the core's
 version (its peer dependency pins it):
 
 ```bash
-npm install @staffops/otel-helper@0.3.0-rc.1 @staffops/otel-helper-sql@0.3.0-rc.1 \
+npm install @staffops/otel-helper@0.3.0-rc.2 @staffops/otel-helper-sql@0.3.0-rc.2 \
   @opentelemetry/api@~1.10.0
 npm audit signatures   # registry signatures and provenance attestations
 ```
@@ -87,7 +87,7 @@ docker run --rm -v "$PWD/nodejs:/src:ro" -v "$PWD/nodejs/tarballs:/out" node:24-
   for p in packages/*; do (cd "$p" && npm pack --pack-destination /out); done'
 
 # In your app: the core first, or in the same `npm install` as any opt-in package
-npm install /path/to/staffops-otel-helper-0.3.0-rc.1.tgz /path/to/staffops-otel-helper-sql-0.3.0-rc.1.tgz \
+npm install /path/to/staffops-otel-helper-0.3.0-rc.2.tgz /path/to/staffops-otel-helper-sql-0.3.0-rc.2.tgz \
   @opentelemetry/api@~1.10.0
 ```
 

@@ -5,10 +5,10 @@ AWS SDK for JavaScript v3 instrumentation for
 `@opentelemetry/instrumentation-aws-sdk`: every `@aws-sdk/client-*` 3.x
 client.
 
-> **Release candidate `0.3.0-rc.1`**, published to npmjs (dist-tag `next`, with
+> **Release candidate `0.3.0-rc.2`**, published to npmjs (dist-tag `next`, with
 > provenance) and to GitHub Packages. Install an exact version, the same as
 > the core's (the peer dependency pins it):
-> `npm install @staffops/otel-helper@0.3.0-rc.1 @staffops/otel-helper-aws@0.3.0-rc.1`.
+> `npm install @staffops/otel-helper@0.3.0-rc.2 @staffops/otel-helper-aws@0.3.0-rc.2`.
 > Never a bare `npm install @staffops/otel-helper-aws`: until the first
 > stable release, `latest` is a deprecated `0.0.0-bootstrap.0` placeholder.
 

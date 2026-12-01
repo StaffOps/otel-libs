@@ -6,10 +6,10 @@ while the helper's logs exporter is active, otherwise as one stdout JSON line
 of the helper's shape (`time`, `level`, `msg`, `logger`, the fields,
 `exception`) — never both.
 
-> **Release candidate `0.3.0-rc.1`**, published to npmjs (dist-tag `next`, with
+> **Release candidate `0.3.0-rc.2`**, published to npmjs (dist-tag `next`, with
 > provenance) and to GitHub Packages. Install an exact version, the same as
 > the core's (the peer dependency pins it):
-> `npm install @staffops/otel-helper@0.3.0-rc.1 @staffops/otel-helper-pino@0.3.0-rc.1 pino`.
+> `npm install @staffops/otel-helper@0.3.0-rc.2 @staffops/otel-helper-pino@0.3.0-rc.2 pino`.
 > Never a bare `npm install @staffops/otel-helper-pino`: until the first
 > stable release, `latest` is a deprecated `0.0.0-bootstrap.0` placeholder.
 

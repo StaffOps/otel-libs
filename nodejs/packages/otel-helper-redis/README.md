@@ -4,10 +4,10 @@ Redis instrumentation for [`@staffops/otel-helper`](https://github.com/StaffOps/
 node-redis (`redis`, `@redis/client`) and `ioredis`, through the official
 `@opentelemetry/instrumentation-redis` and `-ioredis`.
 
-> **Release candidate `0.3.0-rc.1`**, published to npmjs (dist-tag `next`, with
+> **Release candidate `0.3.0-rc.2`**, published to npmjs (dist-tag `next`, with
 > provenance) and to GitHub Packages. Install an exact version, the same as
 > the core's (the peer dependency pins it):
-> `npm install @staffops/otel-helper@0.3.0-rc.1 @staffops/otel-helper-redis@0.3.0-rc.1`.
+> `npm install @staffops/otel-helper@0.3.0-rc.2 @staffops/otel-helper-redis@0.3.0-rc.2`.
 > Never a bare `npm install @staffops/otel-helper-redis`: until the first
 > stable release, `latest` is a deprecated `0.0.0-bootstrap.0` placeholder.
 

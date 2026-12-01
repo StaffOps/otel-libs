@@ -1852,6 +1852,37 @@ Phase C work on this branch (no .NET release yet; the first will be
 `dotnet/v0.3.0-rc.1`, spec
 [`specs/dotnet-otel-helper/`](https://github.com/StaffOps/otel-libs/tree/main/specs/dotnet-otel-helper)):
 
+- **.NET: release candidate `0.3.0-rc.4` (tag `dotnet/v0.3.0-rc.4`).** It
+  carries C0 (`net10.0` only) and everything since rc.3: A55 and A57, and the
+  shared changes of the pre-release batch. The five packed projects declare
+  `<Version>0.3.0-rc.4</Version>`.
+  - **Checked before the tag:**
+    - pack: exactly five `StaffOps.OtelHelper*` packages, `lib/net10.0/` only;
+    - `testing/verify.sh --release --only dotnet`: 2371/2371, line coverage
+      98.26 %, branch 96.87 %; .NET demo 159/159;
+    - e2e smoke: 64/64 across the four languages.
+  - `0.3.0-rc.3` (net8.0) stays published (fix forward).
+- **Release candidates of the pre-release batch (2026-12-01):**
+  - Python `0.3.0rc3` (tag `v0.3.0-rc.3`), the first under the name
+    `staffops-otel-helper` (ADR-011).
+  - Go `0.3.0-rc.3`:
+    - `go/v0.3.0-rc.3` first;
+    - then `go/ext/{otelaws,otelredis,otelsql}/v0.3.0-rc.3`, on the commit
+      where `ext/otelsql` requires core `v0.3.0-rc.3`. The Python tag goes on
+      that commit too: on a `v*` tag, CI makes the ext-without-replace step
+      blocking.
+  - Node.js `0.3.0-rc.2` (tag `nodejs/v0.3.0-rc.2`, npm dist-tag `next`).
+    `nodejs/demo` and the examples move to rc.2 after the publish. Until then
+    the CI `demo-node` job is red (owner, 2026-12-01).
+  - .NET `0.3.0-rc.4`, as above.
+  - **Checked before the tags with `testing/verify.sh --release`:**
+    - Go and go-ext;
+    - Python 3.10 lower (2014 passed), 3.13 lower (2013) and 3.13 latest
+      (2020); coverage at least 97 %;
+    - Node.js (1169 passed, release gate);
+    - .NET.
+
+    E2e smoke: 64/64.
 - **.NET: release candidate `0.3.0-rc.3` (tag `dotnet/v0.3.0-rc.3`,
   2026-11-30).** It carries C20–C23 (next item). The five packed projects
   declare `<Version>0.3.0-rc.3</Version>`, and the `publish-dotnet-release`

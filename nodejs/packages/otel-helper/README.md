@@ -11,9 +11,9 @@ span carries `error.type` = the status code name (`FAILED_PRECONDITION`), as
 in the Go and Python helpers (CLIENT: every non-OK code; SERVER: the six
 server-fault codes; gaps in [HOW-TO §3](https://github.com/StaffOps/otel-libs/blob/main/nodejs/HOW-TO.md#3-grpc)).
 
-> **Release candidate `0.3.0-rc.1`**, published to npmjs (dist-tag `next`, with
+> **Release candidate `0.3.0-rc.2`**, published to npmjs (dist-tag `next`, with
 > provenance) and to GitHub Packages. Install an exact version:
-> `npm install @staffops/otel-helper@0.3.0-rc.1 @opentelemetry/api@~1.10.0`.
+> `npm install @staffops/otel-helper@0.3.0-rc.2 @opentelemetry/api@~1.10.0`.
 > Never a bare `npm install @staffops/otel-helper`: until the first stable
 > release, `latest` is a deprecated `0.0.0-bootstrap.0` placeholder. Registry
 > setup (`.npmrc`, GitHub Packages token):
