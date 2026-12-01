@@ -1,6 +1,6 @@
 # StaffOps.OtelHelper — OpenTelemetry Helper for .NET
 
-Observability library for .NET 8+ applications. Abstracts OpenTelemetry SDK configuration to provide standardized instrumentation.
+Observability library for .NET 10+ applications (`net10.0`; the released `0.2.x` also supports .NET 8). Abstracts OpenTelemetry SDK configuration to provide standardized instrumentation.
 
 > **Version note.** This page documents the `0.3` contract as the .NET helper
 > implements it on this branch (Phase C of
@@ -734,8 +734,11 @@ Behavior (task C15; measured 2026-11-12 with the native profiler 0.14.5 on
 - Install `StaffOps.OtelHelper.Profiling` at the same version as
   `StaffOps.OtelHelper` (it uses the core's diagnostics channel).
 - Opt-in accessory: core does not depend on it; the native profiler is heavy
-  to install and measured only on x64. Arm64, musl and the .NET 10 runtime
-  are not verified; `DOTNET_EnableDiagnostics=0` is not detected, and a
+  to install. The `net10.0` package is **not measured** (the 2026-11-12
+  checks ran on the `net8.0` build, x64, before task C0); profiling
+  measurement is out of scope for 0.3.0 (owner 2026-12-01). Arm64, musl and
+  the .NET 10 runtime — the only one the `net10.0` package runs on — are not
+  verified; `DOTNET_EnableDiagnostics=0` is not detected, and a
   failed `Start()` still leaves `pyroscope.profile.id` on root spans. Open
   items are long-term TODOs (`HOW-TO.md` §14 "Status").
 
@@ -761,7 +764,7 @@ From `dotnet/`, with the repository root mounted (the parity runner reads
 `parity/cases.json`):
 
 ```bash
-docker run --rm -v "$(git rev-parse --show-toplevel):/src" -w /src/dotnet mcr.microsoft.com/dotnet/sdk:8.0 dotnet test StaffOps.OtelHelper.Tests
+docker run --rm -v "$(git rev-parse --show-toplevel):/src" -w /src/dotnet mcr.microsoft.com/dotnet/sdk:10.0 dotnet test StaffOps.OtelHelper.Tests
 ```
 
 Coverage: see [TESTS.md](TESTS.md) for the full list.
@@ -794,13 +797,14 @@ container. Rows and failure output: [HOW-TO.md](HOW-TO.md#running-the-examples-a
 
 ## Supported Targets
 
-- .NET 8 (LTS)
-- .NET 10 (LTS) — via roll-forward
+- .NET 10 (LTS)
 
-On this branch the libraries target `net8.0` only (the `0.3.0-rc.2` packages
-too). The released `0.2.1` has `net8.0` and `net10.0` assets. Task C0, after
-the release candidate and the soak, retargets the 0.3 line to `net10.0` only
-(ADR-009); the migration guide gets a section for consumers still on .NET 8.
+On this branch the five libraries target `net10.0` only (task C0, ADR-009): an
+application must target `net10.0` or later; a `net8.0` or `net9.0` project
+fails restore with `NU1202` (package not compatible). The published
+`0.3.0-rc.3` packages (and earlier rcs) still target `net8.0`; the released `0.2.1` has `net8.0`
+and `net10.0` assets. An application that stays on .NET 8: the migration
+guide in [`CHANGELOG.md`](../CHANGELOG.md) (C0 section).
 
 OpenTelemetry .NET 1.20.x (core and contrib, one generation; minimum
 versions, NuGet semantics). Three packages exist only as prereleases, so the
@@ -814,28 +818,38 @@ when an `OTEL_<SIGNAL>_EXPORTER` (or `MetricExporters`) lists `console`.
 
 ### .NET 10 Note
 
-The lib is compiled for `net8.0` and runs on .NET 10 via roll-forward. Requirements:
+The lib is compiled for `net10.0`; no roll-forward setting is needed.
 
 - **Runtime image**: use `aspnet` (not `runtime`) — the lib depends on `Microsoft.AspNetCore.App` for ASP.NET Core instrumentation
-- **Roll-forward**: add `DOTNET_ROLL_FORWARD=Major` env var if using a custom image:
-  ```dockerfile
-  ENV DOTNET_ROLL_FORWARD=Major
-  ```
+- **Pinned `Microsoft.Extensions.*`**: packages any consuming project pins
+  must be 10.x (OpenTelemetry 1.20.x declares 10.0.0 for `net10.0`; an 8.x
+  pin gives `NU1605`, package downgrade — a restore error, NU1605 being an
+  error by default in SDK-style projects).
 
-Moving an app to the .NET 9+/10 **runtime** changes three things in the
-emitted telemetry; they come from the runtime and the upstream
-instrumentation, not from the helper (same as the `0.2.1` release notes):
+Moving an app from the .NET 8 to the .NET 10 **runtime** changes three things
+in the emitted telemetry; they come from the runtime and the upstream
+instrumentation, not from the helper (same as the `0.2.1` release notes).
+Measured in task C0 with the same ASP.NET Core app (server requests, HttpClient
+calls with a query, a health call, a 404, a 500) on the last `net8.0` build
+(runtime 8.0.34) and the `net10.0` build (runtime 10.0.15): spans, span
+attributes and the HTTP metrics are otherwise identical, and the health
+filter drops the `/healthz` spans on both:
 
 - **Runtime metrics** come from the built-in `System.Runtime` meter and are
   named `dotnet.*` (for example `dotnet.gc.collections`) instead of
   `process.runtime.dotnet.*`. Update dashboards and alerts that query the old
-  names.
+  names. The 17 `process_runtime_dotnet_*` series of the `/metrics` scrape
+  become 19 `dotnet_*` series (new: `dotnet_process_cpu_count`,
+  `dotnet_process_cpu_time_seconds_total`, `dotnet_process_memory_working_set_bytes`;
+  no `otel_scope_version` label).
 - **HttpClient `url.full`**: query redaction changes from per-value
   `?key=Redacted` to `?*` (the runtime's own redaction); userinfo was already
-  removed on .NET 8.
+  removed on .NET 8. The server span's `url.query` stays `?key=Redacted`.
 - **ASP.NET Core 10** adds meters that the ASP.NET Core instrumentation
   subscribes to: `Microsoft.AspNetCore.Authorization`, `.Authentication`,
-  `.Identity` and `.MemoryPool`, and the Blazor Components meters.
+  `.Identity` and `.MemoryPool`, and the Blazor Components meters (measured:
+  `aspnetcore_memory_pool_allocated_bytes_total`, `_pooled_bytes`,
+  `_rented_bytes_total` with `aspnetcore_memory_pool_owner`).
 
 ---
 

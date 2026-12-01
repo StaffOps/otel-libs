@@ -96,7 +96,7 @@ namespace StaffOps.OtelHelper.Tracing
         /// <see cref="ClientPaths"/>: the runtime propagator then writes no context on it (as Go's
         /// <c>NewHTTPTransport</c> bypasses otelhttp for a health path), so the callee never sees a
         /// parent span that is not exported. Matched on the request itself: a mark set by the
-        /// instrumentation's filter was not seen at injection (measured, .NET 8).
+        /// instrumentation's filter was not seen at injection (measured on .NET 8 before task C0).
         /// </summary>
         internal static bool IsClientHealthRequest(object? carrier)
             => carrier is HttpRequestMessage request && ClientPaths is { } paths && IsHealth(ClientPath(request), paths);

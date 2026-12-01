@@ -1044,16 +1044,10 @@ public sealed class AwsTests
         // Server url.query (contrib ASP.NET Core): every value "Redacted", on every runtime (O3).
         Assert.Equal("?" + string.Join('&', PresignedQuery.Split('&').Select(p => p.Split('=')[0] + "=Redacted")), server.GetTagItem("url.query"));
         var full = (string)client.GetTagItem("url.full")!;
-        if (Environment.Version.Major >= 9)
-        {
-            // .NET 9+ runtime: the query is "*" (names dropped).
-            Assert.EndsWith("/orders/c14c.json?*", full);
-        }
-        else
-        {
-            // .NET 8 runtime: the contrib HttpClient instrumentation writes every value as "Redacted".
-            Assert.EndsWith("?" + string.Join('&', PresignedQuery.Split('&').Select(p => p.Split('=')[0] + "=Redacted")), full);
-        }
+        // net10.0 only since task C0: the runtime writes the client query as "*" (names dropped). On the
+        // .NET 8 runtime (before C0) the contrib instrumentation wrote every value as "Redacted".
+        Assert.True(Environment.Version.Major >= 10, $"runtime {Environment.Version}");
+        Assert.EndsWith("/orders/c14c.json?*", full);
     }
 
     [Fact]
@@ -1067,16 +1061,11 @@ public sealed class AwsTests
 
             Assert.Equal("?" + RedactedQuery, server.GetTagItem("url.query"));
             var full = (string)client.GetTagItem("url.full")!;
-            if (Environment.Version.Major >= 9)
-            {
-                // The contrib switch has no effect on the .NET 9+ runtime: the runtime redacts (its own
-                // switch is read once per process, measured in the probe, see HOW-TO §14 "AWS").
-                Assert.EndsWith("/orders/c14c.json?*", full);
-            }
-            else
-            {
-                Assert.EndsWith("/orders/c14c.json?" + RedactedQuery, full);
-            }
+            // The contrib switch has no effect on the .NET 9+ runtime (net10.0 only since task C0): the
+            // runtime redacts (its own switch is read once per process, measured in the probe, see HOW-TO
+            // §14 "AWS"). On the .NET 8 runtime (before C0) the client query was "?" + RedactedQuery.
+            Assert.True(Environment.Version.Major >= 10, $"runtime {Environment.Version}");
+            Assert.EndsWith("/orders/c14c.json?*", full);
 
             foreach (var span in new[] { server, client })
             {

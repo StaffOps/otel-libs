@@ -25,9 +25,11 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 DOTNET_DIR="${DOTNET_DIR:-$root/dotnet}"
-# Runtime metrics come from OpenTelemetry.Instrumentation.Runtime on the .NET 8
-# runtime and from the built-in System.Runtime meter on .NET 9+; either passes.
-SDK_IMAGE="${SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:8.0}"
+# sdk:10.0: the helper and the smoke program target net10.0 since task C0, so
+# runtime metrics come from the built-in System.Runtime meter (dotnet.*); the
+# check also accepts the .NET 8 names (OpenTelemetry.Instrumentation.Runtime),
+# for SDK_IMAGE/DOTNET_DIR pointing at an older tree.
+SDK_IMAGE="${SDK_IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb}"
 CURL_IMAGE="curlimages/curl:8.11.1"
 id="otel-libs-dotnet-scrape-$$"
 id2="$id-loopback"

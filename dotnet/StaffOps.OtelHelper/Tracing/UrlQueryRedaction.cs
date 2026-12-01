@@ -6,8 +6,9 @@ namespace StaffOps.OtelHelper.Tracing
     /// The URL rule of the sanitizing processor (task C14c; contract A28 and its A30 amendment,
     /// design D-NET14 and owner decision O3). Upstream redacts the query first and the helper keeps
     /// that text: the ASP.NET Core and HttpClient contrib instrumentations write every value as
-    /// <c>Redacted</c> (server <c>url.query</c>; client <c>url.full</c> on the .NET 8 runtime), and the
-    /// .NET 9+ runtime writes the client query as <c>*</c> (measured 2026-11-11). This rule covers what
+    /// <c>Redacted</c> (server <c>url.query</c>; client <c>url.full</c> only on the .NET 8 runtime, before
+    /// task C0), and the .NET 9+ runtime — the only one since C0 (net10.0) — writes the client query as
+    /// <c>*</c> (measured 2026-11-11 and 2026-12-01). This rule covers what
     /// is left when the application turns upstream redaction off
     /// (<c>OTEL_DOTNET_EXPERIMENTAL_HTTPCLIENT_DISABLE_URL_QUERY_REDACTION</c>,
     /// <c>OTEL_DOTNET_EXPERIMENTAL_ASPNETCORE_DISABLE_URL_QUERY_REDACTION</c>,

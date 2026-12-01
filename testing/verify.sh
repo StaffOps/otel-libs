@@ -13,7 +13,7 @@
 # dotnet-scrape, mkdocs, spec-lint, trace, index, tools-tests, demo-tests, demo-go, demo-node, demo-python, demo-dotnet. `node` runs the Node.js
 # workspace, parity runner included, on node:${NODE_VERSION:-24}-slim (CI
 # covers 22.15.0/22/24/26). `dotnet` runs the .NET suite with the parity runner
-# and the coverage gate on sdk:8.0 (until C0).
+# and the coverage gate on sdk:10.0 (net10.0 only since task C0).
 #
 # Disk safety: this script never prunes, never runs `compose down -v` and never
 # removes volumes or images. At exit it stops only the compose services it

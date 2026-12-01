@@ -26,7 +26,7 @@ dotnet add package StaffOps.OtelHelper
 > the IDs to the GitHub source with the `nuget.config` in
 > [`CONSUMING.md`](https://github.com/StaffOps/otel-libs/blob/main/CONSUMING.md).
 
-> **Note .NET 10**: the lib is compiled for net8.0 and works on .NET 10 via roll-forward. Use the `aspnet` image (not `runtime`) and ensure `DOTNET_ROLL_FORWARD=Major` is set.
+> **Target framework**: the 0.3 libraries target `net10.0` only (task C0): the application targets `net10.0` or later and runs on the `aspnet` image (not `runtime`; the lib depends on `Microsoft.AspNetCore.App`). No `DOTNET_ROLL_FORWARD` is needed. An application on .NET 8 stays on `0.2.x` or `0.3.0-rc.3` (or an earlier rc) until it moves to .NET 10 ([README "Supported Targets"](README.md#supported-targets)).
 
 ---
 
@@ -337,7 +337,7 @@ BMP stay `\uXXXX\uXXXX` escapes (still valid JSON) instead of becoming `?`; a lo
 surrogate becomes U+FFFD. A value whose `ToString()` recurses without end cannot be
 guarded (a stack overflow ends the process in .NET). `AddJsonConsole()` is no
 substitute: it writes `Timestamp` (`+00:00`), `LogLevel`, `Category` and `State`
-(measured with Microsoft.Extensions.Logging.Console 8.0.1, task C13), not the
+(measured with Microsoft.Extensions.Logging.Console 8.0.1 on .NET 8, task C13, before task C0), not the
 contract field names or level words. The provider writes nothing while a logs exporter
 is active (no tee), and `OTEL_LOGS_EXPORTER=console` gives the OpenTelemetry
 console exporter instead (§15), not this line.
@@ -1839,9 +1839,10 @@ image (`Pyroscope.Profiler.Native.so` and `Pyroscope.Linux.ApiWrapper.x64.so`
 at its root):
 
 ```dockerfile
+# net10.0 + profiler 0.14.5: not measured (owner ruling 2026-12-01, profiling out of scope for 0.3.0); see Checks below.
 FROM pyroscope/pyroscope-dotnet:0.14.5-glibc-x86_64 AS pyroscope
 
-FROM mcr.microsoft.com/dotnet/aspnet:8.0
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
 COPY --from=pyroscope /Pyroscope.Profiler.Native.so /Pyroscope.Linux.ApiWrapper.x64.so /opt/pyroscope/
 ENV CORECLR_ENABLE_PROFILING=1 \
     CORECLR_PROFILER={BD1A650D-AC5D-4896-B64F-D6FA25D6B26A} \
@@ -1889,7 +1890,11 @@ written by the helper's registration-time sink (still standard error).
 
 **Checks.** Measured 2026-11-12 with the native profiler 0.14.5
 (`glibc-x86_64`, `linux/amd64` under emulation), `aspnet:8.0` and a Pyroscope
-1.10.0 server; the "measured" column is what the runtime or the profiler did:
+1.10.0 server, on the `net8.0` build before task C0 — a record of that build
+only. The `net10.0` package (C0) runs only on .NET 10 and is **not measured**:
+profiling measurement is out of scope for 0.3.0 in every language (owner
+2026-12-01). The "measured" column is what the runtime or the profiler did on
+the `net8.0` build:
 
 | Variable | Met when | Unmet item in the warning | Measured |
 |---|---|---|---|
@@ -1960,7 +1965,8 @@ or `LD_PRELOAD` used to pass the check; `PYROSCOPE_PROFILING_ENABLED=yes` (or
 mismatched pair can fail at run time. Not measured: Arm64 (Pyroscope 1.2.0's
 managed API links spans only in an x64 process: its `ProfilerStatus` checks
 the process architecture, read in the source), musl images, and the .NET 10
-runtime.
+runtime — since task C0 the only runtime the package runs on. Profiling
+measurement is out of scope for 0.3.0 (owner 2026-12-01).
 
 **Status: opt-in accessory, known open items (2026-11-12).** The package is
 optional: core does not depend on it, and the Pyroscope native profiler is

@@ -3,14 +3,14 @@
 # Stage "pack" packs StaffOps.OtelHelper from this tree; the example restores
 # that .nupkg from the local feed /packages (example/nuget.packages.config),
 # never a project reference (task C17). Dockerfile.demo takes CI's packages instead.
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS pack
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb AS pack
 WORKDIR /src
 # Only the core project: the examples use no opt-in package.
 COPY Directory.Build.props Directory.Build.targets ./
 COPY StaffOps.OtelHelper/ StaffOps.OtelHelper/
 RUN dotnet pack StaffOps.OtelHelper/StaffOps.OtelHelper.csproj -c Release -o /packages --nologo
 
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb AS build
 WORKDIR /src
 COPY --from=pack /packages/ /packages/
 COPY Directory.Build.props Directory.Build.targets ./
@@ -26,7 +26,7 @@ COPY example/dotnet-custom-signals/ example/dotnet-custom-signals/
 RUN dotnet publish example/dotnet-custom-signals/dotnet-custom-signals.csproj -c Release --no-restore \
     -p:OtelHelperVersion="$(cat /tmp/helper-version)" -o /app
 
-FROM mcr.microsoft.com/dotnet/aspnet:8.0
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:bfd912c83295ce66d4b706ebb8541b9f14259b0e76fbb88b2751f58ce2399d2e
 WORKDIR /app
 COPY --from=build /app .
 USER $APP_UID

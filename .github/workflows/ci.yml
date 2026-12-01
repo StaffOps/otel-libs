@@ -130,12 +130,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dotnet: ['8.0.x', '10.0.x']
+        dotnet: ['10.0.x']
     defaults:
       run:
         working-directory: dotnet
     env:
-      DOTNET_ROLL_FORWARD: Major
       # vstest kills the test host ~100 ms after the last test, often before
       # coverlet.msbuild writes its hit files (total drops, gate fails); give
       # the host 10 s to exit (dotnet/TESTS.md).
@@ -644,7 +643,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -832,7 +831,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
       - name: Pack with dev version
         run: |
           SHORT_SHA=${GITHUB_SHA::7}
@@ -878,7 +877,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
       - name: Extract version from tag
         id: version
         env:

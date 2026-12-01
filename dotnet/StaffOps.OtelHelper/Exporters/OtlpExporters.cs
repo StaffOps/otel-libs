@@ -188,10 +188,11 @@ namespace StaffOps.OtelHelper.Exporters
                 // Validated by the resolver; re-imported from PKCS#12 so SslStream can use the key. Linux:
                 // an ephemeral key, never written anywhere. Windows (SChannel) cannot use an ephemeral key
                 // for client authentication, so there the key goes to the user key store for the life of
-                // the certificate (removed on dispose); macOS has no ephemeral key set.
+                // the certificate (removed on dispose); macOS has no ephemeral key set. X509CertificateLoader,
+                // not the byte[] constructor (SYSLIB0057 on net10.0, task C0); same flags, same result.
                 using var ephemeral = X509Certificate2.CreateFromPem(certPem, keyPem);
                 var flags = OperatingSystem.IsLinux() ? X509KeyStorageFlags.EphemeralKeySet : X509KeyStorageFlags.DefaultKeySet;
-                var pair = new X509Certificate2(ephemeral.Export(X509ContentType.Pkcs12), (string?)null, flags);
+                var pair = X509CertificateLoader.LoadPkcs12(ephemeral.Export(X509ContentType.Pkcs12), null, flags);
                 _clientCertificate = pair;
                 handler.SslOptions.ClientCertificates = new X509CertificateCollection { pair };
             }

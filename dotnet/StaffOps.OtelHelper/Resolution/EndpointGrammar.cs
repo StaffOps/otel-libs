@@ -52,7 +52,7 @@ namespace StaffOps.OtelHelper
         /// <summary>
         /// Whether <see cref="IdnMapping"/> applies UTS #46 (the runtime has ICU or the Windows IDN
         /// API). In globalization-invariant mode it only punycode-encodes, without the mapping or the
-        /// validity checks (measured on .NET 8: ZWJ, U+FFFD and fullwidth digits accepted, <c>Ü</c>
+        /// validity checks (measured on .NET 8 before task C0: ZWJ, U+FFFD and fullwidth digits accepted, <c>Ü</c>
         /// not lowercased), so a non-ASCII host is then invalid: the helper never dials a host the
         /// other languages would convert differently. Probed once: UTS #46 maps <c>Ü</c> to <c>ü</c>.
         /// </summary>
@@ -291,7 +291,7 @@ namespace StaffOps.OtelHelper
                 return false;
             }
 
-            // .NET difference (C7a fix round 1, measured on .NET 8): System.Uri, which the exporter
+            // .NET difference (C7a fix round 1, measured on .NET 8 before task C0): System.Uri, which the exporter
             // needs, refuses hosts with sub-delims other than '-' and '_' ("a!b", "a~b") and empty
             // labels ("a..b", "1.2.3.4.."), which RFC 3986 and Go accept. Rejected here, so the
             // grammar's warning is the only one and no value reaches the exporter it cannot use.

@@ -48,8 +48,8 @@ namespace StaffOps.OtelHelper.Metrics
         /// <summary>
         /// The HTTP metrics semantic conventions v1.43 make opt-in (contract D1 row "HTTP opt-in
         /// metrics", A30): the list Go and Python drop, plus the .NET-only
-        /// <c>http.client.request.time_in_queue</c>. Of these, .NET 8 records the active requests and
-        /// the three connection metrics; the body sizes and the old-generation sizes have no instrument.
+        /// <c>http.client.request.time_in_queue</c>. Of these, the runtime records the active requests
+        /// and the three connection metrics (measured on .NET 8 before task C0); the body sizes and the old-generation sizes have no instrument.
         /// </summary>
         internal static readonly string[] HttpOptInMetricNames =
         {

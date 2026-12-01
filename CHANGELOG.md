@@ -699,6 +699,68 @@ Telemetry and runtime:
 
 ### Migration guide 0.2 → 0.3 — .NET (in progress, Phase C)
 
+#### C0 — `net10.0` only (task C0, ADR-009, 2026-12-01; for apps still on .NET 8)
+
+This is the section that the status note below and `dotnet/README.md`
+announce.
+
+- **BREAKING: the five `StaffOps.OtelHelper*` packages ship `lib/net10.0/`
+  only.** A `net8.0` or `net9.0` project fails restore with `NU1202`.
+  - Stay on `0.2.1` (net8.0 and net10.0 assets) or the published
+    `0.3.0-rc.3` (net8.0; earlier rcs too) until the app targets `net10.0`.
+  - The next .NET rc must bump the version (rc.4): a local pack of this tree
+    at `0.3.0-rc.3` would collide with the published net8.0 package in a
+    NuGet cache.
+  - `DOTNET_ROLL_FORWARD` is no longer needed.
+- **When you move:**
+  - target `net10.0`;
+  - use an `aspnet:10.0` / `sdk:10.0` image;
+  - pin `Microsoft.Extensions.*` at 10.x. With 8.x, OpenTelemetry 1.20.1 on
+    net10.0 fails restore with `NU1605`.
+- **Telemetry the .NET 10 runtime changes**, measured in C0 with the same app
+  on runtime 8.0.34 and on 10.0.15:
+  - **Runtime metrics** move from meter `OpenTelemetry.Instrumentation.Runtime`
+    (`process_runtime_dotnet_*`) to meter `System.Runtime` (`dotnet_*`).
+    Update dashboards and alerts:
+
+    | Before (`process_runtime_dotnet_*`) | After |
+    |---|---|
+    | `assemblies_count` | `dotnet_assembly_count` |
+    | `exceptions_count_total` | `dotnet_exceptions_total` (adds label `error_type`) |
+    | `gc_allocations_size_bytes_total` | `dotnet_gc_heap_total_allocated_bytes_total` |
+    | `gc_collections_count_total{generation}` | `dotnet_gc_collections_total{gc_heap_generation}` |
+    | `gc_committed_memory_size_bytes` | `dotnet_gc_last_collection_memory_committed_size_bytes` |
+    | `gc_duration_nanoseconds_total` | `dotnet_gc_pause_time_seconds_total` (ns → s) |
+    | `gc_heap_fragmentation_size_bytes{generation}` | `dotnet_gc_last_collection_heap_fragmentation_size_bytes{gc_heap_generation}` |
+    | `gc_heap_size_bytes{generation}` | `dotnet_gc_last_collection_heap_size_bytes{gc_heap_generation}` |
+    | `gc_objects_size_bytes` | none |
+    | `jit_compilation_time_nanoseconds_total` | `dotnet_jit_compilation_time_seconds_total` (ns → s) |
+    | `jit_il_compiled_size_bytes_total` | `dotnet_jit_compiled_il_size_bytes_total` |
+    | `jit_methods_compiled_count_total` | `dotnet_jit_compiled_methods_total` |
+    | `monitor_lock_contention_count_total` | `dotnet_monitor_lock_contentions_total` |
+    | `thread_pool_completed_items_count_total` | `dotnet_thread_pool_work_item_count_total` |
+    | `thread_pool_queue_length` (gauge) | `dotnet_thread_pool_queue_length_total` (exposed as a counter) |
+    | `thread_pool_threads_count` (gauge) | `dotnet_thread_pool_thread_count_total` (exposed as a counter) |
+    | `timer_count` | `dotnet_timer_count` |
+    | (new) | `dotnet_process_cpu_count`, `dotnet_process_cpu_time_seconds_total{cpu_mode}`, `dotnet_process_memory_working_set_bytes` |
+
+    The thread-pool queue length and thread count change from gauges to
+    `_total` series. Check queries that use them as gauges.
+  - **HttpClient `url.full`:** the query is written as `?*` (was
+    `?key=Redacted`). The server `url.query` stays `key=Redacted`.
+  - **ASP.NET Core 10** adds the `Microsoft.AspNetCore.MemoryPool` meters (and
+    the Authorization, Authentication, Identity and Blazor meters where used).
+  - Span names and kinds, `error.type`, exception events and the HTTP metric
+    names and label sets are unchanged.
+- **Profiling:** `StaffOps.OtelHelper.Profiling` is not measured on .NET 10.
+  Profiling is out of scope for 0.3.0 in every language (owner, 2026-12-01).
+- **Library change:** the mTLS client certificate is re-imported with
+  `X509CertificateLoader.LoadPkcs12`, because the old constructor is
+  `SYSLIB0057` on net10.0. Behavior is unchanged; this was checked with a real
+  mutual-TLS handshake.
+- **Tests and CI:** CI tests only `10.0.x`; the 8.0.x leg is gone. Compose,
+  the example and the smoke images use pinned `sdk:10.0` / `aspnet:10.0`.
+
 .NET `0.3.0` is not released; this guide grows with each Phase C task
 ([`specs/dotnet-otel-helper/`](https://github.com/StaffOps/otel-libs/tree/main/specs/dotnet-otel-helper)).
 It has two parts, API and telemetry (requirement DN4). The telemetry part

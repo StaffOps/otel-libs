@@ -3,7 +3,7 @@
 # Build context: the repo tree root (testing/k8s/build-images.sh exports HEAD).
 # As run-dotnet.sh: StaffOps.OtelHelper is packed from source into /packages and
 # the smoke program restores it from there (no project reference).
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb AS build
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 COPY dotnet/ /work/dotnet/
 RUN dotnet pack /work/dotnet/StaffOps.OtelHelper/StaffOps.OtelHelper.csproj -c Release -o /packages --nologo -v quiet
@@ -19,8 +19,9 @@ RUN set -eu; \
       -p:OtelHelperVersion="$ver"
 
 # aspnet, not runtime: StaffOps.OtelHelper references the Microsoft.AspNetCore.App
-# shared framework (on runtime:8.0 the app fails: "No frameworks were found").
-FROM mcr.microsoft.com/dotnet/aspnet:8.0-noble-chiseled
+# shared framework (on runtime:8.0 the app failed: "No frameworks were found").
+# net10.0 since task C0.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:bcdfe6b8e923ad3d05f01dfa805ab97c99d742823ce030856002a6db38122712
 WORKDIR /app
 COPY --from=build /out /app
 USER 65532:65532

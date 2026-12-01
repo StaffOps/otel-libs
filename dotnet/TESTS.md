@@ -6,6 +6,8 @@
 > marked *(renamed)* or *(removed)* and followed by a dated note naming its
 > replacement. Run the suite: [README "Run unit tests"](README.md#run-unit-tests).
 
+2371 tests (xUnit) with the parity runner, 0 failed, 0 skipped, 0 warnings (compose `dotnet-tests` on `sdk:10.0` (runtime 10.0.15) with `sql-postgres`, `sql-mysql` and `redis-test`, `SQL_TEST_REQUIRE=1` and `REDIS_TEST_REQUIRE=1`, 2026-12-01, task C0: every project `net10.0`, no `DOTNET_ROLL_FORWARD`; the `sdk:8.0` leg is gone); coverlet total `| Total | 98.26% | 96.87% | 99.43% |` (line, branch, method). The runtime-dependent rows below that name ".NET 8" describe the earlier `net8.0` runs; on `net10.0` only their .NET 9+ branch runs. Also on 2026-12-01: the .NET demo tests (114 passed, `dotnet/demo/test.sh` on `sdk:10.0`), `SMOKE_LANGS=dotnet testing/e2e/smoke.sh` with `dotnet-prom-scrape.sh` (all rows OK), `dotnet pack` of the five packages (each `lib/net10.0/` only; a `net8.0` consumer fails restore with `NU1202`, a `net10.0` consumer builds).
+
 2074 tests (xUnit) with the parity runner, 0 failed, 0 skipped (`testing/verify.sh --release --only dotnet`, so `PARITY_RELEASE=1`; compose `dotnet-tests` on `sdk:8.0` with `sql-postgres`, `sql-mysql` and `redis-test`, and on `sdk:10.0` (10.0.403) with `DOTNET_ROLL_FORWARD=Major` on the same network, 2026-11-15, task C19 fix round 1: [`ExportClientMetricsTests`](#export-client-meter-and-bind-failure-message-task-c19-fix-round-1) and 6 rows); coverlet total `| Total | 98.76% | 97.19% | 99.64% |` on `sdk:8.0`, `| Total | 98.81% | 97.22% | 99.64% |` on SDK 10 (line, branch, method). The SDK 10 log of the dev re-probe cited for 2065 tests was not found in the scratchpad, so this run replaces it. The C19 line below is the previous run.
 
 2065 tests (xUnit) with the parity runner, 0 failed, 0 skipped (`testing/verify.sh --release`, so `PARITY_RELEASE=1`: the release gate `Release_gate_no_dotnet_case_still_xfail_or_skipped_pending_a_task` ran and passed; compose `dotnet-tests` on `sdk:8.0` with `sql-postgres`, `sql-mysql` and `redis-test`, 2026-11-12, task C19: one more `SamplerPropagatorDebugTests` method; SDK 10 leg not re-run); coverlet total `| Total | 98.75% | 97.18% | 99.64% |` (line, branch, method). Parity: .NET 370 `pass`, 0 `xfail`, 17 D-NET15 `skip` of 387 cases. The C17 fix-round-2 line below is the previous run.
@@ -48,7 +50,7 @@ From `dotnet/`; the repository root is mounted because the parity runner reads
 `parity/cases.json` (and `specs/dotnet-otel-helper/tasks.md`) from it:
 
 ```bash
-docker run --rm -v "$(git rev-parse --show-toplevel):/src" -w /src/dotnet mcr.microsoft.com/dotnet/sdk:8.0 dotnet test StaffOps.OtelHelper.Tests
+docker run --rm -v "$(git rev-parse --show-toplevel):/src" -w /src/dotnet mcr.microsoft.com/dotnet/sdk:10.0 dotnet test StaffOps.OtelHelper.Tests
 ```
 
 Every project builds with warnings as errors (`Directory.Build.props`), so a
@@ -61,7 +63,7 @@ With coverage and the 90% gate, as CI runs it, on a container-local copy (the
 source mount stays read-only):
 
 ```bash
-docker run --rm -e VSTEST_TESTHOST_SHUTDOWN_TIMEOUT=10000 -v "$(git rev-parse --show-toplevel):/src:ro" mcr.microsoft.com/dotnet/sdk:8.0 sh -c '
+docker run --rm -e VSTEST_TESTHOST_SHUTDOWN_TIMEOUT=10000 -v "$(git rev-parse --show-toplevel):/src:ro" mcr.microsoft.com/dotnet/sdk:10.0 sh -c '
   mkdir /w && cd /src && tar --exclude=bin --exclude=obj --exclude=coverage --exclude=node_modules -cf - dotnet parity specs | tar -xf - -C /w
   cd /w/dotnet && dotnet test StaffOps.OtelHelper.Tests -c Release \
     /p:CollectCoverage=true /p:CoverletOutputFormat=cobertura /p:CoverletOutput=./coverage/ \
@@ -1060,7 +1062,7 @@ escaped, the constant path not once, the constant key not checked.
 Not xUnit: `testing/e2e/smoke.sh` with `SMOKE_LANGS=dotnet` (also in the default
 `go python node dotnet`), against `otel/opentelemetry-collector-contrib:0.160.0`
 (`testing/e2e/collector.yaml`: one receiver per combination, each tags its data
-with `e2e.receiver`). The `dotnet-smoke` compose service (`sdk:8.0`) runs
+with `e2e.receiver`). The `dotnet-smoke` compose service (`sdk:10.0` since task C0) runs
 `testing/e2e/run-dotnet.sh`: `dotnet pack` of `StaffOps.OtelHelper` from a copy
 of the tree into `/packages`, restore of `testing/e2e/dotnet-smoke` with
 `-p:OtelHelperVersion=<version>` and `dotnet/example/nuget.packages.config`

@@ -34,6 +34,6 @@ docker run --rm "${limits[@]}" -v "$work:/w" -w /w python:3.13-slim \
   sh -c "python gen.py --vectors /w/sql-query-summary.json --out /w/corpus.json --count $count --seed $seed && python py/run.py"
 docker run --rm "${limits[@]}" -v "$work:/w" -w /w/go golang:1.26 go run .
 docker run --rm "${limits[@]}" -v "$work:/w" -w /w/node node:24-slim node run.ts
-docker run --rm "${limits[@]}" -v "$work:/w" -w /tmp mcr.microsoft.com/dotnet/sdk:8.0 \
+docker run --rm "${limits[@]}" -v "$work:/w" -w /tmp mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb \
   sh -c 'cp -r /w/net /tmp/n && cd /tmp/n && dotnet run -c Release'
 docker run --rm "${limits[@]}" -v "$work:/w" -w /w python:3.13-slim python cmp.py /w

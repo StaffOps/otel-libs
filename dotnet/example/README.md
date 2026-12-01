@@ -2,30 +2,15 @@
 
 📖 **[EXAMPLES.md](EXAMPLES.md)** — Detailed description of each check, internals, and Grafana queries
 
-Three services demonstrating complete instrumentation with `StaffOps.OtelHelper`
-(HTTP → gRPC distributed tracing), plus a short job with custom spans, metrics
-and logs ([Custom signals](#custom-signals-dotnet-custom-signals)):
+One example remains: `dotnet-custom-signals`, a short `net10.0` job with custom
+spans, metrics and logs ([Custom signals](#custom-signals-dotnet-custom-signals)).
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│ dotnet-process (Worker, .NET 8)                                      │
-│   ├── ApiHealthWorker: calls dotnet-api every 1 min                  │
-│   └── HeavyProcessWorker: CPU/memory stress every 2 min             │
-└──────────────────────────┬──────────────────────────────────────────┘
-                           │ HTTP :8080
-                           ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│ dotnet-api (Minimal API, .NET 10)                                    │
-│   8 endpoints REST → calls Backend via gRPC                         │
-└──────────────────────────┬──────────────────────────────────────────┘
-                           │ gRPC :5100 (HTTP/2)
-                           ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│ dotnet-backend (gRPC Server, .NET 8)                                 │
-│   3 RPCs: ProcessOrder, CancelOrder, SlowOperation                  │
-│   Simulates: DB queries + external call (httpbin.org)                │
-└─────────────────────────────────────────────────────────────────────┘
-```
+> **Note 2026-11-30 (demo task DE12, commit `bc53dfc`):** the `dotnet-api`,
+> `dotnet-backend` and `dotnet-process` example services were removed; the
+> four-language demo in `dotnet/demo/` (api, backend, worker; HTTP → gRPC
+> distributed tracing) replaces them. Sections below that name those services
+> describe the removed apps and are kept as reference for the instrumentation
+> pattern only.
 
 ---
 
@@ -325,14 +310,14 @@ app.Run();
 
 **Dockerfile:**
 ```dockerfile
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY *.csproj .
 RUN dotnet restore
 COPY . .
 RUN dotnet publish -c Release -o /app
 
-FROM mcr.microsoft.com/dotnet/aspnet:8.0
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
 COPY --from=build /app .
 ENTRYPOINT ["dotnet", "MyService.dll"]
@@ -346,35 +331,12 @@ ENTRYPOINT ["dotnet", "MyService.dll"]
 
 ```
 example/
-├── Protos/
-│   └── order.proto                         # Shared proto (5 RPCs, namespace Examples.Grpc)
-├── dotnet-api/
-│   ├── dotnet-api.csproj                   # net10.0, Grpc.Net.Client
-│   ├── Program.cs                          # 8 endpoints, gRPC client, metrics
-│   ├── Dockerfile                          # SDK 10.0, aspnet 10.0, port 8080
-│   └── Dockerfile.demo                     # CI: the build-lib packages from dotnet/packages/
 ├── nuget.packages.config                   # StaffOps.OtelHelper* from /packages only, the rest from nuget.org
-├── dotnet-backend/
-│   ├── dotnet-backend.csproj               # net8.0, Grpc.AspNetCore
-│   ├── Program.cs                          # Minimal — registers gRPC service
-│   ├── Services/
-│   │   └── OrderGrpcService.cs             # 5 RPCs, manual spans, metrics
-│   ├── appsettings.json                    # Kestrel HTTP/2 on port 5100
-│   ├── Dockerfile                          # SDK 8.0, aspnet 8.0, port 5100
-│   └── Dockerfile.demo                     # CI
-└── dotnet-process/
-    ├── dotnet-process.csproj               # net8.0, Worker SDK
-    ├── Program.cs                          # Registers workers + HttpClient
-    ├── ApiHealthWorker.cs                  # 6 checks/min, StartRootActivity
-    ├── HeavyProcessWorker.cs              # CPU/memory stress, StartRootActivity
-    ├── QueueConsumerWorker.cs             # Queue consumer pattern
-    ├── ScheduledJobWorker.cs              # Scheduled job with circuit breaker
-    ├── Dockerfile                          # SDK 8.0, aspnet 8.0 (packs the helper)
-    └── Dockerfile.demo                     # CI
 └── dotnet-custom-signals/
-    ├── dotnet-custom-signals.csproj        # net8.0 console app
+    ├── dotnet-custom-signals.csproj        # net10.0 console app
     ├── Program.cs                          # custom spans, metrics, logs (Go/Python/Node names)
-    └── Dockerfile                          # SDK 8.0, aspnet 8.0 (packs the helper)
+    ├── Dockerfile                          # SDK 10.0, aspnet 10.0 (packs the helper)
+    └── Dockerfile.demo                     # CI: the build-lib packages from dotnet/packages/
 ```
 
-Every `Dockerfile` packs the helper in a `pack` stage; see [Build Images](#build-images).
+The `Dockerfile` packs the helper in a `pack` stage; see [Build Images](#build-images).

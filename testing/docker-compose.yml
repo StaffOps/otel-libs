@@ -134,8 +134,9 @@ services:
         python -m pytest tests/ -p no:cacheprovider -q --cov=staffops_otel_helper --cov=otel_helper --cov-report=term --cov-fail-under=90
 
   dotnet-tests:
-    # sdk:8.0 until C0 (net8.0-only on this branch, specs/dotnet-otel-helper D-NET12).
-    image: mcr.microsoft.com/dotnet/sdk:8.0
+    # sdk:10.0: the libraries target net10.0 only since task C0 (ADR-009); the digest of
+    # the .NET demo images and CI's demo-dotnet job.
+    image: mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb
     network_mode: "service:fakeotlp-dotnet"
     depends_on:
       fakeotlp-dotnet:
@@ -362,12 +363,12 @@ services:
     command: ["sh", "run-node.sh"]
 
   dotnet-smoke:
-    # .NET task C17. Same SDK as dotnet-tests (the helper targets net8.0 on this
-    # branch). run-dotnet.sh packs the helper into a local feed and builds the
+    # .NET task C17. Same SDK as dotnet-tests (the helper targets net10.0, task
+    # C0). run-dotnet.sh packs the helper into a local feed and builds the
     # smoke program against the package. No NuGet cache volume on purpose: a
     # cached StaffOps.OtelHelper of the same version from an older tree would be
     # restored instead of the one just packed.
-    image: mcr.microsoft.com/dotnet/sdk:8.0
+    image: mcr.microsoft.com/dotnet/sdk:10.0@sha256:fe0fd4e93bd2fbb47c883b7a6369e5c8d3db8bf01cdc5981f6ee35fbdf3ff4fb
     profiles: ["e2e"]
     working_dir: /src/testing/e2e
     environment:
