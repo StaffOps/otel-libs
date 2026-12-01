@@ -355,8 +355,15 @@ namespace StaffOps.OtelHelper.Metrics
             // also drops what the helper's drop views below drop (a Drop elsewhere would not stop it).
             var helperOff = !resolved.IsSignalEnabled("metrics") || resolved.ResolvedMetricExporters().Count == 0;
             var disabledPatterns = string.IsNullOrEmpty(resolved.DisabledMetrics) ? Array.Empty<Regex>() : DisabledMetricPatterns(resolved.DisabledMetrics);
+            // Task A55: the helper records db.client.operation.duration for the drivers whose meter it
+            // subscribes (Npgsql, MySqlConnector) and drops theirs; only while it exports metrics.
+            // Not when a disabled-metric pattern drops the instrument (no listener for nothing).
+            var recorded = helperOff || disabledPatterns.Any(p => p.IsMatch(DbOperationDuration.InstrumentName))
+                ? Array.Empty<string>()
+                : DbMetricViews.Drivers.Where(resolved.AdditionalMeters.Contains).ToArray();
             builder.AddView(instrument => DbMetricViews.View(instrument,
-                i => (helperOff && IsHelperInstrumentation(i.Meter.Name, resolved)) || disabledPatterns.Any(p => p.IsMatch(i.Name))));
+                i => (helperOff && IsHelperInstrumentation(i.Meter.Name, resolved)) || disabledPatterns.Any(p => p.IsMatch(i.Name)),
+                recorded));
 
             // "Off" (signal disabled, or no metric exporter at all): instrumentation registered, no
             // meter, no reader, and a view that drops the helper's own instrumentation meters, so a
@@ -376,6 +383,14 @@ namespace StaffOps.OtelHelper.Metrics
             foreach (var meter in resolved.AdditionalMeters)
             {
                 builder.AddMeter(meter);
+            }
+
+            // The provider disposes the recorder before its final collection (deferred points included).
+            if (recorded.Length > 0)
+            {
+                builder.AddMeter(DbOperationDuration.MeterName);
+                // A lease on the process-wide recorder: two providers in one process count each command once each.
+                builder.AddInstrumentation(() => DbOperationDuration.Acquire(recorded, sp.GetRequiredService<IOtelHelperDiagnostics>()));
             }
 
             // HTTP opt-in metrics (A30): off, the framework meters keep only the two durations.

@@ -16,7 +16,9 @@ namespace StaffOps.OtelHelper.Tracing
     {
         public override void OnStart(Activity data)
         {
-            if (IsEntrySpan(data))
+            // A propagation-only root the database duration listener asked all data for (task A55)
+            // is never exported: no marker.
+            if (IsEntrySpan(data) && !Metrics.DbOperationDuration.IsForced(data))
             {
                 data.SetTag("debug", "true");
             }

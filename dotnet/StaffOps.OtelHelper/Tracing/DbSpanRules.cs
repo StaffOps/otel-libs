@@ -132,7 +132,10 @@ namespace StaffOps.OtelHelper.Tracing
             // Task A57: the summary comes from the RAW text, before the sanitizer rewrites it, so .NET
             // reads what the other languages read (a summary holds no literal). Once per span: a later
             // pass (the exporters') sees the sanitized text and keeps the summary written here.
-            if (source != StackExchangeRedisSource && activity.GetCustomProperty(SummaryDone) is null)
+            // A span only the database duration listener asked all data for (task A55) is never
+            // exported: no summary and no rename (the per-command parse), the sanitizing still runs.
+            var forced = Metrics.DbOperationDuration.IsForced(activity);
+            if (source != StackExchangeRedisSource && !forced && activity.GetCustomProperty(SummaryDone) is null)
             {
                 activity.SetCustomProperty(SummaryDone, true);
                 SummarizeRawText(activity);
@@ -167,7 +170,7 @@ namespace StaffOps.OtelHelper.Tracing
             }
 
             ApplySemconvKeys(activity, source, legacyKeys);
-            if (source != StackExchangeRedisSource)
+            if (source != StackExchangeRedisSource && !forced)
             {
                 NameQuerySpan(activity, summarize: false);
             }

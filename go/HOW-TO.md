@@ -891,7 +891,15 @@ closed: whether the backslash escapes the quote depends on server settings). Sum
 `sql.conn.exec` / `sql.conn.query`; the other XSAM spans keep their names
 (`sql.conn.prepare`, `sql.rows`, `sql.connector.connect`,
 `sql.conn.reset_session`, `sql.conn.begin_tx`, `sql.tx.commit`). The
-duration metric keeps XSAM's `db.operation.name` (`sql.conn.exec`).
+duration metric has one point per statement (owner rulings of 2026-12-01): only
+`sql.conn.query`, `sql.conn.exec`, `sql.stmt.query` and `sql.stmt.exec` are
+measured — connect, ping, prepare, reset_session, begin_tx, commit, rollback and
+rows are spans only — and the point has no `db.operation.name` (the method stays
+the span name). A call the driver answers with `driver.ErrSkip` records no
+point; database/sql's prepared retry records the statement's. So row-iteration
+errors (`sql.rows`) and commit / rollback failures are on their spans only,
+not on the metric, and a point covers the statement until its rows are
+returned, not their reading.
 
 SQL spans and metrics carry `db.namespace` (design D16): the
 `WithDBNamespace` name, else the database parsed from a PostgreSQL URL or
@@ -901,8 +909,8 @@ naming the driver only (`otelhelper: db.namespace unknown for driver mysql;
 pass otelsql.WithDBNamespace`); SQLite gets none and no line. A failed query's
 span gets `db.response.status_code` and `error.type` = the SQLSTATE
 (`23505`) or the MySQL server error number (`1062`), else
-`error.type=_OTHER`; the duration metric gets `db.response.status_code` but
-keeps XSAM's Go type name as `error.type`. For SQL error rates select the
+`error.type=_OTHER`; the duration metric gets the same `db.response.status_code`
+and `error.type` (owner ruling of 2026-12-01; before, XSAM's Go type name). For SQL error rates select the
 failures by `error_type` and break them down by the code:
 
 ```promql

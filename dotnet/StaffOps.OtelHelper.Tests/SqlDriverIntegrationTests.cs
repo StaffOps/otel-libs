@@ -76,7 +76,7 @@ public sealed class SqlDriverIntegrationTests
         return record;
     }
 
-    private static ServiceProvider Build(Capture capture, List<MetricSnapshot> metrics, LogCapture? logs = null)
+    private static ServiceProvider Build(Capture capture, List<MetricSnapshot> metrics, LogCapture? logs = null, List<Activity>? exportedSpans = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IOtelHelperDiagnostics>(new TestDiagnostics().Sink);
@@ -89,6 +89,10 @@ public sealed class SqlDriverIntegrationTests
         });
         services.AddOtelHelperSql();
         services.ConfigureOpenTelemetryTracerProvider(b => b.AddProcessor(capture));
+        if (exportedSpans is not null)
+        {
+            services.ConfigureOpenTelemetryTracerProvider(b => b.AddInMemoryExporter(exportedSpans));
+        }
         services.ConfigureOpenTelemetryMeterProvider(b => b.AddInMemoryExporter(metrics));
         if (logs is not null)
         {
@@ -193,8 +197,77 @@ public sealed class SqlDriverIntegrationTests
             Assert.DoesNotContain(secret, texts, StringComparison.Ordinal);
         }
 
-        Assert.Contains(metrics, m => m.MeterName == "Npgsql" && m.Name == "db.client.operation.duration");
+        // Task A55: the helper's duration replaces Npgsql's (which has no db.namespace or error.type).
+        Assert.DoesNotContain(metrics, m => m.MeterName == "Npgsql" && m.Name == "db.client.operation.duration");
+        var points = DurationPoints(metrics);
+        Assert.Contains(points, p => p.Count == 4 && Equals(p["db.system.name"], "postgresql") && Equals(p["db.namespace"], database)
+            && Equals(p["server.address"], host) && Equals(p["server.port"], port));
+        Assert.Contains(points, p => Equals(p.GetValueOrDefault("error.type"), "22P02") && Equals(p.GetValueOrDefault("db.response.status_code"), "22P02")
+            && Equals(p["db.namespace"], database));
         AssertNoPoolName(metrics, "Npgsql", "db.client.connection.pool.name", "c14a-ssl-secret");
+    }
+
+    /// <summary>The attribute sets of the helper's <c>db.client.operation.duration</c> in the last export (task A55); never an operation name, summary or text.</summary>
+    private static List<Dictionary<string, object?>> DurationPoints(List<MetricSnapshot> metrics)
+    {
+        var last = metrics.LastOrDefault(m => m.MeterName == "StaffOps.OtelHelper.Sql" && m.Name == "db.client.operation.duration");
+        Assert.NotNull(last);
+        var sets = last!.MetricPoints.Select(p =>
+        {
+            var tags = new Dictionary<string, object?>();
+            foreach (var tag in p.Tags)
+            {
+                tags[tag.Key] = tag.Value;
+            }
+
+            return tags;
+        }).ToList();
+        Assert.NotEmpty(sets);
+        foreach (var set in sets)
+        {
+            Assert.DoesNotContain(set.Keys, k => k is "db.operation.name" or "db.query.summary" or "db.query.text" or "db.system" or "db.name");
+        }
+
+        return sets;
+    }
+
+    [DatabaseFact("SQL_TEST_POSTGRES")]
+    public async Task Npgsql_Duration_Is_Recorded_When_No_Span_Is_Sampled()
+    {
+        var (host, port, user, password, database) = Url("SQL_TEST_POSTGRES");
+        var capture = new Capture();
+        var metrics = new List<MetricSnapshot>();
+        var exported = new List<Activity>();
+        Environment.SetEnvironmentVariable("OTEL_TRACES_SAMPLER", "always_off");
+        try
+        {
+            using var provider = Build(capture, metrics, exportedSpans: exported);
+            var cs = new NpgsqlConnectionStringBuilder { Host = host, Port = port, Username = user, Password = password, Database = database, Timeout = 10 };
+            await using var dataSource = NpgsqlDataSource.Create(cs);
+            await using var connection = await dataSource.OpenConnectionAsync();
+            await using (var ok = new NpgsqlCommand("SELECT 1", connection))
+            {
+                Assert.Equal(1, await ok.ExecuteScalarAsync());
+            }
+
+            await using var failing = new NpgsqlCommand("SELECT * FROM missing_a55", connection);
+            await Assert.ThrowsAsync<PostgresException>(() => failing.ExecuteScalarAsync());
+            provider.GetRequiredService<TracerProvider>().ForceFlush();
+            provider.GetRequiredService<MeterProvider>().ForceFlush();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("OTEL_TRACES_SAMPLER", null);
+        }
+
+        // The forced activities reach the tracer's processors (record-only) but no exporter.
+        Assert.Empty(exported);
+        Assert.Contains(capture.Ended, a => a.Source.Name == "Npgsql" && !a.Recorded);
+
+        Assert.DoesNotContain(capture.Ended, a => a.Source.Name == "Npgsql" && a.Recorded);
+        var points = DurationPoints(metrics);
+        Assert.Contains(points, p => p.Count == 4 && Equals(p["db.namespace"], database) && Equals(p["server.port"], port));
+        Assert.Contains(points, p => Equals(p.GetValueOrDefault("error.type"), "42P01") && Equals(p.GetValueOrDefault("db.response.status_code"), "42P01"));
     }
 
     [DatabaseFact("SQL_TEST_MYSQL")]
@@ -289,5 +362,17 @@ public sealed class SqlDriverIntegrationTests
 
         Assert.Contains(metrics, m => m.MeterName == "MySqlConnector");
         AssertNoPoolName(metrics, "MySqlConnector", "pool.name", "c14a-cert-secret");
+
+        // Task A55: MySqlConnector has no duration of its own; the helper's carries the legacy keys'
+        // values under the stable names, the default port, and the failures tagged after the stop
+        // (legacy conventions: error.type = the exception type, the code as db.response.status_code).
+        var points = DurationPoints(metrics);
+        Assert.Contains(points, p => p.Count == 4 && Equals(p["db.system.name"], "mysql") && Equals(p["db.namespace"], database)
+            && Equals(p["server.address"], host) && Equals(p["server.port"], port));
+        foreach (var code in new[] { "1146", "1062" })
+        {
+            Assert.Contains(points, p => Equals(p.GetValueOrDefault("db.response.status_code"), code)
+                && Equals(p.GetValueOrDefault("error.type"), typeof(MySqlException).FullName));
+        }
     }
 }

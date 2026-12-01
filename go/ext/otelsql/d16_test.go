@@ -363,8 +363,9 @@ func TestErrSkipGettersReturnNothing(t *testing.T) {
 		if a := spanErrorAttributes(err); a != nil {
 			t.Errorf("span attributes for %v = %v, want none", err, a)
 		}
-		if a := instrumentErrorAttributes(err); a != nil {
-			t.Errorf("metric attributes for %v = %v, want none", err, a)
+		// The metric getter marks ErrSkip so the meter wrapper drops that point (R5).
+		if a := instrumentErrorAttributes(err); len(a) != 1 || a[0] != errSkipMarker {
+			t.Errorf("metric attributes for %v = %v, want the skip marker", err, a)
 		}
 	}
 }
@@ -500,6 +501,10 @@ func TestOpenErrorAttributesOnSpanAndMetric(t *testing.T) {
 				if tt.code == "" && mok || tt.code != "" && mv.AsString() != tt.code {
 					t.Errorf("metric db.response.status_code = %q (%v), want %q", mv.AsString(), mok, tt.code)
 				}
+				// Owner ruling R6 (2026-12-01): the metric's error.type is the code, else _OTHER (the span rule).
+				if et, _ := p.Value("error.type"); et.AsString() != tt.typ {
+					t.Errorf("metric error.type = %q, want %q", et.AsString(), tt.typ)
+				}
 				if ns, _ := p.Value("db.namespace"); ns.AsString() != "orders" {
 					t.Errorf("metric db.namespace = %q, want orders", ns.AsString())
 				}
@@ -534,10 +539,15 @@ func TestOpenErrSkipLeavesSpanUnsetAndMetricClean(t *testing.T) {
 		t.Errorf("span events = %v, want none (no exception event)", s.Events)
 	}
 	points := durationPoints(t, reader)
-	if len(points) == 0 {
-		t.Fatal("no db.client.operation.duration points")
+	// One point for the statement (R5): the skipped sql.conn.exec is dropped,
+	// the fallback sql.stmt.exec is recorded; prepare is not a statement method.
+	if len(points) != 1 {
+		t.Fatalf("db.client.operation.duration points = %d, want 1: %v", len(points), points)
 	}
 	for _, p := range points {
+		if p.HasValue(errSkipMarker.Key) {
+			t.Error("the internal skip marker reached the metric")
+		}
 		for _, k := range []attribute.Key{"error.type", "db.response.status_code"} {
 			if v, ok := p.Value(k); ok {
 				t.Errorf("metric carries %s=%s on ErrSkip", k, v.Emit())

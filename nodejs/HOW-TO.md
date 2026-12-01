@@ -782,9 +782,11 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
   `'…'` string (or a MySQL `"…"` string) with a backslash ends what is read,
   in every dialect (whether the backslash escapes the quote depends on server
   settings). Before A57: `pg.query:<FIRST WORD> <database>` and the mysql2
-  first word. The helper never derives `db.operation.name`;
-  instrumentation-pg's `db.client.operation.duration` still carries its first
-  word (A54/A55).
+  first word. The helper never derives `db.operation.name`, and removes the
+  first word instrumentation-pg copies into `db.client.operation.duration`
+  (owner ruling of 2026-12-01): the metric keeps `db.system.name`,
+  `db.namespace`, `server.address`, `server.port`, `error.type` and the legacy
+  `db.system`. Redis keeps its command as `db.operation.name`.
 - Metrics: pg `db.client.operation.duration` and the pool instruments
   `db.client.connection.count` (`state` `used`/`idle`),
   `db.client.connection.max`, `db.client.connection.pending_requests`,

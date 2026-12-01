@@ -91,7 +91,10 @@ export const registry = contribRegistry<Library>({
   tracerProvider: (library, provider) => dbTracerProvider(provider, { legacyKeys: legacyKeysMode(), querySpans: library, statusCodes: library }),
   // Always a new bind (core): instrumentation-pg re-creates its instruments
   // and moves the pool max onto them; the older instruments go quiet.
-  meterProvider: (_library, provider, current) => dbMeterProvider(provider, { legacyKeys: legacyKeysMode(), current }),
+  // No db.operation.name on the duration metric (owner ruling R1, 2026-12-01;
+  // instrumentation-pg copies the first word of the text).
+  meterProvider: (_library, provider, current) =>
+    dbMeterProvider(provider, { legacyKeys: legacyKeysMode(), current, withoutOperationName: ['db.client.operation.duration'] }),
 });
 
 /** Test seam: the contrib instrumentations of a result (never part of the API). */

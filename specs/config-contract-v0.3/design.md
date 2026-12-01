@@ -2739,6 +2739,328 @@ spans"), `python/example/README.md` and `python/example/EXAMPLES.md` describe
 the old shape (A50 / examples pass). The K-cal fixed families do not include
 these spans (soak requirements, combined re-soak rules).
 
+### Amendment 2026-12-01 — .NET SQL operation duration metric (task A55)
+
+*Implemented 2026-12-01; refuted (two rounds) and code-reviewed 2026-12-01 (approve, suggestions applied); owner ruling R4 of 2026-12-01 applied; not yet committed.* Found by
+the soak (`k8b-20261125`, SR10; soak accepted gap AG15).
+
+**Today (evidence, upstream source at the pinned versions).**
+
+| Driver | Duration instrument | Attributes |
+|---|---|---|
+| Npgsql 10.0.3 | meter `Npgsql`, `db.client.operation.duration`, semconv buckets (`MetricsReporter.cs` `ShortHistogramAdvice`, `ReportCommandStop`) | a fixed `TagList` per data source: `db.system.name`, `server.address`, `server.port` (always), and the pool name, which the helper's view drops (C14a); no `db.namespace`, no `error.type` (failures go to the counter `db.client.operation.failed`, pool name only) |
+| MySqlConnector 2.6.2 | none (`Core/MetricsReporter.cs`: connection-pool instruments only) | — |
+| SqlClient instrumentation 1.20.2 | meter `OpenTelemetry.Instrumentation.SqlClient`, semconv buckets (`SqlTelemetryHelper.cs`) | from the command, never from the activity, sampled or not (`RecordDuration`): `db.system.name`, `db.namespace`, `server.address`, `server.port` (explicit port only), on a failure `error.type` (the exception type name) and `db.response.status_code` (the error number); also `db.query.summary` (text commands) or the stored-procedure keys |
+
+The drivers' spans have what the metric lacks: Npgsql's activity carries
+`db.namespace`, `server.address`, `server.port` (only when not 5432) and, on a
+failure, `error.type` (the SQLSTATE, else the exception type name) and
+`db.response.status_code` (`NpgsqlActivitySource.cs` `Enrich`,
+`SetException`); MySqlConnector's the connection keys at start (legacy keys
+`db.system`, `db.name`, `net.peer.name`, `net.peer.port` by default; the
+stable keys with `OTEL_SEMCONV_STABILITY_OPT_IN=database`; no port when 3306)
+and `error.type` / `db.response.status_code` on a failure. But both drivers
+write those tags only when the activity has `IsAllDataRequested`
+(`if (activity is not { IsAllDataRequested: true }) return`), and a view can
+remove attributes, never add them.
+
+**Choice.**
+1. *Npgsql and MySqlConnector:* the helper records
+   `db.client.operation.duration` itself, on the meter
+   `StaffOps.OtelHelper.Sql` (histogram, unit `s`, the semconv buckets
+   `0.001 … 10` as advice), once per command activity of the driver (Npgsql:
+   an activity with `db.query.text` or `db.operation.name`, so its optional
+   `CONNECT` activity is not an operation; MySqlConnector: operation name
+   `Execute`, not `Open`), **sampled or not**, with the activity's duration.
+   The driver's own `db.client.operation.duration` is dropped by the
+   existing `DbMetricViews` view (one stream per matching view, so the drop
+   lives in that view). Active for a driver only when the helper subscribes
+   its meter (`AdditionalMeters`; `AddOtelHelperSql` does) and exports
+   metrics; an application that subscribes the meter on its own keeps the
+   driver's instrument.
+2. *Attributes* from the activity's tags (the new key, else the legacy
+   one): `db.system.name`, `db.namespace`, `server.address`, `server.port`
+   (the driver's default — 5432, 3306 — when it omits it on TCP: not for a
+   PostgreSQL Unix socket path, nor MySQL `net.transport` `unix`/`pipe`; Npgsql's
+   own histogram always wrote the port, so the demo series keep their
+   shape). On a failure (error status or an `error.type` tag):
+   `error.type` (the driver's value, else `_OTHER`) and
+   `db.response.status_code` when the driver wrote one — the span's values,
+   so a sampled span and its point agree.
+3. *Not written:* `db.operation.name`, `db.query.summary` (owner rulings R1,
+   R2 of 2026-12-01), `db.query.text`, `db.collection.name`, and no legacy key
+   (`db.system`, `db.name`): .NET metrics keep the stable keys only (task
+   C14a; R10 legacy keys are a span rule here), unlike Go and Python (dup
+   mode) and Node.js (`db.system`).
+4. *SqlClient:* its instrument is already sampling-independent and close;
+   `DbMetricViews` keeps `db.system.name`, `db.namespace`, `server.address`,
+   `server.port`, `error.type`, `db.response.status_code` on it (drops
+   `db.query.summary` and the stored-procedure keys). Its `error.type` stays
+   the exception type name (upstream).
+
+**Mechanism (`dotnet/StaffOps.OtelHelper/Metrics/DbOperationDuration.cs`).**
+One `ActivityListener` and one meter per process, shared by every meter
+provider through a reference-counted lease (`DbOperationDuration.Acquire`,
+registered with `AddInstrumentation`, so the provider disposes it): the
+listener records for the union of the leases' drivers, and the last lease
+disposes the listener and the meter. Two containers in one process therefore
+each count a command once (each provider subscribes the same meter by name).
+Its `Sample` answers
+`PropagationData` (never `None` unless the SDK's suppression scope is on, as
+the SDK's own listener), so the driver creates an activity even when traces
+are off; its `ActivityStarted` sets `IsAllDataRequested` on an activity no
+listener asked all data for and marks it (custom property): the driver then
+writes its tags. Such an activity stays unrecorded (`Recorded` false; the
+SDK's export processors skip it, `BatchActivityExportProcessor.OnEnd`,
+core 1.20.1), and the helper's sanitizing processor still sanitizes it but
+writes no ADR-014 record for it, no `db.query.summary` and no rename (the
+per-command parse is skipped; the sanitizing stays as the safety net), and
+the debug marker skips it. The tracer provider's processors see it as a
+record-only span: with `OnStart` and `OnEnd` when the meter provider is built
+first (as `TelemetryHostInitializer` does, core 1.20.1, so the helper's
+listener is registered first), with `OnEnd` only in the reverse order. A
+root command with no parent becomes a propagation-only root whose trace id
+can appear in the driver's own logs but is never exported. `ActivityStopped`
+records: Npgsql at once
+(its `SetException` tags before disposing); MySqlConnector at once when the
+activity already failed, else after a grace of 100 ms from a 200 ms timer —
+MySqlConnector 2.6 tags a command that fails while its reader starts *after*
+stopping the activity (`MySqlDataReader.InitAsync` → `Dispose` → `Stop`,
+then `CommandExecutor`'s catch → `SetException`), synchronously in the same
+continuation in practice. The timer is created without the creator's
+execution context (`ExecutionContext.SuppressFlow`) and stops when nothing is
+pending; deferred and evicted points are recorded with no current activity.
+Pending points are recorded when any lease is disposed, which the disposing
+meter provider does before its final collection (`MeterProviderSdk.Dispose`:
+instrumentations, then readers), and by `ForceFlushOtelHelper` before its
+collection; an application calling `MeterProvider.ForceFlush` directly can
+miss the last ~0.3 s of MySqlConnector points. Peek, dequeue and record run
+under one lock; the last lease waits for a running timer callback. At most
+10 000 pending activities (the oldest is recorded at once beyond that). Tags
+are read with `GetTagItem` (no enumeration, safe next to an export-time
+sanitizer). No recorder is created when a disabled-metric pattern
+(`OTEL_HELPER_DISABLED_METRICS`) matches the instrument.
+
+**Exemplars (A43).** The SDK takes the exemplar from `Activity.Current` at
+`Record` time; a stopped activity cannot be made current
+(`Activity.ValidateSetCurrent`), and the listener runs after `IsStopped` is
+set. So the exemplar is the span current when the driver stops its
+activity: the DB CLIENT span when the stop runs in the driver's own flow
+(Npgsql failures: `TraceSetException` inside the executing method; a
+MySqlConnector failure tagged before the stop, in `CommandExecutor`), the
+parent span otherwise (Npgsql successes: the activity starts inside the async
+`ExecuteReader`, so it is no longer current where the reader ends).
+MySqlConnector's deferred points (its successes and late-tagged failures)
+carry none (the timer thread has no current activity). **A43 is not closed for .NET**:
+it improves for failures only; the demo's `b.db_client` cell stays
+`xfail:A43` for .NET (the demo backend's successful `ExecuteReaderAsync` /
+`ExecuteNonQueryAsync` points keep the parent span). SqlClient records after
+its activity stopped too (`RecordDuration` after `StopActivity`, current
+restored to the caller's): parent span.
+
+**Documented differences.** `db.response.status_code`: Go, Python, .NET yes,
+Node.js no; legacy keys on the metric: Go, Python (dup), Node.js
+(`db.system`), .NET none; `server.*`: Python, Node.js, .NET yes, Go no;
+default port: .NET fills it when the driver omits it, Python takes the port
+from the engine URL only (the Python demo's URL always has one,
+`python/demo/backend/backend.py` `create_engine_from_env`, so its series carry
+`server_port`), Node.js writes the client's port; `error.type`: Go (R6) and
+Python the code, else `_OTHER`; Node.js the code, and none when the error has
+no code (no `_OTHER`); .NET Npgsql the SQLSTATE, else the exception type;
+.NET MySqlConnector the error number with
+`OTEL_SEMCONV_STABILITY_OPT_IN=database`, the exception type name in its
+default (legacy) mode; SqlClient the exception type. Npgsql commands excluded
+by `NpgsqlTracingOptions.CommandFilter` / `BatchFilter` create no activity, so
+they have no point (Npgsql's own reporter counted them).
+
+**Justification.** The three attributes are Conditionally Required in
+semconv v1.43; without `db.namespace` and `error.type` the .NET DB RED panels
+cannot split by database or failure. Recording from the activity reuses the
+driver's own values (no connection-string parsing) and stays independent of
+sampling.
+
+**Trade-offs.** Every Npgsql and MySqlConnector command now builds a full
+activity with tags, also unsampled or with traces off (the cost a sampled
+command already paid; the summary parse is skipped); application processors
+registered on the tracer provider see these unrecorded activities as
+record-only spans (`OnStart`/`OnEnd`, `Recorded` false); MySqlConnector
+points are recorded up to ~0.3 s after the command, without exemplar, and,
+when the process is killed without disposing the provider, the last pending
+ones are lost; a MySqlConnector failure tagged more than 100 ms after its
+stop (a starved thread) counts as a success; with several meter providers in
+one process, each receives every recorded driver's points (one meter).
+
+**When it would be wrong.** Npgsql or MySqlConnector start recording the
+attributes on their own histogram (then drop the helper's for that driver);
+a driver stops writing tags on a forced activity (then the points lose
+attributes: the integration tests fail); the SDK starts exporting
+unrecorded activities.
+
+**Reversal action.** Remove the `recorded` block in
+`MetricsSetup.ApplyResolved` (the recorder and the drop); the AG15 gap
+returns.
+
+**Alternatives.** A `MeterListener` re-recording Npgsql's measurements (no
+`db.namespace` or `error.type` there; the pool name is a connection string);
+the sanitizing processor (sampled spans only, and only with a tracer
+provider); a listener answering `AllData` from `Sample` (the same effect on
+the tracer processors, which see the flag either way, but no mark of what was
+forced); a listener and meter per provider (counted every command once per
+provider in each — the refuted first version); an upstream Npgsql change
+(worth raising with A43; cannot land before the re-soak).
+
+**Parity.** No `parity/cases.json` case: no SQL kind (`parity/README.md`,
+"Not expressible yet"). Tests: `DbOperationDurationTests.cs` (attribute
+derivation per driver and convention mode, default ports, failures, forced
+activities, the sanitizer and the debug marker, the deferral, the timer stop
+and restart, no exemplar on a deferred point after a sampled command, the
+process-wide lease with two providers, `ForceFlushOtelHelper`, `always_off`
+exporting no span, the views) and
+`SqlDriverIntegrationTests.cs` against PostgreSQL 17 and MySQL 8.4 (points
+under `StaffOps.OtelHelper.Sql`, none from Npgsql's meter, success and
+failure attributes, sampled and `always_off`).
+
+**Owner ruling R4 (2026-12-01).** MySqlConnector keeps the deferred
+recording; its defects found by the refuters are fixed (below).
+
+**Fix round 2026-12-01 (refuters).** (1) BLOCKING: two containers in one
+process counted every command twice in each (a listener and a meter per
+provider, the meter subscribed by name) → the process-wide lease above;
+regression test `Two_Providers_In_One_Process_Count_Each_Command_Once_Each`
+(1 each; after one is disposed the other counts one more). (2) HIGH: the
+`System.Threading.Timer` captured the first stopping activity as its current
+activity (stale exemplars on every deferred point, the activity tree kept
+alive) → `SuppressFlow` and detached records; test
+`A_Deferred_Point_Has_No_Exemplar_Even_After_A_Sampled_Command`. (3)
+`ForceFlushOtelHelper` drains first; a disposal waits for a running timer
+callback; peek/dequeue/record under one lock; a stop after the last lease
+records at once; the timer stops when the queue drains. (4) The forced
+activities reach the tracer processors (corrected above): the summary and
+rename are skipped for them, the debug marker skips them, and the
+integration test `Npgsql_Duration_Is_Recorded_When_No_Span_Is_Sampled`
+asserts that an in-memory exporter gets no Npgsql span under `always_off`.
+(`StaffOps.OtelHelper.Profiling` adds no span processor, so nothing to skip
+there.) (5) The filter gap and (6) the parity differences above. (7) No
+recorder when a disabled-metric pattern matches; the propagation-only root
+documented.
+
+**Code review 2026-12-01 (approve; suggestions applied).** *Cost of forced
+spans, measured:* `SanitizingProcessor.OnEnd` on an Npgsql-like activity
+with a typical query (`SELECT … JOIN … WHERE … = 42 AND … = 'open' ORDER BY
+… LIMIT 10`), Release build, .NET 8 in Docker (2 CPUs), 200 000 spans after
+warm-up, a Stopwatch loop: **4.80 µs per sampled span** (summary from the raw
+text, sanitizing, rename) against **0.88 µs per forced span** (sanitizing
+only). *Decision (safety first):* forced spans stay sanitized — 0.88 µs per
+unsampled command is the safety net for a processor or exporter that ignores
+`Recorded` — and skip only the summary and rename. *Loud failures (principle
+8):* a point lost to an exception in the listener or the deferred drain sets
+one process-wide flag (the first exception type, never its text), written as
+one `otelhelper:` WARN line through the diagnostics sink at the next lease
+acquisition or disposal. *Smaller fixes:* the last lease disposes the
+listener inside the registry lock (a new lease cannot add a second listener
+while the old one records); a deferral that races the final drain is drained
+at once; the pending count is an `Interlocked` counter; MySqlConnector's
+transport is read from `network.transport`, else `net.transport`; ports
+outside 1–65535 are ignored in every type. *Documented:* a plain
+`MeterProvider.ForceFlush()` does not record the deferred MySqlConnector
+points (only `ForceFlushOtelHelper`); an application view that matches
+SqlClient's duration now yields a second stream next to the helper's
+allowlist view, as for Npgsql's instruments since C14a.
+
+**Demo and soak impact (deployment-time, demo task DE26).** After the
+combined-tag .NET backend image is deployed: the .NET
+`db_client_operation_duration_seconds` series move from scope `Npgsql` to
+`StaffOps.OtelHelper.Sql` and gain `db_namespace` and, on failures,
+`error_type` / `db_response_status_code` (`server_address`, `server_port`
+kept); SR10 entries 56/57 (`db_response_status_code` missing Node.js and
+.NET) keep Node.js only; entries 122/126 (`.NET writes no legacy db_system`)
+stay accepted; `expected.json` dotnet `b.db_client` stays `xfail:A43` (measure
+whether the failure exemplars change the cell's evidence text).
+
+### Amendment 2026-12-01 — no `db.operation.name` on the SQL duration metric (Go, Node.js; owner ruling R1)
+
+*Implemented 2026-12-01; refuted (two rounds) and code-reviewed 2026-12-01; owner rulings R5, R6 of 2026-12-01 applied; not yet committed.* Owner
+ruling R1 of 2026-12-01 (A54 amendment, item 3): no language writes a
+derived `db.operation.name` on the SQL `db.client.operation.duration`.
+**Owner ruling R5 (2026-12-01):** Go's metric keeps only the statement
+methods (`sql.conn.query`, `sql.conn.exec`, `sql.stmt.query`,
+`sql.stmt.exec`) — one point per statement, as Python, Node.js and .NET;
+connect, ping, prepare, reset_session, begin_tx, commit, rollback and rows
+are dropped from the metric (they stay spans). **Owner ruling R6
+(2026-12-01):** Go's metric `error.type` is the `db.response.status_code`
+value (SQLSTATE / MySQL error number), else `_OTHER` — the D16 span rule —
+instead of XSAM's Go error type name.
+
+**Today.** Go: XSAM otelsql v0.44.0 `recordDuration` appends
+`db.operation.name` = the XSAM method (`sql.conn.query`, `sql.rows`, …) after
+the getters' attributes (`utils.go:70`), so no XSAM option can remove or
+override it (the getters run before; `attribute.NewSet` keeps the last
+value). Node.js: instrumentation-pg 0.77.0 copies `db.operation.name` = the
+first word of the text into the metric (`dist/instrumentation.mjs:141`,
+`:176`); instrumentation-mysql2 records no duration.
+
+**Choice.** Go: `ext/otelsql.Open` passes XSAM a wrapped MeterProvider
+(`otelsql.WithMeterProvider`, the global one as XSAM would read it, so a pool
+opened before `Setup` still follows the helper's, like the tracer wrapper):
+its `db.client.operation.duration` histogram reads XSAM's method from
+`db.operation.name` and records again, with the same context, only the
+statement methods (R5), without `db.operation.name` (R1), and with
+`error.type` = the code the helper's getter added, else `_OTHER` (R6). A call
+answered with `driver.ErrSkip` records no point: the helper's metric error
+getter marks it with an internal attribute the wrapper drops (database/sql's
+prepared retry records the statement's `sql.stmt.*` point), so the
+statement has one point. Every other instrument and attribute passes
+through. Node.js:
+`@staffops/otel-helper-sql`'s meter binding (core `internal/db`
+`dbMeterProvider`, new option `withoutOperationName`) removes
+`db.operation.name` from the measurements of `db.client.operation.duration`
+of the SQL instrumentations only (Redis keeps its command name: not derived
+from a text). Both keep everything else (Go: `db.system.name`, legacy keys,
+`db.namespace`, `error.type`, `db.response.status_code`; Node.js:
+`db.system.name`, `db.namespace`, `server.*`, `error.type`, legacy
+`db.system`), the buckets, and the exemplar context.
+
+**Why not a view.** Both SDKs make one stream per matching view, so an
+attribute-filter view on that instrument would also bring it back when
+`OTEL_HELPER_DISABLED_METRICS` drops it (Go's `disabledMetricsView`), and Go's
+views live in core while the instrument belongs to the ext module; the
+wrapper is scoped to the helper's own instrumentation, as the existing
+tracer wrappers.
+
+**Effect.** R5 also means row-iteration errors (`sql.rows`) and commit /
+rollback failures no longer appear on the metric (they stay on their spans),
+and a Go point covers the statement until its rows are returned, not their
+reading (MySqlConnector's `Execute` activity spans the reader, Npgsql's the
+command until the reader is consumed). Go's duration has one point per statement and one series per
+pool (and failure attributes); its counts fall to the statement count (no
+more connect / rows / reset_session points, which inflated the Go DB request
+rate against the other languages); `error_type` values change from Go type
+names (`*pgconn.PgError`) to codes. Node.js's series per first word
+(`SELECT`, `INSERT`, …) merge.
+
+**When it would be wrong.** The owner reverses R1, or XSAM gives the method
+a different key (then the wrapper filters nothing: the unit test pins the
+key).
+
+**Reversal action.** Go: drop `otelsql.WithMeterProvider(...)` in `Open`;
+Node.js: drop `withoutOperationName` in `sql-instrumentation.ts`.
+
+**Parity.** No parity case (no SQL kind). Tests: Go
+`ext/otelsql/opname_test.go` (SQLite end to end: no `db.operation.name`,
+`db.system.name` and failure attributes kept, other instruments untouched,
+exemplar context kept; the statement-method filter, the skip marker and the
+code as `error.type`), `d16_test.go` (metric `error.type` = code / `_OTHER`;
+an ErrSkip statement has one point); Node.js `test/` (pg: the measurement has no
+`db.operation.name`; the Redis binding keeps it).
+
+**Demo and soak impact (demo task DE26).** After the combined-tag Go and
+Node.js backend images are deployed: `db_operation_name` disappears from
+their `db_client_operation_duration_seconds` series, Go's count drops to the
+statement count and its `error_type` becomes the code (dashboards that split
+the DB duration by it lose that split — check `dashboards/demo/*.json` in
+DE26); SR10 compares the label sets with the four languages present, and no
+entry is needed for `db_operation_name`.
+
 ## D11 — Collector / platform prerequisites (reference checklist)
 
 Owned outside this repo; each item blocks the 0.3.0 **rollout** (not the rc).

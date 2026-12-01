@@ -129,6 +129,13 @@ namespace StaffOps.OtelHelper.Tracing
 
         private void Log(bool aws, Activity span, ActivityEvent e)
         {
+            // A span nobody sampled, asked all data for only by the database duration listener
+            // (task A55), is never exported: its exception detail gets no record either.
+            if (Metrics.DbOperationDuration.IsForced(span))
+            {
+                return;
+            }
+
             if ((aws ? AwsExceptionLogger() : ExceptionLogger()) is { } logger)
             {
                 Logging.DbExceptionLog.Write(logger, span, e, aws ? Logging.DbExceptionLog.AwsFallbackBody : Logging.DbExceptionLog.DbFallbackBody);

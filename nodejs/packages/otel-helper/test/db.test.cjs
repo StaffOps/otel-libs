@@ -429,6 +429,40 @@ test('the DB meter adds db.system to synchronous measurements; observables pass 
   await provider.shutdown();
 });
 
+test('withoutOperationName drops db.operation.name from the named instruments only (owner ruling R1, 2026-12-01)', async () => {
+  const reader = new TestReader();
+  const provider = new MeterProvider({ readers: [reader] });
+  const meter = db
+    .dbMeterProvider(provider, { legacyKeys: true, current: () => true, withoutOperationName: ['db.client.operation.duration'] })
+    .getMeter('m', '1');
+  const attrs = { 'db.system.name': 'postgresql', 'db.namespace': 'orders', 'db.operation.name': 'SELECT', 'error.type': '23505' };
+  meter.createHistogram('db.client.operation.duration').record(0.5, attrs);
+  meter.createHistogram('db.client.operation.duration').record(0.25, { 'db.system.name': 'postgresql' });
+  meter.createHistogram('db.client.operation.duration').record(0.125);
+  meter.createHistogram('other.duration').record(0.5, attrs);
+  meter.createCounter('db.client.operation.duration.count').add(1, attrs);
+  const { resourceMetrics } = await reader.collect();
+  const points = {};
+  for (const m of resourceMetrics.scopeMetrics[0].metrics) points[m.descriptor.name] = m.dataPoints.map((p) => p.attributes);
+  assert.deepEqual(points['db.client.operation.duration'], [
+    { 'db.system.name': 'postgresql', 'db.namespace': 'orders', 'error.type': '23505', 'db.system': 'postgresql' },
+    { 'db.system.name': 'postgresql', 'db.system': 'postgresql' },
+    {},
+  ]);
+  assert.equal(attrs['db.operation.name'], 'SELECT', "the caller's object is not changed");
+  for (const name of ['other.duration', 'db.client.operation.duration.count']) {
+    assert.equal(points[name][0]['db.operation.name'], 'SELECT', `${name} keeps db.operation.name`);
+  }
+  // Without the option (the Redis binding) the attribute stays.
+  const reader2 = new TestReader();
+  const provider2 = new MeterProvider({ readers: [reader2] });
+  db.dbMeterProvider(provider2, { legacyKeys: false, current: () => true }).getMeter('m').createHistogram('db.client.operation.duration').record(1, attrs);
+  const second = await reader2.collect();
+  assert.equal(second.resourceMetrics.scopeMetrics[0].metrics[0].dataPoints[0].attributes['db.operation.name'], 'SELECT');
+  await provider.shutdown();
+  await provider2.shutdown();
+});
+
 test('instruments of an older meter bind record nothing; without legacy keys attributes pass unchanged', async () => {
   const reader = new TestReader();
   const provider = new MeterProvider({ readers: [reader] });

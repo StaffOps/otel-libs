@@ -54,6 +54,8 @@ namespace StaffOps.OtelHelper
 
             if (services.GetService<MetricsSetup.HelperMetricReaders>() is { } readers)
             {
+                // MySqlConnector's deferred database durations (task A55) before the collection.
+                Metrics.DbOperationDuration.DrainAll();
                 if (services.GetService<MetricsSetup.HistogramAggregationPath>() is not null
                     && ResolvedAccess.TryGet(services, out var resolved) && MetricsSetup.HistogramPathActive(resolved))
                 {

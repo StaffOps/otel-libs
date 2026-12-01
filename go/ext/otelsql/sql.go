@@ -109,9 +109,12 @@ func WithDBNamespace(name string) Option {
 //
 // A failed operation's span gets db.response.status_code and error.type set
 // to the PostgreSQL SQLSTATE or the MySQL server error number, else
-// error.type=_OTHER; the duration metric gets db.response.status_code (its
-// error.type stays the XSAM value, the Go error type name). driver.ErrSkip
-// is not a failure: the span stays Unset and the metric has no error.type.
+// error.type=_OTHER; the duration metric gets the same db.response.status_code
+// and error.type (owner ruling R6, 2026-12-01). driver.ErrSkip is not a
+// failure: the span stays Unset and the skipped call records no point.
+// The duration metric has one point per statement (sql.conn.query,
+// sql.conn.exec, sql.stmt.query, sql.stmt.exec; owner ruling R5) and no
+// db.operation.name (R1; opname.go).
 //
 // That span's exception event carries only exception.type (the D15 rule:
 // the first ErrorType() method in the chain, else semconv.ErrorType); the
@@ -159,6 +162,9 @@ func Open(driverName, dataSourceName string, opts ...Option) (db *sql.DB, closeD
 		otelsql.WithDisableSkipErrMeasurement(true),
 		otelsql.WithSpanErrorAttributesGetter(spanErrorAttributes),
 		otelsql.WithInstrumentErrorAttributesGetter(instrumentErrorAttributes),
+		// No db.operation.name on the duration metric (owner ruling R1, 2026-12-01):
+		// the global provider as XSAM would read it, wrapped (opname.go).
+		otelsql.WithMeterProvider(noOperationNameMeterProvider{mp: otel.GetMeterProvider()}),
 	)
 	if err != nil {
 		return nil, nil, err
@@ -235,10 +241,14 @@ func spanErrorAttributes(err error) []attribute.KeyValue {
 
 // instrumentErrorAttributes is the XSAM metric error getter: the accepted
 // code as db.response.status_code. XSAM appends its own error.type (the Go
-// type name) after this output, so the helper adds none.
+// type name) after this output; the helper's meter wrapper replaces it with
+// the code, else _OTHER (owner ruling R6, opname.go). driver.ErrSkip gets the
+// internal skip marker: database/sql retries the statement through
+// prepare + stmt, which records the statement's point, so the wrapper drops
+// the skipped one (one point per statement, R5).
 func instrumentErrorAttributes(err error) []attribute.KeyValue {
 	if errors.Is(err, driver.ErrSkip) {
-		return nil
+		return []attribute.KeyValue{errSkipMarker}
 	}
 	if code, ok := responseStatusCode(err); ok {
 		return []attribute.KeyValue{semconv.DBResponseStatusCode(code)}

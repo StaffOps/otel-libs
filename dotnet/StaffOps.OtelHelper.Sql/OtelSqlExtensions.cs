@@ -27,6 +27,13 @@ namespace StaffOps.OtelHelper.Sql
         /// MySqlConnector query literals become <c>?</c>, and connection strings are removed or
         /// redacted. Call <c>AddOtelHelper</c> too; without it the Npgsql and MySqlConnector sources
         /// are not subscribed.
+        /// <para>
+        /// <c>db.client.operation.duration</c> (task A55): for Npgsql and MySqlConnector the helper
+        /// records it itself on the meter <c>StaffOps.OtelHelper.Sql</c>, once per command, sampled
+        /// or not, with <c>db.system.name</c>, <c>db.namespace</c>, <c>server.address</c>,
+        /// <c>server.port</c>, and <c>error.type</c> / <c>db.response.status_code</c> on a failure;
+        /// Npgsql's own instrument is dropped. SqlClient's instrument keeps those keys only.
+        /// </para>
         /// </summary>
         public static IServiceCollection AddOtelHelperSql(this IServiceCollection services)
         {

@@ -168,16 +168,18 @@ test('pg: query spans carry db.system.name and db.system, the statement as writt
   assertNoSecrets(spans, PG_URL, ['bound-secret-1']);
 });
 
-test('pg: db.client.operation.duration and the pool metrics; the duration carries db.system too', pgOpts, async () => {
+test('pg: db.client.operation.duration and the pool metrics; the duration carries db.system too and no db.operation.name', pgOpts, async () => {
   const pool = new pg.Pool({ connectionString: PG_URL, max: 3 });
   try {
     await pool.query('SELECT 1');
     const text = await scrape();
     const duration = text.split('\n').find((l) => l.startsWith('db_client_operation_duration_seconds_count{'));
     assert.ok(duration, text);
-    for (const label of ['db_system_name="postgresql"', 'db_system="postgresql"', 'db_operation_name="SELECT"', `db_namespace="${PG.db}"`]) {
+    for (const label of ['db_system_name="postgresql"', 'db_system="postgresql"', `db_namespace="${PG.db}"`, `server_address="${PG.host}"`, 'server_port=']) {
       assert.ok(duration.includes(label), `${label} in ${duration}`);
     }
+    // Owner ruling R1 (2026-12-01): no db.operation.name (instrumentation-pg's first word) on the metric.
+    assert.ok(!duration.includes('db_operation_name='), duration);
     // Pool metrics (current semconv `db.client.connection.*`; Go: db.sql.connection.*, design D-JS14).
     for (const name of ['db_client_connection_count', 'db_client_connection_max', 'db_client_connection_pending_requests']) {
       assert.match(text, new RegExp(`^${name}[_a-z]*\\{`, 'm'), name);

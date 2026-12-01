@@ -1134,6 +1134,50 @@ builder.Services.AddNpgsqlDataSource(builder.Configuration.GetConnectionString("
     b => b.Name = "orders");   // a name keeps the connection string out of metric attributes
 ```
 
+**`db.client.operation.duration` (task A55).** For Npgsql and MySqlConnector
+the helper records the semantic-convention duration itself, on the meter
+`StaffOps.OtelHelper.Sql` (buckets 0.001 … 10 s), once per command, whether
+the command's span is sampled or not, and Npgsql's own instrument is dropped
+(it had no `db.namespace` and no `error.type`; MySqlConnector has none). Each
+point carries `db.system.name`, `db.namespace`, `server.address`,
+`server.port` (the default 5432 / 3306 when the driver omits it on TCP), and on
+a failure `error.type` (Npgsql: the SQLSTATE, else the exception type;
+MySqlConnector: the error number with `OTEL_SEMCONV_STABILITY_OPT_IN=database`,
+else the exception type) and `db.response.status_code`. Never
+`db.operation.name`, `db.query.summary` or the statement. SqlClient's own
+instrument keeps the same keys (its `error.type` is the exception type).
+Behaviours worth knowing:
+
+- To see unsampled commands, the helper asks the drivers for a full activity
+  that is never exported (`Recorded` false). Processors you add to the tracer
+  provider see these as record-only spans (`OnStart`/`OnEnd`); the helper
+  sanitizes them (about 0.9 µs per command, measured; the full rules on a
+  sampled span about 4.8 µs) but writes no exception log record, no query
+  summary and no debug marker for them. A command with no parent span becomes such a root:
+  its trace id can appear in the driver's own logs but is never exported.
+- MySqlConnector tags some failures after it ends the activity, so its points
+  are recorded about 0.1–0.3 s after the command, without an exemplar.
+  `ForceFlushOtelHelper()` and disposing the provider record what is pending;
+  a plain `MeterProvider.ForceFlush()` does not record them.
+- A point the helper cannot record (an exception while reading the tags) is
+  reported once as an `otelhelper:` warning, never silently dropped.
+- SqlClient's duration goes through the helper's allowlist view: a view of
+  your own that matches it adds a second stream (as for Npgsql's instruments).
+- Exemplars name the span current when the driver ends its activity: the DB
+  span for a Npgsql failure (and a MySqlConnector failure tagged before the
+  activity ends), the parent span for a successful Npgsql command (A43);
+  MySqlConnector's deferred points carry none.
+- Npgsql commands excluded by `NpgsqlTracingOptions.CommandFilter` /
+  `BatchFilter` create no activity, so they have no point (Npgsql's own
+  instrument counted them).
+- One recorder per process: several meter providers (containers) each count a
+  command once, and each receives the points of every driver any of them
+  subscribes.
+- Only when the helper exports metrics, subscribes the driver's meter
+  (`AddOtelHelperSql()`) and no `OTEL_HELPER_DISABLED_METRICS` pattern drops
+  the instrument; an application that subscribes `Npgsql` itself keeps
+  Npgsql's instrument.
+
 What the spans look like after the helper's sanitizer (the application runs
 `SELECT * FROM orders WHERE email = 'a@example.com' AND id = 42`):
 

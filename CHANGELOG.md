@@ -2836,6 +2836,45 @@ upgrading.
     legacy `db.operation` of the dup mode stays.
   - **Demo fixtures:** the recorded fixtures keep the old names until they are
     re-recorded from the combined-tag images.
+- **SQL `db.client.operation.duration`: the same attribute set in every
+  language (task A55 and owner rulings R1, R4–R6, 2026-12-01; soak gap AG15).**
+  - **The set:**
+    - always: `db.system.name`, `db.namespace`, `server.address`,
+      `server.port`;
+    - on a failure: `error.type`, set to the database code or `_OTHER`, and
+      `db.response.status_code`;
+    - never: `db.operation.name` and `db.query.summary`.
+  - **.NET:** the helper records the metric for Npgsql and MySqlConnector,
+    sampled or not.
+    - Meter `StaffOps.OtelHelper.Sql`, one per process with reference
+      counting; semconv buckets.
+    - Npgsql's own instrument, which had no namespace and no `error.type`, is
+      dropped. MySqlConnector had no duration instrument.
+    - MySqlConnector points are recorded about 0.1–0.3 s late, without an
+      exemplar, so that failures tagged after the span ends are not lost.
+      `ForceFlushOtelHelper` and provider disposal record what is pending.
+    - Unsampled driver activities reach tracer processors as record-only
+      spans. They are sanitized and never exported. Sanitizing costs about
+      0.9 µs per span; the summary and rename are skipped for them. A point
+      that cannot be recorded is reported once as an `otelhelper:` warning.
+    - Npgsql commands excluded by `CommandFilter` or `BatchFilter` record no
+      point.
+    - SqlClient's instrument keeps only the keys above.
+    - Exemplars on a successful Npgsql command still point at the parent span
+      (A43 stays open).
+  - **Go `ext/otelsql`:** one point per statement. Only the query and exec
+    methods count; connect, ping, reset_session, rows and the transaction
+    methods do not. `db.operation.name` (XSAM's method name) is removed, and
+    `error.type` is the SQLSTATE or MySQL error number, else `_OTHER`, as on
+    the span.
+  - **Node.js `@staffops/otel-helper-sql`:** instrumentation-pg's first-word
+    `db.operation.name` is removed.
+  - **Breaking (dashboards):**
+    - the .NET series move from scope `Npgsql` to `StaffOps.OtelHelper.Sql`;
+    - Go's per-method series merge into one series per pool;
+    - queries grouped by `db_operation_name` on this metric get an empty
+      label.
+  - **Demo cells:** they flip when the new images are deployed (demo DE26).
 
 | Signal | 0.2.0 | 0.3.0 | Escape hatch |
 |---|---|---|---|
