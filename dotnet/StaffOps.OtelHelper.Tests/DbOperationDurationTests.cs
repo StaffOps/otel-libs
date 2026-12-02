@@ -446,23 +446,22 @@ public sealed class DbOperationDurationTests : IDisposable
     }
 
     [Fact]
-    public void A_Deferred_Point_Has_No_Exemplar_Even_After_A_Sampled_Command()
+    public void A_Deferred_Point_Has_Its_Own_Commands_Exemplar_Not_The_Timers()
     {
-        var exported = new List<Metric>();
-        using var meterProvider = Sdk.CreateMeterProviderBuilder()
-            .AddMeter(DbOperationDuration.MeterName)
-            .SetExemplarFilter(ExemplarFilterType.TraceBased)
-            .AddInMemoryExporter(exported)
-            .Build();
+        // A60: each deferred point is recorded inside its own command's start context; the timer
+        // (created while the first command was current) never lends its context to another point.
+        var (meterProvider, exported) = ExemplarProvider();
+        using var _ = meterProvider;
         using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.MySqlConnectorMeter });
         using var listener = RecordAll(DbMetricViews.MySqlConnectorMeter);
         using var source = new ActivitySource(DbMetricViews.MySqlConnectorMeter);
 
-        // The first stop creates the timer while this sampled activity is current.
         var first = Start(source, "Execute", ("db.namespace", "first"));
         Assert.True(first.Recorded);
         first.Stop();
-        Start(source, "Execute", ("db.namespace", "second")).Stop();
+        var second = Start(source, "Execute", ("db.namespace", "second"));
+        second.Stop();
+        Assert.Equal(2, lease.Recorder.PendingCount);
 
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (lease.Recorder.PendingCount > 0 && DateTime.UtcNow < deadline)
@@ -471,21 +470,243 @@ public sealed class DbOperationDurationTests : IDisposable
         }
 
         meterProvider.ForceFlush();
-        var metric = Assert.Single(exported, m => m.Name == DbOperationDuration.InstrumentName);
-        var points = 0;
-        foreach (ref readonly var point in metric.GetMetricPoints())
+        var spans = ExemplarSpans(exported);
+        Assert.Equal(new[] { first.SpanId }, spans["first"]);
+        Assert.Equal(new[] { second.SpanId }, spans["second"]);
+        Assert.Equal(first.TraceId, ExemplarTraceIds(exported)["first"].Single());
+    }
+
+    [Fact]
+    public void A_Command_Started_And_Stopped_Under_SuppressFlow_Names_Its_Span_And_Starts_The_Timer()
+    {
+        // The minimal context is built inside ExecutionContext.Run, which works under a suppressed
+        // flow; the deferred stop creates the timer under that suppressed flow too (it threw there
+        // before the A60 fix round, a false "point dropped" warning).
+        var (meterProvider, exported) = ExemplarProvider();
+        using var _ = meterProvider;
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter, DbMetricViews.MySqlConnectorMeter });
+        using var npgsqlListener = RecordAll(DbMetricViews.NpgsqlMeter);
+        using var mysqlListener = RecordAll(DbMetricViews.MySqlConnectorMeter);
+        using var parentSource = new ActivitySource("a60-parent-suppressed");
+        using var parentListener = RecordAll("a60-parent-suppressed");
+        using var npgsql = new ActivitySource(DbMetricViews.NpgsqlMeter);
+        using var mysql = new ActivitySource(DbMetricViews.MySqlConnectorMeter);
+        DbOperationDuration.ReportFailure(new TestDiagnostics().Sink); // a leftover of another test
+
+        using var parent = parentSource.StartActivity("parent")!;
+        Activity immediate;
+        Activity deferred;
+        using (ExecutionContext.SuppressFlow())
         {
-            points++;
-            if (point.TryGetExemplars(out var exemplars))
+            immediate = Start(npgsql, "postgresql", ("db.query.text", "SELECT 1"), ("db.namespace", "immediate"));
+            Assert.IsType<ExecutionContext>(immediate.GetCustomProperty(DbOperationDuration.ContextProperty));
+            Activity.Current = parent;
+            immediate.Stop();
+            deferred = Start(mysql, "Execute", ("db.namespace", "deferred"));
+            Activity.Current = parent;
+            deferred.Stop();
+            Assert.True(lease.Recorder.TimerRunning);
+        }
+
+        Assert.False(DbOperationDuration.ReportFailure(new TestDiagnostics().Sink));
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (lease.Recorder.PendingCount > 0 && DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(20);
+        }
+
+        Assert.Equal(0, lease.Recorder.PendingCount);
+        meterProvider.ForceFlush();
+        var spans = ExemplarSpans(exported);
+        Assert.Equal(new[] { immediate.SpanId }, spans["immediate"]);
+        Assert.Equal(new[] { deferred.SpanId }, spans["deferred"]);
+        Assert.False(DbOperationDuration.ReportFailure(new TestDiagnostics().Sink));
+    }
+
+    [Fact]
+    public void A_Point_Whose_Start_The_Listener_Did_Not_See_Falls_Back()
+    {
+        // Each activity starts while its driver is not yet recorded (no context kept), and stops
+        // after a second lease made it recorded: the immediate point uses the caller's context,
+        // the deferred one none.
+        var (meterProvider, exported) = ExemplarProvider();
+        using var _ = meterProvider;
+        using var npgsqlListener = RecordAll(DbMetricViews.NpgsqlMeter);
+        using var mysqlListener = RecordAll(DbMetricViews.MySqlConnectorMeter);
+        using var parentSource = new ActivitySource("a60-parent-unseen");
+        using var parentListener = RecordAll("a60-parent-unseen");
+        using var npgsql = new ActivitySource(DbMetricViews.NpgsqlMeter);
+        using var mysql = new ActivitySource(DbMetricViews.MySqlConnectorMeter);
+
+        using var parent = parentSource.StartActivity("parent")!;
+        using var first = DbOperationDuration.Acquire(new[] { DbMetricViews.MySqlConnectorMeter });
+        var immediate = Start(npgsql, "postgresql", ("db.query.text", "SELECT 1"), ("db.namespace", "immediate"));
+        Assert.Null(immediate.GetCustomProperty(DbOperationDuration.ContextProperty));
+        using var second = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        Activity.Current = parent;
+        immediate.Stop();
+
+        using var third = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        first.Dispose();
+        var deferred = Start(mysql, "Execute", ("db.namespace", "deferred"));
+        Assert.Null(deferred.GetCustomProperty(DbOperationDuration.ContextProperty));
+        using var fourth = DbOperationDuration.Acquire(new[] { DbMetricViews.MySqlConnectorMeter });
+        Activity.Current = parent;
+        deferred.Stop();
+        fourth.Recorder.Drain(force: true);
+
+        meterProvider.ForceFlush();
+        var spans = ExemplarSpans(exported);
+        Assert.Equal(new[] { parent.SpanId }, spans["immediate"]);
+        Assert.Empty(spans["deferred"]);
+    }
+
+    [Fact]
+    public void The_Context_Kept_On_An_Open_Activity_Holds_No_Async_Local_Of_The_Caller()
+    {
+        // Retention (A60 fix round): a full captured context pinned every async-local value of the
+        // command's flow (an HttpContext, a DI scope) for as long as a reader stays open.
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        using var source = new ActivitySource(DbMetricViews.NpgsqlMeter);
+        var marker = new AsyncLocal<object?>();
+
+        var (command, weak) = StartUnderMarker(source, marker);
+        marker.Value = null;
+        Activity.Current = null;
+        for (var i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.False(command.IsStopped);
+        Assert.False(weak.IsAlive);
+        var context = Assert.IsType<ExecutionContext>(command.GetCustomProperty(DbOperationDuration.ContextProperty));
+        object? seen = "unset";
+        Activity? current = null;
+        ExecutionContext.Run(context, _ => { seen = marker.Value; current = Activity.Current; }, null);
+        Assert.Null(seen);
+        Assert.Same(command, current);
+        command.Stop();
+    }
+
+    [Fact]
+    public void A_Throwing_CurrentChanged_Handler_Never_Reaches_The_Driver_And_The_Point_Falls_Back()
+    {
+        // Building the minimal context sets Activity.Current once (previous null, current the
+        // command), which raises CurrentChanged; a handler that throws there must not escape into
+        // the driver's StartActivity. The point then uses the caller's context (the parent).
+        var (meterProvider, exported) = ExemplarProvider();
+        using var _ = meterProvider;
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        using var listener = RecordAll(DbMetricViews.NpgsqlMeter);
+        using var parentSource = new ActivitySource("a60-parent-throwing");
+        using var parentListener = RecordAll("a60-parent-throwing");
+        using var source = new ActivitySource(DbMetricViews.NpgsqlMeter);
+        var diagnostics = new TestDiagnostics();
+        DbOperationDuration.ReportFailure(diagnostics.Sink); // a leftover of another test
+        var thrown = 0;
+        void Throwing(object? sender, ActivityChangedEventArgs e)
+        {
+            if (e.Previous is null && e.Current?.Source.Name == DbMetricViews.NpgsqlMeter)
             {
-                foreach (ref readonly var exemplar in exemplars)
-                {
-                    Assert.Fail($"deferred point has an exemplar (span {exemplar.SpanId})");
-                }
+                thrown++;
+                throw new InvalidOperationException("a60-handler-secret");
             }
         }
 
-        Assert.Equal(2, points);
+        using var parent = parentSource.StartActivity("parent")!;
+        Activity command;
+        Activity.CurrentChanged += Throwing;
+        try
+        {
+            command = Start(source, "postgresql", ("db.query.text", "SELECT 1"), ("db.namespace", "throwing"));
+            Assert.Null(command.GetCustomProperty(DbOperationDuration.ContextProperty));
+            Assert.Same(command, Activity.Current);
+            Activity.Current = parent;
+            command.Stop();
+        }
+        finally
+        {
+            Activity.CurrentChanged -= Throwing;
+        }
+
+        Assert.Equal(1, thrown);
+        meterProvider.ForceFlush();
+        Assert.Equal(new[] { parent.SpanId }, ExemplarSpans(exported)["throwing"]);
+        Assert.True(DbOperationDuration.ReportFailure(diagnostics.Sink));
+        Assert.False(DbOperationDuration.ReportFailure(diagnostics.Sink));
+        var line = Assert.Single(diagnostics.Lines);
+        Assert.Contains("InvalidOperationException", line, StringComparison.Ordinal);
+        Assert.Contains("without its exemplar", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("a60-handler-secret", diagnostics.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void When_The_Clean_Context_Cannot_Be_Built_Points_Use_The_Callers_Context()
+    {
+        var (meterProvider, exported) = ExemplarProvider();
+        using var _ = meterProvider;
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        using var listener = RecordAll(DbMetricViews.NpgsqlMeter);
+        using var parentSource = new ActivitySource("a60-parent-noclean");
+        using var parentListener = RecordAll("a60-parent-noclean");
+        using var source = new ActivitySource(DbMetricViews.NpgsqlMeter);
+        DbOperationDuration.ReportFailure(new TestDiagnostics().Sink);
+        var factory = DbOperationDuration.CleanFactory;
+        DbOperationDuration.CleanFactory = () => throw new NotSupportedException("a60-no-thread");
+        DbOperationDuration.ResetCleanContext();
+        try
+        {
+            using var parent = parentSource.StartActivity("parent")!;
+            for (var i = 0; i < 2; i++)
+            {
+                var command = Start(source, "postgresql", ("db.query.text", "SELECT 1"), ("db.namespace", "noclean"));
+                Assert.Null(command.GetCustomProperty(DbOperationDuration.ContextProperty));
+                Activity.Current = parent;
+                command.Stop();
+            }
+
+            Assert.Null(DbOperationDuration.CleanContext());
+            meterProvider.ForceFlush();
+            Assert.Equal(new[] { parent.SpanId }, ExemplarSpans(exported)["noclean"]);
+            var diagnostics = new TestDiagnostics();
+            Assert.True(DbOperationDuration.ReportFailure(diagnostics.Sink));
+            Assert.Contains("NotSupportedException", diagnostics.Text, StringComparison.Ordinal);
+            Assert.False(DbOperationDuration.ReportFailure(diagnostics.Sink)); // built (and reported) once
+        }
+        finally
+        {
+            DbOperationDuration.CleanFactory = factory;
+            DbOperationDuration.ResetCleanContext();
+        }
+
+        Assert.NotNull(DbOperationDuration.CleanContext());
+    }
+
+    [Fact]
+    public void A_MySqlConnector_Activity_That_Is_Not_A_Command_Keeps_No_Context()
+    {
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.MySqlConnectorMeter });
+        using var source = new ActivitySource(DbMetricViews.MySqlConnectorMeter);
+
+        var open = Start(source, "Open");
+        Assert.Null(open.GetCustomProperty(DbOperationDuration.ContextProperty));
+        open.Stop();
+        var execute = Start(source, "Execute");
+        Assert.IsType<ExecutionContext>(execute.GetCustomProperty(DbOperationDuration.ContextProperty));
+        execute.Stop();
+        Assert.Null(execute.GetCustomProperty(DbOperationDuration.ContextProperty));
+        lease.Recorder.Drain(force: true);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (Activity Command, WeakReference Weak) StartUnderMarker(ActivitySource source, AsyncLocal<object?> marker)
+    {
+        var value = new byte[1024 * 1024];
+        marker.Value = value;
+        var command = Start(source, "postgresql", ("db.query.text", "SELECT 1"));
+        return (command, new WeakReference(value));
     }
 
     private sealed class Throwing
@@ -649,7 +870,7 @@ public sealed class DbOperationDurationTests : IDisposable
     // ── exemplars (A43) ────────────────────────────────────────────────────
 
     [Fact]
-    public void Exemplar_Is_The_Span_Current_When_The_Driver_Stops_Its_Activity()
+    public void Exemplar_Is_The_Command_Span_Wherever_The_Driver_Stops_Its_Activity()
     {
         var exported = new List<Metric>();
         using var meterProvider = Sdk.CreateMeterProviderBuilder()
@@ -668,7 +889,8 @@ public sealed class DbOperationDurationTests : IDisposable
         // Stopped where it is current (Npgsql's failure path): the exemplar is the DB span.
         var inFlow = Start(source, "postgresql", ("db.query.text", "SELECT 1"), ("db.namespace", "a"));
         inFlow.Stop();
-        // Stopped after the current activity went back to the parent (Npgsql's success path).
+        // Stopped after the current activity went back to the parent (Npgsql's success path):
+        // still the DB span since A60 (it was the parent before).
         var outOfFlow = Start(source, "postgresql", ("db.query.text", "SELECT 1"), ("db.namespace", "b"));
         Activity.Current = parent;
         outOfFlow.Stop();
@@ -695,8 +917,199 @@ public sealed class DbOperationDurationTests : IDisposable
         }
 
         Assert.Equal(inFlow.SpanId, spans["a"]);
-        Assert.Equal(parent.SpanId, spans["b"]);
+        Assert.Equal(outOfFlow.SpanId, spans["b"]);
         Assert.Equal(new[] { 0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10 }, DbOperationDuration.Buckets);
+    }
+
+    [Fact]
+    public async Task Npgsql_Success_Stopped_After_An_Await_Has_The_Command_Span_As_Exemplar()
+    {
+        // A60, the measured defect: Npgsql starts the command activity inside its async
+        // ExecuteReader and stops it from the reader in the caller's flow, where Activity.Current
+        // is the parent again. Before A60 the point's exemplar was the parent span.
+        var (meterProvider, exported) = ExemplarProvider();
+        using var _ = meterProvider;
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        using var listener = RecordAll(DbMetricViews.NpgsqlMeter);
+        using var parentSource = new ActivitySource("a60-parent");
+        using var parentListener = RecordAll("a60-parent");
+        using var source = new ActivitySource(DbMetricViews.NpgsqlMeter);
+
+        using var parent = parentSource.StartActivity("demo.order.process", ActivityKind.Internal)!;
+        async Task<Activity> ExecuteReaderAsync()
+        {
+            await Task.Yield();
+            return Start(source, "INSERT orders", ("db.query.text", "INSERT INTO orders VALUES (1)"), ("db.namespace", "orders"));
+        }
+
+        var command = await ExecuteReaderAsync();
+        Assert.Same(parent, Activity.Current);
+        Assert.Equal(parent.SpanId, command.ParentSpanId);
+        command.Stop();
+        Assert.Same(parent, Activity.Current);
+        meterProvider.ForceFlush();
+
+        var spans = ExemplarSpans(exported);
+        Assert.Equal(new[] { command.SpanId }, spans["orders"]);
+        Assert.Equal(command.TraceId, ExemplarTraceIds(exported)["orders"].Single());
+    }
+
+    [Fact]
+    public void The_Captured_Context_Is_Not_Kept_After_The_Stop()
+    {
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        using var points = new Points();
+        using var source = new ActivitySource(DbMetricViews.NpgsqlMeter);
+
+        var command = Start(source, "postgresql", ("db.query.text", "SELECT 1"));
+        Assert.IsType<ExecutionContext>(command.GetCustomProperty(DbOperationDuration.ContextProperty));
+        command.Stop();
+        Assert.Null(command.GetCustomProperty(DbOperationDuration.ContextProperty));
+
+        // Not a command (Npgsql's CONNECT activity): no point, and the context is dropped too.
+        var connect = Start(source, "CONNECT");
+        connect.Stop();
+        Assert.Null(connect.GetCustomProperty(DbOperationDuration.ContextProperty));
+        Assert.Single(points.All);
+        Assert.True(DbOperationDuration.IsForced(command));
+    }
+
+    [Fact]
+    public void An_Unsampled_Command_Has_No_Exemplar_Under_The_Trace_Based_Filter()
+    {
+        // The trace-based filter now follows the command's own Recorded flag: an unrecorded
+        // (forced) command span is never exported, so its point names no span, even when a
+        // recorded parent is current where the driver stops it.
+        var (meterProvider, exported) = ExemplarProvider();
+        using var _ = meterProvider;
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        using var parentSource = new ActivitySource("a60-parent-unsampled");
+        using var parentListener = RecordAll("a60-parent-unsampled");
+        using var source = new ActivitySource(DbMetricViews.NpgsqlMeter);
+
+        using var parent = parentSource.StartActivity("parent")!;
+        // Started as a root: under a recorded in-process parent a propagation-only child inherits
+        // the parent's Recorded flag.
+        Activity.Current = null;
+        var command = Start(source, "postgresql", ("db.query.text", "SELECT 1"), ("db.namespace", "unsampled"));
+        Assert.False(command.Recorded);
+        Activity.Current = parent;
+        command.Stop();
+        meterProvider.ForceFlush();
+
+        Assert.Empty(ExemplarSpans(exported)["unsampled"]);
+    }
+
+    [Fact]
+    public void An_Unsampled_Command_Under_A_Recorded_Parent_Is_Unrecorded_And_Has_No_Exemplar()
+    {
+        // A forced activity under a recorded in-process parent inherited the parent's Recorded
+        // flag at start (runtime Activity.Start); the helper clears it as the SDK does for a span
+        // it drops, so the point names no span and no exporter takes the activity.
+        var (meterProvider, exported) = ExemplarProvider();
+        using var _ = meterProvider;
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        using var parentSource = new ActivitySource("a60-parent-inherit");
+        using var parentListener = RecordAll("a60-parent-inherit");
+        using var source = new ActivitySource(DbMetricViews.NpgsqlMeter);
+
+        using var parent = parentSource.StartActivity("parent")!;
+        Assert.True(parent.Recorded);
+        var command = Start(source, "postgresql", ("db.query.text", "SELECT 1"), ("db.namespace", "inherited"));
+        Assert.True(DbOperationDuration.IsForced(command));
+        Assert.False(command.Recorded);
+        Assert.Equal(parent.SpanId, command.ParentSpanId);
+        command.Stop();
+        meterProvider.ForceFlush();
+
+        Assert.Empty(ExemplarSpans(exported)["inherited"]);
+    }
+
+    private sealed class DropByName : Sampler
+    {
+        private readonly string _name;
+
+        public DropByName(string name) => _name = name;
+
+        public override SamplingResult ShouldSample(in SamplingParameters samplingParameters)
+            => new(samplingParameters.Name == _name ? SamplingDecision.Drop : SamplingDecision.RecordAndSample);
+    }
+
+    [Fact]
+    public void A_Command_The_Sampler_Drops_Under_A_Recorded_Parent_Is_Not_Exported_And_Has_No_Exemplar()
+    {
+        var (meterProvider, exported) = ExemplarProvider();
+        using var _ = meterProvider;
+        using var lease = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter });
+        var spans = new List<Activity>();
+        using var tracerProvider = Sdk.CreateTracerProviderBuilder()
+            .AddSource("a60-tp-parent", DbMetricViews.NpgsqlMeter)
+            .SetSampler(new DropByName("postgresql"))
+            .AddInMemoryExporter(spans)
+            .Build();
+        using var parentSource = new ActivitySource("a60-tp-parent");
+        using var source = new ActivitySource(DbMetricViews.NpgsqlMeter);
+
+        Activity command;
+        using (var parent = parentSource.StartActivity("parent")!)
+        {
+            Assert.True(parent.Recorded);
+            command = Start(source, "postgresql", ("db.query.text", "SELECT 1"), ("db.namespace", "dropped"));
+            Assert.False(command.Recorded);
+            command.Stop();
+        }
+
+        tracerProvider!.ForceFlush();
+        meterProvider.ForceFlush();
+        Assert.DoesNotContain(spans, s => s.Source.Name == DbMetricViews.NpgsqlMeter);
+        Assert.Contains(spans, s => s.DisplayName == "parent");
+        Assert.Empty(ExemplarSpans(exported)["dropped"]);
+    }
+
+    private static (MeterProvider Provider, List<Metric> Exported) ExemplarProvider()
+    {
+        var exported = new List<Metric>();
+        var provider = Sdk.CreateMeterProviderBuilder()
+            .AddMeter(DbOperationDuration.MeterName)
+            .SetExemplarFilter(ExemplarFilterType.TraceBased)
+            .AddInMemoryExporter(exported)
+            .Build();
+        return (provider, exported);
+    }
+
+    /// <summary>The exemplar span ids of the helper's points, by <c>db.namespace</c>.</summary>
+    private static Dictionary<string, List<ActivitySpanId>> ExemplarSpans(List<Metric> exported)
+        => Exemplars(exported, e => e.SpanId);
+
+    private static Dictionary<string, List<ActivityTraceId>> ExemplarTraceIds(List<Metric> exported)
+        => Exemplars(exported, e => e.TraceId);
+
+    private static Dictionary<string, List<T>> Exemplars<T>(List<Metric> exported, Func<Exemplar, T> select)
+    {
+        var metric = Assert.Single(exported, m => m.Name == DbOperationDuration.InstrumentName);
+        var result = new Dictionary<string, List<T>>();
+        foreach (ref readonly var point in metric.GetMetricPoints())
+        {
+            string? ns = null;
+            foreach (var tag in point.Tags)
+            {
+                if (tag.Key == "db.namespace")
+                {
+                    ns = (string?)tag.Value;
+                }
+            }
+
+            var list = result[ns!] = new List<T>();
+            if (point.TryGetExemplars(out var exemplars))
+            {
+                foreach (ref readonly var exemplar in exemplars)
+                {
+                    list.Add(select(exemplar));
+                }
+            }
+        }
+
+        return result;
     }
 
     // ── views ──────────────────────────────────────────────────────────────

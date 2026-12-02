@@ -76,7 +76,7 @@ public sealed class SqlDriverIntegrationTests
         return record;
     }
 
-    private static ServiceProvider Build(Capture capture, List<MetricSnapshot> metrics, LogCapture? logs = null, List<Activity>? exportedSpans = null)
+    private static ServiceProvider Build(Capture capture, List<MetricSnapshot> metrics, LogCapture? logs = null, List<Activity>? exportedSpans = null, string? parentSource = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IOtelHelperDiagnostics>(new TestDiagnostics().Sink);
@@ -89,6 +89,11 @@ public sealed class SqlDriverIntegrationTests
         });
         services.AddOtelHelperSql();
         services.ConfigureOpenTelemetryTracerProvider(b => b.AddProcessor(capture));
+        if (parentSource is not null)
+        {
+            services.ConfigureOpenTelemetryTracerProvider(b => b.AddSource(parentSource));
+        }
+
         if (exportedSpans is not null)
         {
             services.ConfigureOpenTelemetryTracerProvider(b => b.AddInMemoryExporter(exportedSpans));
@@ -374,5 +379,121 @@ public sealed class SqlDriverIntegrationTests
             Assert.Contains(points, p => Equals(p.GetValueOrDefault("db.response.status_code"), code)
                 && Equals(p.GetValueOrDefault("error.type"), typeof(MySqlException).FullName));
         }
+    }
+
+    // ── exemplars (task A60) ─────────────────────────────────────────────────
+
+    private const string ExemplarParent = "a60-integration-parent";
+
+    /// <summary>
+    /// Every exemplar of the helper's duration in the last export is the span id of an exported
+    /// (recorded) DB CLIENT span of <paramref name="driver"/>; the success and the failure points
+    /// each have one, and none names <paramref name="parent"/>.
+    /// </summary>
+    private static void AssertExemplarsAreDbClientSpans(List<MetricSnapshot> metrics, Capture capture, string driver, Activity parent)
+    {
+        var dbSpans = capture.Ended
+            .Where(a => a.Source.Name == driver && a.Recorded && a.Kind == ActivityKind.Client
+                && (a.GetTagItem("db.system.name") ?? a.GetTagItem("db.system")) is not null)
+            .Select(a => a.SpanId)
+            .ToHashSet();
+        Assert.NotEmpty(dbSpans);
+        var last = metrics.LastOrDefault(m => m.MeterName == "StaffOps.OtelHelper.Sql" && m.Name == "db.client.operation.duration");
+        Assert.NotNull(last);
+        var failed = 0;
+        var succeeded = 0;
+        foreach (var point in last!.MetricPoints)
+        {
+            var isFailure = false;
+            foreach (var tag in point.Tags)
+            {
+                isFailure |= tag.Key == "error.type";
+            }
+
+            Assert.True(point.TryGetExemplars(out var exemplars));
+            var count = 0;
+            foreach (ref readonly var exemplar in exemplars)
+            {
+                count++;
+                Assert.NotEqual(parent.SpanId, exemplar.SpanId);
+                Assert.Contains(exemplar.SpanId, dbSpans);
+                Assert.Equal(parent.TraceId, exemplar.TraceId);
+            }
+
+            Assert.True(count > 0, "a point without an exemplar");
+            if (isFailure)
+            {
+                failed++;
+            }
+            else
+            {
+                succeeded++;
+            }
+        }
+
+        Assert.True(failed > 0 && succeeded > 0, $"success points {succeeded}, failure points {failed}");
+    }
+
+    [DatabaseFact("SQL_TEST_POSTGRES")]
+    public async Task Npgsql_Exemplars_Name_The_Command_Span_For_Success_And_Failure()
+    {
+        var (host, port, user, password, database) = Url("SQL_TEST_POSTGRES");
+        var capture = new Capture();
+        var metrics = new List<MetricSnapshot>();
+        using var provider = Build(capture, metrics, parentSource: ExemplarParent);
+        using var parentSource = new ActivitySource(ExemplarParent);
+        var cs = new NpgsqlConnectionStringBuilder { Host = host, Port = port, Username = user, Password = password, Database = database, Timeout = 10 };
+        await using var dataSource = NpgsqlDataSource.Create(cs);
+        await using var connection = await dataSource.OpenConnectionAsync();
+        Activity parent;
+        using (parent = parentSource.StartActivity("demo.order.process", ActivityKind.Internal)!)
+        {
+            Assert.True(parent.Recorded);
+            await using (var ok = new NpgsqlCommand("SELECT 1", connection))
+            {
+                Assert.Equal(1, await ok.ExecuteScalarAsync());
+            }
+
+            await using var failing = new NpgsqlCommand("SELECT * FROM missing_a60", connection);
+            await Assert.ThrowsAsync<PostgresException>(() => failing.ExecuteScalarAsync());
+        }
+
+        // Drains the deferred points and collects the helper's readers (the OTLP export may fail:
+        // no collector); the in-memory exporter's reader is collected by the provider's flush.
+        provider.ForceFlushOtelHelper();
+        provider.GetRequiredService<MeterProvider>().ForceFlush();
+        AssertExemplarsAreDbClientSpans(metrics, capture, "Npgsql", parent);
+    }
+
+    [DatabaseFact("SQL_TEST_MYSQL")]
+    public async Task MySqlConnector_Exemplars_Name_The_Command_Span_For_Success_And_Failure()
+    {
+        var (host, port, user, password, database) = Url("SQL_TEST_MYSQL");
+        var capture = new Capture();
+        var metrics = new List<MetricSnapshot>();
+        using var provider = Build(capture, metrics, parentSource: ExemplarParent);
+        using var parentSource = new ActivitySource(ExemplarParent);
+        var cs = new MySqlConnectionStringBuilder { Server = host, Port = (uint)port, UserID = user, Password = password, Database = database, SslMode = MySqlSslMode.None, ConnectionTimeout = 10 };
+        await using var connection = new MySqlConnection(cs.ConnectionString);
+        await connection.OpenAsync();
+        Activity parent;
+        using (parent = parentSource.StartActivity("demo.order.process", ActivityKind.Internal)!)
+        {
+            Assert.True(parent.Recorded);
+            // A success is a deferred point (recorded from the timer or the flush).
+            await using (var ok = new MySqlCommand("SELECT 1", connection))
+            {
+                Assert.Equal(1L, Convert.ToInt64(await ok.ExecuteScalarAsync()));
+            }
+
+            await using var failing = new MySqlCommand("SELECT * FROM missing_a60", connection);
+            await Assert.ThrowsAsync<MySqlException>(() => failing.ExecuteScalarAsync());
+        }
+
+        // Drains the deferred points and collects the helper's readers (the OTLP export may fail:
+        // no collector); the in-memory exporter's reader is collected by the provider's flush.
+        provider.ForceFlushOtelHelper();
+        provider.GetRequiredService<MeterProvider>().ForceFlush();
+        AssertExemplarsAreDbClientSpans(metrics, capture, "MySqlConnector", parent);
     }
 }

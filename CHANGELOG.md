@@ -1852,6 +1852,31 @@ Phase C work on this branch (no .NET release yet; the first will be
 `dotnet/v0.3.0-rc.1`, spec
 [`specs/dotnet-otel-helper/`](https://github.com/StaffOps/otel-libs/tree/main/specs/dotnet-otel-helper)):
 
+- **.NET (fixed, task A60, 2026-12-02; not in `0.3.0-rc.4`): the exemplar of
+  the helper's `db.client.operation.duration` is the command's own DB span.**
+  In rc.4 the points of successful Npgsql statements named the parent span
+  (demo: `demo.order.process`, 17 of 20 resolved exemplar spans not a DB
+  CLIENT span); only failures named the DB span, and MySqlConnector's
+  deferred points had none. Npgsql stops a successful command's activity in
+  the caller's flow, after `Activity.Current` is back on the parent, and the
+  SDK takes the exemplar from `Activity.Current`. When the driver starts an
+  activity, the helper now builds a small execution context that holds only
+  that activity as current (no async-local value of the caller's flow is kept
+  alive) and records every point inside it, MySqlConnector's deferred ones
+  and commands run under `ExecutionContext.SuppressFlow()` included. Under
+  the default `trace_based` filter an unsampled command's point has no
+  exemplar. Also fixed (since A55): a command the sampler dropped under a
+  recorded parent in the same process inherited the parent's `Recorded` flag,
+  so it was exported and given an exemplar; the helper now clears the flag on
+  the activities it forces. A MySqlConnector command stopped under
+  `SuppressFlow` no longer raises a false "point could not be recorded"
+  warning. That warning now reads "a db.client.operation.duration point
+  could not be recorded, or was recorded without its exemplar": it also
+  reports an `Activity.CurrentChanged` handler that throws while the helper
+  builds the context (the exception never reaches the driver). SqlClient's
+  duration (upstream's instrument) still names the parent span. Design D16,
+  amendment "Amended 2026-12-02 (A60, owner)"; tests
+  in `DbOperationDurationTests.cs` and `SqlDriverIntegrationTests.cs`.
 - **.NET: release candidate `0.3.0-rc.4` (tag `dotnet/v0.3.0-rc.4`).** It
   carries C0 (`net10.0` only) and everything since rc.3: A55 and A57, and the
   shared changes of the pre-release batch. The five packed projects declare

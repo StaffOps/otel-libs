@@ -2537,7 +2537,9 @@ inventory, as Go and Node.js, but the bounds were not read):
    (opt-in in semconv).
 4. *Exemplars:* the measurement is taken in the context of the statement's
    span, so with the default `trace_based` filter a sampled DB CLIENT span is
-   the exemplar (Go and .NET put it on the parent span, A43).
+   the exemplar (Go puts it on the parent span, A43; .NET Npgsql and
+   MySqlConnector on the statement's span since A60, 2026-12-02; .NET
+   SqlClient on the parent span).
 
 **Mechanism.** The helper's SQLAlchemy listeners on the `Engine` class,
 installed once per process with the A36 `handle_error` listener
@@ -2841,7 +2843,10 @@ are read with `GetTagItem` (no enumeration, safe next to an export-time
 sanitizer). No recorder is created when a disabled-metric pattern
 (`OTEL_HELPER_DISABLED_METRICS`) matches the instrument.
 
-**Exemplars (A43).** The SDK takes the exemplar from `Activity.Current` at
+**Exemplars (A43).** *Superseded by A60 (2026-12-02): every Npgsql and
+MySqlConnector point now names its command's span, deferred points included
+(amendment at the end of this section); the SqlClient sentence still holds.*
+The SDK takes the exemplar from `Activity.Current` at
 `Record` time; a stopped activity cannot be made current
 (`Activity.ValidateSetCurrent`), and the listener runs after `IsStopped` is
 set. So the exemplar is the span current when the driver stops its
@@ -2884,7 +2889,8 @@ activity with tags, also unsampled or with traces off (the cost a sampled
 command already paid; the summary parse is skipped); application processors
 registered on the tracer provider see these unrecorded activities as
 record-only spans (`OnStart`/`OnEnd`, `Recorded` false); MySqlConnector
-points are recorded up to ~0.3 s after the command, without exemplar, and,
+points are recorded up to ~0.3 s after the command, without exemplar
+(*superseded by A60, 2026-12-02: with the command's exemplar*), and,
 when the process is killed without disposing the provider, the last pending
 ones are lost; a MySqlConnector failure tagged more than 100 ms after its
 stop (a starved thread) counts as a success; with several meter providers in
@@ -2913,7 +2919,8 @@ provider in each — the refuted first version); an upstream Npgsql change
 "Not expressible yet"). Tests: `DbOperationDurationTests.cs` (attribute
 derivation per driver and convention mode, default ports, failures, forced
 activities, the sanitizer and the debug marker, the deferral, the timer stop
-and restart, no exemplar on a deferred point after a sampled command, the
+and restart, no exemplar on a deferred point after a sampled command
+(*superseded by A60, 2026-12-02: now its own command's exemplar*), the
 process-wide lease with two providers, `ForceFlushOtelHelper`, `always_off`
 exporting no span, the views) and
 `SqlDriverIntegrationTests.cs` against PostgreSQL 17 and MySQL 8.4 (points
@@ -2976,6 +2983,142 @@ kept); SR10 entries 56/57 (`db_response_status_code` missing Node.js and
 .NET) keep Node.js only; entries 122/126 (`.NET writes no legacy db_system`)
 stay accepted; `expected.json` dotnet `b.db_client` stays `xfail:A43` (measure
 whether the failure exemplars change the cell's evidence text).
+
+*Amended 2026-12-02 (A60, owner): every point's exemplar is the command's
+own span.* Measured on k8s01 (demo images `ce368ed`, .NET `0.3.0-rc.4`,
+DE26): the points of successful Npgsql statements carried the parent
+`demo.order.process` span as exemplar, only failures the DB CLIENT span
+(`verify.py demo` dotnet `b.db_client`: 17 of 20 resolved exemplar spans not
+a DB CLIENT span). Runtime citations below are at dotnet/runtime commit
+`bc2f6acd3e876a7cf1fdb35750f674fa1fa8ad3f` (branch release/10.0), e.g.
+`https://github.com/dotnet/runtime/blob/bc2f6acd3e876a7cf1fdb35750f674fa1fa8ad3f/src/libraries/System.Diagnostics.DiagnosticSource/src/System/Diagnostics/Activity.cs#L1409-L1418`;
+OpenTelemetry at tag `core-1.20.1`; Npgsql at tag `v10.0.3`.
+
+- *Cause.* The SDK reads only `Activity.Current` for the exemplar
+  (`Metrics/Exemplar/Exemplar.cs:110-114`), and the trace-based filter reads
+  its `Recorded` flag (`AggregatorStore.cs:1279`); no API passes a span
+  context to `Record`. Npgsql starts the command activity inside the async
+  `ExecuteReader` (`NpgsqlCommand.cs:1532`, tags at `:1533`) and stops it from
+  the reader (`NpgsqlDataReader.cs:1030`) in the caller's flow, where the
+  parent is current again. A stopped activity cannot be made current
+  (`Activity.cs:1409-1418`), and `Stop` sets `IsStopped` before it notifies
+  the listeners (`Activity.cs:855-863`).
+- *Choice.* `Activity.Start` makes the activity current before it notifies
+  the listeners (`Activity.cs:831-833`). The listener's `ActivityStarted`
+  then builds a **minimal** execution context for every activity of a
+  recorded driver: inside a clean context (no async-local value; captured
+  once per process on a thread started with `Thread.UnsafeStart`, so nothing
+  flows into it) it sets `Activity.Current` to the activity (allowed: not
+  stopped yet) and keeps `ExecutionContext.Capture()` of that in a custom
+  property. Every activity, because Npgsql writes the tags that tell a
+  command only after `Start`. `ActivityStopped` removes the property and
+  records inside that context (`ExecutionContext.Run`, cached delegate): the
+  getter returns the stopped activity there (`Activity.cs:136-148`; only the
+  setter validates), so the exemplar's trace and span id are the command's,
+  and the trace-based filter follows the command's `Recorded` flag. `Run`
+  restores the caller's context, and works under a suppressed flow
+  (`ExecutionContext.cs:135-143`), so a command started under
+  `ExecutionContext.SuppressFlow()` gets its exemplar too.
+- *MySqlConnector deferred points* keep the context with the pending entry
+  and are recorded inside it from the timer, on eviction and on drain: they
+  now carry the command's exemplar (they had none). The timer is still
+  created without the creator's context (the 2026-12-01 HIGH stays fixed),
+  and is now also created when the stop runs under a suppressed flow
+  (`SuppressFlow` throws there; fix round below). An eviction that throws is
+  reported per entry, as in the drain.
+- *Recorded flag of a forced activity (fix round).* Under an in-process
+  parent, a propagation-only activity inherits the parent's flags at start
+  whatever the sampling result (`ActivitySource.cs:299-300`, `:313`, `:328`;
+  `Activity.cs:1294-1296`, `:1445-1450`; the flags from a context parent drop
+  `Recorded`, `Activity.cs:1223-1235`). A command the sampler dropped under a
+  recorded parent was therefore forced with `Recorded` true: exported by the
+  tracer provider and given an exemplar (present since A55). The listener now
+  clears `Recorded` when it forces an activity, as the SDK does for a span it
+  drops (`TracerProviderSdk.cs:699-702`). Caveats: MySqlConnector 2.6.2 sends
+  the command activity's `Activity.Id` to the server as a `traceparent` query
+  attribute (`src/MySqlConnector/Core/SingleCommandPayloadCreator.cs:228-248`
+  at tag 2.6.2; `docs/content/diagnostics/tracing.md:167-172`), so a forced
+  activity's span id leaves the process although the span is never exported;
+  since this clear it carries the flags `-00` (right for a parent-based
+  sampler on the server). Npgsql injects nothing; SqlClient is not forced. An
+  `Activity.Id` read before the listener's `ActivityStarted` (a
+  `CurrentChanged` handler, an earlier listener) is cached with the inherited
+  `-01`. A child of a forced command (none in these drivers) would inherit
+  `Recorded` false.
+- *Fallback.* An activity whose start the listener did not see (its driver
+  was not recorded yet when it started) has no context: an immediate point
+  is recorded in the caller's context as before, a deferred one with no
+  current activity (no exemplar). The same holds when the clean context
+  cannot be built (built lazily on first use, under a lock; a failure is
+  reported once and never disables the recorder) and when the build throws
+  (final round: `ActivityStarted` is wrapped in a try/catch — the
+  `Activity.Current` set inside `Run` raises `CurrentChanged`, and a throwing
+  subscriber must not reach the driver's `StartActivity`; the property is
+  cleared and the failure reported through the loud-failure flag, whose
+  warning now reads "could not be recorded, or was recorded without its
+  exemplar", exception type name only). MySqlConnector activities other than
+  `Execute` (`Open`) get no context (never a point); every Npgsql activity
+  does (its command tags come after `Start`).
+- *Unchanged:* attributes, sampling independence, the deferral and the lease.
+  SqlClient's instrument is upstream's (`RecordDuration` after
+  `StopActivity`): its exemplar stays the parent span (documented gap).
+- *`Activity.CurrentChanged` (verified, resolves a review disagreement).*
+  `ExecutionContext.Run` does not raise it: the event is raised only in
+  `Activity.SetCurrent` (`Activity.cs:1260-1273`); `Activity.Current`'s
+  async-local is created without a change handler (`Activity.cs:65`), and a
+  context switch notifies only async-locals that have one (`AsyncLocal.cs:45`,
+  `ExecutionContext.cs:355-361`). Building the minimal context sets
+  `Activity.Current` once inside the clean context, so a subscriber sees one
+  extra event per driver activity at its start (previous `null`, current the
+  activity), none per point.
+- *Trade-offs.* Per driver activity: the minimal-context build (≈ 3.4 µs per
+  activity in a standalone loop, `a60-probe/minctx.log`, Docker 2 CPUs; a
+  plain `Capture` is ≈ 2 ns) and one custom-property dictionary (the forced
+  ones had it already); per point one `ExecutionContext.Run` (≈ 8 ns). The
+  minimal context holds only the activity, so no async-local value of the
+  command's flow (an HttpContext, a DI scope) is kept alive by an open or
+  abandoned reader, nor by a context left on an activity that stops after
+  the last lease disposed the listener (only the activity itself, which the
+  activity references anyway). An application `MeterListener` on this
+  instrument sees a stopped `Activity.Current` and none of the command flow's
+  other async-local values while the point is recorded (culture-like
+  async-locals with change handlers are notified on that switch). Under
+  `always_on` an unsampled command's point names its never-exported span.
+- *When it would be wrong.* The runtime validates the `Activity.Current`
+  getter, stops flowing it through `ExecutionContext`, or `Run` refuses a
+  context; the SDK takes the exemplar from somewhere else (then the A60
+  tests fail).
+- *Parity of the DB duration exemplar (after A60).*
+
+  | Language / driver | Exemplar of `db.client.operation.duration` |
+  |---|---|
+  | Python | the statement span |
+  | Go | the parent span (A43; upstream XSAM/otelsql PR 670) |
+  | Node.js | none (no exemplar filter in `@opentelemetry/sdk-metrics` 3.0) |
+  | .NET Npgsql, MySqlConnector | the command span (A60) |
+  | .NET SqlClient | the parent span (upstream instrument) |
+
+  The 2026-11-17 owner decision "no helper workaround" (owner decisions of
+  2026-11-17, item 2) covers Go only; A60 is the owner's ruling of 2026-12-02
+  for .NET.
+- *Tests* (`DbOperationDurationTests.cs`): an Npgsql success stopped after an
+  `await` returned the flow to the parent (failed before the fix: exemplar =
+  parent), the in-flow and out-of-flow stops, MySqlConnector deferred points
+  with their own command's exemplar, a command started and stopped under
+  `SuppressFlow` (its exemplar, the timer running, no failure warning), the
+  fallback for an unseen start, no context kept after the stop, the minimal
+  context holding no async-local of the caller (weak reference collected
+  while the activity is open), an unsampled root and an unsampled command
+  under a recorded parent with no exemplar, and a tracer provider whose
+  sampler drops the command under a recorded parent exporting no command
+  span; final round: a throwing `CurrentChanged` handler (no exception into
+  the driver, the fallback exemplar, one warning), a clean context that
+  cannot be built, no context on a MySqlConnector `Open` activity.
+  `SqlDriverIntegrationTests.cs`: Npgsql 10.0.3 and MySqlConnector
+  2.6.2 against the real servers, a sampled parent, a success and a failure:
+  every exemplar is an exported DB CLIENT span.
+- *Demo.* Dotnet `b.db_client` stays `xfail:A43` until the new image is
+  measured (the coordinator flips it).
 
 ### Amendment 2026-12-01 — no `db.operation.name` on the SQL duration metric (Go, Node.js; owner ruling R1)
 

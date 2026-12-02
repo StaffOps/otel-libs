@@ -41,9 +41,24 @@ namespace StaffOps.OtelHelper.Metrics
     /// reader starts after stopping the activity (<c>MySqlDataReader.InitAsync</c> disposes the
     /// reader, then <c>CommandExecutor</c>'s catch tags it). A MySqlConnector activity that stops
     /// without an error status is therefore recorded later (<see cref="Grace"/>) from a timer that
-    /// runs without the creator's execution context, with no current activity: its point carries no
-    /// exemplar. Pending points are recorded when a lease is disposed (before that meter provider's
-    /// final collection) and by <see cref="DrainAll"/> (<c>ForceFlushOtelHelper</c>).
+    /// runs without the creator's execution context. Pending points are recorded when a lease is
+    /// disposed (before that meter provider's final collection) and by <see cref="DrainAll"/>
+    /// (<c>ForceFlushOtelHelper</c>).
+    /// </para>
+    /// <para>
+    /// <b>Exemplars</b> (task A60, design D16 amendment of 2026-12-02): the SDK takes the exemplar
+    /// from <see cref="Activity.Current"/> at record time, and a stopped activity cannot be made
+    /// current. Npgsql stops a successful command's activity in the caller's flow, where the parent
+    /// is current again. So when the activity starts the listener builds a minimal execution
+    /// context that holds only that activity as current (from a clean context, so no async-local
+    /// value of the caller's flow is kept alive), and every point, deferred ones included, is
+    /// recorded inside it: the exemplar is the command's own span. An activity whose start the
+    /// listener did not see records in the caller's context (deferred: with none).
+    /// </para>
+    /// <para>
+    /// A forced activity also has its <see cref="ActivityTraceFlags.Recorded"/> flag cleared: an
+    /// activity under an in-process parent inherits the parent's flag at start whatever the
+    /// sampling result, and the SDK clears it only for the sources it samples.
     /// </para>
     /// </summary>
     internal sealed class DbOperationDuration
@@ -55,6 +70,9 @@ namespace StaffOps.OtelHelper.Metrics
 
         /// <summary>The custom property that marks an activity the listener asked all data for.</summary>
         internal const string ForcedProperty = "staffops.otelhelper.db_duration_forced";
+
+        /// <summary>The custom property that holds the minimal execution context built at the activity's start (removed at its stop).</summary>
+        internal const string ContextProperty = "staffops.otelhelper.db_duration_context";
 
         /// <summary>How long a MySqlConnector activity that stopped without an error waits for the driver's late failure tags.</summary>
         internal static readonly TimeSpan Grace = TimeSpan.FromMilliseconds(100);
@@ -71,6 +89,23 @@ namespace StaffOps.OtelHelper.Metrics
         private static readonly object Forced = true;
         private static readonly object Gate = new();
         private static DbOperationDuration? s_shared;
+
+        // A context with no async-local value (the thread runs without a flowed context), built on
+        // first use; when it cannot be built the points use the caller's context (CleanContext).
+        private static readonly object CleanGate = new();
+        private static ExecutionContext? s_clean;
+        private static bool s_cleanFailed;
+
+        /// <summary>Builds the clean context (test seam: replaced to simulate a failure).</summary>
+        internal static Func<ExecutionContext> CleanFactory = CaptureClean;
+
+        // Inside the clean context: makes the starting activity current and keeps that context on it.
+        private static readonly ContextCallback s_keepContext = static state =>
+        {
+            var activity = (Activity)state!;
+            Activity.Current = activity;
+            activity.SetCustomProperty(ContextProperty, ExecutionContext.Capture());
+        };
         private static int s_failed;
         private static string s_failedType = string.Empty;
 
@@ -79,7 +114,7 @@ namespace StaffOps.OtelHelper.Metrics
         private readonly Meter _meter;
         private readonly Histogram<double> _histogram;
         private readonly ActivityListener _listener;
-        private readonly ConcurrentQueue<(Activity Activity, long StoppedAt)> _pending = new();
+        private readonly ConcurrentQueue<(Activity Activity, long StoppedAt, ExecutionContext? Context)> _pending = new();
         private int _pendingCount;
         private readonly object _drainLock = new();
         private readonly object _timerLock = new();
@@ -88,10 +123,12 @@ namespace StaffOps.OtelHelper.Metrics
         private bool _timerRunning;
         private int _leases;
         private volatile bool _disposed;
+        private readonly ContextCallback _recordInContext;
 
         private DbOperationDuration(Func<long> now)
         {
             _now = now;
+            _recordInContext = state => Record((Activity)state!);
             _meter = new Meter(MeterName, typeof(DbOperationDuration).Assembly.GetName().Version?.ToString());
             _histogram = _meter.CreateHistogram<double>(
                 InstrumentName,
@@ -173,7 +210,7 @@ namespace StaffOps.OtelHelper.Metrics
             }
 
             diagnostics.Report(DiagnosticLevel.Warn,
-                "database duration: a db.client.operation.duration point could not be recorded and was dropped",
+                "database duration: a db.client.operation.duration point could not be recorded, or was recorded without its exemplar",
                 ("instrument", InstrumentName), ("error", Volatile.Read(ref s_failedType)));
             return true;
         }
@@ -200,20 +237,116 @@ namespace StaffOps.OtelHelper.Metrics
         private ActivitySamplingResult Sample(ActivitySource source)
             => Sdk.SuppressInstrumentation || !_active.Contains(source.Name) ? ActivitySamplingResult.None : ActivitySamplingResult.PropagationData;
 
-        /// <summary>Asks all data for an activity of a recorded driver no other listener did, so the driver writes its tags.</summary>
+        /// <summary>
+        /// Asks all data for an activity of a recorded driver no other listener did, so the driver
+        /// writes its tags (never exported: <see cref="ActivityTraceFlags.Recorded"/> cleared, as the
+        /// SDK does for a span it does not sample), and keeps a minimal execution context in which
+        /// the activity is current (the exemplar of its point; the tags that tell a command are not
+        /// written yet).
+        /// </summary>
         private void OnStarted(Activity activity)
         {
-            if (!activity.IsAllDataRequested && _active.Contains(activity.Source.Name))
+            try
             {
-                activity.IsAllDataRequested = true;
-                activity.SetCustomProperty(ForcedProperty, Forced);
+                if (!_active.Contains(activity.Source.Name))
+                {
+                    return;
+                }
+
+                if (!activity.IsAllDataRequested)
+                {
+                    activity.IsAllDataRequested = true;
+                    activity.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+                    activity.SetCustomProperty(ForcedProperty, Forced);
+                }
+
+                // MySqlConnector's other activities (Open...) never become points; Npgsql's command
+                // is told apart by tags written after Start, so each of its activities keeps one.
+                if (activity.Source.Name == DbMetricViews.MySqlConnectorMeter && activity.OperationName != "Execute")
+                {
+                    return;
+                }
+
+                // The activity is started, not stopped, so it can be made current; the caller's
+                // context is restored when Run returns, also under a suppressed flow.
+                if (CleanContext() is { } clean)
+                {
+                    ExecutionContext.Run(clean, s_keepContext, activity);
+                }
             }
+            catch (Exception e)
+            {
+                // E.g. an Activity.CurrentChanged handler that throws on the context's build: never
+                // into the driver's StartActivity; the point falls back to the caller's context.
+                activity.SetCustomProperty(ContextProperty, null);
+                MarkFailed(e);
+            }
+        }
+
+        /// <summary>The clean context, built once; null (the caller's context is used) when it could not be built (reported once).</summary>
+        internal static ExecutionContext? CleanContext()
+        {
+            if (Volatile.Read(ref s_clean) is { } clean)
+            {
+                return clean;
+            }
+
+            lock (CleanGate)
+            {
+                if (s_clean is null && !s_cleanFailed)
+                {
+                    try
+                    {
+                        s_clean = CleanFactory();
+                    }
+                    catch (Exception e)
+                    {
+                        s_cleanFailed = true;
+                        MarkFailed(e);
+                    }
+                }
+
+                return s_clean;
+            }
+        }
+
+        /// <summary>Test seam: forgets the clean context (and a failure to build it).</summary>
+        internal static void ResetCleanContext()
+        {
+            lock (CleanGate)
+            {
+                s_clean = null;
+                s_cleanFailed = false;
+            }
+        }
+
+        /// <summary>A context without async-local values: captured on a thread started without the creator's context.</summary>
+        internal static ExecutionContext CaptureClean()
+        {
+            ExecutionContext? clean = null;
+            var thread = new Thread(() => clean = ExecutionContext.Capture()) { IsBackground = true, Name = "otelhelper-db-context" };
+            thread.UnsafeStart();
+            thread.Join();
+            return clean!;
+        }
+
+        /// <summary>Removes and returns the context captured at the start, so nothing is kept past the stop.</summary>
+        private static ExecutionContext? TakeContext(Activity activity)
+        {
+            if (activity.GetCustomProperty(ContextProperty) is not ExecutionContext context)
+            {
+                return null;
+            }
+
+            activity.SetCustomProperty(ContextProperty, null);
+            return context;
         }
 
         private void OnStopped(Activity activity)
         {
             try
             {
+                var context = TakeContext(activity);
                 if (!_active.Contains(activity.Source.Name) || !IsCommand(activity))
                 {
                     return;
@@ -221,11 +354,11 @@ namespace StaffOps.OtelHelper.Metrics
 
                 if (activity.Source.Name == DbMetricViews.MySqlConnectorMeter && !Failed(activity) && !_disposed)
                 {
-                    Defer(activity);
+                    Defer(activity, context);
                     return;
                 }
 
-                Record(activity);
+                Record(activity, context);
             }
             catch (Exception e)
             {
@@ -250,9 +383,9 @@ namespace StaffOps.OtelHelper.Metrics
         private static bool Failed(Activity activity)
             => activity.Status == ActivityStatusCode.Error || activity.GetTagItem("error.type") is not null;
 
-        private void Defer(Activity activity)
+        private void Defer(Activity activity, ExecutionContext? context)
         {
-            _pending.Enqueue((activity, _now()));
+            _pending.Enqueue((activity, _now(), context));
             if (Interlocked.Increment(ref _pendingCount) > MaxPending)
             {
                 lock (_drainLock)
@@ -260,7 +393,15 @@ namespace StaffOps.OtelHelper.Metrics
                     while (Volatile.Read(ref _pendingCount) > MaxPending && _pending.TryDequeue(out var oldest))
                     {
                         Interlocked.Decrement(ref _pendingCount);
-                        RecordDetached(oldest.Activity);
+                        try
+                        {
+                            RecordDeferred(oldest.Activity, oldest.Context);
+                        }
+                        catch (Exception e)
+                        {
+                            // As in Drain: one lost point is reported; the new activity is still queued.
+                            MarkFailed(e);
+                        }
                     }
                 }
             }
@@ -288,9 +429,18 @@ namespace StaffOps.OtelHelper.Metrics
                 {
                     // Without the creator's execution context: it would keep the first stopping
                     // activity as the timer callback's current activity (stale exemplars, a kept tree).
-                    using (ExecutionContext.SuppressFlow())
+                    // Each deferred point enters and leaves its own command's context (RecordDeferred).
+                    // SuppressFlow throws when the flow is already suppressed (a stop under SuppressFlow).
+                    if (ExecutionContext.IsFlowSuppressed())
                     {
-                        _timer = new Timer(_ => Drain(force: false), null, TimerPeriod, TimerPeriod);
+                        _timer = NewTimer();
+                    }
+                    else
+                    {
+                        using (ExecutionContext.SuppressFlow())
+                        {
+                            _timer = NewTimer();
+                        }
                     }
                 }
                 else
@@ -301,6 +451,8 @@ namespace StaffOps.OtelHelper.Metrics
                 _timerRunning = true;
             }
         }
+
+        private Timer NewTimer() => new(_ => Drain(force: false), null, TimerPeriod, TimerPeriod);
 
         /// <summary>Records the deferred activities older than <see cref="Grace"/>, or all of them when <paramref name="force"/>; stops the timer when none is left.</summary>
         internal void Drain(bool force)
@@ -314,7 +466,7 @@ namespace StaffOps.OtelHelper.Metrics
                     Interlocked.Decrement(ref _pendingCount);
                     try
                     {
-                        RecordDetached(entry.Activity);
+                        RecordDeferred(entry.Activity, entry.Context);
                     }
                     catch (Exception e)
                     {
@@ -334,10 +486,38 @@ namespace StaffOps.OtelHelper.Metrics
             }
         }
 
-        /// <summary>Records one point for <paramref name="activity"/> from its tags, in the caller's context (the exemplar).</summary>
+        /// <summary>Records one point for <paramref name="activity"/> from its tags, in the current context (its exemplar).</summary>
         internal void Record(Activity activity) => _histogram.Record(activity.Duration.TotalSeconds, Tags(activity));
 
-        /// <summary>Records with no current activity (no exemplar): a deferred point is not in its command's context.</summary>
+        /// <summary>
+        /// Records inside <paramref name="context"/>, built when <paramref name="activity"/> started
+        /// (its <see cref="Activity.Current"/> is the activity, so the exemplar is its span), else in
+        /// the caller's context.
+        /// </summary>
+        private void Record(Activity activity, ExecutionContext? context)
+        {
+            if (context is null)
+            {
+                Record(activity);
+                return;
+            }
+
+            ExecutionContext.Run(context, _recordInContext, activity);
+        }
+
+        /// <summary>A deferred point: inside its command's context, else with no current activity (no exemplar).</summary>
+        private void RecordDeferred(Activity activity, ExecutionContext? context)
+        {
+            if (context is not null)
+            {
+                Record(activity, context);
+                return;
+            }
+
+            RecordDetached(activity);
+        }
+
+        /// <summary>Records with no current activity (no exemplar): a deferred point whose start the listener did not see.</summary>
         private void RecordDetached(Activity activity)
         {
             var previous = Activity.Current;

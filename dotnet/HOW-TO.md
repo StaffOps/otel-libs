@@ -1149,24 +1149,41 @@ instrument keeps the same keys (its `error.type` is the exception type).
 Behaviours worth knowing:
 
 - To see unsampled commands, the helper asks the drivers for a full activity
-  that is never exported (`Recorded` false). Processors you add to the tracer
-  provider see these as record-only spans (`OnStart`/`OnEnd`); the helper
+  that is never exported: it clears `Recorded` on it, also when the activity
+  inherited the flag from a recorded parent in the same process (before task
+  A60 such a command, dropped by the sampler, was exported). The span id can
+  still leave the process: MySqlConnector sends the activity's id to the
+  server as a `traceparent` query attribute (flags `-00`). Processors you add
+  to the tracer provider see these as record-only spans (`OnEnd`, and
+  `OnStart` when the helper's listener runs first); the helper
   sanitizes them (about 0.9 µs per command, measured; the full rules on a
   sampled span about 4.8 µs) but writes no exception log record, no query
   summary and no debug marker for them. A command with no parent span becomes such a root:
   its trace id can appear in the driver's own logs but is never exported.
 - MySqlConnector tags some failures after it ends the activity, so its points
-  are recorded about 0.1–0.3 s after the command, without an exemplar.
+  are recorded about 0.1–0.3 s after the command (with the command's
+  exemplar, below).
   `ForceFlushOtelHelper()` and disposing the provider record what is pending;
   a plain `MeterProvider.ForceFlush()` does not record them.
 - A point the helper cannot record (an exception while reading the tags) is
   reported once as an `otelhelper:` warning, never silently dropped.
 - SqlClient's duration goes through the helper's allowlist view: a view of
   your own that matches it adds a second stream (as for Npgsql's instruments).
-- Exemplars name the span current when the driver ends its activity: the DB
-  span for a Npgsql failure (and a MySqlConnector failure tagged before the
-  activity ends), the parent span for a successful Npgsql command (A43);
-  MySqlConnector's deferred points carry none.
+- Exemplars name the command's own DB span, for successes and failures and
+  for MySqlConnector's deferred points (task A60): when the driver starts the
+  activity, the helper builds a small execution context holding only that
+  activity as current (none of your async-local values) and records the
+  point inside it, also under `ExecutionContext.SuppressFlow()`. Under the
+  default `trace_based` filter an unsampled command's point has no exemplar;
+  under `always_on` it names the command's span, which is never exported. A
+  `MeterListener` of your own on this instrument sees the stopped command as
+  `Activity.Current` while the point is recorded. An `Activity.CurrentChanged`
+  handler sees one extra event per driver activity at its start (that
+  context's build: previous `null`, current the command) and none per point;
+  a handler that throws there does not reach the driver (that point falls
+  back to the span current where the driver ends it, and one `otelhelper:`
+  warning is written). SqlClient's duration is upstream's and
+  still names the parent span.
 - Npgsql commands excluded by `NpgsqlTracingOptions.CommandFilter` /
   `BatchFilter` create no activity, so they have no point (Npgsql's own
   instrument counted them).
