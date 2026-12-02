@@ -358,24 +358,27 @@ class ExpectationTest(unittest.TestCase):
         # A43 (DE11, 2026-11-27): b.db_client requires the DB CLIENT span; Go and .NET xfail.
         # DE23, 2026-11-30: dotnet C20 shipped (image 8d01d10), .NET d.http and g.sentinel.app
         # pass on k8s01; A43 is the only xfail task left.
+        # A60, 2026-12-02: .NET b.db_client passes (image ef67962); A43 stays for Go only.
         self.assertEqual(tasks, {"xfail:A43"})
         self.assertNotIn("A37", {t for cells in e.values() for c in cells.values()
                                  for t in [c["expect"], *c["also"]]})
         self.assertEqual({(lang, cell) for lang, cells in e.items() for cell, c in cells.items()
                           if c["expect"].startswith("xfail:")},
-                         {("go", "b.db_client"), ("dotnet", "b.db_client")})
-        for lang in ("go", "dotnet"):
-            self.assertEqual(e[lang]["b.db_client"]["reason"],
-                             ["resolved exemplar spans are not a DB CLIENT span"])
+                         {("go", "b.db_client")})
+        self.assertEqual(e["go"]["b.db_client"]["reason"],
+                         ["resolved exemplar spans are not a DB CLIENT span"])
+        self.assertEqual(e["dotnet"]["b.db_client"]["expect"], "pass")
         # Stable citations, no root README line numbers (DE11).
         self.assertNotIn("README.md:3", verify.EXPECTED_JSON.read_text())
         # DE23, 2026-11-30: plain passes (were xfail:A42 + also C20, and xfail:C20).
         self.assertEqual(e["dotnet"]["d.http"]["expect"], "pass")
         self.assertEqual(e["dotnet"]["g.sentinel.app"]["expect"], "pass")
         out = io.StringIO()
-        report(out).cell("dotnet", "b.db_client", verify.Obs("fail", "x", problems=[
+        report(out).cell("go", "b.db_client", verify.Obs("fail", "x", problems=[
             "1 of 2 resolved exemplar spans are not a DB CLIENT span"]))
         self.assertIn("[expected xfail:A43]", out.getvalue())
+        self.assertEqual(report().cell("dotnet", "b.db_client", verify.Obs("fail", "x", problems=[
+            "1 of 2 resolved exemplar spans are not a DB CLIENT span"])), "FAIL")  # A60
 
     def test_bad_files(self) -> None:
         good = json.loads(verify.EXPECTED_JSON.read_text())
@@ -415,20 +418,26 @@ class ExpectationTest(unittest.TestCase):
         rep.cell("go", "a", verify.Obs("pass", "ok"))
         self.assertFalse(rep.failed())
         # DE23, 2026-11-30: .NET d.http / g.sentinel.app pass now; the XFAIL and XPASS examples
-        # use the remaining A43 cells (b.db_client).
-        rep.cell("dotnet", "b.db_client", verify.Obs("fail", "x", problems=[
+        # use the remaining A43 cell (Go b.db_client; .NET passes since A60, 2026-12-02).
+        rep.cell("go", "b.db_client", verify.Obs("fail", "x", problems=[
             "1 of 2 resolved exemplar spans are not a DB CLIENT span"]))
         self.assertFalse(rep.failed())  # XFAIL does not fail the run
         rep.cell("go", "d.http", verify.Obs("pass", "fixed"))
         self.assertFalse(rep.failed())  # Go D16: d.http is an expected pass
-        rep.cell("go", "b.db_client", verify.Obs("pass", "fixed"))
-        self.assertTrue(rep.failed())  # XPASS does
+        rep.cell("dotnet", "b.db_client", verify.Obs("pass", "fixed"))
+        self.assertFalse(rep.failed())  # A60: an expected pass
         rep.matrix(["go", "dotnet"])
         text = out.getvalue()
-        self.assertIn("XFAIL       dotnet b.db_client: x [expected xfail:A43] (ref: docs/site/library/overview.md",
+        self.assertIn("XFAIL       go b.db_client: x [expected xfail:A43] (ref: docs/site/library/overview.md",
                       text)
-        self.assertIn("XPASS       go b.db_client", text)
-        self.assertIn("verify demo: PASS 2, XFAIL 1, XPASS 1; FAIL", text)
+        self.assertIn("verify demo: PASS 3, XFAIL 1; OK", text)
+        xp = io.StringIO()
+        rep2 = report(xp)
+        rep2.cell("go", "b.db_client", verify.Obs("pass", "fixed"))
+        self.assertTrue(rep2.failed())  # XPASS does
+        rep2.matrix(["go"])
+        self.assertIn("XPASS       go b.db_client", xp.getvalue())
+        self.assertIn("verify demo: XPASS 1; FAIL", xp.getvalue())
         # Go D16 sets db.response.status_code: the A44 problem no longer explains a Go d.db XFAIL.
         rep3 = report()
         for lang in ("go", "python", "node"):  # D16 in all three since 2eb28e6
@@ -1737,14 +1746,14 @@ class ReviewFixesTest(unittest.TestCase):
         out = io.StringIO()
         rep = report(out)
         # DE23, 2026-11-30: .NET d.http passes now (dotnet C20); the remaining xfail cell with
-        # reasons is b.db_client (A43).
+        # reasons is b.db_client (A43; Go only since A60, 2026-12-02).
         explained = "1 of 2 resolved exemplar spans are not a DB CLIENT span (deadbeefdeadbeef)"
         obs = verify.Obs("fail", "b", problems=[explained, "1 exemplars without span_id"])
-        self.assertEqual(rep.cell("dotnet", "b.db_client", verify.Obs("fail", "b", problems=[explained])),
+        self.assertEqual(rep.cell("go", "b.db_client", verify.Obs("fail", "b", problems=[explained])),
                          "XFAIL")
-        self.assertEqual(rep.cell("dotnet", "b.db_client", obs), "FAIL")
+        self.assertEqual(rep.cell("go", "b.db_client", obs), "FAIL")
         self.assertIn("problems outside the xfail reasons", out.getvalue())
-        self.assertEqual(rep.cell("dotnet", "b.db_client", verify.Obs("fail", "only the detail")), "FAIL")
+        self.assertEqual(rep.cell("go", "b.db_client", verify.Obs("fail", "only the detail")), "FAIL")
         self.assertEqual(verify.unmatched(verify.Obs("fail", "abc"), ["b"]), [])
 
     def test_m2_loader_rules(self) -> None:
