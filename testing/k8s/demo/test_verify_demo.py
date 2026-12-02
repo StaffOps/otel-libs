@@ -1,19 +1,15 @@
 """Tests for ``verify.py demo`` (specs/demo-environment DE5, DE-D10, DE-D11).
 
-Standard library unittest; no cluster access. Tempo traces are recorded from the
-DE3 local smokes (fixtures/tempo-<lang>-<scenario>.json: the Collector file
-exporter's OTLP JSON re-encoded as Tempo's /api/traces answer, base64 ids) and, for
-Go, Python and Node.js, read from Tempo on k8s01 for run 20261116t1812 (long
-strings cut at 240); Loki and Prometheus answers are built inline in their API
-shapes. Edited 2026-11-17 (A45, DE-D8 note): the type-only ``exception`` event of
-each owning demo span (``demo.order.process`` / ``demo.order.accept``, scope
-``otel-libs-demo``) was removed from the .NET fixtures, as the demo apps no longer
-write it; every other span, DB spans included, is as recorded. Go re-recorded
-2026-11-18 from the cluster (images ``ea25d10``, Go D16 and A45, traces after
-05:30 UTC), Python and Node.js the same day (images ``2eb28e6``, D16 and A45,
-traces after 07:25 UTC); none of the three edited. Edited 2026-11-30 (A58): worker
-CLIENT span ``HTTP POST`` → ``POST`` in the four Go fixtures, everything else as
-recorded (image ``ea25d10``).
+Standard library unittest; no cluster access. Tempo traces
+(fixtures/tempo-<lang>-<scenario>.json, Tempo's /api/traces answer, base64 ids,
+long strings cut at 240) were recorded from k8s01 for run 20261116t1812 with
+``verify.py record`` (DE20) on 2026-12-02, the four languages on the demo images
+``ce368ed`` (traces after 03:24 UTC; DE23–DE26), none edited; Loki and Prometheus
+answers are built inline in their API shapes. Earlier recordings (Go, Python and
+Node.js of 2026-11-18, .NET DE3 smoke ``de3dsmoke`` edited by hand) were replaced.
+The telemetry the images sent before A36, A37 and dotnet C20 (exception detail on
+DB, gRPC and HTTP spans, the run token in it) is rebuilt by ``pre_fix_fixture``
+on the recorded traces, so the checks still prove they catch that regression.
 """
 
 from __future__ import annotations
@@ -34,9 +30,11 @@ import verify  # noqa: E402
 
 FIXTURES = HERE / "fixtures"
 # Run ids of the recorded smokes (the run tokens in the fixtures carry them).
-RUNS = {"go": "20261116t1812", "node": "20261116t1812", "dotnet": "de3dsmoke", "python": "20261116t1812"}
-# Fake clock. The Go, Python and Node.js fixtures (recorded 2026-11-18) start after it, from about
-# 1_794_981_477 s: the checks do not filter span start times by the window today,
+RUNS = {"go": "20261116t1812", "node": "20261116t1812", "dotnet": "20261116t1812", "python": "20261116t1812"}
+# Demo image tag of the recorded fixtures: every resource batch carries it as service.version.
+FIXTURE_IMAGE = "ce368ed"
+# Fake clock. The fixtures (recorded 2026-12-02) start after it, from about
+# 1_796_181_840 s: the checks do not filter span start times by the window today,
 # so the fixtures are used as-is. A check that starts filtering them needs NOW moved.
 NOW = 1_794_900_000
 W = 900
@@ -46,6 +44,83 @@ WSTART = WEND - W
 
 def fixture(lang: str, scen: str) -> dict:
     return json.loads((FIXTURES / f"tempo-{lang}-{scen}.json").read_text())
+
+
+def _kv(key: str, value: str) -> dict:
+    return {"key": key, "value": {"stringValue": value}}
+
+
+def regress(data: dict, pred, event: dict[str, str] | None = None, attrs: dict[str, str] | None = None,
+            status_message: str | None = None) -> dict:
+    """A copy of the Tempo answer ``data`` where every span matching ``pred`` (a
+    verify.Span predicate; at least one must match) has ``event`` as its one
+    ``exception`` event (replacing a recorded one), the attributes ``attrs``
+    (replacing a key) and the status description ``status_message``. Span ids
+    are unchanged."""
+    data = copy.deepcopy(data)
+    targets = {s.span_id for s in verify.parse_trace(data) if pred(s)}
+    if not targets:
+        raise AssertionError("regress: no span matches")
+    for batch in data["batches"]:
+        for group in batch.get("scopeSpans") or []:
+            for span in group.get("spans") or []:
+                if verify.norm_span(span.get("spanId", "")) not in targets:
+                    continue
+                if event is not None:
+                    span["events"] = [e for e in span.get("events") or [] if e.get("name") != "exception"]
+                    span["events"].append({
+                        "name": "exception", "timeUnixNano": span["startTimeUnixNano"],
+                        "attributes": [_kv(k, v) for k, v in event.items()]})
+                for key, value in (attrs or {}).items():
+                    span["attributes"] = [a for a in span.get("attributes") or [] if a["key"] != key]
+                    span["attributes"].append(_kv(key, value))
+                if status_message is not None:
+                    span.setdefault("status", {})["message"] = status_message
+    return data
+
+
+STACK = "Traceback (most recent call last):\n  File \"app.py\", line 1"
+
+
+def pre_fix_fixture(lang: str, scen: str) -> dict:
+    """The recorded trace with the exception detail the demo images sent before
+    A36 (DB spans), A37 (Python and Node.js gRPC / HTTP spans) and dotnet C20
+    (.NET api SERVER span) — the shapes of the 2026-11-18 and DE3 recordings,
+    run tokens included where those recordings had them. Other traces unchanged."""
+    data = fixture(lang, scen)
+    run = RUNS[lang]
+    api, backend = verify.svc(lang, "api"), verify.svc(lang, "backend")
+    failed_db = lambda s: s.service == backend and s.is_postgres() and s.status == "error"  # noqa: E731
+    api_server = lambda s: s.service == api and s.kind == "server"  # noqa: E731
+    if lang == "go" and scen == "db_error":  # XSAM before A36: message carries the duplicate key
+        return regress(data, failed_db, event={"exception.type": "*pgconn.PgError",
+                                               "exception.message": f"duplicate key (id)=(dup-{run})"})
+    if lang == "node" and scen == "db_error":  # instrumentation-pg before A36
+        return regress(data, failed_db, event={"exception.message": "duplicate key value"})
+    if lang == "python" and scen in verify.GRPC_MESSAGES:  # grpc aio server before A37
+        return regress(data, lambda s: s.service == backend and s.kind == "server"
+                       and "OrderService/PlaceOrder" in s.name,
+                       event={"exception.type": "AbortError", "exception.message": "order rejected",
+                              "exception.stacktrace": STACK})
+    if lang == "node" and scen in verify.GRPC_MESSAGES:  # @grpc/grpc-js client before A37
+        return regress(data, lambda s: s.service == api and s.kind == "client"
+                       and "OrderService/PlaceOrder" in s.name, attrs={"grpc.error_message": "order rejected"})
+    if lang == "python" and scen == "unhandled":  # FastAPI before A37
+        return regress(data, api_server, event={"exception.type": "DemoUnhandledError",
+                                                "exception.message": f"unhandled unh-{run}",
+                                                "exception.stacktrace": STACK})
+    if lang == "node" and scen == "unhandled":  # express request handler before A37
+        return regress(data, lambda s: s.service == api and s.name == "request handler - /orders",
+                       event={"exception.type": "Error", "exception.message": f"unhandled unh-{run}",
+                              "exception.stacktrace": f"Error: unhandled unh-{run}\n    at x"},
+                       status_message=f"unhandled unh-{run}")
+    if lang == "dotnet" and scen == "unhandled":  # ASP.NET Core before C20
+        return regress(data, api_server,
+                       attrs={"error.type": "StaffOps.OtelLibs.Demo.DemoUnhandledError"},
+                       event={"exception.type": "StaffOps.OtelLibs.Demo.DemoUnhandledError",
+                              "exception.message": f"unhandled unh-{run}",
+                              "exception.stacktrace": f"DemoUnhandledError: unh-{run}\n   at x"})
+    return data
 
 
 def trace_hex(data: dict) -> str:
@@ -679,10 +754,10 @@ def record_lines(lang: str, owner: bool = True, extra: tuple = (), server: bool 
 class CheckDTest(unittest.TestCase):
     """DR3 / DE-D11 d: owning span, gRPC, HTTP and DB span sets on the recorded smokes."""
 
-    def setup_lang(self, lang: str, records: bool = True) -> FakeBackends:
+    def setup_lang(self, lang: str, records: bool = True, load=fixture) -> FakeBackends:
         b = FakeBackends()
         for scen in verify.ERROR_SCENARIOS:
-            tid = b.add_trace(fixture(lang, scen))
+            tid = b.add_trace(load(lang, scen))
             b.search.append(((f'span.demo.scenario="{scen}"',), [{"traceID": tid.lstrip("0")}]))
         b.search.append((("span.error.type !~",), [{"spanSet": {"matched": 2}}]))
         if records:
@@ -694,13 +769,25 @@ class CheckDTest(unittest.TestCase):
         rep = report(out)
         return verify.check_d(b, make_run(lang), lang, cache(b), rep)
 
+    def assert_recorded_pass(self, lang: str) -> None:
+        """The 2026-12-02 recording (images ce368ed): the four cells pass and judge PASS."""
+        c = self.cells(lang)
+        for cell, obs in c.items():
+            self.assertEqual(obs.state, "pass", (lang, cell, obs.detail))
+        e = verify.load_expected()[lang]
+        self.assertEqual([verify.judge(e[k]["expect"], c[k].state) for k in c], ["PASS"] * 4)
+
+    def pre_fix(self, lang: str, records: bool = True, out: io.StringIO | None = None) -> dict:
+        return self.cells(lang, self.setup_lang(lang, records, load=pre_fix_fixture), out)
+
     def test_go(self) -> None:
+        self.assert_recorded_pass("go")
         out = io.StringIO()
-        c = self.cells("go", out=out)
+        c = self.pre_fix("go", out=out)
         self.assertEqual(c["d.demo"].state, "pass", c["d.demo"].detail)
         self.assertEqual(c["d.grpc"].state, "pass", c["d.grpc"].detail)
         self.assertEqual(c["d.http"].state, "pass", c["d.http"].detail)  # D16: api SERVER error.type 500
-        # The fixture is the pre-A36 recording: XSAM still records exception.message there.
+        # Pre-A36 shape: XSAM still records exception.message there.
         self.assertEqual(c["d.db"].state, "fail")
         self.assertIn("run token", c["d.db"].detail)
         self.assertIn("exception events [['exception.message', 'exception.type']]", c["d.db"].detail)
@@ -708,12 +795,13 @@ class CheckDTest(unittest.TestCase):
         self.assertEqual(len(c["d.db"].problems), 2, c["d.db"].problems)
         self.assertIn("2 worker -> api HTTP CLIENT span(s) with a connection-error", out.getvalue())
         e = verify.load_expected()["go"]
-        # A36 closed (2026-11-19): telemetry shaped like the pre-A36 fixture now fails the run.
+        # A36 closed (2026-11-19): telemetry shaped like the pre-A36 recording fails the run.
         self.assertEqual([verify.judge(e[k]["expect"], c[k].state) for k in c],
                          ["PASS", "PASS", "PASS", "FAIL"])
 
     def test_python(self) -> None:
-        c = self.cells("python")
+        self.assert_recorded_pass("python")
+        c = self.pre_fix("python")
         self.assertEqual(c["d.demo"].state, "pass", c["d.demo"].detail)
         self.assertEqual(c["d.grpc"].state, "fail")  # aio server records AbortError (A37)
         self.assertIn("server span carries", c["d.grpc"].detail)
@@ -721,26 +809,26 @@ class CheckDTest(unittest.TestCase):
         self.assertEqual(c["d.http"].state, "fail")  # FastAPI exception event (A37)
         self.assertIn("exception.stacktrace", c["d.http"].detail)
         # No exception event is fine since 2026-11-19 (observability ruling, A36 review): with
-        # the synthetic Loki records of this fixture the cell passes; without a record it fails
-        # on the record only. The k8s01 run with the A36 images (84372c0) passed it.
+        # the synthetic Loki records the cell passes; without a record it fails on the record only.
         self.assertEqual(c["d.db"].state, "pass", c["d.db"].detail)
         bare = self.cells("python", self.setup_lang("python", records=False))
         self.assertEqual(bare["d.db"].problems, [p for p in bare["d.db"].problems if "no correlated ERROR record" in p])
         self.assertTrue(bare["d.db"].problems)
         e = verify.load_expected()["python"]
-        # A37 closed (2026-11-19): the fixture predates A37, so its d.grpc and d.http now fail the run.
+        # A37 closed (2026-11-19): the pre-A37 shape of d.grpc and d.http fails the run.
         self.assertEqual([verify.judge(e[k]["expect"], c[k].state) for k in c],
                          ["PASS", "FAIL", "FAIL", "PASS"])
         self.assertEqual(verify.judge(e["d.db"]["expect"], bare["d.db"].state), "FAIL")
 
     def test_node(self) -> None:
-        c = self.cells("node")
+        self.assert_recorded_pass("node")
+        c = self.pre_fix("node")
         self.assertEqual(c["d.demo"].state, "pass", c["d.demo"].detail)
         self.assertEqual(c["d.grpc"].state, "fail")
         self.assertIn("grpc.error_message", c["d.grpc"].detail)
         self.assertEqual(c["d.http"].state, "fail")
         self.assertIn("request handler", c["d.http"].detail)  # express framework INTERNAL span
-        # Pre-A36 fixture: the pg event keeps exception.message, which the verifier flags.
+        # Pre-A36 shape: the pg event keeps exception.message, which the verifier flags.
         self.assertEqual(c["d.db"].state, "fail")
         self.assertIn("exception events [['exception.message']]", c["d.db"].detail)
         self.assertNotIn("db.response.status_code", c["d.db"].detail)  # D16: 23505 on the span
@@ -750,11 +838,13 @@ class CheckDTest(unittest.TestCase):
                          ["PASS", "FAIL", "FAIL", "FAIL"])  # A36 and A37 closed: a regression fails
 
     def test_dotnet(self) -> None:
-        c = self.cells("dotnet")
+        self.assert_recorded_pass("dotnet")
+        c = self.pre_fix("dotnet")
         self.assertEqual(c["d.demo"].state, "pass", c["d.demo"].detail)
         self.assertEqual(c["d.grpc"].state, "pass", c["d.grpc"].detail)
-        self.assertEqual(c["d.http"].state, "fail")
+        self.assertEqual(c["d.http"].state, "fail")  # pre-C20: detail on the server span
         self.assertIn("exception.stacktrace", c["d.http"].detail)
+        self.assertIn("error.type 'StaffOps.OtelLibs.Demo.DemoUnhandledError' (want 500)", c["d.http"].detail)
         self.assertEqual(c["d.db"].state, "pass", c["d.db"].detail)
 
     def test_missing_records_and_traces(self) -> None:
@@ -992,8 +1082,20 @@ class CheckDTest(unittest.TestCase):
         self.assertIn("demo.v1.OrderService/PlaceOrder", sets["d.grpc"])
         self.assertIn("request handler - /orders", sets["d.http"])
         self.assertIn("POST", sets["d.http"])
-        self.assertIn("pg.query:INSERT demo_node", sets["d.db"])
-        self.assertIn("XADD", sets.get(None, set()) | {"XADD"})
+        self.assertIn("INSERT orders", sets["d.db"])  # A57: {operation} {table}
+        self.assertIn("GET", sets[None])  # Redis command spans are in no d span set
+
+
+class FixtureProvenanceTest(unittest.TestCase):
+    def test_every_fixture_batch_carries_the_fixture_image(self):
+        """DE25 (2026-12-02): a recording that mixes in traces of an older image fails here."""
+        for lang in verify.LANGS:
+            for scen in ("ok", *verify.ERROR_SCENARIOS):
+                batches = fixture(lang, scen)["batches"]
+                self.assertTrue(batches, (lang, scen))
+                for batch in batches:
+                    res = verify._attrs(batch["resource"]["attributes"])
+                    self.assertEqual(res.get("service.version"), FIXTURE_IMAGE, (lang, scen, res.get("service.name")))
 
 
 class CheckETest(unittest.TestCase):
@@ -1003,15 +1105,15 @@ class CheckETest(unittest.TestCase):
         for lang in ("go", "python", "node", "dotnet"):
             self.assertEqual(verify.match_ok_trace(spans_of(lang, "ok"), lang), [], lang)
 
-    def test_go_client_span_pre_a58_name_still_accepted(self) -> None:
-        # Pins the "(HTTP )?" half of verify.py match_ok_trace item 2: deployed
-        # Go images built before A58 emit "HTTP POST". Drop this test when demo
-        # DE24 tightens the pattern to "POST".
-        spans = spans_of("go", "ok")
-        client = [s for s in spans if s.kind == "client" and s.name == "POST"]
-        self.assertEqual(len(client), 1)
-        client[0].name = "HTTP POST"
-        self.assertEqual(verify.match_ok_trace(spans, "go"), [])
+    def test_worker_client_span_must_be_named_post(self) -> None:
+        # DE24 (after A58): item 2 accepts "POST" only, Go included; otelhttp's
+        # default "HTTP POST" no longer matches.
+        for lang in ("go", "python", "node", "dotnet"):
+            spans = spans_of(lang, "ok")
+            client = [s for s in spans if s.kind == "client" and s.name == "POST"]
+            self.assertEqual(len(client), 1, lang)
+            client[0].name = "HTTP POST"
+            self.assertEqual(verify.match_ok_trace(spans, lang)[0], "2 worker HTTP CLIENT", lang)
 
     def test_consumer_link_and_parent_required(self) -> None:
         spans = spans_of("go", "ok")
@@ -1194,9 +1296,9 @@ class HygieneTest(unittest.TestCase):
         _, capped = verify.loki_page(b, "{}", 0, 400, limit=10, min_slice=200)
         self.assertTrue(capped)
 
-    def run_g(self, lang: str, scen: str, loki: dict | None = None, polls: int = 0) -> dict:
+    def run_g(self, lang: str, scen: str, loki: dict | None = None, polls: int = 0, load=fixture) -> dict:
         b = FakeBackends()
-        tid = b.add_trace(fixture(lang, scen))
+        tid = b.add_trace(load(lang, scen))
         listed = [{"traceID": tid, "rootTraceName": "demo.drive"}]
         listed += [{"traceID": f"{i + 1:032x}", "rootTraceName": "XREADGROUP"} for i in range(polls)]
         b.search.append((("connect",), []))
@@ -1204,7 +1306,7 @@ class HygieneTest(unittest.TestCase):
         # status messages / exception events / query texts holds a run token (code review M1:
         # a server hit the client-side scan does not confirm is a problem).
         tokens = verify.run_tokens(RUNS.get(lang, "r1"))
-        spans = verify.parse_trace(fixture(lang, scen))
+        spans = verify.parse_trace(load(lang, scen))
 
         def holds(values) -> list:
             return [{"traceID": tid}] if any(t in v for v in values for t in tokens) else []
@@ -1218,18 +1320,22 @@ class HygieneTest(unittest.TestCase):
         return verify.check_g(b, run, lang, cache(b), loki or {})
 
     def test_go_db_error_sentinel_db(self) -> None:
-        c = self.run_g("go", "db_error")
+        recorded = self.run_g("go", "db_error")
+        self.assertEqual(recorded["g.sentinel.db"].state, "pass", recorded["g.sentinel.db"].detail)
+        c = self.run_g("go", "db_error", load=pre_fix_fixture)  # pre-A36 shape
         self.assertEqual(c["g.secret"].state, "pass", c["g.secret"].detail)
         self.assertEqual(c["g.sentinel.db"].state, "fail")
         db = next(s for s in spans_of("go", "db_error") if s.is_postgres() and s.status == "error")
         self.assertIn(f"run token in client span {db.span_id} event exception.exception.message",
                       c["g.sentinel.db"].detail)
-        self.assertNotIn("sql.conn.exec", c["g.sentinel.db"].detail)  # never the span name
+        self.assertNotIn(db.name, c["g.sentinel.db"].detail)  # never the span name
         self.assertNotIn(f"dup-{RUNS['go']}", c["g.sentinel.db"].detail)  # labels only, never values
         self.assertEqual(c["g.sentinel.app"].state, "pass", c["g.sentinel.app"].detail)
 
     def test_node_unhandled_sentinel_app(self) -> None:
-        c = self.run_g("node", "unhandled")
+        recorded = self.run_g("node", "unhandled")
+        self.assertEqual(recorded["g.sentinel.app"].state, "pass", recorded["g.sentinel.app"].detail)
+        c = self.run_g("node", "unhandled", load=pre_fix_fixture)  # pre-A37 shape
         self.assertEqual(c["g.sentinel.app"].state, "fail")
         self.assertEqual(len(c["g.sentinel.app"].problems), 3)  # one problem per hit
         self.assertNotIn("request handler", c["g.sentinel.app"].detail)
@@ -1596,33 +1702,36 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertIn("1 exemplars with an invalid trace_id",
                       verify.check_b(b, run, "go", "b.demo_order", cache(b)).problems)
 
-    # Cells whose fixtures (recorded 2026-11-18, before A36 and A37) still show the old DB, HTTP
-    # and gRPC exception detail; A36 and A37 closed on 2026-11-19, so these judge FAIL: a
-    # regression is caught. DE23, 2026-11-30: the .NET cells pass now (dotnet C20); the remaining
-    # xfail cells (A43, b.db_client) are not D/G cells.
+    # Cells whose pre-fix shape (pre_fix_fixture: the DB, HTTP and gRPC exception detail the
+    # images sent before A36 and A37) judges FAIL: A36 and A37 closed on 2026-11-19, so a
+    # regression is caught. The recorded fixtures (2026-12-02, images ce368ed) judge PASS there;
+    # the remaining xfail cells (A43, b.db_client) are not D/G cells.
     PRE_A36 = {("go", "d.db"), ("node", "d.db"), ("go", "g.sentinel.db")}
     PRE_A37 = {(lang, cell) for lang in ("python", "node") for cell in ("d.grpc", "d.http", "g.sentinel.app")}
-    # DE23, 2026-11-30: the .NET fixtures predate dotnet C20 (exception detail still on the
-    # server span, error.type the exception class); against the closed expectation they FAIL.
+    # DE23, 2026-11-30: the .NET shape before dotnet C20 (exception detail on the server span,
+    # error.type the exception class); against the closed expectation it FAILs.
     PRE_C20 = {("dotnet", "d.http"), ("dotnet", "g.sentinel.app")}
     PRE_FIX = PRE_A36 | PRE_A37 | PRE_C20
 
     def test_m2_every_fixture_xfail_is_explained_by_its_reasons(self) -> None:
         expected = verify.load_expected()
-        for lang in ("go", "python", "node", "dotnet"):
-            b = CheckDTest().setup_lang(lang)
-            rep = report()
-            for cell, obs in verify.check_d(b, make_run(lang), lang, cache(b), rep).items():
-                want = expected[lang][cell]["expect"]
-                verdict = "XFAIL" if want.startswith("xfail:") else "PASS"
-                if (lang, cell) in self.PRE_FIX:
-                    verdict = "FAIL"  # pre-A36/A37/C20 recording against the closed expectation
-                self.assertEqual(rep.cell(lang, cell, obs), verdict, (lang, cell, obs.problems))
-            for scen in verify.ERROR_SCENARIOS:
-                for cell, obs in HygieneTest().run_g(lang, scen).items():
-                    if obs.state == "fail":
-                        verdict = "FAIL" if (lang, cell) in self.PRE_FIX else "XFAIL"
-                        self.assertEqual(rep.cell(lang, cell, obs), verdict, (lang, scen, cell, obs.problems))
+        for load in (fixture, pre_fix_fixture):
+            pre = load is pre_fix_fixture
+            for lang in ("go", "python", "node", "dotnet"):
+                b = CheckDTest().setup_lang(lang, load=load)
+                rep = report()
+                for cell, obs in verify.check_d(b, make_run(lang), lang, cache(b), rep).items():
+                    want = expected[lang][cell]["expect"]
+                    verdict = "XFAIL" if want.startswith("xfail:") else "PASS"
+                    if pre and (lang, cell) in self.PRE_FIX:
+                        verdict = "FAIL"  # pre-A36/A37/C20 shape against the closed expectation
+                    self.assertEqual(rep.cell(lang, cell, obs), verdict, (lang, cell, pre, obs.problems))
+                for scen in verify.ERROR_SCENARIOS:
+                    for cell, obs in HygieneTest().run_g(lang, scen, load=load).items():
+                        if obs.state == "fail":
+                            self.assertTrue(pre, (lang, scen, cell, obs.problems))  # recorded: no hit
+                            verdict = "FAIL" if (lang, cell) in self.PRE_FIX else "XFAIL"
+                            self.assertEqual(rep.cell(lang, cell, obs), verdict, (lang, scen, cell, obs.problems))
 
     def test_m2_unexplained_problem_fails_the_xfail_cell(self) -> None:
         out = io.StringIO()
@@ -1686,7 +1795,7 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertNotIn(secret, c["g.secret"].detail)
         self.assertNotIn("op ", c["g.secret"].detail)
         # d token hits: kind, span id and labels only.
-        c = CheckDTest().cells("node")
+        c = CheckDTest().pre_fix("node")
         self.assertNotIn("request handler - /orders' in", c["d.http"].detail)
         self.assertIn("run token on internal span", c["d.http"].detail)
 
@@ -1773,7 +1882,7 @@ class DE11Test(unittest.TestCase):
         tid = b.add_trace(fixture("go", "ok"))
         spans = spans_of("go", "ok")
         proc = next(s for s in spans if s.name == "demo.order.process")
-        db = next(s for s in spans if s.name == "sql.conn.exec")
+        db = next(s for s in spans if s.name == "INSERT orders")
         run = make_run(instances=instances("go"), exemplar_storage=True)
         b.exemplars = [exemplar_series("inst-go-backend", (tid, db.span_id))]
         obs = verify.check_b(b, run, "go", "b.db_client", cache(b))

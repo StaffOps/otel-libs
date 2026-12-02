@@ -1500,7 +1500,7 @@ def match_ok_trace(spans: list[Span], lang: str) -> list[str]:
          and s.name == "demo.drive" and not s.parent_id and s.scope == DEMO_SCOPE
          and s.attrs.get("demo.scenario") == "ok")
     pick(2, 1, lambda s: s.service == svc(lang, "worker") and s.kind == "client"
-         and re.fullmatch(r"(HTTP )?POST", s.name) is not None and "http.request.method" in s.attrs)
+         and s.name == "POST" and "http.request.method" in s.attrs)  # A58: Go too (DE24)
     pick(3, 2, lambda s: s.service == svc(lang, "api") and s.kind == "server"
          and s.name == "POST /orders" and s.attrs.get("http.route") == "/orders")
     pick(4, 3, lambda s: s.service == svc(lang, "api") and s.kind == "internal"

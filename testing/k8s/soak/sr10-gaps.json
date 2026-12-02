@@ -829,12 +829,11 @@
    "role": "backend",
    "item": "db_client_operation_duration_seconds_count",
    "langs_missing": [
-    "node",
-    "dotnet"
+    "node"
    ],
    "status": "needs-row",
    "attribute": "db_response_status_code",
-   "reason": "db.response.status_code missing in Node.js and .NET (Node.js puts the SQLSTATE in error.type): a real gap, needs a row (round-2 refuter)",
+   "reason": "db.response.status_code missing in Node.js (Node.js puts the SQLSTATE in error.type): a real gap, needs a row (round-2 refuter). .NET removed 2026-12-02 (demo DE26): since the A55 batch the .NET series carry it on failures (db_response_status_code and error_type 23505), measured on k8s01 (images ce368ed)",
    "gaps_ref": "overview.md: Go SQL duration metric `error.type`",
    "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)"
   },
@@ -843,12 +842,11 @@
    "role": "backend",
    "item": "db_client_operation_duration_seconds_sum",
    "langs_missing": [
-    "node",
-    "dotnet"
+    "node"
    ],
    "status": "needs-row",
    "attribute": "db_response_status_code",
-   "reason": "db.response.status_code missing in Node.js and .NET (Node.js puts the SQLSTATE in error.type): a real gap, needs a row (round-2 refuter)",
+   "reason": "db.response.status_code missing in Node.js (Node.js puts the SQLSTATE in error.type): a real gap, needs a row (round-2 refuter). .NET removed 2026-12-02 (demo DE26): since the A55 batch the .NET series carry it on failures (db_response_status_code and error_type 23505), measured on k8s01 (images ce368ed)",
    "gaps_ref": "overview.md: Go SQL duration metric `error.type`",
    "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)"
   },
@@ -1191,21 +1189,6 @@
    "item": "traces_span_metrics_calls_total",
    "langs_missing": [
     "go",
-    "node",
-    "dotnet"
-   ],
-   "status": "needs-row",
-   "attribute": "db_operation_name",
-   "reason": "db.operation.name: Python's value is 'INSERT demo_python'; Go, Node.js and .NET SQL CLIENT spans have none: a real gap, needs a row (round-2 refuter)",
-   "gaps_ref": "overview.md: Redis `db.operation.name` and span names",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
-   "item": "traces_span_metrics_calls_total",
-   "langs_missing": [
-    "go",
     "python",
     "node"
    ],
@@ -1296,21 +1279,6 @@
    "item": "traces_span_metrics_duration_seconds_count",
    "langs_missing": [
     "go",
-    "node",
-    "dotnet"
-   ],
-   "status": "needs-row",
-   "attribute": "db_operation_name",
-   "reason": "db.operation.name: Python's value is 'INSERT demo_python'; Go, Node.js and .NET SQL CLIENT spans have none: a real gap, needs a row (round-2 refuter)",
-   "gaps_ref": "overview.md: Redis `db.operation.name` and span names",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
-   "item": "traces_span_metrics_duration_seconds_count",
-   "langs_missing": [
-    "go",
     "python",
     "node"
    ],
@@ -1394,21 +1362,6 @@
    "gaps_ref": "overview.md: Python and Node.js gRPC",
    "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
    "ruling": "owner 2026-11-26: accepted (gaps row exists)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
-   "item": "traces_span_metrics_duration_seconds_sum",
-   "langs_missing": [
-    "go",
-    "node",
-    "dotnet"
-   ],
-   "status": "needs-row",
-   "attribute": "db_operation_name",
-   "reason": "db.operation.name: Python's value is 'INSERT demo_python'; Go, Node.js and .NET SQL CLIENT spans have none: a real gap, needs a row (round-2 refuter)",
-   "gaps_ref": "overview.md: Redis `db.operation.name` and span names",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)"
   },
   {
    "kind": "metric attr",
@@ -1791,7 +1744,7 @@
     "dotnet"
    ],
    "status": "accepted",
-   "reason": "Go keeps the legacy db.name on the DB duration metric (R10 database/dup on metrics)",
+   "reason": "Go and Python keep the legacy db.name on the DB duration metric (R10 database/dup on metrics)",
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — R10 (database/dup) rows",
    "source": "round-2 refuter: of the 18 unlisted items",
    "ruling": "owner 2026-11-26: accepted (gaps row exists)"
@@ -1846,7 +1799,7 @@
     "dotnet"
    ],
    "status": "accepted",
-   "reason": "Go keeps the legacy db.name on the DB duration metric (R10 database/dup on metrics)",
+   "reason": "Go and Python keep the legacy db.name on the DB duration metric (R10 database/dup on metrics)",
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — R10 (database/dup) rows",
    "source": "round-2 refuter: of the 18 unlisted items",
    "ruling": "owner 2026-11-26: accepted (gaps row exists)"
@@ -1981,38 +1934,6 @@
    "status": "needs-row",
    "reason": "XINFO subcommand naming differs per Redis instrumentation; needs-row: waits for its row in docs/site/library/overview.md (A50 pass)",
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — Redis `XINFO` subcommand naming (row to add, A50)",
-   "source": "observability refuter classification of the k8b-20261125 SR10 span differences (2026-11-27)",
-   "ruling": "owner 2026-11-27"
-  },
-  {
-   "kind": "span",
-   "role": "api",
-   "item": "POST /orders http receive",
-   "span_kind": "internal",
-   "langs_missing": [
-    "go",
-    "node",
-    "dotnet"
-   ],
-   "status": "needs-row",
-   "reason": "Python ASGI http receive INTERNAL span (see A59); needs-row: waits for its row in docs/site/library/overview.md (A50 pass)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — Python ASGI `http receive` / `http send` INTERNAL spans (row to add, A50; A59)",
-   "source": "observability refuter classification of the k8b-20261125 SR10 span differences (2026-11-27)",
-   "ruling": "owner 2026-11-27"
-  },
-  {
-   "kind": "span",
-   "role": "api",
-   "item": "POST /orders http send",
-   "span_kind": "internal",
-   "langs_missing": [
-    "go",
-    "node",
-    "dotnet"
-   ],
-   "status": "needs-row",
-   "reason": "Python ASGI http send INTERNAL span (see A59); needs-row: waits for its row in docs/site/library/overview.md (A50 pass)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — Python ASGI `http receive` / `http send` INTERNAL spans (row to add, A50; A59)",
    "source": "observability refuter classification of the k8b-20261125 SR10 span differences (2026-11-27)",
    "ruling": "owner 2026-11-27"
   },

@@ -3,9 +3,12 @@
 
 Read-only. For one language and run, per scenario (ok, business_error,
 db_error, unhandled): one TraceQL search for worker traces whose
-``demo.drive`` carries ``demo.scenario`` = the scenario, then the trace among
-the hits with the latest start (the search returns at most 5) from
-``/api/traces/<id>``, written as ``tempo-<lang>-<scenario>.json`` (Tempo's
+``demo.drive`` carries ``demo.scenario`` = the scenario and whose resource
+carries ``service.version`` = the demo image tag (``--service-version``,
+default ``demo/demo-tag.sh``; added 2026-12-02, DE25: a 6 h look-back returned
+traces of the previous images), then, newest start first among the hits (at
+most ``SEARCH_LIMIT``), the first of at most ``MAX_CANDIDATES`` traces from
+``/api/traces/<id>`` whose every resource batch carries that version, written as ``tempo-<lang>-<scenario>.json`` (Tempo's
 answer, every string longer than 240 characters cut to 240, as the fixtures
 recorded on 2026-11-18; run tokens kept as recorded). The window ends
 ``verify.MIN_SETTLE`` (120 s) before now, so a trace is complete. Tempo is
@@ -25,6 +28,7 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -34,6 +38,9 @@ SCENARIOS = ("ok", "business_error", "db_error", "unhandled")
 MAX_STRING = 240
 MIN_INTERVAL_S = 6.0  # 10 Tempo reads per minute at most
 FIXTURES = Path(__file__).resolve().parent / "demo" / "fixtures"
+DEMO_TAG = Path(__file__).resolve().parent / "demo" / "demo-tag.sh"
+SEARCH_LIMIT = 20  # hits per scenario search
+MAX_CANDIDATES = 3  # trace reads per scenario at most (Tempo budget)
 
 
 class RecordError(Exception):
@@ -65,10 +72,32 @@ def cut_strings(value, limit: int = MAX_STRING):
     return value
 
 
-def scenario_query(lang: str, run: str, scen: str) -> str:
-    """The TraceQL search of one scenario's worker traces (check d's form, every scenario)."""
+def scenario_query(lang: str, run: str, scen: str, service_version: str | None = None) -> str:
+    """The TraceQL search of one scenario's worker traces (check d's form, every
+    scenario), narrowed to the worker's ``service.version`` when given."""
+    version = f" && resource.service.version={verify._quote(service_version)}" if service_version else ""
     return (f"{{resource.service.name={verify._quote(verify.svc(lang, 'worker'))} && "
-            f"resource.otel_libs.run={verify._quote(run)} && span.demo.scenario={verify._quote(scen)}}}")
+            f"resource.otel_libs.run={verify._quote(run)}{version} && span.demo.scenario={verify._quote(scen)}}}")
+
+
+def trace_versions(data: dict) -> list[str | None]:
+    """``service.version`` of every resource batch of a Tempo answer (None when absent)."""
+    out = []
+    for batch in data.get("batches") or data.get("resourceSpans") or []:
+        out.append(verify._attrs((batch.get("resource") or {}).get("attributes")).get("service.version"))
+    return out
+
+
+def default_service_version(script: Path = DEMO_TAG) -> str:
+    """The demo image tag ``demo/demo-tag.sh`` prints; RecordError when it fails."""
+    try:
+        proc = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RecordError(f"demo-tag.sh: {exc}") from None
+    tag = proc.stdout.strip()
+    if proc.returncode != 0 or not tag:
+        raise RecordError(f"demo-tag.sh: {proc.stderr.strip() or 'no tag'}; pass --service-version")
+    return tag
 
 
 def _start_ns(item: dict) -> int:
@@ -78,22 +107,35 @@ def _start_ns(item: dict) -> int:
         return 0
 
 
-def record(guard, lang: str, run: str, start: int, end: int) -> dict[str, dict]:
+def record(guard, lang: str, run: str, start: int, end: int,
+           service_version: str | None = None) -> dict[str, dict]:
     """The four scenario traces (cut), every Tempo read through ``guard``
-    (``search``/``trace``, TempoGuard's API); RecordError on a gap or a stop."""
+    (``search``/``trace``, TempoGuard's API); RecordError on a gap or a stop.
+    With ``service_version``, a hit whose resource batches do not all carry it
+    is skipped for the next newest (at most ``MAX_CANDIDATES`` trace reads)."""
     import soakextras
 
     out: dict[str, dict] = {}
     try:
         for scen in SCENARIOS:
-            found = guard.search(scenario_query(lang, run, scen), start, end, 5)
+            found = guard.search(scenario_query(lang, run, scen, service_version), start, end, SEARCH_LIMIT)
             if not found:
                 raise RecordError(f"{lang} {scen}: no trace of run {run} in [{start}, {end}]")
-            latest = max(found, key=_start_ns)
-            trace_id = latest.get("traceID", "")
-            data = guard.trace(trace_id)
+            data = trace_id = None
+            skipped = []
+            for hit in sorted(found, key=_start_ns, reverse=True)[:MAX_CANDIDATES]:
+                trace_id = hit.get("traceID", "")
+                data = guard.trace(trace_id)
+                if data is None:
+                    raise RecordError(f"{lang} {scen}: trace {trace_id} not found")
+                versions = trace_versions(data)
+                if service_version is None or (versions and all(v == service_version for v in versions)):
+                    break
+                skipped.append(f"{trace_id} {sorted(set(map(str, versions)))}")
+                data = None
             if data is None:
-                raise RecordError(f"{lang} {scen}: trace {trace_id} not found")
+                raise RecordError(f"{lang} {scen}: no trace with service.version {service_version} in every "
+                                  f"resource among the {len(skipped)} newest hits ({'; '.join(skipped)})")
             spans = verify.parse_trace(data)
             if not any(s.name == "demo.drive" and s.attrs.get("demo.scenario") == scen for s in spans):
                 raise RecordError(f"{lang} {scen}: trace {trace_id} has no demo.drive of that scenario")
@@ -134,6 +176,9 @@ def add_parser(sub) -> None:
     p.add_argument("--out", type=Path, default=FIXTURES, help="output directory (default testing/k8s/demo/fixtures)")
     p.add_argument("--min-interval", type=float, default=MIN_INTERVAL_S,
                    help=f"seconds between two Tempo reads, at least {MIN_INTERVAL_S:g} (10 per minute)")
+    p.add_argument("--service-version", default=None,
+                   help="service.version every resource of a recorded trace must carry "
+                        "(default: the tag testing/k8s/demo/demo-tag.sh prints)")
     p.add_argument("--dry-run", action="store_true", help="print the queries; no read, nothing written")
 
 
@@ -154,16 +199,21 @@ def main_record(b, args: argparse.Namespace, now: int, guard=None) -> int:
         return 2
     end = now - verify.MIN_SETTLE
     start = end - args.since
+    try:
+        version = getattr(args, "service_version", None) or default_service_version()
+    except RecordError as exc:
+        print(f"verify record: {exc}", file=sys.stderr)
+        return 2
     if args.dry_run:
         for scen in SCENARIOS:
-            print(f"search [{start}, {end}] {scenario_query(args.lang, args.run, scen)}")
-        print(f"verify record --dry-run: {2 * len(SCENARIOS)} Tempo reads, {args.min_interval:g}s apart, "
-              "through TempoGuard")
+            print(f"search [{start}, {end}] {scenario_query(args.lang, args.run, scen, version)}")
+        print(f"verify record --dry-run: {2 * len(SCENARIOS)} to {len(SCENARIOS) * (1 + MAX_CANDIDATES)} "
+              f"Tempo reads, {args.min_interval:g}s apart, through TempoGuard")
         return 0
     saved = verify.TRANSPORT_BACKOFF
     verify.TRANSPORT_BACKOFF = ()  # one attempt per guarded read: every attempt counts against the budget
     try:
-        traces = record(guard or default_guard(b, args), args.lang, args.run, start, end)
+        traces = record(guard or default_guard(b, args), args.lang, args.run, start, end, version)
     except (RecordError, verify.QueryError) as exc:
         print(f"verify record: {exc}; nothing written", file=sys.stderr)
         return 1

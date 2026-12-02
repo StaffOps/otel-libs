@@ -35,7 +35,7 @@
       "b.rpc_server": "pass",
       "b.db_client": {
         "expect": "xfail:A43",
-        "ref": "docs/site/library/overview.md gap row 'Go SQL duration exemplars (A43)'; owner decision 2026-11-17 (design D16): upstream XSAM/otelsql PR 670, no helper workaround; xfail since 2026-11-27 (DE11), when b.db_client started requiring the DB CLIENT span",
+        "ref": "docs/site/library/overview.md gap row 'Go SQL duration exemplars (A43)'; owner decision 2026-11-17 (design D16): upstream XSAM/otelsql PR 670, no helper workaround; xfail since 2026-11-27 (DE11), when b.db_client started requiring the DB CLIENT span; after the A55 batch (images ce368ed, measured 2026-12-02, DE26) the exemplars of successful and failed statements both still sit on the parent demo.order.process span (20 of 20)",
         "reason": [
           "resolved exemplar spans are not a DB CLIENT span"
         ]
@@ -60,10 +60,7 @@
         "expect": "n/a:upstream-no-rpc-metrics",
         "ref": "docs/site/library/overview.md, gap row 'Python and Node.js gRPC' (legacy rpc.* attributes, no RPC metrics)"
       },
-      "b.db_client": {
-        "expect": "n/a:upstream-no-db-client-duration",
-        "ref": "design Metric map: contrib SQLAlchemy has no operation duration; measured DE6 / 2026-11-27: series absent"
-      },
+      "b.db_client": "pass",
       "b.demo_order": "pass",
       "c": "pass",
       "d.demo": "pass",
@@ -116,7 +113,7 @@
       "b.rpc_server": "pass",
       "b.db_client": {
         "expect": "xfail:A43",
-        "ref": "docs/site/library/overview.md gap row 'Go SQL duration exemplars (A43)' (.NET Npgsql has the same gap, parked); owner decision 2026-11-17 (design D16): upstream XSAM/otelsql PR 670, no helper workaround; xfail since 2026-11-27 (DE11), when b.db_client started requiring the DB CLIENT span",
+        "ref": "docs/site/library/overview.md gap row 'Go SQL duration exemplars (A43)' (.NET has the same gap on successful statements, parked); owner decision 2026-11-17 (design D16): upstream XSAM/otelsql PR 670, no helper workaround; xfail since 2026-11-27 (DE11), when b.db_client started requiring the DB CLIENT span; after the A55 batch (helper-written duration, images ce368ed, measured 2026-12-02, DE26) the exemplars of failed statements (error_type set) name the failed DB CLIENT span, those of successful statements still the parent demo.order.process span (17 of 20 resolved exemplar spans not a DB CLIENT span)",
         "reason": [
           "resolved exemplar spans are not a DB CLIENT span"
         ]

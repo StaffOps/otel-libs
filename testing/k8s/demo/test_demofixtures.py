@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -20,6 +21,7 @@ import soakextras  # noqa: E402
 import verify  # noqa: E402
 
 FIXTURES = HERE / "fixtures"
+VERSION = "ce368ed"  # the demo image tag of the committed fixtures (test_verify_demo.FIXTURE_IMAGE)
 
 
 def fixture(lang: str, scen: str) -> dict:
@@ -80,7 +82,7 @@ def guard(src: FakeTempo, clock: FakeClock | None = None) -> soakextras.TempoGua
 
 def args(**kw) -> argparse.Namespace:
     base = {"run": "20261116t1812", "lang": "go", "out": None, "min_interval": 6.0, "dry_run": False,
-            "since": 3600, "context": "k8s01"}
+            "since": 3600, "context": "k8s01", "service_version": VERSION}
     return argparse.Namespace(**{**base, **kw})
 
 
@@ -128,6 +130,89 @@ class RecordTest(unittest.TestCase):
         partial.traces[partial.ids["ok"]] = data
         with self.assertRaisesRegex(demofixtures.RecordError, "lacks .*demo-go-backend"):
             demofixtures.record(guard(partial), "go", "r", 0, 10)
+
+    def with_version(self, data: dict, version: str | None, batches=None) -> dict:
+        data = copy.deepcopy(data)
+        for i, batch in enumerate(data["batches"]):
+            if batches is not None and i not in batches:
+                continue
+            attrs = [a for a in batch["resource"]["attributes"] if a["key"] != "service.version"]
+            if version is not None:
+                attrs.append({"key": "service.version", "value": {"stringValue": version}})
+            batch["resource"]["attributes"] = attrs
+        return data
+
+    def test_record_narrows_the_search_to_the_service_version(self):
+        src = FakeTempo()
+        demofixtures.record(guard(src), "go", "r", 0, 10, VERSION)
+        searches = [q for kind, q in src.reads if kind == "search"]
+        self.assertEqual(len(searches), 4)
+        self.assertTrue(all(f'resource.service.version="{VERSION}"' in q for q in searches))
+        self.assertNotIn("service.version", demofixtures.scenario_query("go", "r", "ok"))
+
+    def test_record_skips_a_newer_trace_of_another_image(self):
+        src = FakeTempo()
+        old = self.with_version(fixture("go", "ok"), "7080d19")
+        old_id = "a" * 32
+        src.traces[old_id] = old
+        real = src.ids["ok"]
+
+        def search(q, start, end, limit=20):
+            src.reads.append(("search", q))
+            self.assertEqual(limit, demofixtures.SEARCH_LIMIT)
+            scen = q.split("span.demo.scenario=")[1].strip('"}')
+            return [{"traceID": src.ids[scen], "startTimeUnixNano": "5"},
+                    {"traceID": old_id, "startTimeUnixNano": "9"}] if scen == "ok" else \
+                [{"traceID": src.ids[scen], "startTimeUnixNano": "9"}]
+        src.tempo_search = search
+        traces = demofixtures.record(guard(src), "go", "r", 0, 10, VERSION)
+        self.assertEqual(verify.parse_trace(traces["ok"])[0].trace_id, real)
+        self.assertEqual([r[1] for r in src.reads[:3]][1:], [old_id, real], "newest first, the old image skipped")
+
+    def test_record_refuses_when_no_hit_carries_the_version_everywhere(self):
+        src = FakeTempo()
+        ids = [f"{i:032x}" for i in range(1, 6)]
+        mixed = self.with_version(fixture("go", "ok"), "7080d19", batches={0})  # one batch of an old pod
+        unset = self.with_version(fixture("go", "ok"), None)
+        for i, tid in enumerate(ids):
+            src.traces[tid] = mixed if i % 2 else unset
+        src.tempo_search = lambda q, start, end, limit=20: (
+            src.reads.append(("search", q)) or [{"traceID": t, "startTimeUnixNano": str(i)} for i, t in enumerate(ids)])
+        with self.assertRaisesRegex(demofixtures.RecordError, f"ok: no trace with service.version {VERSION} .* 3 newest"):
+            demofixtures.record(guard(src), "go", "r", 0, 10, VERSION)
+        self.assertEqual([kind for kind, _ in src.reads], ["search"] + ["trace"] * demofixtures.MAX_CANDIDATES)
+        self.assertEqual([t for kind, t in src.reads if kind == "trace"], ids[::-1][:3], "newest start first")
+
+    def test_trace_versions_reads_every_batch(self):
+        self.assertEqual(set(demofixtures.trace_versions(fixture("go", "ok"))), {VERSION})
+        self.assertEqual(demofixtures.trace_versions(self.with_version(fixture("go", "unhandled"), None))[0], None)
+        self.assertEqual(demofixtures.trace_versions({}), [])
+
+    def test_default_service_version_is_the_demo_tag(self):
+        ok = mock.Mock(returncode=0, stdout="ce368ed\n", stderr="")
+        with mock.patch.object(demofixtures.subprocess, "run", return_value=ok) as run:
+            self.assertEqual(demofixtures.default_service_version(), "ce368ed")
+        self.assertEqual(run.call_args[0][0], ["bash", str(demofixtures.DEMO_TAG)])
+        bad = mock.Mock(returncode=2, stdout="", stderr="demo-tag: not in a git checkout")
+        with mock.patch.object(demofixtures.subprocess, "run", return_value=bad):
+            with self.assertRaisesRegex(demofixtures.RecordError, "not in a git checkout; pass --service-version"):
+                demofixtures.default_service_version()
+        with mock.patch.object(demofixtures.subprocess, "run", side_effect=OSError("no bash")):
+            with self.assertRaisesRegex(demofixtures.RecordError, "no bash"):
+                demofixtures.default_service_version()
+
+    def test_main_record_uses_the_demo_tag_unless_given(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(demofixtures, "default_service_version", return_value="abc1234") as dv, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(demofixtures.main_record(None, args(dry_run=True, service_version=None), 10_000), 0)
+        dv.assert_called_once()
+        self.assertIn('resource.service.version="abc1234"', out.getvalue())
+        with mock.patch.object(demofixtures, "default_service_version",
+                               side_effect=demofixtures.RecordError("demo-tag.sh: boom")), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(demofixtures.main_record(None, args(service_version=None), 10_000), 2)
+        self.assertIn("demo-tag.sh: boom", err.getvalue())
 
     def test_every_recorded_fixture_holds_its_required_span_set(self):
         for lang in verify.LANGS:
@@ -179,7 +264,8 @@ class RecordTest(unittest.TestCase):
             self.assertEqual(demofixtures.main_record(None, args(dry_run=True), 10_000, guard=guard(tempo)), 0)
         self.assertEqual(tempo.reads, [])
         self.assertIn(f"search [{10_000 - verify.MIN_SETTLE - 3600}, {10_000 - verify.MIN_SETTLE}]", out.getvalue())
-        self.assertIn("8 Tempo reads, 6s apart", out.getvalue())
+        self.assertIn("8 to 16 Tempo reads, 6s apart", out.getvalue())
+        self.assertIn(f'resource.service.version="{VERSION}"', out.getvalue())
         with contextlib.redirect_stderr(io.StringIO()):
             for bad in (1.0, float("nan"), float("inf")):
                 self.assertEqual(demofixtures.main_record(None, args(min_interval=bad), 10_000), 2, bad)
@@ -202,7 +288,8 @@ class RecordTest(unittest.TestCase):
     def test_verify_main_wires_the_record_mode(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = verify.main(["--since", "1h", "record", "--run", "r1", "--lang", "dotnet", "--dry-run"])
+            rc = verify.main(["--since", "1h", "record", "--run", "r1", "--lang", "dotnet",
+                              "--service-version", "abc1234", "--dry-run"])
         self.assertEqual(rc, 0)
         self.assertIn('resource.service.name="demo-dotnet-worker"', out.getvalue())
 
