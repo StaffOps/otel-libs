@@ -15,7 +15,7 @@
 const { getMeter, getTracer, shutdown, withSpan } = require('@staffops/otel-helper');
 
 // withSpan is the A45 span function (contract design D15); the published
-// 0.3.0-rc.1 pins in package.json predate it. Without it every failure would
+// 0.3.0-rc.1 predates it (the pins are rc.2 now). Without it every failure would
 // go unrecorded, so stop here instead.
 if (typeof withSpan !== 'function') {
   throw new Error('@staffops/otel-helper has no withSpan (A45): build the demo image from the workspace '
