@@ -1877,6 +1877,17 @@ Phase C work on this branch (no .NET release yet; the first will be
   duration (upstream's instrument) still names the parent span. Design D16,
   amendment "Amended 2026-12-02 (A60, owner)"; tests
   in `DbOperationDurationTests.cs` and `SqlDriverIntegrationTests.cs`.
+- **.NET: release candidate `0.3.0-rc.5` (tag `dotnet/v0.3.0-rc.5`,
+  2026-12-02).** It carries A60 (the `db.client.operation.duration` exemplar
+  names the command span; owner: fixed before the combined re-soak). The five
+  packed projects declare `<Version>0.3.0-rc.5</Version>`.
+  - **Checked before the tag** (`testing/verify.sh --release --only dotnet
+    --only demo-dotnet --only e2e`):
+    - .NET suite with the parity release gate: 2384/2384, line coverage
+      98.22 %, branch 96.92 %;
+    - .NET demo 159/159;
+    - e2e smoke: 64/64.
+  - `0.3.0-rc.4` stays published (fix forward).
 - **.NET: release candidate `0.3.0-rc.4` (tag `dotnet/v0.3.0-rc.4`).** It
   carries C0 (`net10.0` only) and everything since rc.3: A55 and A57, and the
   shared changes of the pre-release batch. The five packed projects declare
