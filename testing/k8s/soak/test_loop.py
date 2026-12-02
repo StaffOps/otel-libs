@@ -1811,8 +1811,9 @@ class Cli(Base):
         self.assertTrue(REAL_TAG_CHECK("abc1234", run=run_with(both)))
         grep = [c for c in calls if "grep" in c]
         self.assertEqual([c[-4:] for c in grep], [["const MaxSeconds", "abc1234", "--",
-                                                   "go/demo/internal/demokit/demokit.go"],
-                                                  ["func driveEvery", "abc1234", "--", "go/demo/worker/worker.go"]])
+                                                   ":(top)go/demo/internal/demokit/demokit.go"],
+                                                  ["func driveEvery", "abc1234", "--",
+                                                   ":(top)go/demo/worker/worker.go"]])
         self.assertFalse(REAL_TAG_CHECK("abc1234", run=run_with({"const MaxSeconds"})))
         self.assertFalse(REAL_TAG_CHECK("abc1234", run=run_with(set())))
         with self.assertRaisesRegex(soak.SoakError, "'nope' is not a commit .*--tag"):
@@ -1825,6 +1826,18 @@ class Cli(Base):
 
         with self.assertRaisesRegex(soak.SoakError, "failed"):
             REAL_TAG_CHECK("abc1234", run=no_git)
+
+    def test_tag_has_go_interval_fix_with_real_git(self):
+        """Run kcal-20261202 (2026-12-02): the pathspec was relative to HERE, so a tag
+        holding both markers was refused. Real git at HEAD, which holds DE16 and DE19;
+        a commit before DE16 (its first parent chain, when present) does not."""
+        if subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True).returncode:
+            self.skipTest("not a git checkout")
+        self.assertTrue(REAL_TAG_CHECK("HEAD"))
+        old = subprocess.run(["git", "-C", str(HERE), "rev-list", "-1", "HEAD", "--before=2026-11-20"],
+                             capture_output=True, text=True).stdout.strip()
+        if old:
+            self.assertFalse(REAL_TAG_CHECK(old))
 
     def test_run_mode_hook_and_rate_need_the_worker_interval(self):
         """Round 2 MEDIUM-B: refused before any read or write."""

@@ -1624,7 +1624,9 @@ def tag_has_go_interval_fix(tag: str, *, run=subprocess.run) -> bool:
         raise SoakError(f"the demo tag {tag!r} is not a commit of this checkout (pass --tag <commit>; fetch the "
                         "history in a shallow clone)")
     for path, marker in GO_FIX_MARKERS:
-        out = git("grep", "-q", "-F", marker, tag, "--", path)
+        # ":(top)": the paths are repository-relative, git runs in HERE (fixed 2026-12-02, run
+        # kcal-20261202 was refused at a tag holding both markers).
+        out = git("grep", "-q", "-F", marker, tag, "--", f":(top){path}")
         if out.returncode == 1:
             return False
         if out.returncode != 0:
