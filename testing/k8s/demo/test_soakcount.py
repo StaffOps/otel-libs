@@ -1328,6 +1328,28 @@ class ReportProvenance(unittest.TestCase):
         sec = sc.rows_for("extras", {"rows": [["parity api metric m", "FAIL", "have go; candidate gaps row: X"]]})
         self.assertEqual(sec["rows"][0][2], "have go; heuristic candidate gaps row: X")
 
+    def test_report_includes_extras_parity(self):
+        """K8b-x: ``soak extras --only parity`` writes soak-extras-parity.json; the report renders it."""
+        data = {"only": "parity", "window": "(a, b]", "queries": ["series {x}"],
+                "rows": [["parity worker metric attr m error_type", "FAIL", "have dotnet; candidate gaps row: X"]]}
+        sec = sc.rows_for("extras-parity", data)
+        self.assertEqual(sec["rows"][0][2], "have dotnet; heuristic candidate gaps row: X")
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "soak-extras-parity.json").write_text(json.dumps(data))
+            (d / "state.json").write_text(json.dumps({"tag": "t1", "digests_at": "x",
+                                                      "digests": {"demo-go-api": "r/x:t1@sha256:" + "f" * 64}}))
+            args = parse(["soak", "report", "--run", "r1", "--tag", "none", "--report", str(d / "r.md"),
+                          "--out-dir", str(d)])
+            with mock.patch.object(verify, "kubectl_json", side_effect=AssertionError("no live read")), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(sc.action_report(args, d), 0)
+            text = (d / "r.md").read_text()
+        self.assertIn("## extras-parity", text)
+        self.assertIn("| parity worker metric attr m error_type | FAIL | have dotnet; heuristic candidate gaps row: X |",
+                      text)
+        self.assertIn("Window: (a, b]", text)
+
     def test_scan_is_case_insensitive(self):
         canary = "ab" * 24
         self.assertIn("canary", sc.scan_report(canary.upper(), canary))

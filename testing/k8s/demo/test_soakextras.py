@@ -26,6 +26,7 @@ import soakcount as sc  # noqa: E402
 import soakextras as sx  # noqa: E402
 import soakplatform as sp  # noqa: E402
 import verify  # noqa: E402
+import record_parity_fixture as rpf  # noqa: E402
 
 TOKEN = "0123456789abcdef" * 3          # fake canary, 48 hex
 T1, T2 = 1_795_000_000.0, 1_795_007_200.0
@@ -858,6 +859,114 @@ class Traffic(unittest.TestCase):
         self.assertEqual(out["verdict"], "UNMEASURED")   # no counter answer: no traffic proven
         self.assertIn("without traffic", out["reason"])
 
+    def test_metric_type(self):
+        names = {"h_seconds_count", "h_seconds_sum", "db_client_connection_count", "c_total", "s_count"}
+        self.assertEqual(sx.metric_type("h_seconds_count", names, {}), "histogram")          # _sum sibling
+        self.assertEqual(sx.metric_type("h_seconds_sum", names, {}), "histogram")
+        self.assertEqual(sx.metric_type("db_client_connection_count", names, {}), "gauge")    # no sibling
+        self.assertEqual(sx.metric_type("c_total", names, {}), "counter")
+        self.assertEqual(sx.metric_type("s_count", names, {"s": [{"type": "summary"}]}), "histogram")
+        self.assertEqual(sx.metric_type("h_seconds_count", names, {"h_seconds_count": [{"type": "gauge"}]}), "gauge")
+        self.assertEqual(sx.metric_type("x_count", set(), {"x_count": [{"type": "counter"}]}), "counter")
+        self.assertEqual(sx.metric_type("x_bytes", set(), {}), "gauge")
+        g = frozenset({"db_client_connection_count", "x_bytes"})
+        self.assertEqual(sx.counter_of("db_client_connection_count", g), "db_client_connection_count")
+        self.assertIsNone(sx.counter_of("x_bytes", g))
+
+    def test_gauge_present_in_the_window_is_traffic(self):
+        """Owner 2026-12-02: an UpDownCounter (db_client_connection_count) never grows; present = traffic."""
+        g = "db_client_connection_count"
+        job = {lg: f"dev-otel-libs/demo-{lg}-backend" for lg in ("go", "python", "node")}
+
+        def inst(lg, v, ts, name=g, **extra):
+            return {"metric": {"cluster": "k8s01", "__name__": name, "job": job[lg], **extra}, "value": [ts, str(v)]}
+        answers = {T1: [inst("go", 2, T1), inst("python", 2, T1), inst("node", 5, T1, name="h_count")],
+                   T2: [inst("go", 2, T2), inst("node", 5, T2, name="h_count")]}
+        src = FakeSources()
+        src.prom = lambda q, at: answers[at]
+        traffic, _ = sx.metric_traffic(src, T1, T2, frozenset({g}))
+        self.assertTrue(traffic[("backend", "go", g)])           # unchanged value, present
+        self.assertTrue(traffic[("backend", "python", g)])       # present at t1 only
+        self.assertFalse(traffic[("backend", "node", "h_count")])  # a counter that did not grow
+        before, _ = sx.metric_traffic(src, T1, T2)               # without the gauge rule: no traffic
+        self.assertFalse(before[("backend", "go", g)])
+        # end to end: the pool-name key difference is compared, not UNMEASURED
+        src = FakeSources()
+        src.series_ans = [{"__name__": g, "job": job[lg], "cluster": "k8s01",
+                           **({"db_client_connection_pool_name": "orders", "db_client_connection_state": "idle"}
+                              if lg == "python" else {"db_client_connection_state": "idle"})}
+                          for lg in ("go", "python")]
+        src.prom_ans = [MEM_OK, ("_count|_total", [inst("go", 1, T2), inst("python", 1, T2)])]
+        src.metrics = [{"labels": [{"key": "resource.service.name", "value": {"stringValue": f"demo-{lg}-backend"}},
+                                   {"key": "name", "value": {"stringValue": "x"}},
+                                   {"key": "kind", "value": {"stringValue": "server"}}]} for lg in ("go", "python")]
+        out, _ = sx.parity_check(src, G(src), ("go", "python"), T1, T2, {}, CLEAN, [], [])
+        it = next(i for i in out["items"] if i["item"] == f"{g} db_client_connection_pool_name")
+        self.assertEqual((it["status"], it["missing"]), ("FAIL", ["go"]))
+        self.assertEqual(out["gauges"], [g])
+        self.assertIn("gauge", out["traffic_rule"])
+        src.md = {g: [{"type": "counter"}]}                      # metadata says counter: the growth rule again
+        out, _ = sx.parity_check(src, G(src), ("go", "python"), T1, T2, {}, CLEAN, [], [])
+        it = next(i for i in out["items"] if i["item"] == f"{g} db_client_connection_pool_name")
+        self.assertEqual(it["status"], "UNMEASURED")
+
+
+def span_ser(service, name, kind="server"):
+    return {"labels": [{"key": "resource.service.name", "value": {"stringValue": service}},
+                       {"key": "name", "value": {"stringValue": name}},
+                       {"key": "kind", "value": {"stringValue": kind}}]}
+
+
+class Chunks(unittest.TestCase):
+    """K8b-x review: the SR10 span read in TraceQL metrics sub-windows of at most 3600 s."""
+
+    def test_chunks(self):
+        self.assertEqual(sx.metric_chunks(0, 5400, 3600), [(0, 3600), (3600, 5400)])
+        self.assertEqual(sx.metric_chunks(10, 20, 3600), [(10, 20)])
+        self.assertEqual(sx.metric_chunks(0, 7200, 3600), [(0, 3600), (3600, 7200)])
+        for bad in (0, -1, float("inf"), float("nan")):
+            with self.assertRaises(sx.InputError):
+                sx.metric_chunks(0, 10, bad)
+
+    def test_5400_s_two_reads_unioned(self):
+        src = FakeSources()
+        calls = []
+        answers = [[span_ser("demo-go-api", "a"), span_ser("demo-python-api", "a")],
+                   [span_ser("demo-go-api", "a"), span_ser("demo-go-api", "b")]]
+
+        def metrics(q, start, end, step):
+            calls.append((start, end, step))
+            return answers[len(calls) - 1]
+        src.tempo_metrics = metrics
+        guard = G(src)
+        ser, note, chunks = sx.span_series(guard, T1, T1 + 5400)
+        self.assertEqual(calls, [(int(T1), int(T1) + 3600, 3600), (int(T1) + 3600, int(T1) + 5400, 1800)])
+        self.assertEqual((len(ser), note, len(chunks)), (3, "", 2))
+        self.assertEqual(guard.stats()["reads"], 2)            # each chunk through the guard
+        self.assertEqual(guard.mem_reads, 1)                     # one memory read per batch of 10
+        spans = sx.span_sets(ser, {})
+        self.assertEqual(spans["api"]["go"], {("a", "server"), ("b", "server")})
+
+    def test_chunk_error_keeps_unmeasured_with_note(self):
+        src = FakeSources()
+        n = []
+
+        def metrics(q, start, end, step):
+            n.append(1)
+            if len(n) == 2:
+                raise verify.QueryError("tempo 502")
+            return [span_ser(f"demo-{lg}-api", "a") for lg in ("go", "python")]
+        src.tempo_metrics = metrics
+        src.series_ans = series_of("m", ["go", "python"])
+        out, q = sx.parity_check(src, G(src), ("go", "python"), T1, T1 + 5400, {}, CLEAN, [], [])
+        self.assertEqual(out["verdict"], "UNMEASURED")
+        self.assertEqual(out["spans_note"], "TraceQL metrics (chunk 2/2): tempo 502")
+        self.assertIn("spans unmeasured", out["reason"])
+        self.assertEqual(out["tempo_metrics_chunks"], [[int(T1), int(T1) + 3600], [int(T1) + 3600, int(T1) + 5400]])
+        self.assertIn("2 read(s), sub-windows of at most 3600s", q[-1])
+        out, _ = sx.parity_check(src, G(src), ("go", "python"), T1, T1 + 5400, {}, CLEAN, [], [], chunk=7200)
+        self.assertEqual(out["verdict"], "PASS")                 # one read, no error
+
 
 # ── check 4 ──
 
@@ -999,7 +1108,7 @@ class Parity(unittest.TestCase):
         src.metrics_err = True
         out, _ = sx.parity_check(src, G(src), verify.LANGS, T1, T2, {}, CLEAN, self.rows, [])
         self.assertEqual(out["verdict"], "UNMEASURED")
-        self.assertIn("TraceQL metrics: metrics down", out["spans_note"])
+        self.assertIn("TraceQL metrics (chunk 1/2): metrics down", out["spans_note"])   # 7200 s: two chunks
         src.metrics_err = False
         src.metrics = [{"labels": [{"key": "resource.service.name", "value": {"stringValue": f"demo-{lg}-api"}},
                                    {"key": "name", "value": {"stringValue": "POST /orders"}},
@@ -1094,8 +1203,11 @@ class Rejudge(unittest.TestCase):
         if not saved.exists():
             self.skipTest("run k8b-20261125 not on this machine (git-ignored)")
         gaps = json.loads(sx.SR10_GAPS.read_text())["entries"]
+        # Owner ruling 2026-12-02 (combined re-soak): the nine k8b-20261125 run-scoped `unmeasured` entries
+        # are removed from the allowlist, so that run re-judges like any other (was UNMEASURED 16 / FAIL 84;
+        # the run-scoped rule itself stays covered by Rejudge.test_unmeasured_entry_is_honoured).
         out = sx.rejudge(json.loads(saved.read_text()), gaps, run="k8b-20261125")
-        self.assertEqual(out["counts"], {"documented": 254, "UNMEASURED": 16, "FAIL": 84})
+        self.assertEqual(out["counts"], {"documented": 254, "UNMEASURED": 7, "FAIL": 93})
         later = sx.rejudge(json.loads(saved.read_text()), gaps, run="k8b-later")
         self.assertEqual(later["counts"], {"documented": 254, "UNMEASURED": 7, "FAIL": 93})
 
@@ -1231,6 +1343,58 @@ class Cli(unittest.TestCase):
         self.assertTrue(sc.rows_for("extras", data)["rows"])
         self.assertIn("PASS         canary k6 log", out)
 
+    def test_only_parity_needs_no_k6_log_nor_kcal(self):
+        """K8b-x note 2026-11-30: SR10 alone over the K8a judged window (A56/A58)."""
+        src = self.src()
+        rc, out = self.run_extras(["--only", "parity", "--t1", str(T1), "--t2", str(T2), "--tempo-rate", "1e9"], src)
+        self.assertEqual(rc, 0, out)
+        self.assertFalse((self.d / "soak-extras.json").exists())
+        data = json.loads((self.d / "soak-extras-parity.json").read_text())
+        self.assertEqual((data["only"], data["parity"]["verdict"]), ("parity", "PASS"))
+        for key in ("graph", "orphans", "canary", "logs"):
+            self.assertNotIn(key, data)
+        self.assertFalse(any(q in src.traces for q in src.queries))      # no trace fetched, no reservoir
+        self.assertFalse(any("count_over_time({k8s_namespace_name" in str(q) for q in src.queries))  # no severities
+        self.assertIn("parity (SR10)", out)
+        self.assertNotIn(TOKEN, out + (self.d / "soak-extras-parity.json").read_text())
+        self.assertIn("verify soak extras: PASS", out)
+        # the saved file re-judges offline like a full extras output
+        rj = parse(["--langs", "python", "soak", "extras", "--run", "r1", "--out-dir", str(self.d),
+                    "--rejudge", str(self.d / "soak-extras-parity.json")])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(sx.main_rejudge(rj), 0)
+        self.assertIn("documented", buf.getvalue())
+
+    def test_only_parity_fail_and_inputs(self):
+        src = self.src()
+        src.series_ans = series_of("only_go_total", ["go"]) + series_of("m", ["go", "python"])
+        args = ["--langs", "go,python"]
+        a = parse([*args, "soak", "extras", "--run", "r1", "--out-dir", str(self.d), "--only", "parity",
+                   "--t1", str(T1), "--t2", str(T2), "--tempo-rate", "1e9"])
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out), \
+                mock.patch.object(sp, "read_sentinels", return_value=[[sp.CounterVerdict("a", "shared", "CLEAN")]]):
+            rc = sx.main_extras(None, a, self.d, a.langs, NOW, src=src, runs_dir=self.runs)
+        self.assertEqual(rc, 1, out.getvalue())
+        self.assertIn("FAIL         parity api metric only_go_total", out.getvalue())
+        rc, out = self.run_extras(["--only", "parity", "--t1", str(T1)], self.src())
+        self.assertEqual(rc, 2)
+        self.assertIn("required --t2 (or --count-window)", out)          # neither --k6-log nor --kcal
+        rc, out = self.run_extras(["--only", "parity", "--t1", str(T2), "--t2", str(T1)], self.src())
+        self.assertEqual(rc, 2)
+        self.assertIn("is not after --t1", out)
+        rc, out = self.run_extras(["--t1", str(T1), "--t2", str(T2)], self.src())   # the full run still needs both
+        self.assertEqual(rc, 2)
+        self.assertIn("required --k6-log --kcal", out)
+
+    def test_bad_chunk_is_refused_before_any_backend_read(self):
+        src = self.src()
+        rc, out = self.run_extras(self.base() + ["--tempo-metrics-chunk", "0"], src)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--tempo-metrics-chunk", out)
+        self.assertEqual(src.queries, [])
+
     def test_canary_hit_is_named_not_shown(self):
         src = self.src()
         src.traces["a" * 32] = ok_trace("python", parent="1111", extra_attrs={"h": TOKEN})
@@ -1338,6 +1502,384 @@ class Cli(unittest.TestCase):
         s.logs("ns", "p", "c", 10)
         r._run.assert_called_with(["logs", "-n", "ns", "p", "-c", "c", "--since=10s"])
         r.b.loki_entries.assert_called_with("q", 1, 2, limit=3)
+
+    # ── --only parity: review round (K8b-x) ──
+
+    def only(self, extra=(), src=None, sentinel="CLEAN"):
+        src = src or self.src()
+        src.tempo_search = mock.Mock(side_effect=AssertionError("no search in --only parity"))
+        src.tempo_trace = mock.Mock(side_effect=AssertionError("no trace fetched in --only parity"))
+        a = parse(["--langs", "python", "soak", "extras", "--run", "r1", "--out-dir", str(self.d), "--only", "parity",
+                   "--tempo-rate", "1e9", *extra])
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out), \
+                mock.patch.object(sp, "read_sentinels", return_value=[[sp.CounterVerdict("a", "shared", sentinel, 3)]]), \
+                mock.patch.object(sc, "gateway_restart", return_value=(True, "ok")), \
+                mock.patch.object(sc, "queue_check", return_value=(True, "ok")):
+            rc = sx.main_extras(None, a, self.d, a.langs, NOW, src=src, runs_dir=self.runs)
+        return rc, out.getvalue(), src
+
+    def test_only_parity_count_window(self):
+        cw = self.runs / "r1" / "count-window.json"
+        cw.write_text(json.dumps({"t1": T1, "t2": T2, "valid": True}))     # no k6_log needed
+        rc, out, src = self.only(["--count-window", str(cw)])
+        self.assertEqual(rc, 0, out)
+        data = json.loads((self.d / "soak-extras-parity.json").read_text())
+        self.assertEqual((data["t1"], data["t2"]), (T1, T2))
+        self.assertEqual(data["parity"]["spans_source"], "TraceQL metrics only (--only parity: no trace fetched)")
+        src.tempo_search.assert_not_called()
+        src.tempo_trace.assert_not_called()
+        self.assertEqual([r[0] for r in data["rows"]][:2], ["tempo reads", "parity (SR10)"])
+        cw.write_text(json.dumps({"valid": False, "reasons": ["quiesce invalid"]}))
+        (self.d / "soak-extras-parity.json").unlink()
+        rc, out, _ = self.only(["--count-window", str(cw)])
+        self.assertEqual(rc, 2)
+        self.assertIn("quiesce invalid", out)
+        self.assertFalse((self.d / "soak-extras-parity.json").exists())
+
+    def test_only_parity_dirty_gate_is_unqualified(self):
+        rc, out, _ = self.only(["--t1", str(T1), "--t2", str(T2)], sentinel="NOISY")
+        self.assertEqual(rc, 1, out)
+        data = json.loads((self.d / "soak-extras-parity.json").read_text())
+        self.assertEqual((data["parity"]["verdict"], data["parity"]["measured"]), ("UNQUALIFIED", "PASS"))
+        self.assertIn("shared sentinels: a: NOISY 3", data["parity"]["reason"])
+        self.assertFalse(data["gates"]["shared"]["clean"])
+        self.assertIn("UNQUALIFIED  parity (SR10)", out)
+        # the offline re-judge keeps the saved UNQUALIFIED and its reason
+        rj = parse(["--langs", "python", "soak", "extras", "--run", "r1", "--out-dir", str(self.d),
+                    "--rejudge", str(self.d / "soak-extras-parity.json")])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(sx.main_rejudge(rj), 1)
+        self.assertIn("-> UNQUALIFIED (measured PASS; shared sentinels: a: NOISY 3)", buf.getvalue())
+        out_rj = sx.rejudge(data, [])
+        self.assertEqual((out_rj["verdict"], out_rj["measured"]), ("UNQUALIFIED", "PASS"))
+        self.assertEqual(out_rj["reason"], data["parity"]["reason"])
+
+    def test_only_parity_canary_in_output_not_written(self):
+        hit = ({"verdict": "PASS", "items": [], "documented": 0, "fail": 0, "x": TOKEN}, [])
+        with mock.patch.object(sx, "parity_check", return_value=hit):
+            rc, out, _ = self.only(["--t1", str(T1), "--t2", str(T2)])
+        self.assertEqual(rc, 1)
+        self.assertIn("soak-extras-parity.json carries the canary: not written", out)
+        self.assertNotIn(TOKEN, out)
+        self.assertFalse((self.d / "soak-extras-parity.json").exists())
+        target = self.d / "p.json"
+        with mock.patch.object(sx, "parity_check", return_value=hit):
+            rc, out, _ = self.only(["--t1", str(T1), "--t2", str(T2), "--output", str(target)])
+        self.assertIn("p.json carries the canary: not written", out)
+        self.assertFalse(target.exists())
+
+    def test_only_parity_output_honoured(self):
+        target = self.d / "sub" / "parity-a56.json"
+        rc, out, _ = self.only(["--t1", str(T1), "--t2", str(T2), "--output", str(target)])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.loads(target.read_text())["only"], "parity")
+        self.assertFalse((self.d / "soak-extras-parity.json").exists())
+        self.assertIn(str(target), out)
+        rc, out, _ = self.only(["--t1", str(T1), "--t2", str(T2), "--output", str(target)])
+        self.assertEqual(rc, 1)
+        self.assertIn("not overwritten", out)
+
+    def test_only_parity_refuses_k6_log_kcal_and_rejudge(self):
+        for extra in (["--k6-log", str(self.log)], ["--kcal", str(self.kcal)]):
+            rc, out, src = self.only(["--t1", str(T1), "--t2", str(T2), *extra])
+            self.assertEqual(rc, 2)
+            self.assertIn("--only parity takes no --k6-log nor --kcal", out)
+            self.assertEqual(src.queries, [])                   # refused before any read
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            parse(["soak", "extras", "--run", "r1", "--only", "parity", "--rejudge", "x.json"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("not allowed with argument", err.getvalue())
+        ns = argparse.Namespace(only="parity", rejudge=Path("x.json"), k6_log=None, kcal=None, output=None, run="r1")
+        with redirect_stderr(io.StringIO()) as e:
+            self.assertEqual(sx.main_rejudge(ns), 2)
+            self.assertEqual(sx.main_extras(None, ns, self.d, ("python",), NOW, src=self.src()), 2)
+        self.assertIn("mutually exclusive", e.getvalue())
+
+    def test_only_parity_bad_chunk_exits_2(self):
+        rc, out, _ = self.only(["--t1", str(T1), "--t2", str(T2), "--tempo-metrics-chunk", "0"])
+        self.assertEqual(rc, 2)
+        self.assertIn("--tempo-metrics-chunk", out)
+
+    def test_summary_rows_full_path_is_strict(self):
+        with self.assertRaises(KeyError):
+            sx.summary_rows({"parity": {"verdict": "PASS", "items": [], "documented": 0, "fail": 0}})
+        rows = sx.summary_rows({"only": "parity", "parity": {"verdict": "PASS", "items": [], "documented": 0,
+                                                             "fail": 0}})
+        self.assertEqual([r[0] for r in rows], ["tempo reads", "parity (SR10)"])
+
+
+# ── the recorded fixture (K8b-x note 2026-11-30 item 2: A56 / A58 over the K8a judged window) ──
+
+PARITY_FIXTURE = HERE / "fixtures" / "soak-extras-parity.json"
+A56 = ("metric attr", "worker", "http_client_request_duration_seconds_count error_type")
+WORKER_RE = r"dev-otel-libs/demo-(go|python|node|dotnet)-worker"
+
+
+class ReplaySources:
+    """Replays a recorded ``soak-extras-parity.json`` fixture: the series read,
+    the TraceQL metrics read (the same answer for every sub-window: the union
+    is unchanged) and the traffic query at t1 and t2. Nothing else is recorded:
+    a trace read or a search fails the test."""
+
+    context = "k8s01"
+
+    def __init__(self, fx: dict) -> None:
+        self.fx = fx
+        self.metric_reads = 0
+
+    def prom(self, q, at):
+        if q == sx.traffic_query():
+            return self.fx["traffic"]["t1" if at == self.fx["window"]["t1"] else "t2"]
+        if "container_memory_working_set_bytes" in q:
+            return MEM_OK[1]
+        return []
+
+    def series(self, match, start, end):
+        assert match == sx.series_match(), match
+        return [dict(s) for s in self.fx["series"]]
+
+    def metadata(self):
+        return {}
+
+    def tempo_metrics(self, q, start, end, step):
+        assert q == sx.SPAN_TQ, q
+        self.metric_reads += 1
+        return json.loads(json.dumps(self.fx["tempo_metrics"]))
+
+    def tempo_trace(self, tid):
+        raise AssertionError("no trace fetched in --only parity")
+
+    def tempo_search(self, *a):
+        raise AssertionError("no search in --only parity")
+
+    def kget(self, args):
+        return {"items": []}
+
+
+def _labels(ser: dict) -> dict:
+    return {kv["key"]: next(iter((kv.get("value") or {}).values()), "") for kv in ser.get("labels") or []}
+
+
+class RecordedParity(unittest.TestCase):
+    """The A56 (Go ``http.client.request.duration`` ``error.type``) and A58 (Go
+    HTTP client span names) items of ``soak-extras-parity.json`` on the recorded
+    fixture. The expectations are read from the fixture itself, so the test
+    holds for the placeholder (Go before the fix) and for a re-recording (after
+    it): asserts are on the two items by key, never on totals."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        (self.d / "runs" / "r1").mkdir(parents=True)
+        self.fx = json.loads(PARITY_FIXTURE.read_text())
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_fixture(self):
+        w = self.fx["window"]
+        a = parse(["soak", "extras", "--run", "r1", "--out-dir", str(self.d), "--only", "parity",
+                   "--t1", repr(w["t1"]), "--t2", repr(w["t2"]), "--tempo-rate", "1e9"])
+        src = ReplaySources(self.fx)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out), \
+                mock.patch.object(sp, "read_sentinels", return_value=[[sp.CounterVerdict("a", "shared", "CLEAN")]]), \
+                mock.patch.object(sc, "gateway_restart", return_value=(True, "ok")), \
+                mock.patch.object(sc, "queue_check", return_value=(True, "ok")):
+            rc = sx.main_extras(None, a, self.d, a.langs, NOW, src=src, runs_dir=self.d / "runs")
+        path = self.d / "soak-extras-parity.json"
+        self.assertTrue(path.exists(), out.getvalue())
+        return rc, json.loads(path.read_text()), src, out.getvalue()
+
+    def test_fixture_shape(self):
+        self.assertEqual(set(self.fx), {"_note", "window", "series", "tempo_metrics", "traffic"})
+        self.assertIsInstance(self.fx["_note"], str)
+        self.assertGreater(self.fx["window"]["t2"], self.fx["window"]["t1"])
+        self.assertTrue(all("__name__" in s and "job" in s for s in self.fx["series"]))
+        self.assertTrue(all(set(t) == {"labels"} for t in self.fx["tempo_metrics"]))
+        self.assertEqual(set(self.fx["traffic"]), {"t1", "t2"})
+        self.assertFalse(verify.scan_secret(PARITY_FIXTURE.read_text()))
+
+    def test_a56_a58_items(self):
+        import re
+        rc, data, src, out = self.run_fixture()
+        entries = sx.load_allowlist()
+        par = data["parity"]
+        self.assertEqual(par["spans_source"], "TraceQL metrics only (--only parity: no trace fetched)")
+        self.assertEqual(src.metric_reads, len(sx.metric_chunks(self.fx["window"]["t1"], self.fx["window"]["t2"],
+                                                               sx.DEFAULT_TEMPO_METRICS_CHUNK)))
+        items = {(i["kind"], i["role"], i["item"]): i for i in par["items"]}
+
+        def expect(it):
+            return "documented" if sx.allowed(it, entries) else "FAIL"
+        # A56: the worker client duration metric's error_type, per language, from the fixture
+        has = {}
+        for s in self.fx["series"]:
+            m = re.fullmatch(WORKER_RE, s["job"])
+            if m and s["__name__"] == A56[2].split()[0]:
+                has[m.group(1)] = has.get(m.group(1), False) or "error_type" in s
+        self.assertTrue(has, "the fixture holds no worker http_client_request_duration_seconds_count series")
+        missing = sorted(lg for lg, h in has.items() if not h)
+        if any(has.values()) and missing:
+            it = items[A56]
+            self.assertEqual(sorted(it["missing"]), missing)
+            self.assertEqual(it["status"], expect(it), it)        # measured: never UNMEASURED by the traffic rule
+            self.assertFalse(str(it.get("reason") or "").startswith("no traffic"), it)
+            row = next(r for r in data["rows"] if r[0] == f"parity worker metric attr {A56[2]}") \
+                if it["status"] == "FAIL" else None
+            if row:
+                self.assertIn("missing " + ",".join(it["missing"]), row[2])
+        else:
+            self.assertNotIn(A56, items)                          # after the fix: no difference at all
+        # A58: the worker CLIENT span names per language, from the fixture
+        names: dict[str, set] = {}
+        for t in self.fx["tempo_metrics"]:
+            lb = _labels(t)
+            m = re.fullmatch(r"demo-(go|python|node|dotnet)-worker", str(lb.get("resource.service.name")))
+            if m and str(lb.get("kind", "")).lower().replace("span_kind_", "") == "client":
+                names.setdefault(m.group(1), set()).add(lb["name"])
+        for name in ("POST", "HTTP POST"):
+            have = sorted(lg for lg, n in names.items() if name in n)
+            key = ("span", "worker", name)
+            if have and len(have) < len(verify.LANGS):
+                it = items[key]
+                self.assertEqual(sorted(it["have"]), have)
+                self.assertEqual((it["span_kind"], it["status"]), ("client", expect(it)), it)
+            else:
+                self.assertNotIn(key, items)
+        self.assertEqual(rc, 0 if par["verdict"] in sx.JUDGED_OK else 1)
+
+    def test_placeholder_is_go_before_the_fix(self):
+        if not self.fx["_note"].startswith("placeholder"):
+            self.skipTest("re-recorded fixture: the placeholder expectations no longer apply")
+        _, data, _, _ = self.run_fixture()
+        items = {(i["kind"], i["role"], i["item"]): i for i in data["parity"]["items"]}
+        self.assertEqual((items[A56]["missing"], items[A56]["status"]), (["go"], "FAIL"))
+        self.assertEqual(items[("span", "worker", "HTTP POST")]["missing"], ["python", "node", "dotnet"])
+        self.assertEqual(items[("span", "worker", "POST")]["missing"], ["go"])
+
+
+def fixture_chunks(fx: dict) -> int:
+    """Tempo reads the fixture's window takes (its own window, not a fixed 5400 s)."""
+    return len(sx.metric_chunks(fx["window"]["t1"], fx["window"]["t2"], sx.DEFAULT_TEMPO_METRICS_CHUNK))
+
+
+class Recorder(unittest.TestCase):
+    """record_parity_fixture.py: the three reads, the shape the replay needs, compacted, atomic and secret-scanned."""
+
+    def test_record_replays(self):
+        fx = json.loads(PARITY_FIXTURE.read_text())
+        live = ReplaySources(fx)
+        live.series = lambda m, a, b: [*fx["series"], {"__name__": "x", "job": "j", "cluster": "vps"}]
+        data = rpf.record(live, G(live), fx["window"]["t1"], fx["window"]["t2"], now=NOW)
+        self.assertEqual(set(data), {"_note", "window", "series", "tempo_metrics", "traffic"})
+        self.assertEqual(data["series"], fx["series"])                     # other clusters dropped
+        self.assertEqual(data["traffic"], fx["traffic"])
+        self.assertEqual(len(data["tempo_metrics"]), len(fx["tempo_metrics"]))
+        self.assertEqual(live.metric_reads, fixture_chunks(fx))             # one read per sub-window
+        with tempfile.TemporaryDirectory() as tmp:
+            out = rpf.write_fixture(data, Path(tmp) / "f" / "p.json")
+            self.assertEqual(json.loads(out.read_text())["window"], fx["window"])
+            self.assertEqual([p.name for p in out.parent.iterdir()], ["p.json"])   # no temp file left
+            with self.assertRaises(rpf.RecordError):
+                rpf.write_fixture({**data, "_note": f"x-{TOKEN}-y"}, out)   # a 48-hex secret
+            self.assertEqual(json.loads(out.read_text())["window"], fx["window"])  # unchanged
+
+    def test_main_and_failures(self):
+        fx = json.loads(PARITY_FIXTURE.read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "p.json"
+            argv = ["--t1", repr(fx["window"]["t1"]), "--t2", repr(fx["window"]["t2"]), "--out", str(target)]
+            src = ReplaySources(fx)
+            with redirect_stdout(io.StringIO()) as o:
+                self.assertEqual(rpf.main(argv, src=src, guard=G(src)), 0)
+            self.assertIn(f"{fixture_chunks(fx)} Tempo read(s)", o.getvalue())
+            self.assertTrue(target.exists())
+            bad = ReplaySources(fx)
+            bad.tempo_metrics = mock.Mock(side_effect=verify.QueryError("tempo down"))
+            target.unlink()
+            with redirect_stderr(io.StringIO()) as e:
+                self.assertEqual(rpf.main(argv, src=bad, guard=G(bad)), 1)
+            where = f" (chunk 1/{fixture_chunks(fx)})" if fixture_chunks(fx) > 1 else ""
+            self.assertIn(f"TraceQL metrics{where}: tempo down; nothing written", e.getvalue())
+            self.assertFalse(target.exists())
+            with redirect_stderr(io.StringIO()) as e:
+                self.assertEqual(rpf.main(["--t1", "5", "--t2", "5", "--out", str(target)], src=src, guard=G(src)), 1)
+            self.assertIn("is not after", e.getvalue())
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            rpf.parse(["--out", "x.json"])                                  # neither --t1/--t2 nor --compact
+        with mock.patch.object(rpf.sp, "Reader") as reader:
+            self.assertIsInstance(rpf.default_sources("k8s01"), sx.Sources)
+        self.assertEqual(reader.call_args.args[0].context, "k8s01")
+
+    def test_synthetic_5400_s_window_two_reads(self):
+        """Independent of the fixture: a 90 min window is two guarded reads."""
+        src = FakeSources()
+        src.series_ans = series_of("m_total", ["go"], role="worker")
+        src.metrics = [span_ser("demo-go-worker", "POST", "client")]
+        data = rpf.record(src, G(src), T1, T1 + 5400, now=NOW)
+        self.assertEqual(sum(1 for q in src.queries if q == sx.SPAN_TQ), 2)
+        self.assertIn("2 sub-window(s)", data["_note"])
+        self.assertIn(rpf.COMPACT_NOTE, data["_note"])
+
+    def test_compact_keeps_what_sr10_judges(self):
+        job = "dev-otel-libs/demo-go-worker"
+        raw = {"_note": "Recorded x.", "window": {"t1": T1, "t2": T2}, "tempo_metrics": [{"labels": [], "x": 1}],
+               "series": [{"__name__": "h_count", "job": job, "cluster": "k8s01", "a": "1"},
+                          {"__name__": "h_count", "job": job, "cluster": "k8s01", "a": "2", "b": "3"},
+                          {"__name__": "g", "job": job, "cluster": "k8s01", "pool": "orders"}],
+               "traffic": {}}
+
+        def v(name, val, ts, **lb):
+            return {"metric": {"__name__": name, "job": job, "cluster": "k8s01", **lb}, "value": [ts, str(val)]}
+        cases = {  # (t1 vectors, t2 vectors) -> per gauge set, the same metric_traffic answer after compaction
+            "grew": ([v("c_total", 1, T1, a="x"), v("c_total", 5, T1, a="y")],
+                     [v("c_total", 1, T2, a="x"), v("c_total", 6, T2, a="y")]),
+            "flat": ([v("c_total", 3, T1, a="x")], [v("c_total", 3, T2, a="x")]),
+            "new": ([], [v("c_total", 0, T2, a="x"), v("c_total", 2, T2, a="y")]),
+            "gone": ([v("g_count", 2, T1, a="x")], []),
+            "mixed": ([v("g_count", 2, T1, a="gone")], [v("g_count", 2, T2, a="kept")]),
+        }
+        for name, (a, b) in cases.items():
+            fx = {**raw, "traffic": {"t1": a, "t2": b}}
+            c = rpf.compact(fx)
+            for g in (frozenset(), frozenset({"c_total", "g_count"})):
+                t = [sx.metric_traffic(ReplaySources(d), T1, T2, g)[0] for d in (fx, c)]
+                self.assertEqual(t[0], t[1], (name, g))
+            self.assertLessEqual(len(c["traffic"]["t2"]), 1, name)
+            self.assertTrue(all(set(x["metric"]) == {"__name__", "job", "cluster"} for w in "t1 t2".split()
+                                for x in c["traffic"][w]))
+        c = rpf.compact(raw)
+        self.assertEqual(sx.metric_sets(c["series"]), sx.metric_sets(raw["series"]))
+        self.assertEqual(c["series"], [{"__name__": "g", "cluster": "k8s01", "job": job, "pool": ""},
+                                       {"__name__": "h_count", "a": "", "b": "", "cluster": "k8s01", "job": job}])
+        self.assertEqual(c["tempo_metrics"], [{"labels": []}])
+        self.assertEqual(rpf.compact(c), c)                                 # idempotent, note added once
+        self.assertEqual(c["_note"].count("Compacted"), 1)
+
+    def test_compact_cli_offline(self):
+        fx = json.loads(PARITY_FIXTURE.read_text())
+        self.assertIn("label values other than __name__, job and cluster dropped", fx["_note"])
+        self.assertLess(PARITY_FIXTURE.stat().st_size, 300_000)
+        self.assertTrue(all(v == "" for s in fx["series"] for k, v in s.items() if k not in rpf.KEPT_VALUES))
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "raw.json"
+            raw.write_text(json.dumps({**fx, "series": [{**s, **({"instance": "10.0.0.1:8080"} if "instance" in s else {})}
+                                                         for s in fx["series"]]}))
+            out = Path(tmp) / "out.json"
+            with redirect_stdout(io.StringIO()) as o, \
+                    mock.patch.object(rpf, "default_sources", side_effect=AssertionError("no cluster")):
+                self.assertEqual(rpf.main(["--compact", str(raw), "--out", str(out)]), 0)
+            self.assertIn("no cluster read", o.getvalue())
+            self.assertEqual(json.loads(out.read_text()), fx)                # the committed file is compacted
+            raw.write_text("{}")
+            with redirect_stderr(io.StringIO()) as e:
+                self.assertEqual(rpf.main(["--compact", str(raw), "--out", str(Path(tmp) / "o2.json")]), 1)
+            self.assertIn("nothing written", e.getvalue())
+            self.assertFalse((Path(tmp) / "o2.json").exists())
 
 
 if __name__ == "__main__":

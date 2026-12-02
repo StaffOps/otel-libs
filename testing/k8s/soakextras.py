@@ -24,6 +24,11 @@ under the run directory (or ``--out-dir``):
             runtime metric family); the gaps tables only suggest a candidate.
   logs      per-``severity_number`` Loki record counts per service (AG6, report-only).
 
+``--only parity`` (K8b-x, design K-D21 correction 2026-12-02) runs SR10 alone
+over (t1, t2] — no k6 log, no K-cal, no trace fetched (spans from TraceQL
+metrics, read in sub-windows of at most ``--tempo-metrics-chunk`` s) — gated by
+the same shared sentinels, and writes ``soak-extras-parity.json``.
+
 The canary is read from ``runs/<run>/canary`` by this module only and is never
 printed, logged, written or put in a query; every error text is redacted
 before it is truncated. graph, orphans and parity are end-to-end checks, gated
@@ -77,6 +82,10 @@ DEFAULT_TEMPO_RATE = 10.0                            # reads per minute, strictl
 DEFAULT_TEMPO_MEM_STOP = 3 * 2**30                   # stop at a tempo-0 working set of 3 GiB (75 % of the 4 GiB limit, platform 085be8f)
 TEMPO_BATCH = 10                                     # memory read before every batch of 10 reads
 TEMPO_MAX_ERRORS = 3                                 # consecutive failed reads stop every further read
+DEFAULT_TEMPO_METRICS_CHUNK = 3600                   # SR10 span read: TraceQL metrics sub-windows of at most 1 h
+SPAN_TQ = ('{resource.service.name=~"demo-(go|python|node|dotnet)-(api|backend|worker)"} | count_over_time() '
+           'by (resource.service.name, name, kind)')
+HISTOGRAM_TYPES = ("histogram", "summary", "gaugehistogram")
 SEARCH_SLICES = 10
 LOKI_LIMIT = 5000
 LOKI_FILL = 0.5                                      # plan Loki slices at half the page limit
@@ -264,7 +273,10 @@ def resolve_inputs(args, runs_dir: Path = sp.RUNS_DIR) -> dict:
         k6_end = cw.get("k6_end") if k6_end is None else k6_end
         if k6 is None and cw.get("k6_log"):
             k6 = runs_dir / args.run / cw["k6_log"]
-    missing = [f for f, v in (("--t1", t1), ("--t2", t2), ("--k6-log", k6), ("--kcal", args.kcal)) if v is None]
+    need = (("--t1", t1), ("--t2", t2))
+    if getattr(args, "only", None) != "parity":
+        need += (("--k6-log", k6), ("--kcal", args.kcal))
+    missing = [f for f, v in need if v is None]
     return {"t1": float(t1) if t1 is not None else 0.0, "t2": float(t2) if t2 is not None else 0.0,
             "k6_log": Path(k6) if k6 is not None else Path(), "missing": missing,
             "k6_end": float(k6_end) if k6_end is not None else None}
@@ -1197,7 +1209,9 @@ def rejudge(saved: dict, entries: list[dict], accept_proposed: bool = False, run
     allowlist, offline: runtime-family items and items UNMEASURED by the
     traffic rule keep their status; every other item is judged again
     (``unmeasured`` entry → UNMEASURED, an ``accepted`` entry → documented,
-    else FAIL). No backend read."""
+    else FAIL). No backend read. A saved UNQUALIFIED verdict (dirty shared
+    sentinels when the items were read) stays UNQUALIFIED with its reason; the
+    re-judged verdict is kept as ``measured``."""
     items, counts = [], {"documented": 0, "UNMEASURED": 0, "FAIL": 0}
     for old in (saved.get("parity") or {}).get("items") or []:
         it = {k: v for k, v in old.items() if k not in ("status", "row", "reason", "candidate")}
@@ -1216,14 +1230,21 @@ def rejudge(saved: dict, entries: list[dict], accept_proposed: bool = False, run
     verdict = "FAIL" if counts["FAIL"] else ("UNMEASURED" if counts["UNMEASURED"] else "PASS")
     if accept_proposed and verdict == "PASS":
         verdict = "PREVIEW"
-    return {"verdict": verdict, "counts": counts, "items": items, "source_t1": saved.get("t1"),
-            "source_t2": saved.get("t2"), "accept_proposed": accept_proposed, "run": run,
-            "note": "offline re-judge of the saved SR10 items against the current allowlist (no backend read)"}
+    out = {"verdict": verdict, "counts": counts, "items": items, "source_t1": saved.get("t1"),
+           "source_t2": saved.get("t2"), "accept_proposed": accept_proposed, "run": run,
+           "note": "offline re-judge of the saved SR10 items against the current allowlist (no backend read)"}
+    sp_ = saved.get("parity") or {}
+    if sp_.get("verdict") == "UNQUALIFIED":
+        out.update(measured=verdict, verdict="UNQUALIFIED", reason=sp_.get("reason"))
+    return out
 
 
 def main_rejudge(args) -> int:
     """``verify.py soak extras --rejudge <soak-extras.json>``: prints the counts
     and writes the result to ``--output`` (never overwriting)."""
+    if getattr(args, "only", None):
+        print("verify soak extras: --rejudge and --only are mutually exclusive", file=sys.stderr)
+        return 2
     try:
         saved = json.loads(Path(args.rejudge).read_text())
         gaps = json.loads(Path(args.sr10_gaps or SR10_GAPS).read_text())
@@ -1234,7 +1255,8 @@ def main_rejudge(args) -> int:
                   getattr(args, "run", None))
     c = out["counts"]
     print(f"verify soak extras --rejudge: items {sum(c.values())}: documented {c['documented']}, "
-          f"UNMEASURED {c['UNMEASURED']}, FAIL {c['FAIL']} -> {out['verdict']}", flush=True)
+          f"UNMEASURED {c['UNMEASURED']}, FAIL {c['FAIL']} -> {out['verdict']}"
+          + (f" (measured {out['measured']}; {out['reason']})" if out.get("measured") else ""), flush=True)
     if getattr(args, "output", None):
         try:
             sc._write_json(Path(args.output).parent, "extras-rejudge", out, args.output)
@@ -1278,9 +1300,34 @@ def span_sets(series: list[dict], traces: dict[str, list]) -> dict[str, dict[str
     return out
 
 
-def counter_of(metric: str) -> str | None:
-    """The counter that says whether ``metric`` had traffic: itself (``_total``,
-    ``_count``), the ``_count`` of a ``_sum``; None for a gauge."""
+def metric_type(metric: str, names, md: dict) -> str:
+    """``counter``, ``histogram`` (a ``_count``/``_sum`` of a histogram or
+    summary) or ``gauge``: the Prometheus metadata type of the name when it says
+    gauge or counter; a ``_count`` is a histogram count when its base name's
+    metadata type is a histogram or summary, or when a ``_sum``/``_bucket``
+    sibling is among ``names``; any other ``_count`` is a gauge (an OTel
+    UpDownCounter such as ``db_client_connection_count``)."""
+    own = {e.get("type") for e in md.get(metric) or []}
+    if "gauge" in own:
+        return "gauge"
+    if "counter" in own or metric.endswith("_total"):
+        return "counter"
+    if metric.endswith(("_count", "_sum")):
+        base = metric.rsplit("_", 1)[0]
+        if {e.get("type") for e in md.get(base) or []} & set(HISTOGRAM_TYPES) or metric.endswith("_sum"):
+            return "histogram"
+        if f"{base}_sum" in names or f"{base}_bucket" in names:
+            return "histogram"
+    return "gauge"
+
+
+def counter_of(metric: str, gauges=frozenset()) -> str | None:
+    """The series that says whether ``metric`` had traffic: itself (``_total``,
+    ``_count``), the ``_count`` of a ``_sum``; a gauge in ``gauges`` named
+    ``*_count``/``*_total`` itself (traffic = present with a value); None for
+    any other gauge."""
+    if metric in gauges:
+        return metric if metric.endswith(("_count", "_total")) else None
     if metric.endswith(("_total", "_count")):
         return metric
     if metric.endswith("_sum"):
@@ -1288,31 +1335,46 @@ def counter_of(metric: str) -> str | None:
     return None
 
 
-def metric_traffic(src: Sources, t1: float, t2: float) -> tuple[dict, str]:
-    """(role, lang, counter name) -> True when a series of that counter grew over
+def traffic_query() -> str:
+    """The instant query ``metric_traffic`` reads at t1 and t2."""
+    return sp.name_sel(".+(_count|_total)", {"job": ("=~", f"{sp.APP_NS}/{sp.DEMO_SERVICE_RE}")})
+
+
+def metric_traffic(src: Sources, t1: float, t2: float, gauges=frozenset()) -> tuple[dict, str]:
+    """(role, lang, name) -> True when a series of that counter grew over
     (t1, t2] in that job (instant values at t1 and t2: a series new at t2, or a
-    reset, counts as traffic)."""
-    q = sp.name_sel(".+(_count|_total)", {"job": ("=~", f"{sp.APP_NS}/{sp.DEMO_SERVICE_RE}")})
+    reset, counts as traffic). A name in ``gauges`` had traffic when a series of
+    it is present with a value at t1 or t2 (approved by the owner 2026-12-02:
+    an UpDownCounter never "grows")."""
+    q = traffic_query()
     at = {}
     for when, ts in (("t1", t1), ("t2", t2)):
         for s in sp.cluster_only(src.prom(q, ts)):
             m = s.get("metric") or {}
             at.setdefault(when, {})[tuple(sorted(m.items()))] = float(s["value"][1])
+    t1v, t2v = at.get("t1") or {}, at.get("t2") or {}
     out: dict[tuple, bool] = {}
-    for key, v2 in (at.get("t2") or {}).items():
+    for key in list(t2v) + [k for k in t1v if k not in t2v]:
         m = dict(key)
         jm = re.fullmatch(rf"{re.escape(sp.APP_NS)}/demo-(go|python|node|dotnet)-(api|backend|worker)", m.get("job", ""))
         if not jm:
             continue
-        v1 = (at.get("t1") or {}).get(key)
-        grew = v2 > 0 if v1 is None else (v2 != v1)
-        k = (jm.group(2), jm.group(1), m.get("__name__", ""))
+        name = m.get("__name__", "")
+        if name in gauges:
+            grew = True
+        elif key not in t2v:
+            continue
+        else:
+            v1, v2 = t1v.get(key), t2v[key]
+            grew = v2 > 0 if v1 is None else (v2 != v1)
+        k = (jm.group(2), jm.group(1), name)
         out[k] = out.get(k, False) or grew
     return out, q
 
 
 def parity_items(metrics: dict, spans: dict, rows: list[dict], langs, entries: list[dict],
-                 accept_proposed: bool = False, traffic: dict | None = None, run: str | None = None) -> list[dict]:
+                 accept_proposed: bool = False, traffic: dict | None = None, run: str | None = None,
+                 gauges=frozenset()) -> list[dict]:
     """Every difference: documented (runtime family, or an allowlist entry),
     FAIL (with a candidate gaps row) or UNMEASURED (a label-key difference where
     a language had no traffic for the metric in the window)."""
@@ -1341,7 +1403,7 @@ def parity_items(metrics: dict, spans: dict, rows: list[dict], langs, entries: l
                        "missing": [lg for lg in langs if lg not in have]})
             if len(have) < 2:
                 continue
-            counter = counter_of(n)
+            counter = counter_of(n, gauges)
             idle = [lg for lg in have if traffic is not None and counter and not traffic.get((role, lg, counter))]
             for k in sorted(set().union(*[per[lg][n] for lg in have])):
                 hk = [lg for lg in have if k in per[lg][n]]
@@ -1365,30 +1427,67 @@ def parity_items(metrics: dict, spans: dict, rows: list[dict], langs, entries: l
     return items
 
 
+def series_match() -> str:
+    """The /api/v1/series match SR10 reads: every demo job, no ``_bucket``."""
+    return sp.sel("", {"job": ("=~", f"{sp.APP_NS}/{sp.DEMO_SERVICE_RE}"), "__name__": ("!~", ".+_bucket")})
+
+
+def metric_chunks(t1: float, t2: float, chunk: float) -> list[tuple[int, int]]:
+    """[start, end] sub-windows of (t1, t2] of at most ``chunk`` seconds each."""
+    if not (chunk > 0 and math.isfinite(chunk)):
+        raise InputError(f"--tempo-metrics-chunk must be a finite number of seconds > 0, not {chunk!r}")
+    out, s, end = [], int(t1), int(t2)
+    while s < end:
+        e = min(end, s + max(1, int(chunk)))
+        out.append((s, e))
+        s = e
+    return out or [(int(t1), int(t2))]
+
+
+def span_series(guard: TempoGuard, t1: float, t2: float,
+                chunk: float = DEFAULT_TEMPO_METRICS_CHUNK) -> tuple[list[dict], str, list[tuple[int, int]]]:
+    """(series, note, chunks): the SR10 TraceQL metrics read over (t1, t2] in
+    sub-windows of at most ``chunk`` s, one guarded read each (sequential, rate-
+    and memory-limited), the series unioned by label set. A failed or stopped
+    chunk drops every chunk (a partial span set would show a language missing a
+    span it emitted in another chunk): no series and the note."""
+    chunks = metric_chunks(t1, t2, chunk)
+    seen, out = set(), []
+    for i, (s, e) in enumerate(chunks, 1):
+        try:
+            got = guard.metrics(SPAN_TQ, s, e, max(1, e - s))
+        except (TempoError, TempoStopped) as exc:
+            where = f" (chunk {i}/{len(chunks)})" if len(chunks) > 1 else ""
+            return [], f"TraceQL metrics{where}: {exc}", chunks
+        for ser in got or []:
+            key = json.dumps(ser.get("labels") or [], sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                out.append({"labels": ser.get("labels") or []})
+    return out, "", chunks
+
+
 def parity_check(src: Sources, guard: TempoGuard, langs, t1: float, t2: float, traces: dict[str, list], gate: dict,
                  rows: list[dict], entries: list[dict], accept_proposed: bool = False,
-                 allowlist: Path = SR10_GAPS, run: str | None = None) -> tuple[dict, list[str]]:
-    match = sp.sel("", {"job": ("=~", f"{sp.APP_NS}/{sp.DEMO_SERVICE_RE}"), "__name__": ("!~", ".+_bucket")})
+                 allowlist: Path = SR10_GAPS, run: str | None = None, *,
+                 chunk: float = DEFAULT_TEMPO_METRICS_CHUNK,
+                 spans_source: str = "TraceQL metrics + fetched traces") -> tuple[dict, list[str]]:
+    match = series_match()
     queries = [f"series {match}"]
     series = src.series(match, t1, t2)
     md = src.metadata()
     metrics = metric_sets(series)
-    traffic, tq_prom = metric_traffic(src, t1, t2)
-    queries.append(f"{tq_prom} at t1 and t2")
     names = sorted({n for per in metrics.values() for v in per.values() for n in v})
+    gauges = frozenset(n for n in names if metric_type(n, names, md) == "gauge")
+    traffic, tq_prom = metric_traffic(src, t1, t2, gauges)
+    queries.append(f"{tq_prom} at t1 and t2")
     units = {n: sorted({e.get("unit", "") for e in md.get(n) or []}) for n in names if md.get(n)}
-    tq = ('{resource.service.name=~"demo-(go|python|node|dotnet)-(api|backend|worker)"} | count_over_time() '
-          'by (resource.service.name, name, kind)')
-    queries.append(f"tempo metrics {tq}")
-    span_note = ""
-    try:
-        tser = guard.metrics(tq, int(t1), int(t2), max(1, int(t2 - t1)))
-    except (TempoError, TempoStopped) as exc:
-        tser, span_note = [], f"TraceQL metrics: {exc}"
+    tser, span_note, chunks = span_series(guard, t1, t2, chunk)
+    queries.append(f"tempo metrics {SPAN_TQ} ({len(chunks)} read(s), sub-windows of at most {chunk:g}s)")
     spans = span_sets(tser, traces)
     if not spans:
         span_note = span_note or "no span of the window in Tempo (TraceQL metrics and fetched traces empty)"
-    items = parity_items(metrics, spans, rows, langs, entries, accept_proposed, traffic, run)
+    items = parity_items(metrics, spans, rows, langs, entries, accept_proposed, traffic, run, gauges)
     fails = [i for i in items if i["status"] == "FAIL"]
     unmeasured = [i for i in items if i["status"] == "UNMEASURED"]
     if fails:
@@ -1404,7 +1503,8 @@ def parity_check(src: Sources, guard: TempoGuard, langs, t1: float, t2: float, t
     except ValueError:
         shown = str(allowlist)
     out = {"verdict": verdict, "items": items, "metric_jobs": sum(len(v) for v in metrics.values()),
-           "series": len(series), "spans_source": "TraceQL metrics + fetched traces", "spans_note": span_note,
+           "series": len(series), "spans_source": spans_source, "spans_note": span_note,
+           "tempo_metrics_chunks": [list(c) for c in chunks],
            "documented": sum(1 for i in items if i["status"] == "documented"), "fail": len(fails),
            "unmeasured": len(unmeasured), "allowlist": shown, "accept_proposed": accept_proposed,
            "units_report_only": units,
@@ -1412,8 +1512,10 @@ def parity_check(src: Sources, guard: TempoGuard, langs, t1: float, t2: float, t
                           "translation); /api/v1/metadata is global per name, not per job, so its units are "
                           "recorded report-only"),
            "traffic_rule": ("label keys of a role and metric are compared only when every language that has the "
-                            "metric had traffic for it in the window (its counter grew over (t1, t2]); else the "
-                            "item is UNMEASURED"),
+                            "metric had traffic for it in the window (its counter grew over (t1, t2]; a gauge, "
+                            "by the metadata type or a *_count without a _sum/_bucket sibling, present with a "
+                            "value at t1 or t2); else the item is UNMEASURED"),
+           "gauges": sorted(gauges),
            "normalization": ("per app role; span names demo:go:, demo:python:, demo:node:, demo:dotnet: -> "
                              "demo:<lang>:; metric names and label keys as stored")}
     if accept_proposed:
@@ -1449,8 +1551,33 @@ def severity_counts(src: Sources, t1: float, t2: float, kcal: dict) -> tuple[dic
 # ── driver ──
 
 
+def _tempo_row(data: dict) -> tuple[str, str, str]:
+    tg = data.get("tempo") or {}
+    return ("tempo reads", "REPORT-ONLY",
+            f"{tg.get('reads', 0)} read(s), {tg.get('errors', 0)} error(s), memory max {tg.get('mem_max_gib')} GiB"
+            f" (stop {tg.get('mem_stop_gib')} GiB), rate {tg.get('rate_per_min')}/min"
+            + (f"; {tg['stopped']}" if tg.get("stopped") else ""))
+
+
+def _parity_rows(p: dict) -> list[tuple[str, str, str]]:
+    rows = [("parity (SR10)", p["verdict"], f"items {len(p['items'])}: documented {p['documented']}, "
+             f"FAIL {p['fail']}, UNMEASURED {p.get('unmeasured', 0)}"
+             + (f"; {p['reason']}" if p.get("reason") else "")
+             + (f"; {p['preview']}" if p.get("preview") else ""))]
+    for i in p["items"]:
+        if i["status"] in ("FAIL", "UNMEASURED"):
+            rows.append((f"parity {i['role']} {i['kind']} {i['item']}", i["status"],
+                         f"have {','.join(i['have']) or '-'}; missing {','.join(i['missing']) or '-'}"
+                         + (f"; {i['reason']}" if i.get("reason") else "")
+                         + (f"; heuristic candidate gaps row: {i['candidate']}" if i.get("candidate") else "")))
+    return rows
+
+
 def summary_rows(data: dict) -> list[tuple[str, str, str]]:
-    """(item, verdict, values) per check and language, as ``soak count`` prints."""
+    """(item, verdict, values) per check and language, as ``soak count`` prints;
+    ``--only parity`` output: the Tempo reads and SR10 rows only."""
+    if data.get("only") == "parity":
+        return [_tempo_row(data), *_parity_rows(data["parity"])]
     rows = []
     for lang, v in sorted(data["graph"].items()):
         t, f, s = v["total"], v["failed"], v["share"]
@@ -1473,28 +1600,14 @@ def summary_rows(data: dict) -> list[tuple[str, str, str]]:
                      f"{r['status']}, lines {r['lines']}" + (f"; hits {len(r['hits'])}" if r["hits"] else "")
                      + (f"; {r['reason']}" if r.get("reason") else "")))
     rows.append(("canary (overall)", c["verdict"], f"{len(c['sources'])} source(s)"))
-    tg = data.get("tempo") or {}
-    rows.append(("tempo reads", "REPORT-ONLY",
-                 f"{tg.get('reads', 0)} read(s), {tg.get('errors', 0)} error(s), memory max {tg.get('mem_max_gib')} GiB"
-                 f" (stop {tg.get('mem_stop_gib')} GiB), rate {tg.get('rate_per_min')}/min"
-                 + (f"; {tg['stopped']}" if tg.get("stopped") else "")))
+    rows.append(_tempo_row(data))
     for lang, v in sorted(data["orphans"].items()):
         rows.append((f"orphans {lang}", v["verdict"],
                      f"N {v.get('n')}; fetched {v.get('fetched', 0)}, missing {v.get('missing', 0)}, "
                      f"errors {v.get('errors', 0)}, stopped {v.get('stopped', 0)}, orphans {v.get('orphans', 0)}"
                      + (f"; {v['reason']}" if v.get("reason") else "")
                      + (f"; {'; '.join(v['problems'][:3])}" if v.get("problems") else "")))
-    p = data["parity"]
-    rows.append(("parity (SR10)", p["verdict"], f"items {len(p['items'])}: documented {p['documented']}, "
-                 f"FAIL {p['fail']}, UNMEASURED {p.get('unmeasured', 0)}"
-                 + (f"; {p['reason']}" if p.get("reason") else "")
-                 + (f"; {p['preview']}" if p.get("preview") else "")))
-    for i in p["items"]:
-        if i["status"] in ("FAIL", "UNMEASURED"):
-            rows.append((f"parity {i['role']} {i['kind']} {i['item']}", i["status"],
-                         f"have {','.join(i['have']) or '-'}; missing {','.join(i['missing']) or '-'}"
-                         + (f"; {i['reason']}" if i.get("reason") else "")
-                         + (f"; heuristic candidate gaps row: {i['candidate']}" if i.get("candidate") else "")))
+    rows += _parity_rows(data["parity"])
     for svc, sev in sorted(data["logs"]["services"].items()):
         rows.append((f"logs {svc}", "REPORT-ONLY", ", ".join(f"sev {k}: {n}" for k, n in sorted(sev.items()))))
     return rows
@@ -1524,7 +1637,8 @@ def action_extras(src: Sources, args, langs, canary: str | None, now: float, inp
     qe, edges = edge_store(src, t1, t2)
     orphans, traces = orphan_check(guard, records, langs, t1, t2, args.orphan_sample, gate, gw, cells)
     parity, pq = parity_check(src, guard, langs, t1, t2, traces, gate, gap_rows(), entries,
-                              getattr(args, "sr10_accept_proposed", False), allowlist, args.run)
+                              getattr(args, "sr10_accept_proposed", False), allowlist, args.run,
+                              chunk=getattr(args, "tempo_metrics_chunk", DEFAULT_TEMPO_METRICS_CHUNK))
     logs, lq = severity_counts(src, t1, t2, kcal)
     if canary is None:
         canary_out = {"verdict": "UNMEASURED", "sources": [{"source": f"runs/{args.run}/canary", "status": "unmeasured",
@@ -1554,7 +1668,30 @@ def action_extras(src: Sources, args, langs, canary: str | None, now: float, inp
             "tempo": guard.stats(), "findings": findings, "queries": [qg, qe, *pq, lq]}
 
 
+def action_parity_only(src: Sources, args, langs, inputs: dict, guard: TempoGuard | None = None) -> dict:
+    """``--only parity``: the SR10 comparison alone over (t1, t2] — no k6 log, no
+    K-cal, no fetched traces (spans from TraceQL metrics only). Built for the
+    A56/A58 items over the K8a judged window, where the workers drive at their
+    default interval (specs/soak-simulation K8b-x, note 2026-11-30)."""
+    t1, t2 = inputs["t1"], inputs["t2"]
+    if t2 <= t1:
+        raise InputError(f"--t2 {t2:g} is not after --t1 {t1:g}")
+    allowlist = Path(getattr(args, "sr10_gaps", None) or SR10_GAPS)
+    entries = load_allowlist(allowlist)
+    guard = guard or TempoGuard(src, args.tempo_rate, args.tempo_mem_stop * 2**30)
+    gate = shared_gates(src, t1, t2)
+    parity, pq = parity_check(src, guard, langs, t1, t2, {}, gate, gap_rows(), entries,
+                              getattr(args, "sr10_accept_proposed", False), allowlist, args.run,
+                              chunk=getattr(args, "tempo_metrics_chunk", DEFAULT_TEMPO_METRICS_CHUNK),
+                              spans_source="TraceQL metrics only (--only parity: no trace fetched)")
+    return {"only": "parity", "window": f"({sp.iso(t1)}, {sp.iso(t2)}]", "t1": t1, "t2": t2,
+            "gates": {"shared": gate}, "parity": parity, "tempo": guard.stats(), "findings": [],
+            "queries": pq}
+
+
 def overall_ok(data: dict) -> bool:
+    if data.get("only") == "parity":
+        return data["parity"]["verdict"] in JUDGED_OK
     verdicts = [v["verdict"] for v in data["graph"].values()] + [v["verdict"] for v in data["orphans"].values()]
     verdicts += [data["canary"]["verdict"], data["parity"]["verdict"]]
     return all(v in JUDGED_OK for v in verdicts)
@@ -1567,6 +1704,16 @@ def _dump(data: dict) -> str:
 def main_extras(r, args, d: Path, langs, now: float, src: Sources | None = None,
                 runs_dir: Path = sp.RUNS_DIR) -> int:
     _SECRET.clear()
+    only = getattr(args, "only", None) == "parity"
+    if only and (getattr(args, "k6_log", None) is not None or getattr(args, "kcal", None) is not None):
+        print("verify soak extras: --only parity takes no --k6-log nor --kcal (SR10 reads no k6 log and no K-cal); "
+              "give --t1/--t2 or --count-window", file=sys.stderr)
+        return 2
+    if only and getattr(args, "rejudge", None) is not None:
+        print("verify soak extras: --rejudge and --only are mutually exclusive", file=sys.stderr)
+        return 2
+    name = (Path(args.output).name if getattr(args, "output", None)
+            else ("soak-extras-parity.json" if only else "soak-extras.json"))
     try:
         canary = read_canary(args.run, runs_dir)
         if canary:
@@ -1575,21 +1722,26 @@ def main_extras(r, args, d: Path, langs, now: float, src: Sources | None = None,
         if inputs["missing"]:
             print(f"verify soak extras: required {' '.join(inputs['missing'])} (or --count-window)", file=sys.stderr)
             return 2
+        # K8b-x review round 2 (LOW): refuse a bad chunk before any backend read.
+        metric_chunks(inputs["t1"], inputs["t2"], getattr(args, "tempo_metrics_chunk", DEFAULT_TEMPO_METRICS_CHUNK))
         src = src or Sources(r)
-        data = action_extras(src, args, tuple(langs), canary, now, inputs, runs_dir)
+        if only:
+            data = action_parity_only(src, args, tuple(langs), inputs)
+        else:
+            data = action_extras(src, args, tuple(langs), canary, now, inputs, runs_dir)
         text = _dump(data)
         if canary and contains(text, canary):
-            raise sc.ScanError("soak-extras.json carries the canary: not written")
-        if canary:
-            data["canary"]["sources"].append({"source": "soak-extras.json (before writing)", "status": "scanned",
+            raise sc.ScanError(f"{name} carries the canary: not written")
+        if canary and not only:
+            data["canary"]["sources"].append({"source": f"{name} (before writing)", "status": "scanned",
                                               "lines": len(text.splitlines()), "hits": []})
         data["rows"] = summary_rows(data)
         text = _dump(data)
         if canary and contains(text, canary):
-            raise sc.ScanError("soak-extras.json carries the canary: not written")
-        out = sc._write_json(d, "extras", json.loads(text), getattr(args, "output", None))
+            raise sc.ScanError(f"{name} carries the canary: not written")
+        out = sc._write_json(d, "extras-parity" if only else "extras", json.loads(text), getattr(args, "output", None))
         if canary and contains(Path(out).read_text(), canary):
-            raise sc.ScanError("soak-extras.json as written carries the canary")
+            raise sc.ScanError(f"{name} as written carries the canary")
     except InputError as exc:
         print(f"verify soak extras: {redact(exc)}", file=sys.stderr)
         return 2
@@ -1626,9 +1778,18 @@ def add_arguments(p) -> None:
                         f"(default {DEFAULT_TEMPO_MEM_STOP / 2**30:g})")
     p.add_argument("--sr10-gaps", type=Path, default=None,
                    help="extras: the SR10 allowlist (default testing/k8s/soak/sr10-gaps.json)")
-    p.add_argument("--rejudge", type=Path, default=None,
-                   help="extras: re-judge the SR10 items of this saved soak-extras.json against the allowlist, "
-                        "offline (no backend read); prints the counts; writes --output when given")
+    p.add_argument("--tempo-metrics-chunk", type=float, default=float(DEFAULT_TEMPO_METRICS_CHUNK),
+                   help="extras: SR10 span read in TraceQL metrics sub-windows of at most this many seconds, "
+                        f"one guarded read each, unioned (default {DEFAULT_TEMPO_METRICS_CHUNK})")
+    one = p.add_mutually_exclusive_group()
+    one.add_argument("--only", choices=("parity",), default=None,
+                     help="extras: run one check alone; parity = SR10 over (--t1, --t2] (or --count-window) "
+                          "without a k6 log or --kcal (both refused; spans from TraceQL metrics only), written "
+                          "to soak-extras-parity.json")
+    one.add_argument("--rejudge", type=Path, default=None,
+                     help="extras: re-judge the SR10 items of this saved soak-extras.json (or "
+                          "soak-extras-parity.json) against the allowlist, offline (no backend read); prints the "
+                          "counts; writes --output when given")
     p.add_argument("--sr10-accept-proposed", action="store_true",
                    help="extras: preview: proposed sr10-gaps.json entries pass; the verdict is PREVIEW and the "
                         "exit is never 0 (needs-row entries never pass)")

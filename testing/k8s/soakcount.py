@@ -25,7 +25,8 @@ committed ``specs/soak-simulation/reports/<run>.md``):
            series count before and after each roll (soakident.py).
   cal      K-cal: per-cell k from repeats (integer, stable), the rate cap.
   extras   K8b checks count does not cover (soakextras.py): api -> backend
-           service-graph share, secret canary, SR9 orphans, SR10, per-severity logs.
+           service-graph share, secret canary, SR9 orphans, SR10, per-severity logs
+           (``--only parity``: SR10 alone, soak-extras-parity.json).
   report   the summary, after the secret scan (canary, fakeotlp token).
 
 Every shared-job query carries ``cluster="k8s01"`` (``soakplatform.sel``) and
@@ -1345,7 +1346,7 @@ def render_report(run: str, meta: dict, sections: dict[str, dict]) -> str:
         lines.append(f"- Image: `{d}`")
     if meta.get("digests_source") or meta.get("digests"):
         lines.append("")
-    for name in ("passive", "gate", "count", "shut", "identity", "labels", "cal", "extras"):
+    for name in ("passive", "gate", "count", "shut", "identity", "labels", "cal", "extras", "extras-parity"):
         sec = sections.get(name)
         if not sec:
             continue
@@ -1413,7 +1414,7 @@ def rows_for(name: str, data: dict) -> dict:
         for lang, v in sorted((data.get("rate_cap") or {}).items()):
             rows.append((f"rate cap {lang}", v["verdict"],
                          f"enqueue {_fmt(v['enqueue_rate'])}/s vs drain {_fmt(v['drain_rate'])}/s"))
-    elif name == "extras":
+    elif name in ("extras", "extras-parity"):
         # K11 review: a saved candidate gaps row is a token heuristic, labelled as such.
         rows = [(r[0], r[1], str(r[2]).replace("; candidate gaps row:", "; heuristic candidate gaps row:"))
                 for r in data.get("rows") or []]
@@ -1807,7 +1808,7 @@ def action_shut(r: sp.Reader, args) -> dict:
 
 def action_report(args, d: Path) -> int:
     sections = {}
-    for name in ("passive", "gate", "count", "shut", "identity", "labels", "cal", "extras"):
+    for name in ("passive", "gate", "count", "shut", "identity", "labels", "cal", "extras", "extras-parity"):
         p = d / f"soak-{name}.json"
         if p.exists():
             sections[name] = rows_for(name, _load_json(p))

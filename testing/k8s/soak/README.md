@@ -278,9 +278,25 @@ python3 -I testing/k8s/verify.py soak extras --run <id> \
   owner accepts it; `--sr10-accept-proposed` previews the proposed ones: the
   verdict is then PREVIEW, never PASS, and `extras` never exits 0. Label keys
   of a role and metric are compared only when every language that has the
-  metric had traffic for it in the window (its counter grew between t1 and t2);
-  otherwise the item is UNMEASURED with the reason. A "Known emitted-telemetry
+  metric had traffic for it in the window (its counter grew between t1 and t2;
+  a gauge — metadata type `gauge`, or a `*_count` without a `_sum`/`_bucket`
+  sibling, such as `db_client_connection_count` — when a series of it is
+  present at t1 or t2); otherwise the item is UNMEASURED with the reason. The
+  spans are read with TraceQL metrics in sub-windows of at most
+  `--tempo-metrics-chunk` seconds (default 3600), one guarded read each,
+  unioned; a failed chunk leaves the spans unmeasured. A "Known emitted-telemetry
   gaps" row that names the item is printed next to a FAIL as a candidate only.
+  `--only parity --t1 … --t2 …` (or `--count-window`) runs this check alone
+  over the K8a judged window, for the A56/A58 items, where the workers drive at
+  their default interval. It takes no k6 log or `--kcal` (refused, exit 2),
+  fetches no trace, keeps the shared-sentinel gate and writes
+  `soak-extras-parity.json` (`soak report` renders it as `extras-parity`).
+  `--rejudge` takes that file too, and keeps a saved UNQUALIFIED. Its test
+  replays `demo/fixtures/soak-extras-parity.json`, recorded with
+  `demo/record_parity_fixture.py --context k8s01 --t1 … --t2 …`. The recorder
+  writes label keys only (values of `__name__`, `job` and `cluster` kept) and
+  one traffic series per job and metric; `--compact <in> --out <out>` applies
+  that offline to a raw recording.
 - **logs** — per `severity_number`, the OTLP records (`service_instance_id`
   set) per demo service, report-only (AG6); compared with soak-cal.json
   only if it carries an expectation (it does not today).

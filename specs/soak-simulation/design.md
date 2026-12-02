@@ -1590,6 +1590,47 @@ new difference.
 **Reversal action**: run `extras` within Tempo's horizon, right after the
 run, when the backend reads fail. Keep allowlist entries exact.
 
+> **Corrected 2026-12-02 (K8b-x).** `extras --only parity` runs check 4
+> (SR10) alone, for the A56 and A58 items over the K8a judged window, where
+> the workers drive at their default interval (task K8b-x, note 2026-11-30
+> item 2).
+> - **Inputs**: `--t1`/`--t2`, or `--count-window` (`valid: false` is
+>   refused, exit 2). No k6 log and no K-cal: `--k6-log` or `--kcal` with
+>   `--only parity` is refused with exit 2. `--only` and `--rejudge` are
+>   mutually exclusive.
+> - **Reads**: the `/api/v1/series` read, the traffic query at t1 and t2,
+>   and the TraceQL metrics span read. No trace is fetched and no search is
+>   made; `spans_source` says "TraceQL metrics only".
+> - **Chunking (both modes)**: the TraceQL metrics span read is split into
+>   sub-windows of at most `--tempo-metrics-chunk` seconds (default 3600),
+>   one read each through the Tempo guard (sequential, rate- and
+>   memory-limited). The span sets are unioned. If one chunk fails, no span
+>   series is kept and parity is UNMEASURED with the note, as before.
+> - **Gates**: the same shared sentinels. A dirty gate makes the verdict
+>   UNQUALIFIED (exit 1). `--rejudge` keeps a saved UNQUALIFIED verdict and
+>   its reason, and records the re-judged verdict as `measured`.
+> - **Output**: `soak-extras-parity.json` (or `--output`), written only
+>   after the canary scans. `soak report` renders it as the `extras-parity`
+>   section.
+> - **Traffic rule for gauges (both modes, owner approval 2026-12-02)**: the
+>   old rule treated every `*_count` as a counter, so an UpDownCounter such
+>   as `db_client_connection_count` came out UNMEASURED in every run.
+>   - A name is a gauge when its Prometheus metadata type is `gauge`, or
+>     when it is a `*_count` with no histogram or summary base in the
+>     metadata and no `_sum`/`_bucket` sibling.
+>   - A gauge had traffic when one of its series is present, with a value,
+>     at t1 or at t2. Counters and histogram counts keep the growth rule.
+> - **Test**: a fixture recorded by `testing/k8s/demo/record_parity_fixture.py`
+>   (`demo/fixtures/soak-extras-parity.json`, recorded on k8s01 over
+>   (2026-12-02T22:00Z, 23:00Z]) is replayed in `test_soakextras.py`.
+>   - The recorder compacts the three answers. Label values other than
+>     `__name__`, `job` and `cluster` are dropped (keys kept), and the series
+>     of one (cluster, job, name) are merged into the union of their keys.
+>   - The traffic vectors keep one representative series per (cluster, job,
+>     name). SR10 then gives the same metric key sets and the same traffic
+>     answer for any gauge set.
+>   - `--compact <in> --out <out>` applies the same reduction offline.
+
 ### K-D22 — K-shut, K3 and K5: `soak.py shut`, one deletion inside a hooked window, a pod watch, `verify.py soak identity` and `labels` (added 2026-11-26, task K-shut + K3 + K5)
 **Choice**: a separate mode, `soak.py shut --run <id> --rate R
 --worker-interval I --kcal <soak-cal.json> [--pre S] [--post P] [--delta δ]`

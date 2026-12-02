@@ -2159,175 +2159,18 @@
    "ruling": "owner 2026-11-27: accepted (gaps row 'Redis db.operation.name and span names')"
   },
   {
-   "kind": "metric attr",
-   "role": "worker",
-   "item": "traces_span_metrics_calls_total",
-   "attribute": "error_type",
+   "kind": "span",
+   "role": "backend",
+   "item": "SELECT CREATE TABLE orders CREATE FUNCTION orders_raise_dup CREATE TRIGGER orders_dup",
+   "span_kind": "client",
    "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
+    "python"
    ],
-   "status": "unmeasured",
-   "runs": [
-    "k8b-20261125"
-   ],
-   "reason": "these keys belong to HTTP CLIENT spans that only the Go worker emitted in the window (window artefact)",
-   "gaps_ref": "none: not a library difference",
-   "source": "k8b-20261125 SR10, removed from the proposed entries (owner 2026-11-26)",
-   "ruling": "owner 2026-11-26: UNMEASURED"
-  },
-  {
-   "kind": "metric attr",
-   "role": "worker",
-   "item": "traces_span_metrics_calls_total",
-   "attribute": "http_request_method",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "unmeasured",
-   "runs": [
-    "k8b-20261125"
-   ],
-   "reason": "these keys belong to HTTP CLIENT spans that only the Go worker emitted in the window (window artefact)",
-   "gaps_ref": "none: not a library difference",
-   "source": "k8b-20261125 SR10, removed from the proposed entries (owner 2026-11-26)",
-   "ruling": "owner 2026-11-26: UNMEASURED"
-  },
-  {
-   "kind": "metric attr",
-   "role": "worker",
-   "item": "traces_span_metrics_calls_total",
-   "attribute": "http_response_status_code",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "unmeasured",
-   "runs": [
-    "k8b-20261125"
-   ],
-   "reason": "these keys belong to HTTP CLIENT spans that only the Go worker emitted in the window (window artefact)",
-   "gaps_ref": "none: not a library difference",
-   "source": "k8b-20261125 SR10, removed from the proposed entries (owner 2026-11-26)",
-   "ruling": "owner 2026-11-26: UNMEASURED"
-  },
-  {
-   "kind": "metric attr",
-   "role": "worker",
-   "item": "traces_span_metrics_duration_seconds_count",
-   "attribute": "error_type",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "unmeasured",
-   "runs": [
-    "k8b-20261125"
-   ],
-   "reason": "these keys belong to HTTP CLIENT spans that only the Go worker emitted in the window (window artefact)",
-   "gaps_ref": "none: not a library difference",
-   "source": "k8b-20261125 SR10, removed from the proposed entries (owner 2026-11-26)",
-   "ruling": "owner 2026-11-26: UNMEASURED"
-  },
-  {
-   "kind": "metric attr",
-   "role": "worker",
-   "item": "traces_span_metrics_duration_seconds_count",
-   "attribute": "http_request_method",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "unmeasured",
-   "runs": [
-    "k8b-20261125"
-   ],
-   "reason": "these keys belong to HTTP CLIENT spans that only the Go worker emitted in the window (window artefact)",
-   "gaps_ref": "none: not a library difference",
-   "source": "k8b-20261125 SR10, removed from the proposed entries (owner 2026-11-26)",
-   "ruling": "owner 2026-11-26: UNMEASURED"
-  },
-  {
-   "kind": "metric attr",
-   "role": "worker",
-   "item": "traces_span_metrics_duration_seconds_count",
-   "attribute": "http_response_status_code",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "unmeasured",
-   "runs": [
-    "k8b-20261125"
-   ],
-   "reason": "these keys belong to HTTP CLIENT spans that only the Go worker emitted in the window (window artefact)",
-   "gaps_ref": "none: not a library difference",
-   "source": "k8b-20261125 SR10, removed from the proposed entries (owner 2026-11-26)",
-   "ruling": "owner 2026-11-26: UNMEASURED"
-  },
-  {
-   "kind": "metric attr",
-   "role": "worker",
-   "item": "traces_span_metrics_duration_seconds_sum",
-   "attribute": "error_type",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "unmeasured",
-   "runs": [
-    "k8b-20261125"
-   ],
-   "reason": "these keys belong to HTTP CLIENT spans that only the Go worker emitted in the window (window artefact)",
-   "gaps_ref": "none: not a library difference",
-   "source": "k8b-20261125 SR10, removed from the proposed entries (owner 2026-11-26)",
-   "ruling": "owner 2026-11-26: UNMEASURED"
-  },
-  {
-   "kind": "metric attr",
-   "role": "worker",
-   "item": "traces_span_metrics_duration_seconds_sum",
-   "attribute": "http_request_method",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "unmeasured",
-   "runs": [
-    "k8b-20261125"
-   ],
-   "reason": "these keys belong to HTTP CLIENT spans that only the Go worker emitted in the window (window artefact)",
-   "gaps_ref": "none: not a library difference",
-   "source": "k8b-20261125 SR10, removed from the proposed entries (owner 2026-11-26)",
-   "ruling": "owner 2026-11-26: UNMEASURED"
-  },
-  {
-   "kind": "metric attr",
-   "role": "worker",
-   "item": "traces_span_metrics_duration_seconds_sum",
-   "attribute": "http_response_status_code",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "unmeasured",
-   "runs": [
-    "k8b-20261125"
-   ],
-   "reason": "these keys belong to HTTP CLIENT spans that only the Go worker emitted in the window (window artefact)",
-   "gaps_ref": "none: not a library difference",
-   "source": "k8b-20261125 SR10, removed from the proposed entries (owner 2026-11-26)",
-   "ruling": "owner 2026-11-26: UNMEASURED"
+   "status": "accepted",
+   "reason": "demo code (DE-D7): the Python demo applies demo/sql/schema.sql on a raw DBAPI cursor (python/demo/backend/backend.py:209-218, engine.raw_connection()), which the helper's SQLAlchemy instrumentation does not see",
+   "gaps_ref": "demo start-up commands (DE-D7), not a library difference",
+   "source": "observability refuter classification of the k8b-20261202b SR10 items (2026-12-02)",
+   "ruling": "owner 2026-12-02"
   }
  ]
 }

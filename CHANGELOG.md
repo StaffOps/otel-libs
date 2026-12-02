@@ -5451,6 +5451,28 @@ Unsupported instrumentation versions, task A10 (P18):
 
   Records: contract design D10 (correction of 2026-11-30, later) and
   `specs/soak-simulation/requirements.md` "Evidence (r6.2)".
+- **Soak `verify.py soak extras --only parity` and the SR10 re-classification
+  (2026-12-02, task K8b-x, design K-D21 correction of that date).**
+  - **Parity-only mode.** `--only parity --t1 … --t2 …` runs the SR10
+    comparison alone, with no k6 log or `--kcal`, and reads spans from
+    TraceQL metrics only (no trace is fetched). It writes
+    `soak-extras-parity.json`, which `verify.py soak report` includes. It
+    reads the A56 and A58 items over the K8a judged window.
+  - The span read is cut into sub-windows of at most 3600 s
+    (`--tempo-metrics-chunk`), each read through the Tempo rate guard.
+  - `--only` and `--rejudge` cannot be combined. `--only parity` refuses
+    `--k6-log` and `--kcal`. `--rejudge` keeps a saved UNQUALIFIED verdict.
+  - **Traffic rule for gauges.** A gauge (an UpDownCounter such as
+    `db_client_connection_count`) counts as having traffic when it has a value
+    in the window. Before, it needed a changed value, so it came out
+    UNMEASURED in every run.
+  - **Test fixture.** The fixture is recorded on the test cluster by the new
+    `testing/k8s/demo/record_parity_fixture.py`. Label values are dropped; only
+    the keys are kept.
+  - **Allowlist (owner ruling 2026-12-02, run `k8b-20261202b`).** One entry is
+    added and nine are removed:
+    - added: an `accepted` entry for the Python demo schema DDL span (DE-D7);
+    - removed: the nine `unmeasured` entries scoped to run `k8b-20261125`.
 - **`verify.py demo`: expectations for the .NET C20/A42 demo image (DE23,
   2026-11-30).** The new .NET demo images are deployed at `8d01d10`; the
   other languages stay at `7080d19`.
