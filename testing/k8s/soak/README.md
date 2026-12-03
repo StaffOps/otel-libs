@@ -230,9 +230,10 @@ python3 -I testing/k8s/verify.py soak extras --run <id> \
 - **Tempo reads** (platform owner's rules, 2026-11-26, after `tempo-0` was
   OOMKilled by parallel trace-by-ID reads): every Tempo read (by-ID fetches,
   searches, the SR10 TraceQL metrics) is strictly sequential, at most
-  `--tempo-rate` per minute (default 10); before every batch of 10 reads
+  `--tempo-rate` per minute (default 10; above 10 refused, exit 2, before any
+  read — K11 review 2026-12-03); before every batch of 10 reads
   `tempo-0`'s `container_memory_working_set_bytes` is read from Prometheus — at
-  or above `--tempo-mem-stop` GiB (default 1.5), or unreadable, no further read
+  or above `--tempo-mem-stop` GiB (default 3, 75 % of its 4 GiB limit), or unreadable, no further read
   and the rest is UNMEASURED with the reason; a failed read (ServiceUnavailable,
   EOF, timeout) is that item's UNMEASURED and never aborts the run; 3
   consecutive failures stop every further read. At 10/min a full reservoir
@@ -284,14 +285,21 @@ python3 -I testing/k8s/verify.py soak extras --run <id> \
   present at t1 or t2); otherwise the item is UNMEASURED with the reason. The
   spans are read with TraceQL metrics in sub-windows of at most
   `--tempo-metrics-chunk` seconds (default 3600), one guarded read each,
-  unioned; a failed chunk leaves the spans unmeasured. A "Known emitted-telemetry
+  unioned; a failed or stopped chunk leaves the spans unmeasured and the check
+  UNMEASURED with the reason (a FAIL still wins): the traces the orphan check
+  fetched never stand in for the window's span set (K11 review 2026-12-03). The
+  result records `metrics_ok` and `spans_ok`. A "Known emitted-telemetry
   gaps" row that names the item is printed next to a FAIL as a candidate only.
   `--only parity --t1 … --t2 …` (or `--count-window`) runs this check alone
   over the K8a judged window, for the A56/A58 items, where the workers drive at
   their default interval. It takes no k6 log or `--kcal` (refused, exit 2),
   fetches no trace, keeps the shared-sentinel gate and writes
   `soak-extras-parity.json` (`soak report` renders it as `extras-parity`).
-  `--rejudge` takes that file too, and keeps a saved UNQUALIFIED. Its test
+  `--rejudge` takes that file too, and keeps a saved UNQUALIFIED and a saved
+  result-level UNMEASURED (no demo series, or spans unmeasured: read from
+  `metrics_ok`/`spans_ok`, else from the saved reason of an older file) unless
+  an item FAILs; items saved UNMEASURED for no traffic are kept as read (a file
+  saved before the 2026-12-02 gauge rule keeps its gauge items UNMEASURED). Its test
   replays `demo/fixtures/soak-extras-parity.json`, recorded with
   `demo/record_parity_fixture.py --context k8s01 --t1 … --t2 …`. The recorder
   writes label keys only (values of `__name__`, `job` and `cluster` kept) and
@@ -588,7 +596,14 @@ and `runs/<id>/trap.jsonl` is written in any case:
    `demo.sh scale --lang <lang> <n>` without it (demo.sh's normal capacity
    pre-flight) for one recorded above 1. `DEMO_RESTORE=1` skips the capacity
    pre-flight and refuses a scale-up, another running tag and a target at 0
-   replicas: a restore only removes env from apps that already run.
+   replicas: a restore only removes env from apps that already run. After
+   `trap: demo restored to its recorded state` the trap prints `trap:
+   end-of-window verify.py demo: not before <ISO time> (DE-D11 startup
+   grace)`: restore end + 60 s (DE-D11 startup grace) + 15 min (the default
+   `--window`) + 2 min (the default `--settle`), also `demo_verify_after` in
+   `trap.jsonl`. The restore replaces every demo pod, so an earlier `verify.py
+   demo --window 15m --settle 2m` is blocked by its pre-flight. The trap never
+   runs the check itself (K11 review 2026-12-03).
 
 ## Soak-run objects (`render.py`)
 
@@ -644,7 +659,7 @@ own id. A run id is a label value (`soakplatform.RUN_RE`, shared with K1).
 
 ## Evidence
 
-`runs/<id>/` is git-ignored: `state.json` (tag, languages, the HEAD `commit` and `dirty` flag, the running demo `digests` at the window start — since 2026-11-27), `guard.jsonl`
+`runs/<id>/` is git-ignored: `state.json` (tag, languages, the HEAD `commit` and `dirty` flag — `null` with a `dirty_reason` when `git status` failed, since 2026-12-03 — the running demo `digests` at the window start — since 2026-11-27), `guard.jsonl`
 (every read), `windows.jsonl`, `trap.jsonl`, `heartbeat`, `raw/` (k6 logs and, with
 `--hook`, the demo container logs of trap step 1b),
 `count-window.json` and, with `--hook`, `workers.json` (`run`, above),

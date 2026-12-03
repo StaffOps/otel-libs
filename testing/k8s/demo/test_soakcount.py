@@ -13,6 +13,8 @@ import argparse
 import io
 import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -835,6 +837,46 @@ class Passive(unittest.TestCase):
         self.assertNotIn("goroutines", out["node-api"]["rules"])
         self.assertEqual(out["node-api"]["verdict"], "PASS")
 
+    def test_report_only_by_ruling(self):
+        """K11 review LOW-6: --report-only RULES with --ruling: those rules' FAIL
+        reads REPORT-ONLY (FAIL), the container verdict ignores them."""
+        judged = (T0 + 12 * H, T0 + 30 * H)
+        series, _ = sc.passive_series(passive_reader(judged, leak_cid="go-worker"), *judged)
+        fds = {f"go-{a}": [("p1", judged[0] + i * 60, 30.0) for i in range(1080)] for a in verify.DEMO_APPS}
+        rest = {f"go-{a}": 0.0 for a in verify.DEMO_APPS}
+        plain = sc.passive_verdicts(series, fds, rest, judged, ["go"])
+        self.assertEqual(plain["go-worker"]["verdict"], "FAIL")
+        failing = sorted(k for k, v in plain["go-worker"]["rules"].items() if v["verdict"] == "FAIL")
+        self.assertIn("rss", failing)
+        ruling = "owner 2026-12-03: memory report-only in the 2 h window"
+        some = sc.passive_verdicts(series, fds, rest, judged, ["go"], report_only=frozenset({"rss"}), ruling=ruling)
+        self.assertEqual(some["go-worker"]["verdict"], "FAIL")            # the other rules still judged
+        self.assertEqual(some["go-worker"]["rules"]["rss"]["verdict"], sc.REPORT_ONLY_VERDICT)
+        self.assertNotIn("measured", some["go-worker"])                  # same verdict either way
+        out = sc.passive_verdicts(series, fds, rest, judged, ["go"], report_only=frozenset(failing), ruling=ruling)
+        w = out["go-worker"]
+        self.assertEqual((w["verdict"], w["measured"]), ("PASS", "FAIL"))
+        for k in failing:
+            self.assertEqual((w["rules"][k]["verdict"], w["rules"][k]["measured"]), (sc.REPORT_ONLY_VERDICT, "FAIL"))
+            self.assertEqual(w["rules"][k]["report_only_ruling"], ruling)
+        self.assertEqual(out["go-api"]["verdict"], "PASS")
+        self.assertEqual(out["go-api"]["rules"]["rss"]["verdict"], "PASS")   # a PASS stays PASS
+        rest["go-worker"] = 1.0                                           # a restart is never ruled away
+        self.assertEqual(sc.passive_verdicts(series, fds, rest, judged, ["go"], report_only=frozenset(failing),
+                                             ruling=ruling)["go-worker"]["verdict"], "FAIL")
+        self.assertEqual(sc.report_only_rules("rss, working_set", ruling), {"rss", "working_set"})
+        self.assertEqual(sc.report_only_rules(None, None), frozenset())
+        for text, rl in (("rss", None), ("rss", "  "), (None, ruling), ("restarts", ruling), ("rss,nope", ruling),
+                         (",", ruling)):
+            with self.subTest(text=text, ruling=rl), self.assertRaises(sc.InvalidInput):
+                sc.report_only_rules(text, rl)
+        rows = sc.rows_for("passive", {"containers": out, "report_only": {"rules": failing, "ruling": ruling}})
+        by = {item: (v, vals) for item, v, vals in rows["rows"]}
+        self.assertEqual(by["go-worker rss"][0], sc.REPORT_ONLY_VERDICT)
+        self.assertIn(f"report-only by ruling: {ruling}", by["go-worker rss"][1])
+        self.assertTrue(any(ruling in f for f in rows["findings"]))
+        self.assertIn("go-worker: PASS by the ruling (measured FAIL)", rows["findings"])
+
     def test_fd_coverage_per_read_that_ran(self):
         # Re-review HIGH-2: reads of 70 s (period 70 s, about 51 per hour) with every
         # FD sample successful is full coverage, not 51/60.
@@ -868,6 +910,12 @@ class Passive(unittest.TestCase):
         out = sc.passive_verdicts({}, fds, {}, judged, ["go"])
         self.assertEqual(out["go-api"]["rules"]["fds"]["verdict"], "FAIL")
         self.assertIn("several pods", out["go-api"]["rules"]["fds"]["reason"])
+        # K11 review round 2: a pod replacement stays judged under a --report-only ruling.
+        ruled = sc.passive_verdicts({}, fds, {"go-api": 0.0}, judged, ["go"], report_only=frozenset({"fds"}),
+                                    ruling="owner: fds report-only")
+        self.assertEqual(ruled["go-api"]["rules"]["fds"]["verdict"], "FAIL")
+        self.assertNotIn("report_only_ruling", ruled["go-api"]["rules"]["fds"])
+        self.assertEqual(ruled["go-api"]["verdict"], "FAIL")
 
     def test_coverage_inside_the_judged_span(self):
         # Review H4: a 6 h hole in a runtime series makes the container INVALID.
@@ -1120,6 +1168,18 @@ class Report(unittest.TestCase):
             self.assertFalse(p.exists())
             sc.write_report(p, "ok\n", canary)
             self.assertEqual(p.read_text(), "ok\n")
+            # K11 review LOW-3: atomic — a regenerated report replaces the old one in one step,
+            # a failed write keeps the old report and leaves no temp file.
+            sc.write_report(p, "regenerated\n", canary)
+            self.assertEqual(p.read_text(), "regenerated\n")
+            with mock.patch.object(sc.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    sc.write_report(p, "half\n", canary)
+            self.assertEqual(p.read_text(), "regenerated\n")
+            self.assertEqual(sorted(x.name for x in p.parent.iterdir()), ["x.md"])
+            with self.assertRaises(sc.ScanError):
+                sc.write_report(p, f"leak {canary}", canary)
+            self.assertEqual(p.read_text(), "regenerated\n")     # the scan runs before any write
 
     def test_digest_is_not_a_canary_hit(self):
         self.assertEqual(sc.scan_report("img@sha256:" + "0" * 64, None), [])
@@ -1192,12 +1252,95 @@ class ReportProvenance(unittest.TestCase):
                              ("1404f9c", "`git rev-parse refs/tags/soak/r1^{commit}`", []))
 
     def test_commit_tag_and_state_disagree(self):
-        with mock.patch.object(sc, "_git", return_value="1404f9c1f8b16400649b4af03c25a9e58f85b852"):
+        tag_sha = "1404f9c1f8b16400649b4af03c25a9e58f85b852"
+        with mock.patch.object(sc, "_git", return_value=tag_sha), \
+                mock.patch.object(sc, "_git_rc", return_value=(0, "")) as grc:
             commit, _, notes = sc.run_commit("soak/r1", {"commit": "e5f8e4b"})
         self.assertEqual(commit, "1404f9c")
         self.assertIn("e5f8e4b", notes[0])
+        # K11 review MEDIUM-3, round 2: judged on the image and library inputs, not FREEZE_PATHS.
+        self.assertIn("differs outside the image and library inputs only", notes[0])
+        self.assertEqual(grc.call_args.args, ("diff", "--name-only", tag_sha, "e5f8e4b", "--",
+                                              *sc.image_input_pathspecs()))
+        files = "\n".join(f"go/f{i}.go" for i in range(7))
+        for rc, out, want in ((0, files, "WARNING: the two commits differ in 7 image or library input file(s): "
+                                         "go/f0.go, go/f1.go, go/f2.go, go/f3.go, go/f4.go and 2 more"),
+                              (128, "", "image inputs not compared (`git diff` exit 128)"),
+                              (None, "", "image inputs not compared (`git diff` exit none: git did not run)")):
+            with self.subTest(rc=rc), mock.patch.object(sc, "_git", return_value=tag_sha), \
+                    mock.patch.object(sc, "_git_rc", return_value=(rc, out)):
+                self.assertIn(want, sc.run_commit("soak/r1", {"commit": "e5f8e4b"})[2][0])
+        with mock.patch.object(sc, "demo_tag_pathspecs", side_effect=ValueError("demo-tag.sh: no pathspec")):
+            self.assertIn("image inputs not compared (demo-tag.sh: no pathspec)", sc.freeze_diff_note("a", "b"))
         with mock.patch.object(sc, "_git", return_value="1404f9c1f8b16400649b4af03c25a9e58f85b852"):
             self.assertEqual(sc.run_commit("soak/r1", {"commit": "1404f9c"})[2], [])
+
+    def test_image_inputs_come_from_demo_tag_sh(self):
+        """K11 review round 2: one list — demo-tag.sh's pathspecs, parsed — plus the
+        demo manifests and scripts; FREEZE_PATHS stays the run-start dirty check."""
+        import soak  # noqa: PLC0415
+        specs = sc.demo_tag_pathspecs()
+        for want in ("demo", "go", "python/staffops_otel_helper", "nodejs/packages", "dotnet/StaffOps.*",
+                     "testing/k8s/build-demo.sh", ":(exclude,glob)**/*.md"):
+            self.assertIn(want, specs)
+        self.assertEqual(sc.image_input_pathspecs(), specs + sc.DEMO_DIR_INPUTS)
+        self.assertIn("testing/k8s/demo", soak.FREEZE_PATHS)          # unchanged
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "demo-tag.sh"
+            bad.write_text("#!/bin/sh\necho x\n")
+            with self.assertRaises(ValueError):
+                sc.demo_tag_pathspecs(bad)
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_freeze_diff_on_a_real_repository(self):
+        """K11 review round 2: a tests/fixture-only difference is not a WARNING,
+        a go/ or demo-script difference is, and up to 5 files are named."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*a):
+                return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                                       "-c", "commit.gpgsign=false", *a],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(files):
+                for name, text in files.items():
+                    (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                    (repo / name).write_text(text)
+                git("add", "-A")
+                git("commit", "-q", "-m", "c")
+                return git("rev-parse", "HEAD")
+            git("init", "-q")
+            base = commit({"go/x.go": "1", "testing/k8s/demo/demo.sh": "1", "testing/k8s/demo/test_a.py": "1",
+                           "testing/k8s/demo/fixtures/f.json": "1", "testing/k8s/demo/record_parity_fixture.py": "1",
+                           "go/README.md": "1", "testing/k8s/soak/soak.py": "1"})
+            tests_only = commit({"testing/k8s/demo/test_a.py": "2", "testing/k8s/demo/fixtures/f.json": "2",
+                                 "testing/k8s/demo/record_parity_fixture.py": "2", "go/README.md": "2",
+                                 "testing/k8s/soak/soak.py": "2"})
+            go = commit({"go/x.go": "2"})
+            script = commit({"testing/k8s/demo/demo.sh": "2"})
+            with mock.patch.object(sc, "REPO", repo):
+                self.assertTrue(sc.freeze_diff_note(base, tests_only).startswith(
+                    "differs outside the image and library inputs only"))
+                self.assertEqual(sc.freeze_diff_note(tests_only, go),
+                                 "WARNING: the two commits differ in 1 image or library input file(s): go/x.go")
+                self.assertIn("testing/k8s/demo/demo.sh", sc.freeze_diff_note(go, script))
+                self.assertIn("2 image or library input file(s)", sc.freeze_diff_note(base, script))
+
+    def test_dirty_note_whether_or_not_the_tag_resolves(self):
+        """K11 review MEDIUM-2: the state.json dirty note is emitted when the tag
+        resolves too; LOW-1: an unknown tree state (dirty None) is named."""
+        tag_sha = "1404f9c1f8b16400649b4af03c25a9e58f85b852"
+        with mock.patch.object(sc, "_git", return_value=tag_sha):
+            commit, source, notes = sc.run_commit("soak/r1", {"commit": "1404f9c", "dirty": True})
+            self.assertEqual((commit, notes), ("1404f9c", ["state.json records a dirty tree at the run start"]))
+            self.assertIn("refs/tags/soak/r1", source)
+            _, _, unknown = sc.run_commit("soak/r1", {"commit": "1404f9c", "dirty": None,
+                                                      "dirty_reason": "`git status` exit 128"})
+            self.assertEqual(unknown, ["state.json could not record the tree state at the run start "
+                                       "(`git status` exit 128)"])
+            self.assertEqual(sc.run_commit("soak/r1", {"commit": "1404f9c", "dirty": False})[2], [])
+            self.assertEqual(sc.run_commit("soak/r1", {"commit": "1404f9c"})[2], [])   # older state.json
 
     def test_tag_not_found_falls_back_to_state(self):
         with mock.patch.object(sc, "_git", return_value=None) as g:
@@ -1568,6 +1711,37 @@ class Cli(unittest.TestCase):
         self.assertIn("PASS", out)
         rc, out = self.run_soak(["--langs", "go", "soak", "gate", "--run", "r1"], reader=FakeReader())
         self.assertEqual(rc, 1)
+
+    def test_passive_report_only_cli(self):
+        """K11 review LOW-6: the flags on the CLI, refused before any read when bad."""
+        start = T0 - 30 * H
+        judged = (start + 12 * H, start + 30 * H)
+        r = passive_reader(judged, leak_cid="go-worker")
+        r.raw["kube_pod_container_status_restarts_total"] = [
+            ser({"pod": f"demo-go-{a}-1-x"}, [(start - 30, 0), (judged[1] - 60, 0)]) for a in verify.DEMO_APPS]
+        with (self.d / "guard.jsonl").open("w") as fh:
+            for i in range(1080):
+                fh.write(json.dumps({"fd": {"at": judged[0] + i * 60, "containers": {
+                    f"go-{a}": {"fds": 20} for a in verify.DEMO_APPS}}}) + "\n")
+        base = ["--langs", "go", "soak", "passive", "--run", "r1", "--start", str(start)]
+        for extra, want in ((["--report-only", "rss"], "--ruling"), (["--ruling", "x"], "--ruling"),
+                            (["--report-only", "restarts", "--ruling", "x"], "unknown rule")):
+            rc, out = self.run_soak(base + extra, reader=FakeReader())   # no read: FakeReader has no answers
+            self.assertEqual(rc, 2, out)
+            self.assertIn(want, out)
+        rc, out = self.run_soak(base, reader=r)
+        self.assertEqual(rc, 1, out)
+        failing = sorted(m.group(1) for m in re.finditer(r"^FAIL +go-worker (\w+):", out, re.M))
+        self.assertIn("rss", failing)
+        (self.d / "soak-passive.json").rename(self.d / "soak-passive.plain.json")
+        rc, out = self.run_soak(base + ["--report-only", ",".join(failing), "--ruling", "owner 2026-12-03: R"],
+                                reader=r)
+        self.assertEqual(rc, 0, out)
+        self.assertIn(sc.REPORT_ONLY_VERDICT, out)
+        data = json.loads((self.d / "soak-passive.json").read_text())
+        self.assertEqual(data["report_only"]["rules"], failing)
+        self.assertEqual(data["report_only"]["ruling"], "owner 2026-12-03: R")
+        self.assertEqual(data["containers"]["go-worker"]["measured"], "FAIL")
 
     def test_verify_registers_the_mode(self):
         with mock.patch.object(sc, "main_soak", return_value=0) as m:

@@ -1136,11 +1136,38 @@ def passive_coverage(r: sp.Reader, start: float, end: float, fds: dict, langs,
     return out, queries
 
 
+# K11 review LOW-6 (2026-12-03): the slope rules an owner ruling may make
+# report-only (``--report-only``); never ``restarts``.
+REPORT_ONLY_RULES = tuple(r[0] for r in PASSIVE_METRICS) + ("fds",)
+REPORT_ONLY_VERDICT = "REPORT-ONLY (FAIL)"
+SEVERAL_PODS = "several pods in the judged span"
+
+
+def report_only_rules(text: str | None, ruling: str | None) -> frozenset[str]:
+    """The ``--report-only`` rule set, validated with its ``--ruling``: both or
+    neither; every name one of ``REPORT_ONLY_RULES``. InvalidInput otherwise."""
+    if text is None and ruling is None:
+        return frozenset()
+    if not text or not (ruling or "").strip():
+        raise InvalidInput("--report-only and --ruling go together (the ruling text is recorded)")
+    rules = [r.strip() for r in text.split(",") if r.strip()]
+    bad = [r for r in rules if r not in REPORT_ONLY_RULES]
+    if bad or not rules:
+        raise InvalidInput(f"--report-only: unknown rule(s) {bad or [text]}; one of {', '.join(REPORT_ONLY_RULES)}")
+    return frozenset(rules)
+
+
 def passive_verdicts(series: dict, fds: dict, restart: dict, judged: tuple[float, float], langs,
-                     cov: dict | None = None) -> dict:
+                     cov: dict | None = None, report_only: frozenset[str] = frozenset(),
+                     ruling: str | None = None) -> dict:
     """container id -> rule -> verdict (S-D5), restarts 0, FDs from the sweep.
     A judged series below the coverage minimum in any hour or in total makes the
-    container INVALID (``platform: telemetry gap``), unless it restarted (FAIL)."""
+    container INVALID (``platform: telemetry gap``), unless it restarted (FAIL).
+    A rule in ``report_only`` (an owner ruling, recorded as ``ruling``) is not
+    judged: its FAIL reads ``REPORT-ONLY (FAIL)`` and the container verdict
+    ignores the rule (its gaps and NODATA too); the verdict with the rule judged
+    is kept as ``measured`` when it differs. A FAIL for several pods in the
+    judged span (a pod replacement) stays judged, as ``restarts`` does."""
     start, end = judged
     out: dict[str, dict] = {}
     for lang in langs:
@@ -1158,7 +1185,7 @@ def passive_verdicts(series: dict, fds: dict, restart: dict, judged: tuple[float
                 pts = [pt for _p, _c, ps in found for pt in ps]
                 v = judge_slope(pts, start, end, median_bins=rule in MEDIAN_BIN_RULES)
                 if len(pods) > 1:
-                    v.update(verdict="FAIL", reason=f"several pods in the judged span {pods}")
+                    v.update(verdict="FAIL", reason=f"{SEVERAL_PODS} {pods}")
                 if rule == "python_fds":
                     v["report_only"] = True
                 rules[rule] = v
@@ -1166,29 +1193,46 @@ def passive_verdicts(series: dict, fds: dict, restart: dict, judged: tuple[float
             rules["fds"] = judge_slope([(t, v) for _p, t, v in fdp], start, end)
             fd_pods = sorted({p for p, t, _v in fdp if start <= t <= end})
             if len(fd_pods) > 1:
-                rules["fds"].update(verdict="FAIL", reason=f"several pods in the judged span {fd_pods}")
+                rules["fds"].update(verdict="FAIL", reason=f"{SEVERAL_PODS} {fd_pods}")
             rules["restarts"] = ({"verdict": "PASS" if restart[cid] == 0 else "FAIL", "increase": restart[cid]}
                                  if cid in restart else {"verdict": "NODATA"})
             if lang == "node":
                 rules["runtime"] = {"verdict": "n/a", "reason": "no Node.js runtime metrics (AG12)"}
-            judged_rules = [k for k, v in rules.items() if not v.get("report_only") and k != "runtime"]
-            gaps = []
+            all_judged = [k for k, v in rules.items() if not v.get("report_only") and k != "runtime"]
             for rule, c in ((cov or {}).get(cid) or {}).items():
                 if rule in rules:      # always recorded (K8a review 2026-11-25 MEDIUM-2)
                     rules[rule]["coverage"] = c
-                if rule in judged_rules and not c["ok"]:
-                    gaps.append(f"{rule} total {c['total']}, hours below {COVERAGE_MIN}: {c['low_hours']}")
-            if rules["restarts"]["verdict"] == "FAIL":
-                verdict = "FAIL"
-            elif gaps:
-                verdict = "INVALID"
-            else:
-                verdict = ("FAIL" if any(rules[k]["verdict"] == "FAIL" for k in judged_rules) else
-                           "NODATA" if any(rules[k]["verdict"] == "NODATA" for k in judged_rules) else "PASS")
+            verdict, gaps = _container_verdict(rules, all_judged, cov, cid)
+            # K11 review round 2: a FAIL from a pod replacement ("several pods in the
+            # judged span") stays judged, as a restart does: the ruling covers slopes only.
+            ruled = [k for k in all_judged if k in report_only
+                     and not str(rules[k].get("reason") or "").startswith(SEVERAL_PODS)]
+            if ruled:
+                judged_rules = [k for k in all_judged if k not in report_only]
+                measured = verdict
+                verdict, gaps = _container_verdict(rules, judged_rules, cov, cid)
+                for k in ruled:
+                    rules[k]["report_only_ruling"] = ruling
+                    if rules[k]["verdict"] == "FAIL":
+                        rules[k].update(measured="FAIL", verdict=REPORT_ONLY_VERDICT)
             out[cid] = {"verdict": verdict, "rules": rules}
+            if ruled and measured != verdict:
+                out[cid]["measured"] = measured
             if gaps:
                 out[cid]["reason"] = "platform: telemetry gap (" + "; ".join(gaps) + ")"
     return out
+
+
+def _container_verdict(rules: dict, judged_rules: list[str], cov: dict | None, cid: str) -> tuple[str, list[str]]:
+    """(container verdict, coverage gaps) over ``judged_rules``."""
+    gaps = [f"{rule} total {c['total']}, hours below {COVERAGE_MIN}: {c['low_hours']}"
+            for rule, c in ((cov or {}).get(cid) or {}).items() if rule in judged_rules and not c["ok"]]
+    if rules["restarts"]["verdict"] == "FAIL":
+        return "FAIL", gaps
+    if gaps:
+        return "INVALID", gaps
+    return ("FAIL" if any(rules[k]["verdict"] == "FAIL" for k in judged_rules) else
+            "NODATA" if any(rules[k]["verdict"] == "NODATA" for k in judged_rules) else "PASS"), gaps
 
 
 def coverage(r: sp.Reader, at: float, lookback: int, langs, interval: int = EXPORT_INTERVAL_S) -> dict:
@@ -1374,12 +1418,21 @@ def rows_for(name: str, data: dict) -> dict:
     """The report section of one action's JSON."""
     rows, findings = [], list(data.get("findings") or [])
     if name == "passive":
+        ro = data.get("report_only") or {}
+        if ro:
+            findings.append(f"report-only by ruling: {', '.join(ro.get('rules') or [])} ({ro.get('ruling')}); "
+                            f"a FAIL of these rules reads {REPORT_ONLY_VERDICT} and no container verdict counts it")
         for cid, c in sorted((data.get("containers") or {}).items()):
+            if c.get("measured"):
+                findings.append(f"{cid}: {c['verdict']} by the ruling (measured {c['measured']})")
             for rule, v in sorted(c["rules"].items()):
                 vals = ", ".join(f"{k} {_fmt(v[k])}" for k in ("samples", "median", "slope_per_h",
                                                                 "second_half_slope_per_h", "limit_per_h",
                                                                 "ratio_report_only", "increase") if v.get(k) is not None)
-                rows.append((f"{cid} {rule}", v["verdict"], vals or v.get("reason", "")))
+                vals = vals or v.get("reason", "")
+                if v.get("verdict") == REPORT_ONLY_VERDICT:
+                    vals = f"{vals}; report-only by ruling: {v.get('report_only_ruling')}".lstrip("; ")
+                rows.append((f"{cid} {rule}", v["verdict"], vals))
     elif name == "gate":
         for svc, v in sorted((data.get("span_metrics") or {}).items()):
             rows.append((f"span metrics {svc}", v, ""))
@@ -1424,14 +1477,72 @@ def rows_for(name: str, data: dict) -> dict:
     return {"rows": rows, "findings": findings, "queries": data.get("queries") or [], "window": data.get("window")}
 
 
+def _git_rc(*argv: str) -> tuple[int | None, str]:
+    """One read-only git call in the repo: (exit code, stripped stdout); the
+    code is None when git did not run (missing, timeout). Callers that must tell
+    a failure from an empty answer (``git status``, ``git diff --quiet``) use it."""
+    try:
+        p = subprocess.run(["git", "-C", str(REPO), *argv], capture_output=True, text=True, timeout=10)
+    except (subprocess.SubprocessError, OSError):
+        return None, ""
+    return p.returncode, (p.stdout or "").strip()
+
+
 def _git(*argv: str) -> str | None:
     """One read-only git call in the repo; None on any failure or no output."""
+    rc, out = _git_rc(*argv)
+    return (out or None) if rc == 0 else None
+
+
+DEMO_TAG_SH = HERE / "demo" / "demo-tag.sh"
+# The demo manifests and scripts under testing/k8s/demo are image inputs too;
+# its tests, fixtures and the fixture recorder are not (K11 review round 2).
+DEMO_DIR_INPUTS = ("testing/k8s/demo", ":(exclude,glob)testing/k8s/demo/**/test_*.py",
+                   ":(exclude)testing/k8s/demo/fixtures", ":(exclude)testing/k8s/demo/record_parity_fixture.py")
+
+
+def demo_tag_pathspecs(path: Path = DEMO_TAG_SH) -> tuple[str, ...]:
+    """The pathspecs of ``demo-tag.sh``'s ``git log -1 --format=%h -- …`` call,
+    parsed from the script (the single list of the demo image and library
+    inputs, ``*.md`` excluded). ValueError when the call is not found."""
+    import shlex  # noqa: PLC0415
+
+    text = path.read_text()
+    m = re.search(r"git -C \"\$root\" log -1 --format=%h --(.*?)\)[ \t]*$", text, re.S | re.M)
+    if not m:
+        raise ValueError(f"{path.name}: the `git log -1 --format=%h --` call not found")
+    specs = tuple(shlex.split(m.group(1).replace("\\\n", " ")))
+    if not specs:
+        raise ValueError(f"{path.name}: no pathspec")
+    return specs
+
+
+def image_input_pathspecs() -> tuple[str, ...]:
+    """The image and library inputs a tag-vs-state commit difference is judged
+    on: ``demo-tag.sh``'s list plus ``DEMO_DIR_INPUTS``. Not ``soak.FREEZE_PATHS``,
+    which stays the run-start dirty check (it includes the demo tests)."""
+    return demo_tag_pathspecs() + DEMO_DIR_INPUTS
+
+
+def freeze_diff_note(tag_commit: str, recorded: str, shown: int = 5) -> str:
+    """How the tag's commit and the state.json commit differ, judged on the
+    image and library inputs (K11 review MEDIUM-3, round 2, 2026-12-03):
+    ``git diff --name-only <tag> <state> -- <image_input_pathspecs()>`` empty →
+    outside them only; files → a WARNING naming up to ``shown`` of them; a
+    failed diff (or an unreadable ``demo-tag.sh``) → not compared."""
     try:
-        out = subprocess.run(["git", "-C", str(REPO), *argv], capture_output=True, text=True,
-                             check=True, timeout=10).stdout.strip()
-    except (subprocess.SubprocessError, OSError):
-        return None
-    return out or None
+        paths = image_input_pathspecs()
+    except (OSError, ValueError) as exc:
+        return f"image inputs not compared ({exc})"
+    rc, out = _git_rc("diff", "--name-only", tag_commit, recorded, "--", *paths)
+    if rc != 0:
+        return f"image inputs not compared (`git diff` exit {rc if rc is not None else 'none: git did not run'})"
+    files = [f for f in out.splitlines() if f.strip()]
+    if not files:
+        return "differs outside the image and library inputs only (demo-tag.sh list + demo manifests and scripts)"
+    more = f" and {len(files) - shown} more" if len(files) > shown else ""
+    return (f"WARNING: the two commits differ in {len(files)} image or library input file(s): "
+            f"{', '.join(files[:shown])}{more}")
 
 
 def head_label() -> str | None:
@@ -1447,22 +1558,26 @@ def run_commit(tag: str | None, state: dict) -> tuple[str | None, str | None, li
     """The soaked commit (K-D16): the commit of the run's tag (``git rev-parse
     --verify -q refs/tags/<tag>^{commit}``), else the commit ``state.json``
     recorded, else None. Returns (short commit, source, notes); a tag that is
-    not found, and a state.json commit that differs from the tag's, are named
-    in the notes."""
+    not found, a state.json commit that differs from the tag's (with whether
+    they differ inside the freeze paths), and a dirty or unknown tree state in
+    state.json (whether or not the tag resolves) are named in the notes."""
     notes: list[str] = []
     recorded = state.get("commit") if isinstance(state.get("commit"), str) else None
     given = bool(tag) and tag != "none"
     full = _git("rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{commit}}") if given else None
     if given and not full:
         notes.append(f"tag `{tag}` not found")
+    if full and recorded and not full.startswith(recorded) and not recorded.startswith(full[:7]):
+        notes.append(f"state.json records commit `{recorded}`, the tag points at `{full[:7]}`: "
+                     + freeze_diff_note(full, recorded))
+    if state.get("dirty"):
+        notes.append("state.json records a dirty tree at the run start")
+    elif "dirty" in state and state.get("dirty") is None:
+        notes.append("state.json could not record the tree state at the run start"
+                     + (f" ({state['dirty_reason']})" if state.get("dirty_reason") else ""))
     if full:
-        short = full[:7]
-        if recorded and not full.startswith(recorded) and not recorded.startswith(short):
-            notes.append(f"state.json records commit `{recorded}`, the tag points at `{short}`")
-        return short, f"`git rev-parse refs/tags/{tag}^{{commit}}`", notes
+        return full[:7], f"`git rev-parse refs/tags/{tag}^{{commit}}`", notes
     if recorded:
-        if state.get("dirty"):
-            notes.append("state.json records a dirty tree at the run start")
         return recorded[:7], "recorded in state.json", notes
     return None, None, notes
 
@@ -1560,7 +1675,17 @@ def write_report(path: Path, text: str, canary: str | None) -> None:
     if hits:
         raise ScanError(f"report not written: secret scan hit {sorted(set(hits))}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    # K11 review LOW-3: atomic — a temp file in the same directory, then os.replace (overwriting a
+    # regenerated report is intended); a crash never leaves a half-written report.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 # ── the CLI ──
@@ -1664,6 +1789,8 @@ def main_soak(b: verify.Backends, args, now: float, reader: sp.Reader | None = N
 
 
 def action_passive(r: sp.Reader, args, langs, d: Path) -> dict:
+    ruling = getattr(args, "ruling", None)
+    report_only = report_only_rules(getattr(args, "report_only", None), ruling)   # before any read
     start = float(args.start)
     judged = (start + args.warmup, start + args.warmup + args.judged)
     series, queries = passive_series(r, judged[0], judged[1])
@@ -1672,8 +1799,13 @@ def action_passive(r: sp.Reader, args, langs, d: Path) -> dict:
     cov, cq = passive_coverage(r, judged[0], judged[1], fds, langs, args.export_interval,
                                fd_reads(d / "guard.jsonl"))
     out = {"window": f"warm-up {sp.iso(start)}..{sp.iso(judged[0])}, judged {sp.iso(judged[0])}..{sp.iso(judged[1])}",
-           "containers": passive_verdicts(series, fds, rest, judged, langs, cov), "queries": queries + cq + [rq],
+           "containers": passive_verdicts(series, fds, rest, judged, langs, cov, report_only, ruling),
+           "queries": queries + cq + [rq],
            "fd_source": "guard.jsonl exec sweep (ls -1 /proc/1/fd, lines counted)"}
+    if report_only:
+        out["report_only"] = {"rules": sorted(report_only), "ruling": ruling,
+                              "effect": f"a FAIL of these rules reads {REPORT_ONLY_VERDICT}; the container "
+                                        "verdicts ignore them (measured verdict kept as `measured`)"}
     return out
 
 
@@ -1863,6 +1995,11 @@ def add_parser(sub) -> None:
     p.add_argument("--run", required=True, help="soak run id (directory under testing/k8s/soak/runs/)")
     p.add_argument("--out-dir", type=Path, default=None, help="default testing/k8s/soak/runs/<run>/")
     p.add_argument("--start", type=float, help="passive: window start (epoch s), required")
+    p.add_argument("--report-only", default=None, metavar="RULES",
+                   help="passive: comma list of slope rules (" + ", ".join(REPORT_ONLY_RULES) + ") whose FAIL "
+                        f"reads {REPORT_ONLY_VERDICT}; the container verdicts ignore them; needs --ruling")
+    p.add_argument("--ruling", default=None, metavar="TEXT",
+                   help="passive: the owner ruling behind --report-only, recorded in soak-passive.json")
     p.add_argument("--warmup", type=verify._duration, default=verify._duration("12h"))
     p.add_argument("--judged", type=verify._duration, default=verify._duration("18h"))
     p.add_argument("--lookback", type=verify._duration, default=verify._duration("30m"), help="gate lookback")

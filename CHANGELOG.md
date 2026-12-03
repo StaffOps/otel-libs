@@ -5473,6 +5473,24 @@ Unsupported instrumentation versions, task A10 (P18):
     added and nine are removed:
     - added: an `accepted` entry for the Python demo schema DDL span (DE-D7);
     - removed: the nine `unmeasured` entries scoped to run `k8b-20261125`.
+- **Soak tooling: K11 review fixes (2026-12-03, design K-D16, K-D21 and S-D5
+  corrections of that date).**
+  - **SR10:** a failed or stopped TraceQL span read leaves parity UNMEASURED
+    in a full `extras` run too; the fetched orphan-check traces no longer
+    stand in for the window's spans. `--rejudge` keeps a saved result-level
+    UNMEASURED (no demo series, spans unmeasured) instead of turning it PASS;
+    a FAIL still wins. `--tempo-rate` above 10 reads per minute is refused.
+  - **Provenance:** the report says whether the tag and `state.json` commits
+    differ in the demo image and library inputs (`demo-tag.sh`'s list plus the
+    demo manifests and scripts), naming up to 5 files, notes a dirty tree whether or not
+    the tag resolves, and is written atomically. A failed `git status` is
+    recorded as `dirty: null` with a reason.
+  - **Trap:** after the demo restore it prints the earliest time for the
+    end-of-window `verify.py demo` (restore end + 60 s + 15 min + 2 min).
+  - **`verify.py soak passive --report-only RULES --ruling TEXT`:** those
+    slope rules' FAIL reads `REPORT-ONLY (FAIL)` and no container verdict
+    counts it; the ruling is recorded and rendered by `soak report`.
+  - `record_parity_fixture.py` refuses `--t2` not after `--t1`.
 - **`verify.py demo`: expectations for the .NET C20/A42 demo image (DE23,
   2026-11-30).** The new .NET demo images are deployed at `8d01d10`; the
   other languages stay at `7080d19`.

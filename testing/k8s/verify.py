@@ -366,6 +366,9 @@ LOG_RECORDS_PER_SECOND = 360 / 900
 OK_ORDERS_PER_SECOND = 7 / 50
 MIN_SETTLE = 120  # DE-D11: the service_graph connector flushes every 60 s.
 STARTUP_GRACE = 60  # DE-D11 r3.6: the window starts >= 60 s after the youngest app pod start.
+# `verify.py demo` --window / --settle defaults; soak.py's trap reads them (K11 review round 2).
+DEMO_WINDOW_DEFAULT = "15m"
+DEMO_SETTLE_DEFAULT = "2m"
 # DE-D11 M7 (owner decision 2026-11-18, option A): check g scans the run window plus
 # the first STARTUP_SCAN seconds after each pod start, not everything since the
 # earliest start (pods about 14 h old meant about 10 000 trace fetches).
@@ -1979,10 +1982,10 @@ def main(argv: list[str] | None = None) -> int:
     smoke.add_argument("--run", required=True, help="the run id passed to smoke-jobs.sh (RUN)")
     demo = sub.add_parser("demo", help="check one demo run (specs/demo-environment DE-D11)")
     demo.add_argument("--run", required=True, help="the demo run id (resource attribute otel_libs.run)")
-    demo.add_argument("--window", type=_duration, default=_duration("15m"),
-                      help="window W (default 15m)")
-    demo.add_argument("--settle", type=_duration, default=_duration("2m"),
-                      help=f"settle delay, at least {MIN_SETTLE}s (default 2m)")
+    demo.add_argument("--window", type=_duration, default=_duration(DEMO_WINDOW_DEFAULT),
+                      help=f"window W (default {DEMO_WINDOW_DEFAULT})")
+    demo.add_argument("--settle", type=_duration, default=_duration(DEMO_SETTLE_DEFAULT),
+                      help=f"settle delay, at least {MIN_SETTLE}s (default {DEMO_SETTLE_DEFAULT})")
     demo.add_argument("--expected", type=Path, default=EXPECTED_JSON,
                       help="expected cells (default testing/k8s/demo/expected.json)")
     demo.add_argument("--max-log-traces", type=int, default=200,

@@ -207,6 +207,13 @@ python3 -I testing/k8s/verify.py platform --run "$RUN" \
   --fakeotlp-image harbor.staffops.space/development/otel-libs-fakeotlp:<tag>@sha256:<digest>
 ```
 
+After a soak run's trap restores the demo, every demo pod is new: the
+end-of-window `verify.py demo` (default `--window 15m --settle 2m`) cannot run
+before restore end + 60 s startup grace + 15 min + 2 min (DE-D11). The trap
+prints that time (`trap: end-of-window verify.py demo: not before <ISO time>
+(DE-D11 startup grace)`) and does not run the check
+([`soak/README.md`](soak/README.md#the-trap-exit-int-term-hup)).
+
 `platform` (specs/soak-simulation K1, r6.2; code in `soakplatform.py`) is the
 soak's platform snapshot and entry gate, read-only apart from one `kubectl
 exec` per demo container that reads `/proc/1/comm` and `/proc/1/cmdline`
@@ -327,10 +334,10 @@ refused (the Go demo's cap, demo task DE16). Options and window rules:
 | Action (`verify.py soak <action> --run <id>`) | Reads | Writes (`runs/<id>/`) |
 |---|---|---|
 | `gate` | span metrics per demo job, runtime-metric coverage over `--lookback` | `soak-gate.json` |
-| `passive --start <epoch> --warmup <d> --judged <d>` | S-D5 rules per container (memory, threads, goroutines, .NET thread pool, FDs from `guard.jsonl`, restarts) | `soak-passive.json` |
+| `passive --start <epoch> --warmup <d> --judged <d>` (`--report-only rss,working_set --ruling "<owner ruling>"`: those slope rules' FAIL reads `REPORT-ONLY (FAIL)`, the container verdicts ignore them, the ruling is recorded; never `restarts`, nor a several-pods FAIL) | S-D5 rules per container (memory, threads, goroutines, .NET thread pool, FDs from `guard.jsonl`, restarts) | `soak-passive.json` |
 | `count --t1 --t2 --k6-log --workers … --kcal <soak-cal.json>` (the `count_args` of `count-window.json`) | copy `otel_libs_soak_fixed_spans_total` per service against the K-cal bounds; gateway `span_metrics` cross-check; drain | `soak-count.json` |
 | `cal --input kcal-input.json` | k per cell, integral and equal over two repeats; rate cap vs drain | `soak-cal.json` |
-| `extras --count-window … --kcal …` (`--rejudge <soak-extras.json>`: the saved SR10 items against the current allowlist, offline; `--only parity --t1 … --t2 …`: SR10 alone, no k6 log or `--kcal`, no trace fetched, written to `soak-extras-parity.json` and reported as `extras-parity`; `--tempo-metrics-chunk`: TraceQL metrics sub-window, default 3600 s) | api → backend failed share, secret canary, SR9 orphans, SR10 parity against `soak/sr10-gaps.json`, per-severity Loki counts; Tempo reads rate- and memory-guarded | `soak-extras.json` |
+| `extras --count-window … --kcal …` (`--tempo-rate` at most 10/min; `--rejudge <soak-extras.json>`: the saved SR10 items against the current allowlist, offline, a saved result-level UNMEASURED kept; `--only parity --t1 … --t2 …`: SR10 alone, no k6 log or `--kcal`, no trace fetched, written to `soak-extras-parity.json` and reported as `extras-parity`; `--tempo-metrics-chunk`: TraceQL metrics sub-window, default 3600 s) | api → backend failed share, secret canary, SR9 orphans, SR10 parity against `soak/sr10-gaps.json`, per-severity Loki counts; Tempo reads rate- and memory-guarded | `soak-extras.json` |
 | `shut --input shut-input.json` | old process's count by `service_instance_id`, exit within grace | `soak-shut.json` |
 | `identity --input identity-input.json` | K3: a new `service.instance.id` per pod, the same in Prometheus, the copy, Loki and Tempo | `soak-identity.json` |
 | `labels --input identity-input.json` | K5: `job`, `instance`, promoted resource labels; series counts before and after each roll | `soak-labels.json` |
@@ -340,7 +347,12 @@ refused (the Go demo's cap, demo task DE16). Options and window rules:
 file (mode 0600, never overwriting), for a re-derivation next to the recorded
 one. Durations take one unit (`630m`, not `10h30m`). `report` writes as
 "Commit" the commit of the run's tag (or of `state.json`), HEAD only as
-"generated at"; image digests from `snapshot.json`, else from the live demo
+"generated at"; when the tag's commit and the `state.json` commit differ, the
+note says whether they differ outside the image and library inputs only
+(`demo-tag.sh`'s pathspecs plus the demo manifests and scripts, not the demo
+tests or fixtures) or warns, naming up to 5 files; a dirty or unknown tree state recorded in
+`state.json` is noted whether or not the tag resolves; the report is written
+atomically. Image digests from `snapshot.json`, else from the live demo
 Deployments when their tag equals the run's, else "not recorded". Results and
 verdicts per language: [`specs/soak-simulation/reports/README.md`](../../specs/soak-simulation/reports/README.md).
 

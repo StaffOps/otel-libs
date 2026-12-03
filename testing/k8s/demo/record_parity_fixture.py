@@ -187,6 +187,9 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.compact is None and (args.t1 is None or args.t2 is None):
         p.error("--t1 and --t2 are required (or --compact <in> --out <out>)")
+    if args.compact is None and not args.t2 > args.t1:
+        # K11 review LOW-7 (2026-12-03): an empty or reversed window is refused before any read.
+        p.error(f"--t2 {args.t2:g} is not after --t1 {args.t1:g}")
     return args
 
 

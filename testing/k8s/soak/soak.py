@@ -606,6 +606,20 @@ def save_k6_log(kube: "Kube", d: Path, name: str) -> tuple[str | None, str]:
 
 # ── the trap ───────────────────────────────────────────────────────────────
 
+# K11 review MEDIUM-4 (2026-12-03): the restore replaces every demo pod, so the
+# end-of-window ``verify.py demo`` check cannot run before restore end + the DE-D11
+# startup grace (60 s) + its default window (15 min) + its default settle (2 min).
+# The trap only prints the time; it never runs the check.
+DEMO_VERIFY_WINDOW_S = guard.verify._duration(guard.verify.DEMO_WINDOW_DEFAULT)
+DEMO_VERIFY_SETTLE_S = guard.verify._duration(guard.verify.DEMO_SETTLE_DEFAULT)
+
+
+def demo_verify_after(restored_at: float) -> float:
+    """The earliest time the end-of-window ``verify.py demo`` (default window and
+    settle) can judge pods started by the restore that ended at ``restored_at``."""
+    return restored_at + guard.verify.STARTUP_GRACE + DEMO_VERIFY_WINDOW_S + DEMO_VERIFY_SETTLE_S
+
+
 @dataclass
 class TrapResult:
     saved: list[str] = field(default_factory=list)
@@ -616,6 +630,7 @@ class TrapResult:
     left: list[str] = field(default_factory=list)
     label_written: bool = False
     demo_restored: bool = False
+    demo_verify_after: float | None = None
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -723,6 +738,7 @@ def trap(kube: Kube, run: str, d: Path, *, state: dict, demo_sh: list[str],
                 if proc.returncode != 0:
                     raise SoakError(f"demo.sh scale --lang {lang} {n} exit {proc.returncode}")
         res.demo_restored = True
+        res.demo_verify_after = demo_verify_after(time.time())
 
     try:
         _step(res, "k6 logs", save_logs)
@@ -737,7 +753,8 @@ def trap(kube: Kube, run: str, d: Path, *, state: dict, demo_sh: list[str],
                                              "demo_logs": res.demo_logs,
                                              "deleted": res.deleted, "left": res.left,
                                              "label_written": res.label_written,
-                                             "demo_restored": res.demo_restored, "errors": res.errors})
+                                             "demo_restored": res.demo_restored,
+                                             "demo_verify_after": res.demo_verify_after, "errors": res.errors})
         except OSError as exc:
             res.errors.append(f"trap.jsonl: {exc}")
     for line in (f"trap: saved {len(res.saved)} k6 log(s) {res.log_bytes or ''}".rstrip(),
@@ -747,6 +764,8 @@ def trap(kube: Kube, run: str, d: Path, *, state: dict, demo_sh: list[str],
                  "trap: namespace label set to ambient" if res.label_written
                  else "trap: namespace label already ambient (no write)",
                  "trap: demo restored to its recorded state" if res.demo_restored else "",
+                 (f"trap: end-of-window verify.py demo: not before {guard.sp.iso(res.demo_verify_after)} "
+                  "(DE-D11 startup grace)") if res.demo_verify_after is not None else "",
                  *(f"trap: ERROR {e}" for e in res.errors)):
         if line:
             log(line)
@@ -1418,8 +1437,16 @@ def provenance(kube: Kube, tag: str, langs: list[str]) -> dict:
     are dirty, and the running demo digests at the window start (read-only
     gets; a failed read records the reason instead)."""
     commit = soakcount._git("rev-parse", "HEAD")
-    out: dict = {"commit": commit,
-                 "dirty": bool(soakcount._git("status", "--porcelain", "--", *FREEZE_PATHS)) if commit else None}
+    out: dict = {"commit": commit, "dirty": None}
+    if not commit:
+        out["dirty_reason"] = "`git rev-parse HEAD` failed: tree state not read"
+    else:
+        # K11 review LOW-1 (2026-12-03): a failed `git status` is unknown (None + reason), never clean.
+        rc, porcelain = soakcount._git_rc("status", "--porcelain", "--", *FREEZE_PATHS)
+        if rc == 0:
+            out["dirty"] = bool(porcelain)
+        else:
+            out["dirty_reason"] = ("`git status` did not run" if rc is None else f"`git status` exit {rc}")
     try:
         deps = kube.get(["deployments", "-l", DEMO_SELECTOR]).get("items") or []
         pods = kube.get(["pods"]).get("items") or []

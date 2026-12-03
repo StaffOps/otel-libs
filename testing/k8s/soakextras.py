@@ -79,6 +79,7 @@ DEFAULT_SAMPLE = 50                                  # per reservoir cell (SR15 
 SDK_BSP_DELAY_S = 5.0                                # OTEL_BSP_SCHEDULE_DELAY default 5000 ms (the demo apps set none)
 # Tempo reads (platform owner, 2026-11-26, after tempo-0 was OOMKilled at 15:53:35Z by parallel reads):
 DEFAULT_TEMPO_RATE = 10.0                            # reads per minute, strictly sequential
+MAX_TEMPO_RATE = 10.0                                # the platform owner's ceiling (design: 10 reads/min)
 DEFAULT_TEMPO_MEM_STOP = 3 * 2**30                   # stop at a tempo-0 working set of 3 GiB (75 % of the 4 GiB limit, platform 085be8f)
 TEMPO_BATCH = 10                                     # memory read before every batch of 10 reads
 TEMPO_MAX_ERRORS = 3                                 # consecutive failed reads stop every further read
@@ -186,8 +187,10 @@ class TempoGuard:
     def __init__(self, src: Sources, rate_per_min: float = DEFAULT_TEMPO_RATE, mem_stop: float = DEFAULT_TEMPO_MEM_STOP,
                  *, clock=time.monotonic, sleep=time.sleep, wall=time.time, batch: int = TEMPO_BATCH,
                  max_errors: int = TEMPO_MAX_ERRORS) -> None:
-        if rate_per_min <= 0:
+        if not rate_per_min > 0:
             raise InputError("--tempo-rate must be > 0 reads per minute")
+        if rate_per_min > MAX_TEMPO_RATE:
+            raise InputError(f"--tempo-rate {rate_per_min:g} is above the {MAX_TEMPO_RATE:g} reads per minute ceiling")
         self.src, self.interval, self.mem_stop = src, 60.0 / rate_per_min, mem_stop
         self.rate_per_min = rate_per_min
         self.clock, self.sleep, self.wall = clock, sleep, wall
@@ -1211,7 +1214,9 @@ def rejudge(saved: dict, entries: list[dict], accept_proposed: bool = False, run
     (``unmeasured`` entry → UNMEASURED, an ``accepted`` entry → documented,
     else FAIL). No backend read. A saved UNQUALIFIED verdict (dirty shared
     sentinels when the items were read) stays UNQUALIFIED with its reason; the
-    re-judged verdict is kept as ``measured``."""
+    re-judged verdict is kept as ``measured``. A saved result UNMEASURED as a
+    whole (no demo series, or the spans unmeasured: ``saved_unmeasured``) stays
+    UNMEASURED with that reason unless an item FAILs (K11 review, 2026-12-03)."""
     items, counts = [], {"documented": 0, "UNMEASURED": 0, "FAIL": 0}
     for old in (saved.get("parity") or {}).get("items") or []:
         it = {k: v for k, v in old.items() if k not in ("status", "row", "reason", "candidate")}
@@ -1227,16 +1232,39 @@ def rejudge(saved: dict, entries: list[dict], accept_proposed: bool = False, run
             it.update(status="FAIL", row=None)
         counts[it["status"]] += 1
         items.append(it)
-    verdict = "FAIL" if counts["FAIL"] else ("UNMEASURED" if counts["UNMEASURED"] else "PASS")
+    sp_ = saved.get("parity") or {}
+    unmeasured_why = saved_unmeasured(sp_)
+    verdict = "FAIL" if counts["FAIL"] else ("UNMEASURED" if counts["UNMEASURED"] or unmeasured_why else "PASS")
     if accept_proposed and verdict == "PASS":
         verdict = "PREVIEW"
     out = {"verdict": verdict, "counts": counts, "items": items, "source_t1": saved.get("t1"),
            "source_t2": saved.get("t2"), "accept_proposed": accept_proposed, "run": run,
-           "note": "offline re-judge of the saved SR10 items against the current allowlist (no backend read)"}
-    sp_ = saved.get("parity") or {}
+           "note": ("offline re-judge of the saved SR10 items against the current allowlist (no backend read); "
+                    "items saved UNMEASURED for no traffic are kept as read (a file saved before the gauge "
+                    "traffic rule of 2026-12-02 keeps its gauge items UNMEASURED)")}
+    if unmeasured_why and verdict == "UNMEASURED":
+        out["reason"] = unmeasured_why
     if sp_.get("verdict") == "UNQUALIFIED":
         out.update(measured=verdict, verdict="UNQUALIFIED", reason=sp_.get("reason"))
     return out
+
+
+def saved_unmeasured(parity: dict) -> str | None:
+    """Why a saved SR10 result was UNMEASURED as a whole (no demo series, or the
+    spans unmeasured), or None. Read from the ``metrics_ok``/``spans_ok`` flags
+    (K11 review, 2026-12-03); a file saved before them falls back to the saved
+    reason's prefix. Item counts cannot show it: a result with no span read has
+    no span item at all."""
+    why = []
+    reason = str(parity.get("reason") or "")
+    if parity.get("metrics_ok") is False or ("metrics_ok" not in parity
+                                              and reason.startswith("no demo series in the window")):
+        why.append("no demo series in the window")
+    if parity.get("spans_ok") is False:
+        why.append("spans unmeasured: " + str(parity.get("spans_note") or "no span read"))
+    elif "spans_ok" not in parity and reason.startswith("spans unmeasured"):
+        why.append(reason)
+    return "; ".join(why) or None
 
 
 def main_rejudge(args) -> int:
@@ -1484,17 +1512,21 @@ def parity_check(src: Sources, guard: TempoGuard, langs, t1: float, t2: float, t
     units = {n: sorted({e.get("unit", "") for e in md.get(n) or []}) for n in names if md.get(n)}
     tser, span_note, chunks = span_series(guard, t1, t2, chunk)
     queries.append(f"tempo metrics {SPAN_TQ} ({len(chunks)} read(s), sub-windows of at most {chunk:g}s)")
-    spans = span_sets(tser, traces)
+    # K11 review MEDIUM-1 (2026-12-03): a failed or stopped TraceQL metrics read leaves the spans
+    # unmeasured; the fetched traces (an orphan-check sample) are never a stand-in for the window's
+    # span set, so no span item is judged from them.
+    spans = {} if span_note else span_sets(tser, traces)
     if not spans:
         span_note = span_note or "no span of the window in Tempo (TraceQL metrics and fetched traces empty)"
     items = parity_items(metrics, spans, rows, langs, entries, accept_proposed, traffic, run, gauges)
     fails = [i for i in items if i["status"] == "FAIL"]
     unmeasured = [i for i in items if i["status"] == "UNMEASURED"]
+    metrics_ok, spans_ok = bool(metrics), bool(spans)
     if fails:
         verdict = "FAIL"
     elif accept_proposed:
         verdict = "PREVIEW"
-    elif not metrics or not spans or unmeasured:
+    elif not metrics_ok or not spans_ok or unmeasured:
         verdict = "UNMEASURED"
     else:
         verdict = "PASS"
@@ -1502,7 +1534,8 @@ def parity_check(src: Sources, guard: TempoGuard, langs, t1: float, t2: float, t
         shown = str(Path(allowlist).resolve().relative_to(REPO))
     except ValueError:
         shown = str(allowlist)
-    out = {"verdict": verdict, "items": items, "metric_jobs": sum(len(v) for v in metrics.values()),
+    out = {"verdict": verdict, "items": items, "metrics_ok": metrics_ok, "spans_ok": spans_ok,
+           "metric_jobs": sum(len(v) for v in metrics.values()),
            "series": len(series), "spans_source": spans_source, "spans_note": span_note,
            "tempo_metrics_chunks": [list(c) for c in chunks],
            "documented": sum(1 for i in items if i["status"] == "documented"), "fail": len(fails),
@@ -1514,7 +1547,9 @@ def parity_check(src: Sources, guard: TempoGuard, langs, t1: float, t2: float, t
            "traffic_rule": ("label keys of a role and metric are compared only when every language that has the "
                             "metric had traffic for it in the window (its counter grew over (t1, t2]; a gauge, "
                             "by the metadata type or a *_count without a _sum/_bucket sibling, present with a "
-                            "value at t1 or t2); else the item is UNMEASURED"),
+                            "value at t1 or t2); else the item is UNMEASURED. The Prometheus metadata type "
+                            "(/api/v1/metadata) is global per metric name, not per job or language: a name typed "
+                            "gauge by one exporter is a gauge for every language"),
            "gauges": sorted(gauges),
            "normalization": ("per app role; span names demo:go:, demo:python:, demo:node:, demo:dotnet: -> "
                              "demo:<lang>:; metric names and label keys as stored")}
@@ -1718,6 +1753,10 @@ def main_extras(r, args, d: Path, langs, now: float, src: Sources | None = None,
         canary = read_canary(args.run, runs_dir)
         if canary:
             _SECRET.append(canary)
+        rate = getattr(args, "tempo_rate", DEFAULT_TEMPO_RATE)
+        if rate > MAX_TEMPO_RATE:
+            # K11 review LOW-2 (2026-12-03): refused before any backend read.
+            raise InputError(f"--tempo-rate {rate:g} is above the {MAX_TEMPO_RATE:g} reads per minute ceiling")
         inputs = resolve_inputs(args, runs_dir)
         if inputs["missing"]:
             print(f"verify soak extras: required {' '.join(inputs['missing'])} (or --count-window)", file=sys.stderr)
@@ -1772,7 +1811,8 @@ def add_arguments(p) -> None:
     p.add_argument("--orphan-sample", type=int, default=DEFAULT_SAMPLE,
                    help=f"extras: N, traces checked per cell (default {DEFAULT_SAMPLE})")
     p.add_argument("--tempo-rate", type=float, default=DEFAULT_TEMPO_RATE,
-                   help=f"extras: Tempo reads per minute, sequential (default {DEFAULT_TEMPO_RATE:g})")
+                   help=f"extras: Tempo reads per minute, sequential (default {DEFAULT_TEMPO_RATE:g}; "
+                        f"> 0 and at most {MAX_TEMPO_RATE:g})")
     p.add_argument("--tempo-mem-stop", type=float, default=DEFAULT_TEMPO_MEM_STOP / 2**30,
                    help="extras: stop Tempo reads when tempo-0's working set reaches this many GiB "
                         f"(default {DEFAULT_TEMPO_MEM_STOP / 2**30:g})")

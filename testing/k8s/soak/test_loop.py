@@ -274,6 +274,34 @@ class Trap(Base):
             self.assertNotIn("DEMO_ENV_FILE", call["env"])
             self.assertNotIn("RUN", call["env"])
 
+    def test_restore_prints_the_earliest_demo_verify_time(self):
+        """K11 review MEDIUM-4: after the restore the trap prints when the
+        end-of-window verify.py demo may run (restore end + 60 s grace + 15 min
+        window + 2 min settle); it never runs the check itself."""
+        with self.cluster() as c, mock.patch.object(soak.time, "time", return_value=1_800_000_000.0):
+            res = self.trap(hooked())
+            calls = [d["argv"][1] for d in c.demo_calls()]
+        self.assertEqual(res.demo_verify_after, 1_800_000_000.0 + 60 + 900 + 120)
+        self.assertEqual(soak.demo_verify_after(0.0), 1080.0)
+        # K11 review round 2: the window and settle are verify.py demo's own parser defaults.
+        v = soak.guard.verify
+        self.assertEqual((soak.DEMO_VERIFY_WINDOW_S, soak.DEMO_VERIFY_SETTLE_S),
+                         (v._duration(v.DEMO_WINDOW_DEFAULT), v._duration(v.DEMO_SETTLE_DEFAULT)))
+        src = Path(v.__file__).read_text()
+        self.assertIn('"--window", type=_duration, default=_duration(DEMO_WINDOW_DEFAULT)', src)
+        self.assertIn('"--settle", type=_duration, default=_duration(DEMO_SETTLE_DEFAULT)', src)
+        want = f"trap: end-of-window verify.py demo: not before {soak.guard.sp.iso(1_800_001_080.0)} (DE-D11 startup grace)"
+        self.assertIn(want, self.lines)
+        self.assertLess(self.lines.index("trap: demo restored to its recorded state"), self.lines.index(want))
+        self.assertNotIn("verify", " ".join(calls))                       # no demo check in the trap
+        rec = json.loads((self.d / "trap.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(rec["demo_verify_after"], 1_800_001_080.0)
+        n = len(self.lines)
+        with self.cluster():
+            res = self.trap({"tag": "abc1234", "hook_applied": False})
+        self.assertIsNone(res.demo_verify_after)
+        self.assertFalse(any("end-of-window" in ln for ln in self.lines[n:]))   # no restore, no line
+
     def test_a_language_recorded_at_zero_is_not_reapplied(self):
         """Re-review M2: no apply for it (a scale-up); scaled back to 0 instead."""
         with self.cluster() as c:
@@ -1002,10 +1030,14 @@ class Helpers(Base):
                          {"name": a, "imageID": f"reg.example.com/otel-libs-demo-go-{a}@sha256:" + "a" * 64}]}}
                     for a in ("worker", "api", "backend")]}
         git = {("rev-parse", "HEAD"): "f" * 40}
-        with mock.patch.object(soak.soakcount, "_git", side_effect=lambda *a: git.get(a[:2])):
+        status = {"rc": 0, "out": ""}
+        rc_mock = mock.patch.object(soak.soakcount, "_git_rc", side_effect=lambda *a: (status["rc"], status["out"]))
+        with mock.patch.object(soak.soakcount, "_git", side_effect=lambda *a: git.get(a[:2])), rc_mock as grc:
             out = soak.provenance(Stub(), tag, ["go"])
             self.assertEqual(out["commit"], "f" * 40)
             self.assertFalse(out["dirty"])
+            self.assertNotIn("dirty_reason", out)
+            self.assertEqual(grc.call_args.args, ("status", "--porcelain", "--", *soak.FREEZE_PATHS))
             self.assertEqual(sorted(out["digests"]), ["demo-go-api", "demo-go-backend", "demo-go-worker"])
             self.assertTrue(out["digests"]["demo-go-api"].endswith("@sha256:" + "a" * 64))
             self.assertRegex(out["digests_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
@@ -1018,9 +1050,18 @@ class Helpers(Base):
             nogit = soak.provenance(Stub(), tag, ["go"])
         self.assertIsNone(nogit["commit"])
         self.assertIsNone(nogit["dirty"])
-        git[("status", "--porcelain")] = " M go/x.go"
+        self.assertIn("rev-parse HEAD", nogit["dirty_reason"])
         with mock.patch.object(soak.soakcount, "_git", side_effect=lambda *a: git.get(a[:2])):
-            self.assertTrue(soak.provenance(Stub(), tag, ["go"])["dirty"])
+            status.update(rc=0, out=" M go/x.go")
+            with mock.patch.object(soak.soakcount, "_git_rc", side_effect=lambda *a: (status["rc"], status["out"])):
+                self.assertTrue(soak.provenance(Stub(), tag, ["go"])["dirty"])
+                # K11 review LOW-1: a failed `git status` is unknown, never clean.
+                status.update(rc=128, out="")
+                failed_status = soak.provenance(Stub(), tag, ["go"])
+                self.assertIsNone(failed_status["dirty"])
+                self.assertEqual(failed_status["dirty_reason"], "`git status` exit 128")
+                status.update(rc=None)
+                self.assertEqual(soak.provenance(Stub(), tag, ["go"])["dirty_reason"], "`git status` did not run")
 
     def test_kube_errors_and_timeouts(self):
         k = soak.Kube("k8s01", kubectl=[sys.executable, "-c", "print('not json')"])

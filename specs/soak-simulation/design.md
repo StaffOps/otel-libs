@@ -199,6 +199,17 @@ half than in that run (dotnet-backend RSS 11.2 vs 5.7 MB/h, dotnet-api 6.3 vs
 1.8 MB/h) and is on the K11 watch list. **Reversal action**: a later window
 shows a .NET container above 0.9 of its limit, or a release needs the SR4
 claim for .NET rc.5 → re-run K8a at 12 h = 90 min + 10 h 30 min.)*
+*(Owner ruling 2026-12-03, later, supersedes the SR4 framing of the note
+above — K11 refutation, observability H1: `k8a-20261124b` ran on images
+`7080d19`, and the library code changed in all four languages between
+`7080d19` and `soak/combined-20261202` (Go 7, Python 8, Node.js 18, .NET 42
+library files), so no language had a judged memory window on the `0.3.0`
+code. K8a is re-run at **12 h = 90 min warm-up + 10 h 30 min judged** on the
+combined images `ef67962` (run `k8a-20261203`, all four languages judged,
+same S-D5 rules); its verdict replaces the 2 h window's for SR4 and D10. The
+2 h window's report-only memory rows stay as history. Also from the
+refutation: the 2 h control FAILs 8 of 12 containers on the memory rows, not
+9 (every control container is INVALID on FDs: `fds NODATA`).)*
 *(Owner ruling 2026-11-23, after the K-count code review — integer gauges,
 `unmeasured`: for threads, goroutines, FDs and the .NET thread-pool count and
 queue length, when every sample of the span is an integer, the slope limit
@@ -228,6 +239,20 @@ written for every judged rule, PASS included, so the artefact proves the
 95 %.)* The FD read runs without a
 shell (`ls -1 /proc/1/fd`, lines counted). **Reversal action**: set Q from the
 K8a noise floor of the first valid run.)*
+
+> **Corrected 2026-12-03 (K11 review).** `verify.py soak passive
+> --report-only RULES --ruling TEXT` (both or neither; RULES a comma list of
+> the slope rules `rss`, `working_set`, `threads`, `goroutines`,
+> `threadpool_threads`, `threadpool_queue`, `fds` — never `restarts`):
+> those rules' FAIL reads `REPORT-ONLY (FAIL)`, the container verdicts ignore
+> them (their coverage gaps and NODATA too) — except a FAIL for several pods
+> in the judged span (a pod replacement), which stays judged like
+> `restarts` — the verdict with them judged is
+> kept as `measured`, and `soak-passive.json` records the rules and the
+> ruling (`report_only`). `soak report` renders the verdict, the ruling and a
+> finding per container whose verdict the ruling changed. Built to re-judge a
+> run under an owner ruling (k8a-20261202, memory report-only in the 2 h
+> window) without editing the saved JSON.
 
 ### S-D6 — Counting and loss accounting
 **Choice**: per signal, at quiesced checkpoints:
@@ -1254,6 +1279,31 @@ commit or digests; their digests are proved by Harbor instead (all twelve
 `:7080d19` tags pushed 2026-11-23, before K8a, at the digests the pods run;
 soak summary). A tag that is not found is named in the report.)*
 
+> **Corrected 2026-12-03 (K11 review).** Provenance and the trap:
+> - When the tag's commit and the `state.json` commit differ, the report
+>   note adds whether `git diff --name-only <tag> <state commit> -- <image and
+>   library inputs>` is empty — "differs outside the image and library inputs
+>   only" — or warns, naming up to 5 of the files; a failed diff says "not
+>   compared". The inputs are the pathspecs of `testing/k8s/demo/demo-tag.sh`
+>   (parsed from the script, the one list; `*.md` excluded) plus the demo
+>   manifests and scripts under `testing/k8s/demo` (not `test_*.py`,
+>   `fixtures/`, `record_parity_fixture.py`). `soak.py`'s `FREEZE_PATHS`,
+>   which include the demo tests, stay the run-start dirty check only (review
+>   round 2: a tests-only difference had warned).
+> - The `state.json` dirty note is written whether or not the tag resolves;
+>   a tree state that could not be read is named too.
+> - `soak.py` records `dirty: null` with a `dirty_reason` when `git status`
+>   fails or `git rev-parse HEAD` fails, never `false`.
+> - `soak report` writes the report atomically (temp file in the same
+>   directory, `os.replace`), after the secret scan.
+> - The trap, after `demo restored`, prints `trap: end-of-window verify.py
+>   demo: not before <ISO time> (DE-D11 startup grace)` = restore end + 60 s
+>   startup grace + 15 min window + 2 min settle (the `verify.py demo`
+>   defaults, read from `verify.py`'s `DEMO_WINDOW_DEFAULT` /
+>   `DEMO_SETTLE_DEFAULT`, which its parser uses), and records it as
+>   `demo_verify_after` in `trap.jsonl`. The
+>   restore replaces every demo pod; the trap never runs the check.
+
 ## Phase K r6.2 — lean soak (added 2026-11-23)
 
 The owner's ruling of 2026-11-23 (tasks.md K0d2) follows two K0c reviews
@@ -1644,6 +1694,26 @@ run, when the backend reads fail. Keep allowlist entries exact.
 >     name). SR10 then gives the same metric key sets and the same traffic
 >     answer for any gauge set.
 >   - `--compact <in> --out <out>` applies the same reduction offline.
+
+> **Corrected 2026-12-03 (K11 review).** Check 4 (SR10) and `--rejudge`:
+> - **Span read failure (full `extras`)**: a failed or stopped TraceQL
+>   metrics read (a chunk error, `TempoStopped`) leaves the spans unmeasured.
+>   The traces the orphan check fetched are a sample, not the window's span
+>   set, and no longer stand in: no span item is judged, the verdict is
+>   UNMEASURED with `spans unmeasured: <note>`. A metric FAIL still wins.
+>   The result records `metrics_ok` and `spans_ok`.
+> - **`--rejudge`**: a saved result UNMEASURED as a whole (no demo series,
+>   or spans unmeasured) stays UNMEASURED with that reason; it used to turn
+>   PASS, because the verdict was recomputed from the item counts and a
+>   result with no span read has no span item. Read from `metrics_ok` /
+>   `spans_ok`, else from the saved reason prefix of an older file. An item
+>   FAIL still wins. The output `note` says that items saved UNMEASURED for
+>   no traffic are kept as read (a file saved before the 2026-12-02 gauge
+>   rule keeps its gauge items UNMEASURED).
+> - **`--tempo-rate`** above the platform owner's 10 reads per minute is
+>   refused (exit 2) before any read; `TempoGuard` refuses it too.
+> - **`traffic_rule`** states that the Prometheus metadata type is global
+>   per metric name, not per job or language.
 
 ### K-D22 — K-shut, K3 and K5: `soak.py shut`, one deletion inside a hooked window, a pod watch, `verify.py soak identity` and `labels` (added 2026-11-26, task K-shut + K3 + K5)
 **Choice**: a separate mode, `soak.py shut --run <id> --rate R

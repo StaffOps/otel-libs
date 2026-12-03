@@ -191,7 +191,18 @@ MEM_OK = ("container_memory_working_set_bytes",
 def G(src, **kw):
     """A Tempo guard that never sleeps for real."""
     kw.setdefault("sleep", lambda s: None)
-    return sx.TempoGuard(src, kw.pop("rate", 1e9), kw.pop("mem_stop", 1.5 * 2**30), **kw)
+    return sx.TempoGuard(src, kw.pop("rate", 10), kw.pop("mem_stop", 1.5 * 2**30), **kw)
+
+
+def no_sleep_guard():
+    """Patches ``soakextras.TempoGuard`` so the guard built by ``main_extras``
+    keeps the 10 reads/min ceiling but never sleeps for real."""
+    real = sx.TempoGuard
+
+    def make(src, rate=sx.DEFAULT_TEMPO_RATE, mem_stop=sx.DEFAULT_TEMPO_MEM_STOP, **kw):
+        kw.setdefault("sleep", lambda s: None)
+        return real(src, rate, mem_stop, **kw)
+    return mock.patch.object(sx, "TempoGuard", make)
 
 
 CLEAN = {"clean": True, "reasons": []}
@@ -967,6 +978,30 @@ class Chunks(unittest.TestCase):
         out, _ = sx.parity_check(src, G(src), ("go", "python"), T1, T1 + 5400, {}, CLEAN, [], [], chunk=7200)
         self.assertEqual(out["verdict"], "PASS")                 # one read, no error
 
+    def test_span_read_stopped_never_falls_back_to_fetched_traces(self):
+        """K11 review MEDIUM-1: a stopped or failed TraceQL read leaves the spans
+        unmeasured even when the orphan check fetched traces (a sample, not the
+        window's span set); a metric FAIL still wins."""
+        src = FakeSources()
+        src.series_ans = series_of("m", ("go", "python"))
+        traces = {f"{i:032x}": verify.parse_trace(ok_trace(lg)) for i, lg in enumerate(("go", "python"))}
+        self.assertTrue(sx.span_sets([], traces))                # the fallback the full run used to take
+        guard = G(src)
+        guard.stopped = "tempo-0 working set 3.10 GiB >= stop line 3.00 GiB: Tempo reads stopped"
+        out, _ = sx.parity_check(src, guard, ("go", "python"), T1, T2, traces, CLEAN, [], [])
+        self.assertEqual(out["verdict"], "UNMEASURED", out["items"])
+        self.assertEqual((out["spans_ok"], out["metrics_ok"]), (False, True))
+        self.assertTrue(out["reason"].startswith("spans unmeasured: TraceQL metrics"), out["reason"])
+        self.assertIn("Tempo reads stopped", out["reason"])
+        self.assertFalse([i for i in out["items"] if i["kind"] == "span"])
+        src.metrics_err = True                                    # a chunk error, guard not stopped
+        out, _ = sx.parity_check(src, G(src), ("go", "python"), T1, T1 + 600, traces, CLEAN, [], [])
+        self.assertEqual(out["verdict"], "UNMEASURED")
+        self.assertIn("metrics down", out["reason"])
+        src.series_ans = series_of("only_go_total", ["go"]) + series_of("m", ("go", "python"))
+        out, _ = sx.parity_check(src, guard, ("go", "python"), T1, T2, traces, CLEAN, [], [])
+        self.assertEqual(out["verdict"], "FAIL")                 # FAIL still wins
+
 
 # ── check 4 ──
 
@@ -1103,6 +1138,7 @@ class Parity(unittest.TestCase):
         self.assertIn("spans unmeasured", out["reason"])
         self.assertEqual(out["units_report_only"], {"orders_total": ["1", "By"]})
         self.assertIn("demo:go:", out["normalization"])
+        self.assertIn("global per metric name", out["traffic_rule"])      # K11 review LOW-5
         self.assertTrue(q[0].startswith("series "))
         src.series_ans = series_of("m", verify.LANGS)
         src.metrics_err = True
@@ -1177,6 +1213,42 @@ class Rejudge(unittest.TestCase):
         self.assertNotIn("candidate", by["traces_span_metrics_calls_total http_route"])
         clean = sx.rejudge({"parity": {"items": [saved["parity"]["items"][1]]}}, [])
         self.assertEqual(clean["verdict"], "PASS")
+
+    def test_rejudge_keeps_a_result_level_unmeasured(self):
+        """K11 review HIGH-1: a saved result UNMEASURED as a whole stays UNMEASURED
+        (items alone would read PASS); flags first, saved reason prefix for an
+        older file; an item FAIL still wins."""
+        doc = {"kind": "metric", "role": "api", "item": "go_x", "have": ["go"], "missing": ["python"],
+               "status": "documented", "row": "runtime family go_"}
+        for parity, why in (
+                ({"verdict": "UNMEASURED", "reason": "spans unmeasured: TraceQL metrics: tempo 502"},
+                 "spans unmeasured: TraceQL metrics: tempo 502"),
+                ({"verdict": "UNMEASURED", "reason": "no demo series in the window"}, "no demo series in the window"),
+                ({"verdict": "UNMEASURED", "metrics_ok": True, "spans_ok": False, "spans_note": "TraceQL metrics: x",
+                  "reason": "anything"}, "spans unmeasured: TraceQL metrics: x"),
+                ({"verdict": "UNMEASURED", "metrics_ok": False, "spans_ok": True, "reason": "anything"},
+                 "no demo series in the window")):
+            with self.subTest(parity=parity):
+                out = sx.rejudge({"parity": dict(parity, items=[doc])}, [])
+                self.assertEqual((out["verdict"], out["reason"]), ("UNMEASURED", why))
+                self.assertEqual(out["counts"], {"documented": 1, "UNMEASURED": 0, "FAIL": 0})
+                failed = sx.rejudge({"parity": dict(parity, items=[dict(self.ATTR, status="FAIL")])}, [])
+                self.assertEqual(failed["verdict"], "FAIL")
+        ok = sx.rejudge({"parity": {"verdict": "PASS", "metrics_ok": True, "spans_ok": True,
+                                    "reason": "spans unmeasured: stale text", "items": [doc]}}, [])
+        self.assertEqual(ok["verdict"], "PASS")                   # the flags win over the reason text
+        self.assertNotIn("reason", ok)
+        self.assertIn("kept as read", ok["note"])                 # LOW-4: saved no-traffic items
+        self.assertIn("gauge", ok["note"])
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "saved.json").write_text(json.dumps({"parity": {
+                "verdict": "UNMEASURED", "reason": "spans unmeasured: TraceQL metrics: tempo 502", "items": [doc]}}))
+            (d / "gaps.json").write_text(json.dumps({"entries": []}))
+            args = argparse.Namespace(rejudge=d / "saved.json", sr10_gaps=d / "gaps.json", output=None,
+                                      sr10_accept_proposed=False, run=None)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(sx.main_rejudge(args), 1)     # was exit 0 before the fix
 
     def test_rejudge_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1317,13 +1389,13 @@ class Cli(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err), \
                 mock.patch.object(sp, "read_sentinels", return_value=[[sp.CounterVerdict("a", "shared", "CLEAN")]]), \
                 mock.patch.object(sc, "gateway_restart", return_value=(True, "ok")), \
-                mock.patch.object(sc, "queue_check", return_value=(True, "ok")):
+                mock.patch.object(sc, "queue_check", return_value=(True, "ok")), no_sleep_guard():
             rc = sx.main_extras(None, args, Path(args.out_dir), args.langs, NOW, src=src, runs_dir=self.runs)
         return rc, out.getvalue() + err.getvalue()
 
     def base(self):
         return ["--t1", str(T1), "--t2", str(T2), "--k6-log", str(self.log), "--kcal", str(self.kcal),
-                "--orphan-sample", "1", "--k6-end", str(T2 - 100), "--tempo-rate", "1e9"]
+                "--orphan-sample", "1", "--k6-end", str(T2 - 100), "--tempo-rate", "10"]
 
     def test_end_to_end(self):
         src = self.src()
@@ -1346,7 +1418,7 @@ class Cli(unittest.TestCase):
     def test_only_parity_needs_no_k6_log_nor_kcal(self):
         """K8b-x note 2026-11-30: SR10 alone over the K8a judged window (A56/A58)."""
         src = self.src()
-        rc, out = self.run_extras(["--only", "parity", "--t1", str(T1), "--t2", str(T2), "--tempo-rate", "1e9"], src)
+        rc, out = self.run_extras(["--only", "parity", "--t1", str(T1), "--t2", str(T2), "--tempo-rate", "10"], src)
         self.assertEqual(rc, 0, out)
         self.assertFalse((self.d / "soak-extras.json").exists())
         data = json.loads((self.d / "soak-extras-parity.json").read_text())
@@ -1371,9 +1443,9 @@ class Cli(unittest.TestCase):
         src.series_ans = series_of("only_go_total", ["go"]) + series_of("m", ["go", "python"])
         args = ["--langs", "go,python"]
         a = parse([*args, "soak", "extras", "--run", "r1", "--out-dir", str(self.d), "--only", "parity",
-                   "--t1", str(T1), "--t2", str(T2), "--tempo-rate", "1e9"])
+                   "--t1", str(T1), "--t2", str(T2), "--tempo-rate", "10"])
         out = io.StringIO()
-        with redirect_stdout(out), redirect_stderr(out), \
+        with redirect_stdout(out), redirect_stderr(out), no_sleep_guard(), \
                 mock.patch.object(sp, "read_sentinels", return_value=[[sp.CounterVerdict("a", "shared", "CLEAN")]]):
             rc = sx.main_extras(None, a, self.d, a.langs, NOW, src=src, runs_dir=self.runs)
         self.assertEqual(rc, 1, out.getvalue())
@@ -1465,6 +1537,16 @@ class Cli(unittest.TestCase):
         rc, out = self.run_extras(self.base() + ["--tempo-rate", "0"], self.src())
         self.assertEqual(rc, 2)
         self.assertIn("--tempo-rate", out)
+        for bad in ("10.5", "1e9", "nan"):
+            src = self.src()
+            src.series = mock.Mock(side_effect=AssertionError("no backend read"))
+            rc, out = self.run_extras(self.base() + ["--tempo-rate", bad], src)
+            self.assertEqual(rc, 2, out)                         # K11 review LOW-2: 10 reads/min ceiling
+            self.assertIn("--tempo-rate", out)
+        with self.assertRaises(sx.InputError):
+            sx.TempoGuard(FakeSources(), 11)
+        rc, _ = self.run_extras(self.base() + ["--tempo-rate", "10"], self.src())
+        self.assertNotEqual(rc, 2)
 
     def test_overall_ok(self):
         data = {"graph": {"go": {"verdict": "REPORT-ONLY"}}, "orphans": {"go": {"verdict": "PASS"}},
@@ -1510,9 +1592,9 @@ class Cli(unittest.TestCase):
         src.tempo_search = mock.Mock(side_effect=AssertionError("no search in --only parity"))
         src.tempo_trace = mock.Mock(side_effect=AssertionError("no trace fetched in --only parity"))
         a = parse(["--langs", "python", "soak", "extras", "--run", "r1", "--out-dir", str(self.d), "--only", "parity",
-                   "--tempo-rate", "1e9", *extra])
+                   "--tempo-rate", "10", *extra])
         out = io.StringIO()
-        with redirect_stdout(out), redirect_stderr(out), \
+        with redirect_stdout(out), redirect_stderr(out), no_sleep_guard(), \
                 mock.patch.object(sp, "read_sentinels", return_value=[[sp.CounterVerdict("a", "shared", sentinel, 3)]]), \
                 mock.patch.object(sc, "gateway_restart", return_value=(True, "ok")), \
                 mock.patch.object(sc, "queue_check", return_value=(True, "ok")):
@@ -1682,13 +1764,13 @@ class RecordedParity(unittest.TestCase):
     def run_fixture(self):
         w = self.fx["window"]
         a = parse(["soak", "extras", "--run", "r1", "--out-dir", str(self.d), "--only", "parity",
-                   "--t1", repr(w["t1"]), "--t2", repr(w["t2"]), "--tempo-rate", "1e9"])
+                   "--t1", repr(w["t1"]), "--t2", repr(w["t2"]), "--tempo-rate", "10"])
         src = ReplaySources(self.fx)
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(out), \
                 mock.patch.object(sp, "read_sentinels", return_value=[[sp.CounterVerdict("a", "shared", "CLEAN")]]), \
                 mock.patch.object(sc, "gateway_restart", return_value=(True, "ok")), \
-                mock.patch.object(sc, "queue_check", return_value=(True, "ok")):
+                mock.patch.object(sc, "queue_check", return_value=(True, "ok")), no_sleep_guard():
             rc = sx.main_extras(None, a, self.d, a.langs, NOW, src=src, runs_dir=self.d / "runs")
         path = self.d / "soak-extras-parity.json"
         self.assertTrue(path.exists(), out.getvalue())
@@ -1770,6 +1852,16 @@ def fixture_chunks(fx: dict) -> int:
 class Recorder(unittest.TestCase):
     """record_parity_fixture.py: the three reads, the shape the replay needs, compacted, atomic and secret-scanned."""
 
+    def test_t2_not_after_t1_is_refused(self):
+        """K11 review LOW-7: --t2 <= --t1 exits 2 before any read."""
+        for t1, t2 in ((T1, T1), (T2, T1)):
+            with self.subTest(t1=t1, t2=t2), redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as ctx:
+                    rpf.main(["--t1", repr(t1), "--t2", repr(t2)], src=object(), guard=object())
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertIn("is not after --t1", err.getvalue())
+        self.assertEqual(rpf.parse(["--t1", "1", "--t2", "2"]).t2, 2.0)
+
     def test_record_replays(self):
         fx = json.loads(PARITY_FIXTURE.read_text())
         live = ReplaySources(fx)
@@ -1806,9 +1898,8 @@ class Recorder(unittest.TestCase):
             where = f" (chunk 1/{fixture_chunks(fx)})" if fixture_chunks(fx) > 1 else ""
             self.assertIn(f"TraceQL metrics{where}: tempo down; nothing written", e.getvalue())
             self.assertFalse(target.exists())
-            with redirect_stderr(io.StringIO()) as e:
-                self.assertEqual(rpf.main(["--t1", "5", "--t2", "5", "--out", str(target)], src=src, guard=G(src)), 1)
-            self.assertIn("is not after", e.getvalue())
+            with self.assertRaisesRegex(rpf.RecordError, "is not after"):   # the library call refuses too
+                rpf.record(src, G(src), 5, 5)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             rpf.parse(["--out", "x.json"])                                  # neither --t1/--t2 nor --compact
         with mock.patch.object(rpf.sp, "Reader") as reader:
