@@ -185,6 +185,20 @@ dotnet-api thread pool and python-backend threads are on the watch list of the
 K11 summary. **Reversal action**: a container fails or ends above 0.9 of a
 limit in a later window, or a release needs the SR4 leak claim → re-run K8a at
 30 h = 12 h + 18 h, record dated here.)*
+*(Owner ruling 2026-12-03, combined re-soak run `k8a-20261202`, 2 h = 30 min
+warm-up + 90 min judged: the memory rows (RSS, working set) are
+**report-only** in this 2 h window; threads, goroutines, FDs, the .NET thread
+pool and restarts stay judged (all PASS, 12 of 12). Evidence: the slope rule
+FAILed RSS or working set in 10 of 12 containers (python-api and python-worker
+passed), and the same rule over the first 2 h of `k8a-20261124b` (start
+1795533419, 30 min + 90 min, out-dir outside the run) FAILs 9 of 12 although
+that run passed every container over its 10 h 30 min judged span, so a 2 h
+window cannot tell warm-up steps from a leak. The SR4 leak claim rests on
+`k8a-20261124b`; .NET (rc.5, A60, changed since) rose faster in the second
+half than in that run (dotnet-backend RSS 11.2 vs 5.7 MB/h, dotnet-api 6.3 vs
+1.8 MB/h) and is on the K11 watch list. **Reversal action**: a later window
+shows a .NET container above 0.9 of its limit, or a release needs the SR4
+claim for .NET rc.5 → re-run K8a at 12 h = 90 min + 10 h 30 min.)*
 *(Owner ruling 2026-11-23, after the K-count code review — integer gauges,
 `unmeasured`: for threads, goroutines, FDs and the .NET thread-pool count and
 queue length, when every sample of the span is an integer, the slope limit
