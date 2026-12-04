@@ -219,9 +219,11 @@ record: the laptop stalled), `k8a-20261203b` (one blind guard read at
 The loop then ran on the VPS (`k8s-vps`, Tailscale route to k8s01) as a
 temporary ServiceAccount `dev-otel-libs:otel-libs-soak`, a deviation from
 K-D15's laptop (owner 2026-12-04), as run `k8a-20261204c`: window valid
-06:07:28Z..18:07:40Z, 721 reads, no finding. Under the S-D5 rules 70 of 72
-judged rows PASS in all four languages (3 n/a, AG12; .NET included, the
-2026-12-03 .NET watch item closes); node-worker RSS and working set FAIL
+06:07:28Z..18:07:40Z, 721 reads, no finding. Under the S-D5 rules all 48
+non-memory judged rows PASS in all four languages (3 n/a, AG12; .NET included,
+the 2026-12-03 .NET watch item closes; *corrected 2026-12-04, K11 bookkeeping
+review: was "70 of 72", but the report-only flag is per rule, so the 24
+memory rows are outside the verdicts — 22 measured PASS*); node-worker RSS and working set FAIL
 the full-span slope (626 623 and 638 655 B/h, 1.07 and 1.02 × the 1 %/h
 limit; last/first 15 min median ratio 1.14 and 1.13, above the 1.10
 report-only mark) with a second half (12:52:28Z..18:07:28Z) of 0.14 %/h.

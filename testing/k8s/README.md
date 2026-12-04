@@ -311,7 +311,7 @@ trace_id of a span that was never recorded (see below).
 
 The soak ([`specs/soak-simulation/`](../../specs/soak-simulation/) r6.2)
 runs the demo apps of the four languages through the agent-only Collector copy
-`soak-agent` in `dev-otel-libs`. Two tools, both from the operator's laptop:
+`soak-agent` in `dev-otel-libs`. Two tools, both from the operator's laptop (or another host, below):
 `soak/soak.py` writes only objects labelled `otel-libs/soak-run=<run>` (and
 re-applies the demo through its hook); `verify.py soak` only reads. Raw output
 goes to `testing/k8s/soak/runs/<run>/` (git-ignored); the soaked commit gets a
@@ -324,6 +324,32 @@ local tag `soak/<run>`.
 | `cal` | K-cal | Calibration: two k6 repeats of N requests per cell with quiesced boundaries, then rate steps; writes `kcal-input.json` |
 | `shut --rate <n> --worker-interval <s> --kcal <soak-cal.json>` | K-shut + K3 + K5 | One k6 Job (`phase=pre` / `post`); each api pod deleted by name at the boundary + δ; writes the inputs of `soak shut`, `identity`, `labels` |
 | `preflight`, `cleanup`, `render`, `dry-run` | K-loop | Read-only checks before a run; the trap's steps after a cut-off laptop; one object offline; the trap proven on a fake `kubectl` |
+
+**Running the loop from another host (2026-12-04, owner).** A passive window
+is invalidated by a single blind guard read, so a laptop that sleeps or
+changes network loses the run (`k8a-20261203`, `k8a-20261203b`). K8a
+`k8a-20261204c` ran from a VPS with a Tailscale route to k8s01. What that
+needs:
+- a kubeconfig whose context is named `k8s01`, passed as `KUBECONFIG=…` on
+  every command (a host with its own cluster has a different default
+  context);
+- a ServiceAccount with: `view` cluster-wide; `get` and `list` on `nodes`
+  (`demo/preflight.py`, `soakplatform.py`); `get` on `services/proxy` in
+  `monitoring`, `opentelemetry` and `dev-otel-libs`; `edit` in
+  `dev-otel-libs`; `get` and `patch` on the namespace `dev-otel-libs`. The
+  guard also reads `opentelemetrycollectors.opentelemetry.io` and Prometheus
+  CRs, which `view` covers only where those CRDs aggregate to it. This list
+  is proven for K8a only (`cal`, loaded and `shut` windows were not run
+  from another host);
+- the repo at a clean commit, and `python3 -I` 3.12+, `kubectl`, `git`,
+  `openssl` and `docker` (used by the hook's `demo.sh`);
+- the verdict reads (`verify.py soak passive|extras|report`, `verify.py
+  demo`) run on the same host, because the report's secret scan needs the
+  run's canary, which never leaves it; copy the report back and check its
+  sha256.
+The access used for `k8a-20261204c` was temporary (label
+`otel-libs/temporary=soak-access`), to be removed by the argocd session once
+the K11 evidence is committed.
 
 Every mode runs the pre-flight and the entry gate before any write, and the
 trap (EXIT / INT / TERM / HUP) deletes the run's soak-run objects only and

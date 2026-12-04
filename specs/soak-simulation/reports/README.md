@@ -14,6 +14,13 @@ round 1); round 2 of the refutation and `code-review` pending.
 
 ## Combined re-soak, 2026-12-02 … 2026-12-04 (D10 evidence for `0.3.0` final)
 
+Scope (2026-12-04, K11 observability review): SR4 and the K8a verdicts hold
+for `soak/combined-20261202` (`4d8004b`). Any change under `go/`, `python/`,
+`nodejs/packages/` or `dotnet/` after it — the MongoDB, Kafka and RabbitMQ
+packages the owner moved into `0.3.0` on 2026-12-04 included (recorded with
+their spec change) — re-opens them unless the owner's final-validation
+decision covers it. Node.js SR4 is held by ruling (footnote 5), not measured.
+
 One tag for every run: `soak/combined-20261202` on `4d8004b` (on origin);
 demo images `ef67962` in all twelve Deployments (`state.json` `tag`, equal
 to `demo-tag.sh` at the tag and at HEAD); digests recorded in each run's
@@ -103,9 +110,12 @@ testing/k8s/build-demo.sh` is empty.
    `db_client_connection_pool_name`) is documented under the fixed rule in
    the K8a read. The K8a 12 h judged-window read (`k8a-20261204c`): 320
    items, 256 documented, 64 FAIL, 0 UNMEASURED; the 64 are the 2 h read's
-   65 less `api span CLIENT` — no new item (that Go span most likely fell
-   before t1, connections opened in the warm-up: not a closed gap, it stays
-   for A50).
+   65 less `api span CLIENT` — no new item and identical have/missing sets.
+   Both reads ran on the same images, so this shows the read is stable over
+   12 h, not the absence of a regression; the regression baseline is the K8b
+   classification above. `api span CLIENT` is absent; unverified hypothesis:
+   go-redis `CLIENT SETINFO` runs only on connection open, all opened in the
+   warm-up. It stays for A50.
 4. 16 of the 37 sources scanned 0 lines: the 12 demo container logs (the
    apps write nothing to stdout or stderr under OTLP) and 4 Collector /
    agent logs. The PASS covers the no-failure path; the SDK error-text path
@@ -113,8 +123,8 @@ testing/k8s/build-demo.sh` is empty.
 3. Owner ruling 2026-12-03 (design S-D5 note): in the 2 h window the memory
    rows are report-only. Control: the same rule over the first 2 h of
    `k8a-20261124b` FAILs 9 of 12 containers although that run passed all of
-   them over its 10 h 30 min judged span. The SR4 leak claim rests on
-   `k8a-20261124b`; .NET (rc.5, A60) is on the watch list.
+   them over its 10 h 30 min judged span. The SR4 leak claim then rested on
+   `k8a-20261124b` (superseded 2026-12-03, later: it rests on `k8a-20261204c`); .NET (rc.5, A60) is on the watch list.
 5. Owner ruling 2026-12-04, re-decided on corrected figures (design S-D5
    note): node-worker RSS and working set FAIL the full-span slope
    (626 623 and 638 655 B/h, 1.07 and 1.02 × the 1 %/h limit; last/first
@@ -136,15 +146,18 @@ testing/k8s/build-demo.sh` is empty.
    matched. *(Corrected 2026-12-04, K11 re-review: the ruling string in
    `soak-passive.json` and the report says "rises in shrinking steps"; the
    steps are +1.8, +2.1, +1.1 and +0.5 MB, not shrinking. Its reversal
-   means a window of at least 12 h, as in the design note.)*
+   means a window of at least 12 h, as in the design note. The report now
+   carries a hand-added corrigendum line saying so; its sha256 is
+   `98dfe2bbb6b1a423e684220f630df631117e2d93b1c57bd68d0ff4b5421f43f3`.)*
 
 ### Watch list (combined)
 
 | Container | Signal | `k8a-20261204c` (12 h) | Earlier |
 |---|---|---|---|
-| node-worker | RSS full-span / second-half slope; last/first 15 min ratio | 626 623 / 83 957 B/h (1.07 × limit, REPORT-ONLY by ruling); ratio 1.14 (above 1.10); 59.3 MB at the span's end | on the `k8a-20261124b` list: 0.89 × limit, settled at 58.4 MB after about 7 h (images `7080d19`) |
+| node-worker | RSS full-span / second-half slope; last/first 15 min ratio | 626 623 / 83 957 B/h (1.07 × limit, REPORT-ONLY by ruling); ratio 1.14 (above 1.10); 59.3 MB (10^6 B, cAdvisor `container_memory_rss`) at the span's end | on the `k8a-20261124b` list: 0.89 × limit, settled at 58.4 MB after about 7 h (images `7080d19`) |
 | node-api | RSS full-span / second-half slope | 286 676 / 137 823 B/h (0.59 × limit); ratio 1.07 | — (added: the highest full-span PASS slope) |
-| go-backend | RSS / working set second-half slope | 145 714 / 184 736 B/h (0.79 / 0.95 × limit; full span 0.04 / 0.23) | — (added: the highest second-half PASS slopes) |
+| go-backend | RSS / working set second-half slope | 145 714 / 184 736 B/h (0.79 / 0.95 × limit; full span 0.04 / 0.23); end/start ratio 1.00 / 1.02 | — (added; above the 0.9 trigger of the 2026-11-25 reversal, an open owner decision; a dip-and-recover with no net growth over 10 h 30 min, consistent with the Go GC. Next window: a leak if the second-half working-set slope > 1.0 × limit or the ratio > 1.05) |
+| Node.js (all three) | full-span ratio last/first 15 min | 1.05, 1.07, 1.14 (api, backend, worker), the highest of the four languages; node-backend's second half negative | — (library-wide slow settle or growth; only V8 heap metrics can tell them apart, AG12) |
 
 Reversal (S-D5 note 2026-12-04): the next K8a window of at least 12 h (90 min
 warm-up + 10 h 30 min judged) before the next release

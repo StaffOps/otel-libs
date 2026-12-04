@@ -5551,6 +5551,24 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **Soak K11: combined re-soak and K8a 12 h (2026-12-04).**
+  `specs/soak-simulation/reports/README.md`, section "Combined re-soak", is
+  the soak evidence for the soaked commit `4d8004b` (D10, note of this
+  date): tag `soak/combined-20261202`, demo images `ef67962`, all four
+  languages judged, Go for the first time. Later library changes re-open it
+  pending the owner's final-validation decision.
+  - K8a ran 12 h (`k8a-20261204c`) from a VPS with a temporary, scoped
+    ServiceAccount, after laptop network drops lost two runs: all 48
+    non-memory judged rows PASS; RSS and working set are report-only for all
+    12 containers by owner ruling (22 measured PASS; node-worker's 2 measured
+    FAIL at 1.07 / 1.02 × the slope limit), with a reversal over the next K8a
+    window of at least 12 h before the next release. Node.js SR4 rests on that
+    ruling; whether the 2026-11-25 30 h reversal applies is an open owner
+    decision.
+  - SR10 parity over the K8a judged window: 320 items, 64 FAIL, no new item;
+    the end-of-window `verify.py demo` passed.
+  - Per-run reports: `kcal-20261202b`, `k8b-20261202b`, `kshut-20261202`,
+    `k8a-20261202`, `k8a-20261204c`.
 - **CI runs the soak loop tests (2026-11-26, owner ruling).** The CI spec
   job and `testing/verify.sh demo-tests` now also run
   `testing/k8s/soak/test_*.py` (stdlib, against fakes, no cluster), on

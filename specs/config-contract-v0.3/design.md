@@ -925,6 +925,14 @@ and `opentelemetry-instrumentation-logging`) `>=0.63b0,<0.67b0`. CI: py
 > tooling, or the owner rules the item an accepted gap with its cause. Soak
 > record: `specs/soak-simulation/requirements.md` "Evidence (r6.2)", note of
 > this date.
+>
+> *Note 2026-12-04 (owner; soak K11):* the combined re-soak's evidence is
+> [`specs/soak-simulation/reports/README.md`](../soak-simulation/reports/README.md),
+> section "Combined re-soak, 2026-12-02 … 2026-12-04", with the per-run
+> reports beside it: tag `soak/combined-20261202` (`4d8004b`), demo images
+> `ef67962`, all four languages judged; K8a ran at 12 h (`k8a-20261204c`,
+> owner rulings 2026-12-03 later and 2026-12-04 in the soak design S-D5
+> notes). Rule (2) applies from that tag.
 
 **Choice**: one coordinated `0.3.0` for Go + Python, preceded by
 `0.3.0-rc.1` soaked in DEV/HML; no legacy-behavior flag; .NET stays on 0.2.x
