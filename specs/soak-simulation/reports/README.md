@@ -7,6 +7,206 @@ page. Spec: [requirements](../requirements.md) ("Acceptance in Phase K terms
 Assembled 2026-11-26, updated 2026-11-27 (owner rulings and K11 review
 round 1); round 2 of the refutation and `code-review` pending.
 
+> **2026-12-03 — superseded as the D10 evidence** by the combined
+> four-language re-soak below (owner ruling 2026-11-30, later). Everything
+> after that section is the history of the first soak (2026-11-23 …
+> 2026-11-27) and stays unchanged.
+
+## Combined re-soak, 2026-12-02 … 2026-12-04 (D10 evidence for `0.3.0` final)
+
+One tag for every run: `soak/combined-20261202` on `4d8004b` (on origin);
+demo images `ef67962` in all twelve Deployments (`state.json` `tag`, equal
+to `demo-tag.sh` at the tag and at HEAD); digests recorded in each run's
+`state.json` at its start (`soak.py`, K11 fix of the first soak), listed in
+each per-run report. Order as ruled: K-cal → K8b + K8b-x → K-shut + K3 + K5
+→ K8a 2 h, then K8a 12 h (owner ruling 2026-12-03, later). All four
+languages judged, Go for the first time (DE16 closed AG17).
+
+| Run | Task | Window (UTC) | Run-start commit (`state.json`, freeze paths clean) | Report |
+|---|---|---|---|---|
+| `kcal-20261202b` | K-cal | 2026-12-02T15:27:19Z … 17:33:30Z | `c13c21c` | [kcal-20261202b.md](kcal-20261202b.md) |
+| `k8b-20261202b` | K8b + K8b-x | 2026-12-02T17:58:43Z … 20:01:50Z | `c13c21c` | [k8b-20261202b.md](k8b-20261202b.md) |
+| `kshut-20261202` | K-shut + K3 + K5 | 2026-12-02T21:34:39Z … 21:47:46Z | `c13c21c` | [kshut-20261202.md](kshut-20261202.md) |
+| `k8a-20261202` | K8a passive, 2 h = 30 min warm-up + 90 min judged | 2026-12-02T23:26:10Z … 2026-12-03T01:26:13Z | `0b71219` | [k8a-20261202.md](k8a-20261202.md) |
+| `k8a-20261204c` | K8a passive, 12 h = 90 min warm-up + 10 h 30 min judged, loop on the VPS ⁵ | 2026-12-04T06:07:28Z … 18:07:40Z | `a3f8120` | [k8a-20261204c.md](k8a-20261204c.md) |
+
+Each report's "Commit" is the tag's commit (`4d8004b`); a report notes when
+`state.json` records a later run-start commit. The commits between the tag
+and each run start (`c13c21c`, `0b71219`) change soak tooling, its tests and
+fixture, specs, docs and the allowlist only — see "Code freeze" below.
+Between the tag and `a3f8120` (K8a 12 h) also `a208586` (docs), `bbb4bb7`
+(K11 review fixes to the soak tooling) and `a3f8120` (a deferred task row);
+`git diff --stat 4d8004b a3f8120 -- go python nodejs dotnet demo
+testing/k8s/build-demo.sh` is empty.
+
+> **K8a 12 h verdict** (owner rulings 2026-12-03, later, and 2026-12-04;
+> design S-D5 notes): run `k8a-20261204c` replaces the 2 h K8a rows for SR4
+> and D10; those rows and footnote 3 stay as history. Attempts that are not
+> verdicts: `k8a-20261203` (laptop; guard reads stop at 10:58:17Z, trap at
+> 15:15:30Z, no window record); `k8a-20261203b` (laptop; one blind guard
+> read at 19:09:09Z, window invalid); `k8a-20261204` (laptop, stopped 05:21Z
+> when the owner moved the loop to the VPS); `k8a-20261204b` (VPS, failed
+> before its window: the temporary ServiceAccount could not list nodes for
+> `demo/preflight.py`; granted, re-run as `k8a-20261204c`).
+
+### Verdicts per language and check (combined)
+
+| Check (run) | Go | Python | Node.js | .NET |
+|---|---|---|---|---|
+| K-cal fixed-family k, 3 services (`kcal-20261202b`; attempt `kcal-20261202` refused by the `GO_FIX_MARKERS` defect, fixed in `c13c21c`) | PASS (qualified, first time) | PASS | PASS | PASS |
+| K-cal drain / loaded rate | drain 3.08–3.14 msg/s; steps 2 / 5 / 10 / 20 req/s clean → loaded rate 10; rate cap FAIL at 10 as designed (7 msg/s enqueued) → K8b at 4 req/s = floor(drain / 0.7); drain wait ended undrained (990 s against 900 s planned, ≈ 1 125 left) | same | same | same |
+| K8b copy fixed families, 3 services (`k8b-20261202b`; attempt `k8b-20261202` refused by the entry gate) | PASS (exact) | PASS (exact) | PASS (exact) | PASS (exact) |
+| K8b gateway families and drain | PASS (exact) | PASS (exact) | PASS (exact) | PASS (exact) |
+| K8b-x api → backend failed share | PASS | PASS | PASS | PASS |
+| K8b-x secret canary (37 sources; 16 of them empty) ⁴ | PASS | PASS | PASS | PASS |
+| K8b-x SR9 orphans (260 traces, 0 orphans, 0 missing) | UNQUALIFIED ¹ | UNQUALIFIED ¹ | UNQUALIFIED ¹ | UNQUALIFIED ¹ |
+| K8b-x SR10 parity (one verdict, four languages) | FAIL ² | FAIL ² | FAIL ² | FAIL ² |
+| K8b-x per-severity log counts (AG6) | REPORT-ONLY | REPORT-ONLY | REPORT-ONLY | REPORT-ONLY |
+| K-shut old-process count (`kshut-20261202`) | PASS 3 212 in [2 884, 3 495] | PASS 3 212 in [2 880, 3 500] | PASS 3 212 in [2 880, 3 500] | PASS 3 220 in [2 884, 3 500] |
+| K-shut exit within grace (15 s), code 0 | PASS 0.02 s | PASS 0.88 s | PASS 0.69 s | PASS 0.59 s |
+| K3 identity, nonce roll, 3 services | PASS | PASS | PASS | PASS |
+| K3 identity, shut roll (api) | REPORT-ONLY (PASS) | REPORT-ONLY (PASS) | REPORT-ONLY (PASS) | REPORT-ONLY (PASS) |
+| K5 labels, 3 services | PASS | PASS | PASS | PASS |
+| K8a 12 h threads, FDs, goroutines / thread pool, restarts, 3 containers (`k8a-20261204c`) | PASS | PASS | PASS (runtime n/a, AG12) | PASS |
+| K8a 12 h RSS / working set slope | PASS (measured) | PASS (measured) | node-worker REPORT-ONLY (FAIL) by ruling ⁵; api, backend PASS (measured) | PASS (measured) |
+| SR10 parity over the K8a 12 h judged window | FAIL ² | FAIL ² | FAIL ² | FAIL ² |
+| `verify.py demo` after K8a 12 h (15 min, settled) | PASS (XFAIL 1) | PASS | PASS | PASS |
+| *History:* K8a 2 h threads, FDs, goroutines / thread pool, restarts, 3 containers (`k8a-20261202`) | PASS | PASS | PASS (runtime n/a, AG12) | PASS |
+| *History:* K8a 2 h RSS / working set slope | REPORT-ONLY ³ (3 of 3 above 1 %/h) | REPORT-ONLY ³ (backend above; api, worker PASS) | REPORT-ONLY ³ (3 of 3 above) | REPORT-ONLY ³ (3 of 3 above; watch list) |
+| SR10 A56 / A58 items over the K8a judged window | closed (no item) | closed | closed | closed |
+| *History:* `verify.py demo` after K8a 2 h (15 min, settled) | PASS (XFAIL `b.db_client`, A43) | PASS | PASS | PASS |
+| K10 / K10b failure modes | not run (AG13) | not run (AG13) | not run (AG13) | not run (AG13) |
+
+1. The class-none cells (error scenarios without a trace id in the k6
+   reservoir) found 2–7 traces by Tempo search for N = 10; the 260 fetched
+   traces had no orphan. SR9 has never qualified in this soak (same pattern
+   in `k8b-20261125`): structural until k6 records the trace id of error
+   responses or the class-none search widens.
+2. 323 items: 254 documented, 62 FAIL, 7 UNMEASURED. After the owner
+   rulings of 2026-12-02 (Python schema DDL span `accepted` as demo code
+   DE-D7; the 9 `k8b-20261125` run-scoped `unmeasured` entries removed;
+   traffic rule fixed for gauges), the offline re-judge gives **255
+   documented, 7 UNMEASURED, 61 FAIL**: 34 items on `needs-row` entries and
+   27 on `proposed` entries wait for their gaps rows (A50 docs pass); 34
+   FAIL with `--sr10-accept-proposed`. AG14 (A54), AG15 (A55), AG18 (A57)
+   and the Python ASGI pair (A59) closed in this run; no regression
+   (`observability` classification). The K8a judged-window read
+   (`--only parity`): 321 items, 256 documented, 65 FAIL, 0 UNMEASURED,
+   neither the A56 item nor the A58 items — AG16 and AG19 closed. The 4
+   FAIL more than the re-judge are worker
+   `http_client_request_duration_seconds_{count,sum}` label keys that had no
+   traffic in K8b: `network_protocol_name` (Go only) and `url_scheme`
+   (missing in Python) — measured gaps without an allowlist entry, for A50
+   (Python's `url.scheme` needs its semconv requirement level checked first).
+   The K8b re-judge keeps its 7 UNMEASURED as read at `c13c21c` (before the
+   gauge rule); one of them (`db_client_connection_count`
+   `db_client_connection_pool_name`) is documented under the fixed rule in
+   the K8a read. The K8a 12 h judged-window read (`k8a-20261204c`): 320
+   items, 256 documented, 64 FAIL, 0 UNMEASURED; the 64 are the 2 h read's
+   65 less `api span CLIENT` — no new item (that Go span most likely fell
+   before t1, connections opened in the warm-up: not a closed gap, it stays
+   for A50).
+4. 16 of the 37 sources scanned 0 lines: the 12 demo container logs (the
+   apps write nothing to stdout or stderr under OTLP) and 4 Collector /
+   agent logs. The PASS covers the no-failure path; the SDK error-text path
+   under export failure is K10, not run (AG13).
+3. Owner ruling 2026-12-03 (design S-D5 note): in the 2 h window the memory
+   rows are report-only. Control: the same rule over the first 2 h of
+   `k8a-20261124b` FAILs 9 of 12 containers although that run passed all of
+   them over its 10 h 30 min judged span. The SR4 leak claim rests on
+   `k8a-20261124b`; .NET (rc.5, A60) is on the watch list.
+5. Owner ruling 2026-12-04, re-decided on corrected figures (design S-D5
+   note): node-worker RSS and working set FAIL the full-span slope
+   (626 623 and 638 655 B/h, 1.07 and 1.02 × the 1 %/h limit; last/first
+   15 min median ratio 1.14 and 1.13) with a second half
+   (12:52:28Z..18:07:28Z) of 0.14 %/h; the hourly RSS rises in steps
+   (+1.8, +2.1, +1.1 MB, then +0.5 MB at 18:07Z), 58.5–58.8 MB from 12:37Z to 17:37Z, then 59.3 MB at 18:07Z, the
+   end of the judged span. The two rows read REPORT-ONLY (FAIL) by ruling
+   (`--report-only rss,working_set`, recorded in `soak-passive.json`). The
+   flag is per rule, not per container: RSS and working set of all 12
+   containers are outside the container verdicts; the other 11 measured
+   PASS. The loop ran on the VPS (`k8s-vps`, Tailscale route to k8s01) as
+   a temporary ServiceAccount `dev-otel-libs:otel-libs-soak` (view,
+   `services/proxy` in three namespaces, `edit` and namespace patch in
+   `dev-otel-libs`, nodes get / list), a deviation from K-D15's laptop by
+   owner decision 2026-12-04, deleted by the argocd session once the K11
+   evidence is committed (date in `tasks.md`). The verdict reads, the report and its secret scan ran there;
+   the report file arrived with sha256
+   `84e333ac44289fba89dc4e72ea2bdac07be935a0221c029fd5de8252aa9c440f` and
+   matched. *(Corrected 2026-12-04, K11 re-review: the ruling string in
+   `soak-passive.json` and the report says "rises in shrinking steps"; the
+   steps are +1.8, +2.1, +1.1 and +0.5 MB, not shrinking. Its reversal
+   means a window of at least 12 h, as in the design note.)*
+
+### Watch list (combined)
+
+| Container | Signal | `k8a-20261204c` (12 h) | Earlier |
+|---|---|---|---|
+| node-worker | RSS full-span / second-half slope; last/first 15 min ratio | 626 623 / 83 957 B/h (1.07 × limit, REPORT-ONLY by ruling); ratio 1.14 (above 1.10); 59.3 MB at the span's end | on the `k8a-20261124b` list: 0.89 × limit, settled at 58.4 MB after about 7 h (images `7080d19`) |
+| node-api | RSS full-span / second-half slope | 286 676 / 137 823 B/h (0.59 × limit); ratio 1.07 | — (added: the highest full-span PASS slope) |
+| go-backend | RSS / working set second-half slope | 145 714 / 184 736 B/h (0.79 / 0.95 × limit; full span 0.04 / 0.23) | — (added: the highest second-half PASS slopes) |
+
+Reversal (S-D5 note 2026-12-04): the next K8a window of at least 12 h (90 min
+warm-up + 10 h 30 min judged) before the next release
+judges a leak if node-worker's last-15-min RSS median exceeds 59.3 MB or its
+second-half RSS slope exceeds 0.5 × its limit → investigate before that
+release.
+
+Closed: the .NET item of 2026-12-03. Over the 12 h judged span every .NET
+container PASSes both memory rules (full-span RSS slopes −281 486,
+−165 376 and +138 919 B/h for api, backend, worker, against limits of
+567 992, 561 398 and 503 603 B/h; dotnet-worker's second half falls
+586 681 B/h); the 2 h rises did not recur over the 12 h judged span
+(consistent with warm-up, which is not judged). Also closed, from the
+`k8a-20261124b` list: dotnet-api thread pool 4↔5 (12 h slope −0.012 /h
+against 0.19, ratio 1.25 report-only), python-backend threads (slope 0) and
+dotnet-worker (RSS above).
+
+### Guards and windows (combined)
+
+K8a 12 h (`k8a-20261204c`): window valid, 721 window reads (724 guard
+records), 0 non-ok, 0 blind, 0 transport retries, no finding, trap clean
+(secret patterns 0, canary lines 0, as reported by the VPS operator from
+`trap.jsonl`); its end-of-window `verify.py demo` (18:30:10–18:38:55Z,
+after the restore's grace) PASS 58, XFAIL 1, NA 5. Evidence (gitignored;
+on the VPS, copy pending as of 2026-12-04):
+`runs/k8a-20261204c/{windows,guard,trap}.jsonl`, `soak-passive.json`,
+`soak-extras-parity.json`, `verify-demo-end.txt`,
+`node-worker-memory-hourly.{json,txt}`.
+
+Every 2 h-campaign run's windows valid and its trap clean: K8a 121 window reads, 123
+guard reads, 0 non-ok, 0 transport retries; K8b 127 guard reads, 0 non-ok;
+K-shut 17, 0 breach, 3 findings in 2 reads (the ztunnel shut exemption: 2 refused k6 lines to a deleted api pod, cap 20; `soak-k6-shut` → go / node / python api other edges +1); K-cal 189, 0 non-ok, 1 transport retry. The
+end-of-K8a `verify.py demo` was BLOCKED twice by its pre-flight (the trap's
+restore restarted the pods at 2026-12-03T01:26:20–26Z and the 15 min window
+began before that); the read at 01:45:30Z is the verdict: PASS 58, XFAIL 1 (Go `b.db_client`, A43), NA 5 (`runs/k8a-20261202/verify-demo-end.txt`). The
+start-of-window `verify.py demo` was not recorded (as AG20).
+
+### Code freeze (combined)
+
+`git diff soak/combined-20261202..HEAD` over `go python nodejs dotnet demo
+testing/k8s/build-demo.sh` (with and without the `*.md` exclusion) is
+**empty**; `demo-tag.sh` prints `ef67962` at the tag and at HEAD. Under
+`testing/k8s/demo` (a `FREEZE_PATHS` entry, not an image input) only the
+soak tests, the parity fixture and its recorder changed (`0b71219`). Each
+run started with `FREEZE_PATHS` clean (`state.json` `dirty: false`).
+
+### Owner rulings in the combined re-soak
+
+- 2026-12-02: SR10 — the Python schema DDL span is an `accepted` DE-D7
+  entry; the 9 `k8b-20261125` run-scoped `unmeasured` entries are removed;
+  the traffic rule is fixed for gauges.
+- 2026-12-03: K8a memory rows report-only in the 2 h window; .NET on the
+  watch list.
+- 2026-12-03, later: K8a re-run at 12 h = 90 min + 10 h 30 min on
+  `ef67962`; its verdict replaces the 2 h window's.
+- 2026-12-04: the K8a loop moves to the VPS with a temporary, scoped
+  ServiceAccount (footnote 5); node-worker memory rows report-only for
+  `k8a-20261204c`, re-decided on corrected figures (1.07 / 1.02 × limit,
+  59.3 MB at the span's end), with the 59.3 MB / 0.5 × limit reversal over
+  a window of at least 12 h; node-worker stays on the watch list.
+
+
 Per-run reports (written by `verify.py soak report`, secret scan inside):
 
 | Run | Task | Window (UTC) | Soaked commit (tag) | Report |

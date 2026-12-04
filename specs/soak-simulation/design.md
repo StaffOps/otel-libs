@@ -210,6 +210,37 @@ same S-D5 rules); its verdict replaces the 2 h window's for SR4 and D10. The
 2 h window's report-only memory rows stay as history. Also from the
 refutation: the 2 h control FAILs 8 of 12 containers on the memory rows, not
 9 (every control container is INVALID on FDs: `fds NODATA`).)*
+*(Owner ruling 2026-12-04, K8a 12 h verdict, re-decided the same day on
+figures corrected by the K11 refutation: attempts that are not verdicts —
+`k8a-20261203` (guard reads stop at 10:58:17Z, trap at 15:15:30Z, no window
+record: the laptop stalled), `k8a-20261203b` (one blind guard read at
+19:09:09Z, window invalid), `k8a-20261204` (stopped 05:21Z for the move) and
+`k8a-20261204b` (failed before its window on a missing nodes permission).
+The loop then ran on the VPS (`k8s-vps`, Tailscale route to k8s01) as a
+temporary ServiceAccount `dev-otel-libs:otel-libs-soak`, a deviation from
+K-D15's laptop (owner 2026-12-04), as run `k8a-20261204c`: window valid
+06:07:28Z..18:07:40Z, 721 reads, no finding. Under the S-D5 rules 70 of 72
+judged rows PASS in all four languages (3 n/a, AG12; .NET included, the
+2026-12-03 .NET watch item closes); node-worker RSS and working set FAIL
+the full-span slope (626 623 and 638 655 B/h, 1.07 and 1.02 × the 1 %/h
+limit; last/first 15 min median ratio 1.14 and 1.13, above the 1.10
+report-only mark) with a second half (12:52:28Z..18:07:28Z) of 0.14 %/h.
+Its hourly RSS rises in steps: +1.8 MB at 08:37Z, +2.1 MB at 11:37Z,
++1.1 MB at 12:37Z, 58.5–58.8 MB from 12:37Z to 17:37Z, then
+59.3 MB at 18:07Z, the end of the judged span (`k8a-20261124b`, on images
+`7080d19`, settled at 58.4 MB after about 7 h). The owner rules those two
+rows **report-only** for this run (`--report-only rss,working_set`, the
+ruling recorded in `soak-passive.json`; the flag is per rule, so RSS and
+working set of all 12 containers are outside the container verdicts — the
+other 11 measured PASS). This verdict replaces the 2 h window's for SR4 and
+D10. **Reversal action**: the next K8a window of at least 12 h (90 min
+warm-up + 10 h 30 min judged) before the next release
+judges a leak if node-worker's last-15-min RSS median exceeds 59.3 MB or
+its second-half RSS slope exceeds 0.5 × its limit → investigate before
+that release. **Reversal action (access)**: the argocd session deletes
+`dev-otel-libs:otel-libs-soak` and its bindings (label
+`otel-libs/temporary=soak-access`) once the K11 evidence is committed;
+date recorded in `tasks.md`.)*
 *(Owner ruling 2026-11-23, after the K-count code review — integer gauges,
 `unmeasured`: for threads, goroutines, FDs and the .NET thread-pool count and
 queue length, when every sample of the span is an integer, the slope limit
