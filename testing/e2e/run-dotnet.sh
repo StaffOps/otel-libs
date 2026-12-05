@@ -29,7 +29,7 @@ dotnet publish /work/smoke/dotnet-smoke.csproj -c Release -o /work/out --nologo 
 echo "$COMBOS" | while IFS='|' read -r name envs; do
   # Bounded run (60 s, as run-go.sh and run-node.sh): a hung export must not hang the job.
   # shellcheck disable=SC2086 # $envs is a list of VAR=value words
-  env OTEL_SERVICE_NAME="e2e-dotnet-$name" ENVIRONMENT=DEV OTEL_METRIC_EXPORT_INTERVAL=1000 \
+  env OTEL_SERVICE_NAME="e2e-dotnet-$name" OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=DEV OTEL_METRIC_EXPORT_INTERVAL=1000 \
     OTEL_HELPER_METRICS_PORT=0 $envs \
     timeout 60 dotnet /work/out/dotnet-smoke.dll || echo "dotnet-smoke[$name] exited $? (see smoke.sh expectations)"
 done

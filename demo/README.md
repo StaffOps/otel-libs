@@ -36,12 +36,15 @@ through `DEMO_ENV_FILE` for the soak (task DE13, rules in
 apps (namespace `dev-otel-libs`; passwords generated at `apply`, kept until
 `delete --all`, never printed — DE-D13):
 
-| Service | Address | Per language `<lang>` ∈ `go`, `python`, `node`, `dotnet` | Password (`secretKeyRef`) |
+| Service | Address | Per language `<lang>` ∈ `go`, `python`, `node`, `dotnet` | Password (mounted file, DE-D13 r3.3) |
 |---|---|---|---|
-| PostgreSQL 17.11 | `demo-postgres:5432` | database and role `demo_<lang>` (connects to its own database only) | Secret `demo-postgres-auth`, key `demo_<lang>` |
-| Redis 7.4.12 | `demo-redis:6379` | keys `demo:<lang>:quote:<customer>`, stream `demo:<lang>:orders` (DE-D4, DE-D5) | Secret `demo-redis-auth`, key `password` |
+| PostgreSQL 17.11 | `demo-postgres:5432` | database and role `demo_<lang>` (connects to its own database only) | Secret `demo-postgres-auth` key `demo_<lang>`, mounted at `/run/secrets/demo-postgres/password`, path in `DEMO_PG_PASSWORD_FILE` (backend only) |
+| Redis 7.4.12 | `demo-redis:6379` | keys `demo:<lang>:quote:<customer>`, stream `demo:<lang>:orders` (DE-D4, DE-D5) | Secret `demo-redis-auth` key `password`, mounted at `/run/secrets/demo-redis/password`, path in `DEMO_REDIS_PASSWORD_FILE` (worker and api) |
 
-Build DSNs in memory from these and never log them. Status of the remaining tasks: [tasks.md](../specs/demo-environment/tasks.md).
+No password is ever in container env; host, database, user and address come
+from `DEMO_PG_HOST`, `DEMO_PG_DB`, `DEMO_PG_USER` and `DEMO_REDIS_ADDR`, and
+`DEMO_ENV_FILE` cannot override them (`testing/k8s/demo/demo.sh`). Build DSNs
+in memory from these and never log them. Status of the remaining tasks: [tasks.md](../specs/demo-environment/tasks.md).
 
 ## Check a run: `verify.py demo`
 

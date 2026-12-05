@@ -10,7 +10,7 @@ pip install -q .
 echo "$COMBOS" | while IFS='|' read -r name envs; do
   # Bounded run (60 s, as run-go.sh): a hung export must not hang the job.
   # shellcheck disable=SC2086 # $envs is a list of VAR=value words
-  env OTEL_SERVICE_NAME="e2e-python-$name" ENVIRONMENT=DEV OTEL_METRIC_EXPORT_INTERVAL=1000 \
+  env OTEL_SERVICE_NAME="e2e-python-$name" OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=DEV OTEL_METRIC_EXPORT_INTERVAL=1000 \
     OTEL_HELPER_METRICS_PORT=0 $envs \
     timeout 60 python /smoke/python-smoke.py || echo "python-smoke[$name] exited $? (see smoke.sh expectations)"
 done

@@ -774,7 +774,7 @@
       },
       "code": {},
       "expect": {
-        "warning": "SERVICE_NAME"
+        "warning": "SERVICE_NAME is deprecated and will be removed in 1.0; use OTEL_SERVICE_NAME"
       },
       "status": {
         "go": "pass",
@@ -869,7 +869,7 @@
       "code": {},
       "expect": {
         "warning_count": {
-          "SERVICE_NAME": 1
+          "SERVICE_NAME is deprecated and will be removed in 1.0; use OTEL_SERVICE_NAME": 1
         }
       },
       "status": {

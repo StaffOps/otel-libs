@@ -58,7 +58,7 @@ trap 'exit 130' INT TERM
 
 docker network create "$id" >/dev/null
 docker run -d --name "$id" --network "$id" -v "$DOTNET_DIR:/src:ro" -v "$SMOKE_DIR:/smoke:ro" \
-  -e SERVICE_NAME=e2e-dotnet-scrape -e ENVIRONMENT=DEV -e OTEL_HELPER_METRICS_PORT="$port" \
+  -e SERVICE_NAME=e2e-dotnet-scrape -e OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=DEV -e OTEL_HELPER_METRICS_PORT="$port" \
   "$SDK_IMAGE" sh -c "$app_cmd" >/dev/null
 
 # The first attempts are refused while the smoke program builds (up to ~5 min).
@@ -104,7 +104,7 @@ docker rm -f "$id" >/dev/null
 for bind in 127.0.0.1 localhost; do
   docker rm -f "$id2" >/dev/null 2>&1 || true
   docker run -d --name "$id2" --network "$id" -v "$DOTNET_DIR:/src:ro" -v "$SMOKE_DIR:/smoke:ro" \
-    -e SERVICE_NAME=e2e-dotnet-scrape -e ENVIRONMENT=DEV -e OTEL_HELPER_METRICS_PORT="$port" \
+    -e SERVICE_NAME=e2e-dotnet-scrape -e OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=DEV -e OTEL_HELPER_METRICS_PORT="$port" \
     -e OTEL_EXPORTER_PROMETHEUS_HOST="$bind" \
     "$SDK_IMAGE" sh -c "$app_cmd" >/dev/null
   loopback=""

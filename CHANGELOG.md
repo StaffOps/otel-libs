@@ -5551,6 +5551,19 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **Test and demo hygiene (2026-12-05, owner rulings of 2026-12-04).**
+  - The e2e runners (and the .NET Prometheus scrape) set
+    `OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=DEV` instead of the
+    deprecated `ENVIRONMENT`, so smoke runs no longer print the deprecation
+    warning.
+  - The parity cases `deprecation.service_name_warns` and `_warns_once` match
+    the full deprecation message, so an `OTEL_SERVICE_NAME` line can no longer
+    satisfy them.
+  - Demo contract (DE1) reviewed: `demo/README.md` now documents the
+    passwords as mounted files (DE-D13 r3.3); `go/demo/gen.sh` pins its Go
+    image by digest, sets `GOTOOLCHAIN=local`, reports a failed protoc
+    download or checksum and checks the protoc-gen-go pin against `go.mod`;
+    the `demo-go-stubs` CI job pins its checkout action.
 - **Soak K11: combined re-soak and K8a 12 h (2026-12-04).**
   `specs/soak-simulation/reports/README.md`, section "Combined re-soak", is
   the soak evidence for the soaked commit `4d8004b` (D10, note of this

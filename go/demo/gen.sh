@@ -9,7 +9,7 @@
 #                    and fail on any difference from the committed stubs; then
 #                    check that go/demo/go.mod is tidy and that the module
 #                    builds and vets. CI runs this mode.
-# Env:   GO_IMAGE (golang:1.26-alpine, the go.mod floor)
+# Env:   GO_IMAGE (golang:1.26-alpine, the go.mod floor, pinned by digest as in cover.sh)
 #
 # Pinned generators (bump them together and regenerate):
 #   protoc v36.2 (release zip, sha256 per architecture below),
@@ -20,7 +20,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 mode=${1:-write}
-image=${GO_IMAGE:-golang:1.26-alpine}
+image=${GO_IMAGE:-golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab}
 
 case "$mode" in
   write) out_mount=(-v "$here/gen:/out") ;;
@@ -31,7 +31,7 @@ esac
 docker run --rm \
   --user "$(id -u):$(id -g)" \
   --tmpfs /tmp:rw,exec,size=4g \
-  -e HOME=/tmp -e GOPATH=/tmp/go -e GOCACHE=/tmp/gocache \
+  -e HOME=/tmp -e GOPATH=/tmp/go -e GOCACHE=/tmp/gocache -e GOTOOLCHAIN=local \
   -e MODE="$mode" \
   -v "$root:/src:ro" \
   ${out_mount[@]+"${out_mount[@]}"} \
@@ -43,8 +43,10 @@ docker run --rm \
       *) echo "gen: unsupported architecture $(uname -m)" >&2; exit 1 ;;
     esac
     zip=/tmp/protoc.zip
-    wget -q -O "$zip" "https://github.com/protocolbuffers/protobuf/releases/download/v${protoc_version}/protoc-${protoc_version}-linux-${arch}.zip"
-    echo "$sum  $zip" | sha256sum -c -s
+    wget -q -O "$zip" "https://github.com/protocolbuffers/protobuf/releases/download/v${protoc_version}/protoc-${protoc_version}-linux-${arch}.zip" \
+      || { echo "gen: protoc download failed" >&2; exit 1; }
+    echo "$sum  $zip" | sha256sum -c -s \
+      || { echo "gen: protoc ${protoc_version} ${arch} checksum mismatch" >&2; exit 1; }
     mkdir -p /tmp/protoc && unzip -q -o "$zip" -d /tmp/protoc
     go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
     go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
@@ -68,6 +70,8 @@ docker run --rm \
     fi
     # Module checks; the source stays read-only, so a missing go.sum entry fails.
     cd /src/go/demo
+    grep -q "google.golang.org/protobuf v1.36.12$" go.mod \
+      || { echo "gen: protoc-gen-go pin (v1.36.12) != go.mod protobuf runtime" >&2; exit 1; }
     go mod tidy -diff
     go build -buildvcs=false -o /dev/null ./...
     go vet -buildvcs=false ./...

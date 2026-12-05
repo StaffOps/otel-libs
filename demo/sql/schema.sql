@@ -13,6 +13,9 @@
 
 SELECT pg_advisory_xact_lock(4242);
 
+-- Table changes need `demo.sh delete --all` + `apply` (emptyDir) or an explicit
+-- idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`: CREATE TABLE IF NOT
+-- EXISTS never alters an existing table.
 CREATE TABLE IF NOT EXISTS orders (
     id         text PRIMARY KEY,
     customer   text,
