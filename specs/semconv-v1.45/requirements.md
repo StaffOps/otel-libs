@@ -1,14 +1,16 @@
 # Semantic conventions v1.45 migration — requirements
 
-**Status**: r2 — not yet re-reviewed (2026-12-05). r1 (2026-12-04) was reviewed
-by a spec reviewer and a dev reviewer (part A); every finding's disposition is
-in [tasks.md](tasks.md) "Review r1 dispositions". Independent re-review
+**Status**: r3 — not yet re-reviewed (2026-12-07). r1 (2026-12-04) and r2
+(2026-12-05) were reviewed; every finding's disposition is in
+[tasks.md](tasks.md) ("Review r1 dispositions", "Review round 2 dispositions").
+Independent re-review
 required before commit (`specs/README.md`). Origin: task A64 of
 [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md),
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) rulings R9, R10, R12
 and R13, and two owner rulings of 2026-12-04 relayed by the coordinator (scope
 names `StaffOps.OtelHelper.<Package>` for the existing opt-ins; one database
-span per API call). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
+span per API call), and the owner ruling of 2026-12-07 on Q13 (all of Go
+contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 
 > *Corrected 2026-12-05 (r2, review r1):*
 > 1. SV3 said "no `messaging.system` by default" and design SV-D4 claimed the
@@ -30,6 +32,19 @@ span per API call). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 >    beyond gRPC (M13), the Go v1.48 bump effects (H6), version-dependent
 >    Python pool names (M2), the Collector span-metrics dimensions (found in
 >    r2), and the Python driver-instrumentation rules (S-H5).
+
+> *Corrected 2026-12-07 (r3, review round 2; Q13 ruled by the owner):*
+> 1. "Go contrib v0.73 bump" was out of scope as unreleased. It was released on
+>    2026-12-05 and the owner ruled on 2026-12-07 that **all** of Go contrib moves
+>    to v0.73.0 in A64, `otelhttp` and `runtime` included. SV14 and SV15 are new;
+>    SV1, SV2 and SV10 changed (H1).
+> 2. SV2 promised the `rpc/old` / `rpc/dup` metrics of otelgrpc; v0.73.0 removed
+>    the modes. It also missed Python's `net.peer.*` and `rpc.user_agent` (M7).
+> 3. SV6 said no span for any skipped MySQL attempt; that holds only with
+>    interpolation off (M1). It now also names unsampled parents (B1).
+> 4. SV7 did not cover a caller's `cursor_factory`, `AsyncConnection` (H2), or an
+>    application that instruments the driver after the helper (M6).
+> 5. SV11 kept the upstream schema URL on rewritten instruments (M3).
 
 ## Context
 
@@ -72,13 +87,18 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   languages.
 - WHEN the .NET helper declares 1.45.0 THEN it SHALL reference OpenTelemetry
   .NET core 1.21.x (which declares 1.45.0), so an application's `AddService`
-  produces no schema merge conflict.
+  produces no schema merge conflict. A64 task SM2 makes that bump, in every .NET
+  project and the demo lock files.
 - WHEN Go imports semconv for a key THEN it SHALL import
   `go.opentelemetry.io/otel/semconv/v1.45.0` (the legacy `v1.26.0` import for
   legacy `db.system` values stays).
 - WHEN the Go SDK moves to v1.48.0 THEN behavior changes it brings (the
   `otel/log/global` move, stdout exporter output, `TracerProvider.Shutdown`)
   SHALL be handled or recorded as breaking rows (design SV-D1).
+- WHEN A64 lands in Go THEN `otelhttp`, `otelgrpc`, `runtime` and `otelaws` SHALL
+  be v0.73.0 and `otelslog` v0.21.1 in every Go module of the repository (owner,
+  2026-12-07), and the CHANGELOG SHALL name the minimum versions consumers
+  inherit (Go, grpc, aws-sdk-go-v2).
 
 ### SV2 — gRPC keys
 
@@ -95,8 +115,11 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   kept, `rpc.method` fully qualified.
 - WHEN Go or .NET record `rpc.server.call.duration` or
   `rpc.client.call.duration` THEN a status attribute on the point SHALL be
-  `rpc.status_code`; old-generation metrics that otelgrpc records under
-  `rpc/old` / `rpc/dup` keep their keys.
+  `rpc.status_code`.
+- WHEN a Python gRPC SERVER span carries `net.peer.ip`, `net.peer.port` or
+  `rpc.user_agent` THEN it SHALL also carry `network.peer.address`,
+  `network.peer.port` (integer) and `user_agent.original`, and the old keys
+  (`net.peer.name` included) SHALL follow the same opt-in rule.
 - WHEN the D16 server-failure rule or the ADR-014 record reads a gRPC code THEN
   it SHALL read `rpc.status_code` first and fall back to the deprecated keys.
 
@@ -152,10 +175,12 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   same `error.type` as today (driver code, else `_OTHER`) and the bucket advice
   `0.001 … 10`.
 - WHEN the driver returns `driver.ErrSkip` (go-sql-driver/mysql with arguments
-  and no `interpolateParams=true`) THEN the skipped attempt SHALL produce no
-  duration point and no correlated record, and for the MySQL driver no span;
-  the fallback statement SHALL produce exactly one span and one point (design
-  SV-D7).
+  and interpolation off, or a statement it cannot interpolate) THEN the skipped
+  attempt SHALL produce no duration point and no correlated record; for the
+  MySQL driver with interpolation off it SHALL produce no span either; the
+  fallback statement SHALL produce exactly one span and one point (design SV-D7).
+- WHEN the parent is remote and unsampled THEN each statement SHALL still give
+  exactly one duration point.
 - WHEN the demo runs THEN `go/b.db_client` SHALL pass.
 
 ### SV7 — Python raw DB-API drivers in `[sql]` (R12)
@@ -177,7 +202,12 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN a driver is not installed THEN nothing SHALL be enabled or written; WHEN
   the application already instrumented the driver THEN the helper SHALL not
   instrument it again and SHALL warn once through the `staffops_otel_helper`
-  logger (`[OtelHelper]` prefix).
+  logger (`[OtelHelper]` prefix); WHEN the application calls the driver
+  instrumentor's `instrument()` after the helper THEN a statement SHALL still
+  give one span.
+- WHEN the application passes its own `cursor_factory` (psycopg2, psycopg) or uses
+  `psycopg.AsyncConnection` THEN its cursor type SHALL keep working and its
+  statements SHALL be instrumented.
 
 ### SV8 — Node.js mysql2 duration histogram
 
@@ -205,10 +235,9 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN the demo apps write messaging spans THEN they SHALL write
   `messaging.system.name` (and, by the SV-D4 default, `messaging.system`), and
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
-- WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`,
-  `testing/k8s/soakextras.py`) THEN it SHALL be updated before A66 runs.
+- WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B18) under "Breaking — telemetry output changes" and the
+  change (design B1–B26) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
   prerequisites".
 
@@ -219,9 +248,10 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   scope name SHALL be `StaffOps.OtelHelper.Sql`, `StaffOps.OtelHelper.Redis` or
   `StaffOps.OtelHelper.AWS`, identical in four languages, with the helper
   package version as the scope version.
-- WHEN a scope is re-scoped from an upstream request THEN its scope schema URL
-  SHALL stay the one upstream requested; helper-owned instruments declare
-  `1.45.0` (design SV-D11).
+- WHEN a scope is re-scoped from an upstream request THEN spans and untouched
+  instruments SHALL keep the schema URL upstream requested; every instrument the
+  helper owns or rewrites SHALL declare `1.45.0`, so one metric name never has
+  two schema URLs under one scope (design SV-D11).
 - WHEN upstream creates the span or instrument on a source the helper cannot
   rename (.NET driver and contrib `ActivitySource` / `Meter` names, Python
   dbapi meters where no provider is passed) THEN the name SHALL be listed in the
@@ -257,6 +287,33 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   list it with its v1.45 status; a key that v1.45 renamed SHALL be migrated or
   recorded as an owner-ruled gap.
 
+### SV14 — Go HTTP telemetry on otelhttp v0.73.0 (owner ruling 2026-12-07)
+
+- WHEN a Go HTTP server span records `url.query` THEN no parameter value SHALL
+  reach the span, a sampler or a processor: every value is `REDACTED` (design
+  SV-D14, Q14); client `url.full` SHALL keep the ten-name redaction (A28, A30).
+- WHEN a request carries a `traceparent` THEN the Go server span SHALL be
+  recorded as a child of it (the redaction SHALL NOT change the provider chosen).
+- WHEN a Go HTTP client request runs THEN the span SHALL be named `{method}`
+  (A58) and, on a status of 400 or more or below 100, the span and
+  `http.client.request.duration` SHALL carry `error.type` = the status code (A56).
+- WHEN a Go HTTP server response is a 5xx THEN A40's `error.type` rules SHALL hold,
+  and `error.type` SHALL agree with `http.response.status_code`, also when the
+  body is sent with `io.Copy`.
+- WHEN `OTEL_HELPER_HTTP_OPT_IN_METRICS` (or the code option) is on THEN Go SHALL
+  record the body sizes as before the bump, and `http.client.active_requests`;
+  WHEN it is off THEN none of them, whatever `OTEL_GO_X_HTTP_METRICS_OPTIN` says;
+  WHEN a handler or transport was built too early for a code option THEN the
+  helper SHALL warn once.
+
+### SV15 — Removed Go migration switches are reported
+
+- WHEN `OTEL_SEMCONV_STABILITY_OPT_IN` holds `rpc/old` or `rpc/dup`, or
+  `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS` is true, THEN the Go helper SHALL write one
+  diagnostics line per process saying what no longer has an effect (design SV-D15).
+- WHEN runtime metrics are exported THEN the default `go.*` names and attributes
+  SHALL be those of v0.72.0.
+
 ## Acceptance checklist
 
 - [ ] SV1 schema literal 1.45.0 in four languages; .NET on core 1.21.x; the
@@ -271,10 +328,11 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - [ ] SV6 Go tests: capturing meter sees the DB span id (sampled and unsampled);
       SDK `trace_based` test (sampled exemplar = DB span; unsampled none); fake
       driver returning `ErrSkip`; real MySQL parameterized statement (one span,
-      one point); XSAM-order guard; demo `go/b.db_client` pass; A43 closed.
+      one point); unsampled remote parent (one point per statement); XSAM-order guard; demo `go/b.db_client` pass; A43 closed.
 - [ ] SV7 Python tests against real PyMySQL, mysqlclient, psycopg, psycopg2;
-      unsampled-parent point; double-span with `pool_pre_ping` (sync and
-      asyncio); already-instrumented warning.
+      driver code on the point for sampled and unsampled failures;
+      `cursor_factory`, `AsyncConnection`; double-span with `pool_pre_ping` (sync
+      and asyncio); instrumented by the application before and after the helper.
 - [ ] SV8 Node.js mysql2 histogram tests against real MySQL.
 - [ ] SV9 probe report per language with the observability reviewer's score.
 - [ ] SV10 demo, demo unit tests, `verify.py`, fixtures, soak files, CHANGELOG.
@@ -283,6 +341,11 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - [ ] SV12 per-language span-per-call measurement in design SV-D12; fixes or
       owner-ruled gaps.
 - [ ] SV13 Python system-metrics inventory and views; core key inventory.
+- [ ] SV14 Go tests: secrets sweep over a server span and a recording sampler (ten
+      names, `token`, a bare part, `;`); server span under a remote parent; A40,
+      A56, A58 and A30 suites on v0.73.0; `io.Copy` then a late `WriteHeader(500)`;
+      parity `http.server_url_query_redacted` in four languages.
+- [ ] SV15 Go tests: one line per switch; `go.memory.used` attributes unchanged.
 - [ ] Independent `code-review` and a refuter per code task
       (`steering/harness-engineering.md`).
 
@@ -291,10 +354,11 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 | Item | Reason |
 |---|---|
 | Kafka, RabbitMQ, MongoDB keys | own specs (A61–A63) target v1.45 directly |
-| Go contrib v0.73 bump | unreleased on 2026-12-05; it also carries breaking otelhttp changes; promotion trigger |
+| Go server metrics with `server.address` / `server.port` (`WithServerName`), client metrics with `url.scheme` | opt-in in semconv; design SV-D14 item 5 |
+| Go `go.memory.gc.cycles`, `go.cpu.time`, GC pause metrics | upstream opt-ins; the user's `OTEL_GO_X_RUNTIME_METRICS_OPTIN` works, the helper adds nothing (SV-D15) |
 | Re-recording pool gauges under stable names with the v1.45 attributes | design SV-D5 (Q3) |
 | AWS RPC key default (contract design D1 row "AWS RPC keys") | v1.45 `aws-sdk.md` still lists `rpc.system=aws-api` as Required; the row's rule (legacy default, `rpc` / `rpc/dup`) already matches SV-D3 |
 | Pinning RPC histogram buckets | design SV-D6 (Q4) |
 | HTTP opt-in body attributes (`http.request.body.content`) | not emitted; opt-in in v1.45 |
-| Go `go.*`, .NET `dotnet.*` runtime metrics | no change between v1.43.0 and v1.45.0 (registry diff 2026-12-05) |
+| Go `go.*`, .NET `dotnet.*` default runtime metrics | no change between v1.43.0 and v1.45.0 (registry diff 2026-12-05); Go's removed deprecated set is SV15 |
 | Node.js runtime metrics | the helper emits none (known gap) |

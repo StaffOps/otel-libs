@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — tasks
 
-**Status**: r2 — not yet re-reviewed (2026-12-05). Spec:
+**Status**: r3 — not yet re-reviewed (2026-12-07). Spec:
 [requirements](requirements.md), [design](design.md). Contract row: A64
 ([`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md));
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R9, R10, R12, R13.
@@ -18,50 +18,64 @@ the owner asks.
 > SM10 adds soak files and demo unit tests; SM13 lists B1–B18; the effort
 > estimate is recorded.
 
+> *Corrected 2026-12-07 (r3, review round 2):* Q13 is decided (all of Go contrib
+> to v0.73.0): SM2 carries the Go contrib bump, SM3 shrinks (no gRPC wrappers),
+> SM17 is new (Go HTTP and runtime). SM2 **owns** the .NET 1.21 bump; r2 listed it
+> as a dependency (M4). SM7 gains MySQL in `go-tests` and CI (M5). SM10 no longer
+> names `soakextras.py`. SM13 lists B1–B26. The estimate is refreshed.
+
 | Task | Description | Depends on | Requirement | Status |
 |---|---|---|---|---|
-| SM-R | Re-review of r2 (`spec-refuter` + `dev`); re-check cited upstream versions and lines on the day; owner answers Q1–Q12 | — | all | ◐ r1 reviewed 2026-12-04 (spec + dev part A), r2 written 2026-12-05 |
+| SM-R | Re-review of r3 (`spec-refuter` + `dev`); re-check cited upstream versions and lines on the day; owner answers Q1–Q12 and Q14 (Q13 decided 2026-12-07) | — | all | ◐ r1 reviewed 2026-12-04 (spec + dev part A), r2 reviewed 2026-12-05 (round 2), r3 written 2026-12-07 |
 | SM0 | `SV` in `tools/trace_matrix.py` `ID_PATTERN` and its tests, `tools/trace-allow.txt` entries for uncited SV ids (removed as tests cite them); same change as SM1 | SM-R | SV10 | ☐ |
-| SM1 | Parity: expect keys `resource_schema_url`, `server_span_attrs` / `client_span_attrs` in the README schema and four validators/runners; cases of design "Parity cases" (env `http,rpc` / `http,rpc/dup`); `xfail:SM2`…`xfail:SM6` until each language lands, none left at 0.3.0 final without an owner ruling (SV10); notes moved to v1.45.0; README "Rules the fixture cannot express" | SM0 | SV1, SV2, SV10 | ☐ |
-| SM2 | Schema `1.45.0` in four languages (SV-D1). Go: otel v1.48.0, imports `semconv/v1.45.0`, `otel/log/global` → `otel.SetLoggerProvider`/`GetLoggerProvider`, stdout exporter output diff (B15), shutdown tests re-run, full suite incl. ext modules and demo. .NET: with or after core 1.21.0 and contrib set (AWS 1.21.0, SqlClient 1.21.0, StackExchangeRedis 1.21.0-beta.1); C6 test flipped, foreign-schema test kept, comments; release-skill .NET SDK-bump checklist. Node.js lock `@opentelemetry/semantic-conventions` 1.45.0 (floor `^1.44.0` stays). Python caps to include SDK 1.46.x / contrib 0.67b1, lower leg kept, `ci/latest.txt`, `ci/lower.txt` | SM1, .NET core 1.21 bump | SV1 | ☐ |
-| SM3 | Go: context-held `statusKeySpan` wrapper in the stats-handler wrapper (SV-D3) with tests (`spanErrorType`, an app `ReadOnlySpan` assertion, `SpanFromContext(ctx).TracerProvider()` unchanged, children parent correctly, non-recording untouched), `errortype.go:259-268` rationale rewritten; otelgrpc meter wrapper renaming the status key (old-generation instruments passed through); `exception_detail_test.go`; AWS keys by the SV-D3/SV-D4 rule (`ext/otelaws/aws.go:72,105,369,374`); citations in `ext/otelsql`, `ext/otelredis` | SM2 | SV2, SV3, SV5 | ☐ |
-| SM4 | Python: gRPC wrapper filters start attributes and writes, `rpc.status_code`, `rpc.system.name`, `rpc` / `rpc/dup` rule incl. `rpc.method`; `_exception_detail.py` keys; AWS keys and values, botocore legacy keys mapped (SV-D4); `_attach_engine` feature-detect, both contrib legs tested (SV-D5); citations | SM2 | SV2, SV3, SV4, SV5 | ☐ |
+| SM1 | Parity: expect keys `resource_schema_url`, `server_span_attrs` / `client_span_attrs` in the README schema and four validators/runners; cases of design "Parity cases" (env `http,rpc` / `http,rpc/dup`); `xfail:SM2`…`xfail:SM6` and `xfail:SM17` until each language lands, none left at 0.3.0 final without an owner ruling (SV10); notes moved to v1.45.0; README "Rules the fixture cannot express" | SM0 | SV1, SV2, SV10, SV14 | ☐ |
+| SM2 | Schema `1.45.0` in four languages (SV-D1). **Go**: otel v1.48.0, contrib v0.73.0 (`otelhttp`, `otelgrpc`, `runtime`, `otelaws`), `otelslog` v0.21.1, the exporter versions of SV-D1, in all seven Go modules; first step: prove that XSAM v0.44.0 and redisotel v9.23.0 build and pass with them; imports `semconv/v1.45.0`; `otel/log/global` → `otel.SetLoggerProvider`/`GetLoggerProvider`; stdout exporter output diff (B15); shutdown, D1.c, resource-merge and error-handler tests re-run. The Go part, SM3 and SM17 are **one commit** (the suite is red in between). **.NET: owns the OpenTelemetry 1.20.1 → 1.21.0 bump**: the full package list of SV-D1 (core, exporters, contrib, AWS/Sql/Redis packages, `Exporter.InMemory` in the tests) and the five `dotnet/demo/*/packages.lock.json`; C6 test flipped incl. `IdentityResourceTests.cs:609`, foreign-schema test kept, comments; release-skill .NET SDK-bump checklist. Node.js lock `@opentelemetry/semantic-conventions` 1.45.0 (floor `^1.44.0` stays). Python caps to include SDK 1.46.x / contrib 0.67b1, lower leg kept, `ci/latest.txt`, `ci/lower.txt` | SM1 | SV1 | ☐ |
+| SM3 | Go: otelgrpc v0.73.0 writes the v1.45 keys (no helper wrapper, SV-D3): `errortype.go` comments, `exception_detail_test.go`, a test that span and metric carry `rpc.status_code` and not the old key, D16 and A37 suites green; AWS keys by the SV-D3/SV-D4 rule from otelaws v0.73.0's `messaging.system.name` (`ext/otelaws/aws.go:72,105,369,374`), detection by either key, B23 additions asserted; citations in `ext/otelsql`, `ext/otelredis` | SM2 (same commit) | SV2, SV3, SV5 | ☐ |
+| SM4 | Python: gRPC wrapper filters start attributes and writes, `rpc.status_code`, `rpc.system.name`, `rpc` / `rpc/dup` rule incl. `rpc.method`, and on SERVER spans `net.peer.*` / `rpc.user_agent` (M7); `_exception_detail.py` keys; AWS keys and values, botocore legacy keys mapped (SV-D4); `_attach_engine` feature-detect, both contrib legs tested (SV-D5); citations | SM2 | SV2, SV3, SV4, SV5 | ☐ |
 | SM5 | Node.js: `GrpcServerStatusProcessor.onEnding` for every gRPC span (OK and ERROR, CLIENT and SERVER), `rpc.status_code`, `rpc.system.name`, `rpc` rule with key deletion and `rpc.method`; `exception-detail.ts`; AWS keys; pg `.max` → `.limit` in `dbMeterProvider`, disabled-metrics both names; citations | SM2 | SV2, SV3, SV4, SV5 | ☐ |
 | SM6 | .NET: processor rename to `rpc.status_code` (+ from `grpc.status_code`); measure the RPC metric source and key, rename or record (B4); `ServerFailures.cs:54,59`; Npgsql view `.limit` + `OTEL_HELPER_DISABLED_METRICS` both names (case); AWS `V1_45_0`, re-measure vs A30, map `http.status_code` / `aws.queue_url`, `messaging.system` by the SV-D3 rule (no upstream dup); MySqlConnector 3.0.x leg next to 2.6.x (`error.type` source, A55 deferral re-checked); citations | SM2 | SV2, SV3, SV4, SV5 | ☐ |
-| SM7 | Go A43 + `ErrSkip` (SV-D7): method side channel, outermost span layer recording at `End`, helper histogram, drop XSAM statement points, MySQL `SpanFilter`, `DisableErrSkip: false` with the swallow rule, `OmitConnPrepare`; tests of SV-D7 item 4 (capturing meter, `trace_based` sampled/unsampled, fake `ErrSkip` driver, real MySQL parameterized statement, XSAM-order guard, bucket advice); close A43's Go part in the contract tasks | SM3 | SV6 | ☐ |
-| SM8 | Python DB-API (SV-D8): extra; `wrap_connect` per importable driver with tracer and meter wrappers; already-instrumented detection and warning; meter wrapper (re-scope, no `db.operation.name`, `error.type` from the span wrapper's code, no `returned_rows`); double-span spike (contextvar vs connection mark), `pool_pre_ping` and asyncio tests; socket address; test infra (compose `depends_on`, build deps, binary wheels) after Q11 | SM4, Q11 | SV7 | ☐ |
+| SM7 | Go A43 + `ErrSkip` (SV-D7): method carried in the span name (B1), outermost span layer recording at `End`, helper histogram, XSAM statement points dropped except a wrongly filtered call, MySQL `SpanFilter` with the driver's own DSN rules (M1), `DisableErrSkip: false` with the swallow rule, `OmitConnPrepare`; tests of SV-D7 item 4; MySQL in compose `go-tests` and the CI Go job, `go-sql-driver/mysql` test-only (M5); close A43's Go part in the contract tasks | SM3, Q11 | SV6 | ☐ |
+| SM8 | Python DB-API (SV-D8): extra; the per-driver table (targets, factories, maps; H2) with tracer and meter wrappers; private names behind one guard; already-instrumented detection in both call orders (M6); dbapi points forwarded to the helper histogram (no `db.operation.name`, driver code from the exception being raised, sampled and unsampled, B2; no `returned_rows`); double-span spike (contextvar vs connection mark), `pool_pre_ping`, asyncio, `cursor_factory` and `AsyncConnection` tests; socket address; test infra (compose `depends_on`, build deps, binary wheels) after Q11 | SM4, Q11 | SV7 | ☐ |
 | SM9 | Node.js mysql2 histogram (SV-D10) with tests against real MySQL; README line replaced | SM5 | SV8 | ☐ |
-| SM14 | Scope names (SV-D11): re-scope every tracer and meter provider the opt-ins pass (Go ext-local wrappers incl. redisotel `InstrumentMetrics` and XSAM `RegisterDBStatsMetrics`; Python SQLAlchemy pool meter and helper meter; Node.js `db.ts`), upstream schema URL kept, version source per language with a test; scope-keyed rules updated; .NET table per Q9; hand the scope-filter cross-spec case to scope-filter (SFT, after SM14) | SM3–SM6 | SV11 | ☐ |
+| SM14 | Scope names (SV-D11): re-scope every tracer and meter provider the opt-ins pass (Go ext-local wrappers incl. redisotel `InstrumentMetrics` and XSAM `RegisterDBStatsMetrics`; Python SQLAlchemy pool meter and helper meter; Node.js `db.ts`), schema URL 1.45.0 on every owned or rewritten instrument and upstream's elsewhere, with a one-URL-per-metric test (M3), version source per language with a test; scope-keyed rules updated; .NET table per Q9; hand the scope-filter cross-spec case to scope-filter (SFT, after SM14) | SM3–SM6 | SV11 | ☐ |
 | SM15 | Span granularity (SV-D12): measure per package (success, failure, forced retry) in Docker; apply planned actions; record evidence; owner rules gaps (Q10); tell A66 that DB span counts per call change before span-family bounds are set | SM3–SM8 | SV12 | ☐ |
 | SM16 | Core key inventory (SV-D13): per language, every semconv key and metric the core emits vs v1.45; Python system-metrics views for renamed names, `system.memory.state` per Q12, `process.runtime.cpython.*` reviewed; findings table in design SV-D13 | SM2 | SV13 | ☐ |
-| SM10 | Demo: seven app files and four demo test files to `messaging.system.name` (+ old key by default); `verify.py:1521`; fixtures regenerated; `expected.json` `go.b.db_client` → `pass`; soak files `sr10-gaps.json`, `soakextras.py`; A66 handoff (soak Collector span-metrics dimensions `rpc.status_code`, `messaging.system.name`); demo run on `k8s01` with the observability reviewer's score (cells `e.edges`, `e.edge.db` confirm the Tempo version) | SM3–SM7, SM14, SM15 | SV6, SV10 | ☐ |
+| SM17 | Go HTTP and runtime on contrib v0.73.0 (SV-D14, SV-D15): server tracer-provider wrapper redacting every `url.query` value, the provider chosen before header extraction by A67's outer handler; `httpClientSpanName`, `clientErrorTypeTransport` and the Labeler copy deleted, A56/A58 tests kept (the Labeler-precedence test rewritten), `CloseIdleConnections` kept; `ReadFrom` hook in the A40 handler; opt-in metrics through `OTEL_GO_X_HTTP_METRICS_OPTIN` and the too-early warning; diagnostics lines for the removed switches; `go.memory.used` attribute test; client and server metric labels read from a demo run into the SV-D14 table | SM2 (same commit), A67 (contract tasks), Q14 | SV14, SV15 | ☐ |
+| SM10 | Demo: seven app files and four demo test files to `messaging.system.name` (+ old key by default); `verify.py:1521`; fixtures regenerated; `expected.json` `go.b.db_client` → `pass`; soak file `sr10-gaps.json` (RPC, Go HTTP server and client rows, design "Demo, verify, soak"); A66 handoff (soak Collector span-metrics dimensions `rpc.status_code`, `messaging.system.name`; 41-boundary Go RPC histograms); demo run on `k8s01` with the observability reviewer's score (cells `e.edges`, `e.edge.db` confirm the Tempo version) | SM3–SM7, SM14, SM15, SM17 | SV6, SV10 | ☐ |
 | SM11 | MySQL probe (SV-D9): `testing/k8s/mysql/` manifests (MySQL by digest), probe images, `verify.py mysql`, `expected.json`; run on `k8s01`; per-language, per-check report here with reviewer scores; owner rules gaps | SM6–SM9, SM14, SM15 | SV9 | ☐ |
 | SM12 | Whole-change review: `code-review` on the combined diff, refuter on a clean clone (build, parity, demo verify); `testing/verify.sh`; spec_lint and trace_matrix green | SM10, SM11, SM16 | all | ☐ |
-| SM13 | CHANGELOG (Unreleased): B1–B18 under "Breaking — telemetry output changes", the Collector span-metrics dimensions under "Collector / platform prerequisites", ".NET requires OpenTelemetry ≥ 1.21", Go otel v1.48.0 for consumers. Docs **last** (A50 rules): root README env table (`rpc`, `rpc/dup`, `messaging`, `messaging/dup` rows), per-language README/HOW-TO/TESTS (Go `rpc/dup` notes, `go/README.md:117`, `HOW-TO.md:190,851`), package READMEs, `docs/site/library/overview.md` gap rows (pool metrics, RPC buckets, MariaDB as `mysql`, .NET scope names, Go skip spans for other drivers, Python memory states), the scope-name table, AGENTS.md, `tools/regen_index.py` pages | SM12 | SV10 | ☐ |
+| SM13 | CHANGELOG (Unreleased): B1–B26 under "Breaking — telemetry output changes", the Collector span-metrics dimensions under "Collector / platform prerequisites", ".NET requires OpenTelemetry ≥ 1.21", the Go minimum versions of B18, and a correction of the migration advice at `CHANGELOG.md:225-226` (both switches are gone, SV-D15). Docs **last** (A50 rules): root README env table (`rpc`, `rpc/dup`, `messaging`, `messaging/dup` rows), per-language README/HOW-TO/TESTS (Go, from v0.73.0: `go/README.md:117` (`rpc/old`, `rpc/dup`), `:128` and `:161` (opt-in metrics), `:273-309` (status reading, `ReadFrom`), `:314-316` (span name, stale since A58), `:447` (runtime variable), schema URL row; `go/HOW-TO.md:117`, `:135-152` (Labeler, Transport type), `:190`, `:538`, `:851-854`; `parity/README.md:455`), package READMEs, `docs/site/library/overview.md` rows "URL redaction" (`:99`, Go now records `url.query`), "AWS attribute values" (`:100`), "HTTP opt-in metrics" (`:135`), "Python and Node.js gRPC" (`:84`), "Go SQL duration exemplars (A43)" (`:116`), a new row for the HTTP metric label differences (SV-D14 table), `docs/site/library/auto-instrumentation.md` (`:31` versions, `:71`, `:105` opt-ins), `docs/site/observe/signals/traces.md` (`url.query`), and gap rows (pool metrics, RPC buckets, MariaDB as `mysql`, .NET scope names, Go skip spans for other drivers, Python memory states), the scope-name table, AGENTS.md, `tools/regen_index.py` pages | SM12 | SV10 | ☐ |
 
-## Effort estimate (recorded 2026-12-05, dev review r1 S-M10)
+## Effort estimate (refreshed 2026-12-07 for r3)
 
-Unmeasured until done; dev-days, one developer, review loops included:
+**An estimate, not a measurement**: dev-days, one developer, review loops
+included. The r2 figures came from the dev review (S-M10); the r3 changes are the
+author's and not reviewed.
 
-| Task | Estimate |
-|---|---|
-| SM2 | ~1.5 |
-| SM3 | 2–3 |
-| SM4 | 1.5 |
-| SM5 | 1 |
-| SM6 | 2–3 |
-| SM7 | 2–3 |
-| SM8 | 3–4 |
-| SM9 | 1 |
-| SM14 | 2 |
-| SM15 | 3–5 |
-| SM11 | 3–4 |
-| SM10, SM12, SM13 | 2–3 |
-| **Total** | **≈ 25–32** (SM16 and SM0/SM1 not in the reviewer's figure: add ≈ 2–3) |
+| Task | r2 | r3 | Why it moved |
+|---|---|---|---|
+| SM0, SM1, SM16 | 2–3 | 2–3 | — |
+| SM2 | ~1.5 | 3–4 | seven Go modules on contrib v0.73.0; the .NET bump with lock files |
+| SM3 | 2–3 | 1–1.5 | no gRPC span and meter wrappers |
+| SM17 | — | 2–3 | new |
+| SM4 | 1.5 | 2 | `net.peer.*`, `rpc.user_agent` |
+| SM5 | 1 | 1 | — |
+| SM6 | 2–3 | 2–3 | — |
+| SM7 | 2–3 | 2.5–3.5 | DSN rules, MySQL in compose and CI |
+| SM8 | 3–4 | 4–5 | per-driver table, async, both call orders |
+| SM9 | 1 | 1 | — |
+| SM14 | 2 | 2 | — |
+| SM15 | 3–5 | 3–5 | — |
+| SM11 | 3–4 | 3–4 | — |
+| SM10, SM12, SM13 | 2–3 | 3–4 | more soak, docs and CHANGELOG rows |
+| **Total** | **26–35** | **≈ 32–42** | |
+
+*Corrected 2026-12-07: r2's total said "≈ 25–32" plus 2–3; its rows add up to
+24–32 plus 2–3.*
 
 ## Open questions for the owner (SM-R)
 
-Each with the spec's recommendation.
+Each with the spec's recommendation. Open: Q1–Q12 and Q14. Decided: Q13.
 
 - **Q1** (SV-D3) Python and Node.js gRPC: keep the 0.2.x keys by default next to
   the v1.45 keys? *Recommend yes* (semconv transition plan; 0.2.x queries keep
@@ -73,7 +87,10 @@ Each with the spec's recommendation.
   families of Go redisotel and MySqlConnector kept whole, incl.
   `connections.max`; mysql2 none)? *Recommend yes*, documented, with the
   promotion trigger.
-- **Q4** (SV-D6) RPC buckets follow upstream? *Recommend yes.*
+- **Q4** (SV-D6) RPC buckets follow upstream? With v0.73.0 this means 41
+  boundaries in Go now, about 2.6 times the series per RPC histogram. *Recommend
+  yes* (the gRPC recommendation; a view can reduce it), with the series count
+  checked in A66.
 - **Q5** (SV-D7) Go A43: span duration as the value? *Recommend yes* (the
   difference is XSAM attribute work, unmeasured; the exemplar fix is the goal).
 - **Q6** (SM6) .NET MySqlConnector floor: *recommend keep 2.6.x*, test 2.6 and
@@ -85,22 +102,35 @@ Each with the spec's recommendation.
   candidate).
 - **Q9** (SV-D11) .NET driver and contrib source names: *recommend documented
   exceptions* (re-creating activities changes sampling and parenting; large).
-- **Q10** (SV-D12) Go: per-attempt spans under `ErrBadConn` retries and
-  `ErrSkip` spans of drivers other than MySQL: *recommend accept as gaps* for
+- **Q10** (SV-D12) Go: per-attempt spans under `ErrBadConn` retries,
+  `ErrSkip` spans of drivers other than MySQL, and MySQL's rare skips with
+  interpolation on (SV-D7 a3): *recommend accept as gaps* for
   0.3.0 (a `*sql.DB` wrapper is large), promotion trigger below.
-- **Q11** (SV-D8) Test-only drivers: mysqlclient (GPL-2.0), psycopg and
-  psycopg2 (LGPL) in the Python test image only, nothing shipped. *Recommend
-  approve* (`steering/licensing-clean-room.md` requires the owner's yes).
+- **Q11** (SV-D7, SV-D8) Test-only drivers: mysqlclient (GPL-2.0), psycopg and
+  psycopg2 (LGPL) in the Python test image, and `go-sql-driver/mysql` (MPL-2.0)
+  in the tests of `go/ext/otelsql`. Nothing shipped; the Go one appears in that
+  module's `go.mod`, as every Go test dependency does. *Recommend approve* (`steering/licensing-clean-room.md` requires the owner's yes).
 - **Q12** (SV-D13) Python `system.memory.state` deprecated values: *recommend
   keep upstream values and record the gap* (a view cannot compute `available`;
   re-recording memory metrics is out of proportion), renames via views.
+- **Q13** (SV-D1) Go contrib v0.73.0: **decided by the owner, 2026-12-07: bump all
+  of Go contrib**, `otelhttp` and `runtime` included, not only `otelgrpc` and
+  `otelaws` (the reviewer's recommendation). Consequences: SV-D1 item 3, SV-D3,
+  SV-D4, SV-D6, SV-D14, SV-D15, B18–B26. The r2 gRPC span wrapper is the reversal.
+- **Q14** (SV-D14) Go server spans now record `url.query`. Redact **every** value
+  (as .NET), or only the ten contract names (as Python and Node.js)? *Recommend
+  every value*: Go spans carry no inbound query today, so the ten-name rule
+  would start exporting unlisted secrets (`token`, an OAuth `code`). Cost: query
+  values are not searchable in Go.
 
 ## Promotion triggers (deferred work)
 
-- **Go contrib v0.73.0 released**: bump; delete SM3's context wrapper and meter
-  rename if no-ops; apply the otelhttp breaking changes (span name, opt-in
-  metrics env, client `error.type`, `server.address`); CHANGELOG the otelgrpc
-  `rpc/old` / `rpc/dup` removal and the bucket change.
+- *(Fired 2026-12-05, promoted by Q13: "Go contrib v0.73.0 released" is now SM2,
+  SM3 and SM17.)*
+- **otelhttp replaces `OTEL_GO_X_HTTP_METRICS_OPTIN`** (the metrics API gets an
+  opt-in parameter): remove the helper's environment write (SV-D14 item 4).
+- **otelhttp sets `error.type` on server spans and metrics**: delete the A40
+  handler.
 - **.NET contrib with #6071 released**: bump; delete SM6's rename.
 - **Python/Node.js contrib gRPC writes `rpc.status_code`**: delete the helper
   write; parity cases stay.
@@ -173,22 +203,33 @@ Spec review (ids as in the review) and dev review part A (`S-` ids).
 | Cross X3 Python order re-scope then filter | Applied | SV-D11 |
 | Found in r2: Collector span-metrics dimensions on renamed keys | Added | design "Collector span-metrics dimensions"; SV10; SM10, SM13 |
 
-## Open review findings (2026-12-05, to apply in the next revision)
+## Review round 2 dispositions (2026-12-07)
 
-Draft state: committed so the work is not lost; **not ready to implement**. Remove a
-line only with a disposition note.
+Findings on r2, 2026-12-05.
 
-Round 2 on r2.
+| Finding | Disposition | Where |
+|---|---|---|
+| B1 BLOCKING unsampled method channel | Applied: the method travels in the span name; test with an unsampled remote parent | SV-D7 items 1, 4; SV6; SM7 |
+| B2 BLOCKING dbapi code unknown at record time | Defect applied, remedy argued: no deferral; the histogram wrapper reads the exception being raised (`sys.exc_info()`), measured on a copy of dbapi's code shape on four CPython versions, not on contrib itself; deferral is the fallback | SV-D8 item 3; SV7; SM8 |
+| H1 contrib v0.73.0 released | Applied, wider than recommended: owner ruling Q13 bumps all of contrib | SV-D1, SV-D2, SV-D3, SV-D4, SV-D6, SV-D14, SV-D15; SV1, SV14, SV15; SM2, SM3, SM17 |
+| H2 psycopg factories and targets | Applied: per-driver table; `cursor_factory` and `AsyncConnection` tests | SV-D8 items 2, 4, 6; SV7; SM8 |
+| M1 MySQL DSN and `ErrSkip` with interpolation | Applied, plus a net that keeps the point after a wrong prediction | SV-D7 item 3; SV6; Q10 |
+| M2 key on the `rpc/dup` metrics | Applied to the reversal text; moot with the bump | SV-D3 reversal |
+| M3 two schema URLs under one scope | Applied: 1.45.0 on every owned or rewritten instrument | SV-D11; SV11 |
+| M4 .NET bump list and ownership | Applied: SM2 owns it; full list, lock files, `:609`; dependency removed | SV-D1 item 2; SV1; SM2 |
+| M5 MySQL for Go tests, MPL-2.0 | Applied | SV-D7 item 5; SM7; Q11 |
+| M6 already-instrumented detection | Applied: wrapt proxy origin and the instrumentor flag; both orders tested | SV-D8 item 2; SV7; SM8 |
+| M7 `net.peer.*`, `rpc.user_agent` | Applied for Python SERVER spans; argued for Node.js: instrumentation-grpc 0.300.0 writes neither (`instrumentation.ts:498-505`) | SV-D3 table, SV-D13; SV2; SM4 |
+| LOW `soakextras.py` citation | Applied | design "Demo, verify, soak"; SV10; SM10 |
+| LOW `verify.py:1521` wording | Applied | design "Demo, verify, soak" |
+| LOW SV-D3 departs from the RPC SHOULD | Applied | SV-D3 justification |
+| LOW otelslog v0.21.1 | Applied | SV-D1 item 3; SM2 |
+| LOW D1.c and resource-merge tests on otel v1.48.0 | Applied | SV-D1 item 3; SM2 |
+| LOW private `_CONNECTION_ATTRIBUTES` seams | Applied: all private names listed | SV-D8 item 2 |
 
-- **B1 (BLOCKING), SV-D7 item 1**: the method side channel cannot see unsampled spans: XSAM runs `AttributesGetter` only when recording and passes only the kind at start (utils.go:133-155 @v0.44.0). Carry the method through the span-name formatter. Test: unsampled remote parent gives one point per statement.
-- **B2 (BLOCKING), SV-D8 item 3**: dbapi records its metric before the exception reaches the helper (dbapi/__init__.py ~905-910 @0.67b1), so the driver code is unknown at record time. Defer the point to span end in that span's context. Tests: sampled and unsampled failures.
-- **H1 (HIGH)**: Go contrib v0.73.0 was released on 2026-12-05 and already renames the gRPC status key, uses the gRPC buckets, drops `rpc/old` and `rpc/dup`, and moves otelaws to `messaging.system.name`; its otelhttp has breaking changes. Every "v0.73 is unreleased" statement is stale. New owner question **Q13**: bump otelgrpc and otelaws (and otelslog v0.21.1) now and keep otelhttp and runtime on v0.72.0 (reviewer's recommendation; the SV-D3 span wrapper becomes the reversal), or stay on v0.72.0. SM2 must prove the mix builds.
-- **H2 (HIGH), SV-D8 items 2 and 4**: the wiring drops psycopg2's and psycopg's own integration factories and wrap targets (psycopg2/__init__.py:248-256,330-345; psycopg :207-244). Use a per-driver table; tests with `cursor_factory` and `AsyncConnection`.
-- **M1**: MySQL: mirror the driver's `readBool` and DSN split; `ErrSkip` still occurs with interpolation on (connection.go:359,420,424,439). Reword the "no span" claim.
-- **M2**: the `rpc/dup` old-generation metrics carry `rpc.response.status_code`, not `rpc.grpc.status_code` (moot with the H1 bump).
-- **M3**: one metric name under one scope with two schema URLs can collide in label-based backends. Declare 1.45.0 on every instrument the helper rewrites.
-- **M4**: the .NET bump list is incomplete (StaffOps.OtelHelper.csproj:22-31, Tests.csproj:21); the C6 test flip also changes IdentityResourceTests.cs:609. **SM2 owns this bump**: remove "owned by A62" from SV-D1 and the bump from SM2's dependencies; add the demo lock files.
-- **M5**: SM7 needs MySQL in compose `go-tests` and CI; Q11 also covers go-sql-driver/mysql (MPL-2.0, test-only).
-- **M6**: Python "already instrumented" detection is too weak: detect the wrapt proxy, test both call orders.
-- **M7**: the SV13 inventory misses `net.peer.*` and `rpc.user_agent` on Python and Node.js gRPC spans.
-- **LOW**: `soakextras.py` citations (the keys are only in `sr10-gaps.json`); verify.py:1521 wording; SV-D3 should say it departs from the RPC SHOULD; otelslog v0.21.1; re-run D1.c and resource-merge tests on otel v1.48.0; list the private `_CONNECTION_ATTRIBUTES` seams.
+**Not verified in r3** (no build, no container): that the Go modules build and
+pass on otel v1.48.0 with contrib v0.73.0, XSAM v0.44.0 and redisotel v9.23.0;
+that a mix with contrib v0.72.0 builds (the reversals); the stdout exporter
+output; the exception read of SV-D8 against real contrib; default-port
+`server.port` on client metrics in Python, Node.js and .NET; whether the .NET
+1.21 instrumentations record RPC metrics.
