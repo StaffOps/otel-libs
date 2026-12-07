@@ -5551,6 +5551,18 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **Go HTTP spans under a propagated-only parent (2026-12-07, A67).**
+  - *Fixed:* `NewHTTPTransport` records its CLIENT span when the request
+    context holds only a propagated span context (for example a consumer that
+    extracts `traceparent` and starts no span). The span was silently dropped
+    and the incoming `traceparent` forwarded unchanged. `NewHTTPHandler`
+    likewise records its SERVER span when an outer middleware only extracted
+    the headers.
+  - *Behavior change:* an HTTP call under a span of the API's no-op provider
+    (`trace/noop`) with a valid parent context now gets a span from the global
+    provider. Code that used a no-op span to suppress the helper's HTTP spans
+    must stop relying on it. Parents from any other provider keep their
+    children as before.
 - **0.3.0 scope expansion, draft specs (2026-12-07, ADR-018).** The owner moved
   MongoDB, Kafka, RabbitMQ, semconv v1.45, the `disabled_tracers` option and
   A43/A51–A53 into `0.3.0`. Draft specs, reviewed but with open findings, no

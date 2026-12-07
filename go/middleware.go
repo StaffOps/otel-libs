@@ -33,8 +33,14 @@ import (
 // nothing; a ReadFrom (io.Copy) is not seen. A panicking handler gets no
 // error.type. The writer the handler receives keeps the optional interfaces
 // of the server's (http.Flusher, http.Hijacker, io.ReaderFrom, http.Pusher).
+//
+// The server span comes from the TracerProvider of the span already in the
+// request context when it has a real one, else from the global provider. An
+// outer middleware that only extracted the incoming headers is fine: its
+// context holds a span context without a provider, and the server span is
+// recorded under it (A67).
 func NewHTTPHandler(handler http.Handler, operation string) http.Handler {
-	return otelhttp.NewHandler(httpErrorTypeHandler{next: handler}, operation)
+	return contextParentHandler{next: otelhttp.NewHandler(httpErrorTypeHandler{next: handler}, operation)}
 }
 
 // NewHTTPTransport wraps an http.RoundTripper with OTel tracing for outgoing requests.
@@ -44,9 +50,11 @@ func NewHTTPHandler(handler http.Handler, operation string) http.Handler {
 // The values of the RedactedQueryParams() (request signatures, credentials,
 // session tokens: a presigned S3 URL) are written as REDACTED in url.full
 // (contract D1 "URL query redaction", A28). Server spans carry no url.query
-// (otelhttp v0.72 records url.path only). With only a remote parent in the
-// request context, otelhttp records no client span: start a local span after
-// extracting the incoming context.
+// (otelhttp v0.72 records url.path only).
+//
+// The client span comes from the TracerProvider of the span in the request
+// context when it has a real one, else from the global provider: a context
+// that holds only an extracted remote parent gets a client span under it (A67).
 //
 // Client spans are named "{method}" ("POST"; "HTTP" for a method outside the
 // nine standard ones), as in the other languages (design D16 amendment

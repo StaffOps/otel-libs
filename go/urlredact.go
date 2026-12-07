@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"strings"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -87,10 +86,8 @@ func redactURLQuery(u string) string {
 }
 
 // redactingProvider hands otelhttp tracers whose spans redact url.full. It
-// picks the provider at each span start as otelhttp does without
-// WithTracerProvider (transport.go RoundTrip): the parent span's
-// TracerProvider when the request context has a valid span, else the global
-// one — so a transport built before Setup reports to the helper's provider.
+// picks the provider at each span start (parentProvider), so a transport
+// built before Setup reports to the helper's provider.
 type redactingProvider struct{ embedded.TracerProvider }
 
 func (redactingProvider) Tracer(name string, opts ...trace.TracerOption) trace.Tracer {
@@ -104,11 +101,7 @@ type redactingTracer struct {
 }
 
 func (t redactingTracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
-	provider := otel.GetTracerProvider()
-	if parent := trace.SpanFromContext(ctx); parent.SpanContext().IsValid() {
-		provider = parent.TracerProvider()
-	}
-	ctx, span := provider.Tracer(t.name, t.opts...).Start(ctx, name, opts...)
+	ctx, span := parentProvider(trace.SpanFromContext(ctx)).Tracer(t.name, t.opts...).Start(ctx, name, opts...)
 	// otelhttp sets url.full with span.SetAttributes after Start
 	// (transport.go RoundTrip: RequestTraceAttrs); the context keeps the SDK span.
 	return ctx, redactingSpan{span}

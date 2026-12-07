@@ -270,6 +270,12 @@ otelhttp server instrumentation: a server span per request and
 ignored since 0.3.0 (kept for source compatibility). Health checks are
 measured; their spans are dropped by the sampler.
 
+The server span comes from the `TracerProvider` of the span already in the
+request context when it has a real one (the SDK's or your own wrapper, sampled
+or not), else from the global provider. An outer middleware that only
+extracted the incoming headers is fine: the server span is recorded under the
+extracted parent (A67; otelhttp alone drops it).
+
 A response with a 5xx status, or a code 600–999, gets `error.type` = the
 status code (`"500"`) on the server span and on
 `http.server.request.duration` (design D16, A40: otelhttp v0.72 sets it on
@@ -312,8 +318,15 @@ client spans only):
 ### `NewHTTPTransport(base http.RoundTripper) http.RoundTripper`
 
 otelhttp client instrumentation (`nil` wraps `http.DefaultTransport`): client
-spans named `HTTP <METHOD>`, `http.client.request.duration`, and `traceparent`
-injection. Requests to a health path get no client span and no client metric.
+spans named `<METHOD>` (`POST`; `HTTP` for a method outside the nine standard
+ones; A58), `http.client.request.duration`, and `traceparent` injection.
+Requests to a health path get no client span and no client metric.
+
+The client span comes from the `TracerProvider` of the span in the request
+context when it has a real one (the SDK's or your own wrapper, sampled or
+not), else from the global provider. A context that holds only an extracted
+`traceparent` (a consumer that starts no span of its own) gets a client span
+under that remote parent (A67; otelhttp alone drops it).
 
 ### gRPC (stats handlers)
 
@@ -717,6 +730,7 @@ go/
 ├── logging.go         # LoggerProvider, per-record slog handler, NewLogger, DefaultLogLevel
 ├── console.go         # console (stdout) exporters
 ├── middleware.go      # NewHTTPHandler, NewHTTPTransport, gRPC stats handlers
+├── parentprovider.go  # which TracerProvider starts an HTTP span (A67)
 ├── diag.go            # stderr diagnostics logger, redaction, warn-once
 ├── instrumentation.go # pointer to the ext/ modules
 ├── doc.go             # package documentation
