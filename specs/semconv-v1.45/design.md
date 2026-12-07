@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — design
 
-**Status**: r4 — to confirm (2026-12-07). Requirements:
+**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Origin: A64,
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R9, R10, R12, R13.
 
@@ -12,6 +12,12 @@ repository tags of contrib v0.72.0 / v0.73.0), XSAM otelsql v0.44.0,
 go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
+
+> *Amended 2026-12-07 (r4.1, owner answers; A67's final rule):* Q1–Q4, Q6, Q7 and
+> Q10–Q12 are answered, all as the spec recommended; the decisions they touch say so,
+> and the options not taken are listed as rejected. SV-D14 item 3 quoted A67 with its
+> first rule, "unless the parent is an SDK span"; the rule is now "unless the parent
+> has no real provider (a no-op one)".
 
 > *Corrected 2026-12-07 (r4, review of r3; owner answer to Q14):*
 > 1. SV-D7 and SV-D12 omitted XSAM's prepare, rows and connect spans. Errors are
@@ -271,6 +277,9 @@ the parity cases stay.
 > per process (contract design D1 rows "Database semconv opt-in", "AWS RPC
 > keys").
 
+The owner confirmed the rule for the Python and Node.js gRPC keys (Q1) and for AWS
+`messaging.system` (Q2) on 2026-12-07.
+
 Applied to gRPC:
 
 | Language | Default | `rpc` | `rpc/dup` |
@@ -322,8 +331,8 @@ addition (LOW).
 default. Queries on Go/.NET `rpc.response.status_code` break. Go has no way back
 to the pre-stable RPC metrics (SV-D15).
 
-**When it would be wrong.** `otelgrpc` v0.73.0 has to be pinned back, or the
-owner wants one generation by default.
+**When it would be wrong.** `otelgrpc` v0.73.0 has to be pinned back, or the double
+keys cost more than the 0.2.x queries they keep working.
 
 **Reversal action.** Go: pin `otelgrpc` to v0.72.0 and add the r2 wrappers. (a)
 `TagRPC`'s context gets `statusKeySpan{sdktrace.ReadWriteSpan}` in place of a
@@ -341,7 +350,8 @@ line per language to `rpc`.
 
 **Alternatives.** Exporter-side rename: rejected (it hides the key from D16,
 ADR-014 and tail sampling). Stay on v0.72.0 with the wrappers: the r2 choice,
-rejected by the owner (Q13).
+rejected by the owner (Q13). The v1.45 keys only, by default, in Python and Node.js:
+rejected by the owner (Q1).
 
 ## SV-D4 — `messaging.system.name` on AWS spans, `messaging.system` by the SV-D3 rule
 
@@ -377,13 +387,15 @@ credential) and `db.operation.name` on DynamoDB spans (B23).
 **Trade-offs.** Two keys on every SQS/SNS span by default. .NET AWS spans
 change shape.
 
-**When it would be wrong.** The owner wants the old key gone in 0.3.0 (Q2).
+**When it would be wrong.** A consumer counts AWS messaging spans by either key and
+sees each one twice.
 
 **Reversal action.** Make `messaging` (new only) the default, one line per
 language; .NET: set the AWS option back to its default; Go with otelaws pinned
 to v0.72.0: map `messaging.system` → the new key in `mapAttributes`.
 
-**Alternatives.** New key only by default (r1): kept as Q2's other option.
+**Alternatives.** New key only by default (r1): rejected by the owner (Q2,
+2026-12-07).
 
 ## SV-D5 — Pool metrics: rename only the stable-family `.max`
 
@@ -398,7 +410,8 @@ it attaches use the installed contrib's own name; both legs tested; B8 is
 version-dependent. The pre-stable `db.client.connections.*` family of Go
 redisotel and MySqlConnector stays whole, including `db.client.connections.max`,
 which the v1.45 schema maps to `db.client.connection.limit` (M1): a conscious
-departure. The v1.45 pool attributes are not added.
+departure. The v1.45 pool attributes are not added. The owner accepted these gaps
+(Q3, 2026-12-07); the promotion trigger is in tasks.md.
 
 **Justification.** Renaming one member of a pre-stable family would mix
 `db.client.connection.limit` with `db.client.connections.usage`-style names and
@@ -419,7 +432,7 @@ stay old).
 
 ## SV-D6 — RPC histogram buckets follow upstream advice
 
-**Choice.** No helper view for `rpc.*.call.duration`. Go follows otelgrpc v0.73.0:
+**Choice** (owner, Q4, 2026-12-07). No helper view for `rpc.*.call.duration`. Go follows otelgrpc v0.73.0:
 the 41 boundaries gRPC recommends (`0 … 100`) instead of v0.72.0's 14; .NET keeps
 its instrumentation's advice (SM6 measures whether one exists: today the docs
 record no .NET RPC metric, `overview.md` row ".NET gRPC metrics"); Python and
@@ -438,7 +451,7 @@ and quantiles are wrong. A66 judges the new series count.
 **When it would be wrong.** A cross-language dashboard needs identical buckets.
 
 **Reversal action.** One view per language with the chosen list; a Go
-application can do the same with an SDK view. (Q4)
+application can do the same with an SDK view.
 
 **Alternatives.** Pin v1.43: rejected.
 
@@ -508,7 +521,7 @@ core tag, `ci.yml:89-108`; S-M3).
      swallows the next `SetStatus(Error, …)`, and records no point at `End`.
      Such a span is still exported (no status, no exception): for drivers other
      than MySQL, and for MySQL in the cases of a3, this is a recorded residual
-     (SV-D12 Go row, Q10).
+     (SV-D12 Go row; accepted by the owner, Q10, 2026-12-07).
    - c. **Error-only spans for prepare, rows and connect (S1).** With arguments
      and no interpolation the exec/query attempt is filtered (item a), and when
      the server then rejects the PREPARE (1064, 1146, 1054) `database/sql` returns
@@ -562,7 +575,8 @@ core tag, `ci.yml:89-108`; S-M3).
    database today: it gains `depends_on: sql-mysql` and `SQL_TEST_MYSQL` /
    `SQL_TEST_REQUIRE`, and its command runs `ext/otelsql` and this module (today it
    runs the core and `ext/otelredis`); the CI Go job gains the same MySQL service
-   and the module. The driver is MPL-2.0, test-only (Q11).
+   and the module. The driver is MPL-2.0, approved by the owner for tests
+   only, never shipped (Q11, 2026-12-07).
 
 **Justification.** XSAM v0.44.0 records with the caller's context captured
 before the span exists (`conn.go:105`, `utils.go:75`) and ends the span first,
@@ -653,7 +667,8 @@ Waiting for PR 670: rejected by R13.
    instead of copying dbapi's attributes. A test runs the same statement on the
    same server through raw PyMySQL / psycopg and through SQLAlchemy (explicit port
    in the URL), successful and failing, in each opt-in mode, and compares the two
-   label sets. It returns a no-op instrument for `db.client.response.returned_rows` (Q7).
+   label sets. It returns a no-op instrument for `db.client.response.returned_rows`
+   (owner, Q7, 2026-12-07).
 
    *The code at record time.* dbapi records in a `finally` block, before the
    exception leaves the span's `with` block, so `record_exception` has not run
@@ -694,8 +709,8 @@ Waiting for PR 670: rejected by R13.
    `cursor_factory` (psycopg2, psycopg) and `AsyncConnection` (H2); the test image installs `gcc`,
    `pkg-config`, `default-libmysqlclient-dev` for mysqlclient; psycopg2 tests
    use `psycopg2-binary`, psycopg uses `psycopg[binary]`. Drivers are test-only:
-   mysqlclient is GPL-2.0, psycopg/psycopg2 LGPL — owner approval (Q11,
-   `steering/licensing-clean-room.md`).
+   mysqlclient is GPL-2.0, psycopg/psycopg2 LGPL; the owner personally approved them
+   for tests only, never shipped (Q11, 2026-12-07; `steering/licensing-clean-room.md`).
 
 **Justification.** R12 names the official contrib DB-API instrumentations. The
 span rules are tracer-provider based, so only the metric and the double-span
@@ -705,7 +720,7 @@ attributes on unsampled spans; recording at span end (r1) would lose them.
 **Trade-offs.** The helper calls `wrap_connect` instead of the driver
 instrumentors' `instrument()` (their factories and connection maps are
 reused); five more contrib packages; the private names of item 2 under test. MariaDB servers report
-`db.system.name=mysql`.
+`db.system.name=mysql` (accepted by the owner, Q7, 2026-12-07).
 
 **When it would be wrong.** contrib changes `wrap_connect`'s signature, or an app
 wants the driver span under SQLAlchemy too.
@@ -843,7 +858,7 @@ planned action, records evidence here, and the owner rules what remains.
 
 | Package | Finding | Evidence | Planned action |
 |---|---|---|---|
-| Go `ext/otelsql` | **Gap.** Spans at the driver-connection level, below `database/sql`'s `ErrBadConn` retry (a retry gives a second span); XSAM defaults emit `sql.rows`, `sql.conn.reset_session`, `sql.conn.prepare`, `sql.connector.connect`; the MySQL `ErrSkip` attempt span (SV-D7) | `sql.go:161`; A43 row (run `20261116t1812`: `sql.conn.query`, `sql.rows`, `reset_session`); `go-sql-driver/mysql` `connection.go:448-450,507-509` | `SpanOptions{OmitConnResetSession: true}` only; `sql.rows`, `sql.conn.prepare` and `sql.connector.connect` become error-only spans in the SV-D7 layer (3c), because their errors are recorded nowhere else; the SV-D7 `SpanFilter`; per-attempt spans, other drivers' skip spans and MySQL's rare skips with interpolation on (SV-D7 a3) stay gaps unless a `*sql.DB` wrapper is added (Q10) |
+| Go `ext/otelsql` | **Gap.** Spans at the driver-connection level, below `database/sql`'s `ErrBadConn` retry (a retry gives a second span); XSAM defaults emit `sql.rows`, `sql.conn.reset_session`, `sql.conn.prepare`, `sql.connector.connect`; the MySQL `ErrSkip` attempt span (SV-D7) | `sql.go:161`; A43 row (run `20261116t1812`: `sql.conn.query`, `sql.rows`, `reset_session`); `go-sql-driver/mysql` `connection.go:448-450,507-509` | `SpanOptions{OmitConnResetSession: true}` only; `sql.rows`, `sql.conn.prepare` and `sql.connector.connect` become error-only spans in the SV-D7 layer (3c), because their errors are recorded nowhere else; the SV-D7 `SpanFilter`; per-attempt spans, other drivers' skip spans and MySQL's rare skips with interpolation on (SV-D7 a3) stay gaps, accepted for 0.3.0 (owner, Q10, 2026-12-07; a `*sql.DB` wrapper is the promotion) |
 | Python SQLAlchemy | one span per cursor execute expected; contrib may create connect spans | unmeasured | measure; suppress connect spans carrying `db.system.name` |
 | Python DB-API | one span per `execute`; under SQLAlchemy and for pre-ping suppressed (SV-D8 item 4) | unmeasured | measure in SM8 |
 | Python redis | contrib wraps `execute_command`, redis-py retries inside it | unmeasured | measure with a forced connection error |
@@ -877,9 +892,9 @@ core (not the opt-ins) emits, with its v1.45 status. Known items:
   (renamed `process.unix.file_descriptor.count`, v1.39), and
   `system.memory.state` values `free`/`buffers`/`cached` (deprecated in v1.45;
   `available` new). Name renames: views in the helper (name-only, safe).
-  Deprecated state values: a view cannot compute `available`; the helper keeps
-  upstream's values and records the gap unless the owner prefers dropping the
-  memory metrics' deprecated states (Q12). `process.runtime.cpython.*` names
+  Deprecated state values: the helper keeps upstream's (`used`, `free`, `buffers`,
+  `cached`) and records the gap: a view cannot compute `available`, so that value is
+  not emitted (owner, Q12, 2026-12-07). `process.runtime.cpython.*` names
   are inventoried against v1.45 `cpython.*` the same way.
 - Go and .NET runtime metrics: unchanged between v1.43 and v1.45 (registry
   diff); inventoried for completeness.
@@ -901,7 +916,9 @@ system-metric names and 0.3.0 cannot change them.
 
 **Reversal action.** Remove the views (one line each).
 
-**Alternatives.** Out-of-scope rows: rejected (owner intent).
+**Alternatives.** Out-of-scope rows: rejected (owner intent). Dropping the deprecated
+memory states: rejected by the owner (Q12). Re-recording the memory metrics to add
+`available`: out of proportion.
 
 ## SV-D14 — Go HTTP on otelhttp v0.73.0: keep the contract, delete what upstream now does
 
@@ -969,8 +986,11 @@ unless they start with `go/`.
      provider there would ignore a local SDK parent with its own provider. So the
      outer handler that A67 adds around otelhttp (`contextParentHandler`,
      `go/parentprovider.go`) does the choice. *Checked 2026-12-07 against A67's
-     shape (implemented, under review, not committed):* today it changes the
-     request only when the context holds a valid span that is not an SDK span,
+     shape (implemented, in final review, not committed):* its rule is "use the
+     parent's provider unless the parent has no real provider (a no-op one)", so a
+     span of another implementation keeps its own provider. *(Corrected 2026-12-07,
+     r4.1: r4 quoted the first rule, "unless it is an SDK span".)* Today the handler changes the
+     request only when the context holds a valid span whose provider is a no-op one,
      replacing it by `globalProviderSpan`, and its comment says that
      `WithTracerProvider` cannot do this job because the tracer sees the context
      after extraction. That holds for a tracer that decides by itself, so SM17

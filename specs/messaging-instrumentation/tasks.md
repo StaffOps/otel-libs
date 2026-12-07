@@ -1,6 +1,6 @@
 # Messaging instrumentation (Kafka, RabbitMQ) — tasks
 
-**Status**: r4 — reviewed 2026-12-07; confirmation findings applied, owner questions open. Spec:
+**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Spec:
 [requirements](requirements.md), [design](design.md). The owner rulings this
 spec follows:
 - 2026-12-04 R2–R10 and R14
@@ -12,10 +12,17 @@ spec follows:
 Contract tasks in [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md):
 - **A62** (Kafka): MX5, MX7, MX9, MX11;
 - **A63** (RabbitMQ): MX6, MX8, MX10, MX12, MX13;
-- the shared rows MX0–MX4 and MX14–MX17 serve both.
+- the shared rows MX0–MX4 and MX14–MX21 serve both.
 
-Release: `0.3.0` in the four languages (design MQ-D1). Nothing is done. No
-code starts before MX2 (the r4 review, MX1, was done 2026-12-07).
+Release: `0.3.0` in the four languages (design MQ-D1). No code is written. MX2
+is done; what MX1 still lacks is in its row.
+
+> *Amended 2026-12-07 (r4.1, owner answers Q1–Q11).* What changed in the task
+> table:
+> - MX2 is done; its check (c) is satisfied.
+> - MX18–MX21 are new: the demo leg of owner answer Q1 (design MQ-D25), before
+>   A66.
+> - MX17 gains the warning about business identifiers (Q10).
 
 > *Corrected 2026-12-07 (r4, review round 3).* What changed in the task
 > table:
@@ -53,8 +60,8 @@ code starts before MX2 (the r4 review, MX1, was done 2026-12-07).
 
 The order inside the 2026-12-04 plan:
 - these tasks are item (2), "features, spec first";
-- the final validation (R14 re-soak, item 3) and the A50 docs pass (item 4)
-  come after MX16.
+- the final validation (R14 re-soak, item 3, task A66) and the A50 docs pass
+  (item 4) come after MX16 and MX21.
 
 Some work is shared with the MongoDB spec: the Go ext parity runner and
 coverage gate, the Node.js/.NET package counts, the `go/**` CI trigger
@@ -63,8 +70,8 @@ first does it, and the other cites it. The .NET 1.21 bump belongs to A64 task SM
 
 | Task | Description | Depends on | Requirement | Status |
 |---|---|---|---|---|
-| MX1 | Adversarial review: round 1 of r1 (`spec-refuter` + `observability`), round 2 of r2 (`observability`), round 3 of r3, then the r4 re-review. The round-1 findings and their dispositions are in the table below. The re-review checks every disposition, re-cites the branch refs (KOTEL, JSC, RMQN) at release tags, and lists every remaining **(not verified)** item with its task | — | all | ◐ round 1 done 2026-12-04 (r2), rounds 2 (r3) and 3 (r4) done 2026-12-05; r4 reviewed 2026-12-07, confirmation finding M-4 applied (MQ-D24, MX6) |
-| MX2 | Owner answers to design Q1–Q11. Q3 and Q4 already have the reviewers' recommendation applied, and Q11 the author's, for the owner to confirm. Record the answers in design.md. **Changes outside this spec, made by the coordinator** (review round 2 MEDIUM-5, round 3 MEDIUM-D): (a) contract rows A62/A63: helper-owned .NET spans, no contrib — done (their notes of 2026-12-05); (b) ADR-018: scope convention, no alpha, 1.21 bump owned by A64 SM2 — done (amendment of 2026-12-05); (c) `specs/semconv-v1.45/`: SM2 owns the bump, in **both** places: SV-D1 item 2 no longer says "owned by A62", and SM2's own row contains the bump (full package list, `Exporter.InMemory`, demo lock files) and no longer lists it under "Depends on" — open on 2026-12-07. MX2 checks that (c) is done | MX1 | MQ1 | ☐ |
+| MX1 | Adversarial review: round 1 of r1 (`spec-refuter` + `observability`), round 2 of r2 (`observability`), round 3 of r3, then the r4 re-review. The round-1 findings and their dispositions are in the table below. The re-review checks every disposition, re-cites the branch refs (KOTEL, JSC, RMQN) at release tags, and lists every remaining **(not verified)** item with its task | — | all | ◐ round 1 done 2026-12-04 (r2), rounds 2 (r3) and 3 (r4) done 2026-12-05; r4 reviewed 2026-12-07, confirmation finding M-4 applied (MQ-D24, MX6). **Still open**: JSC is cited at `main` @ `4e854ee4b0`, not at a release tag, and KOTEL at a `master` commit with only one line range re-cited at `plugin/kotel/v1.7.1` (design, abbreviations; RMQN is done). MQ-D25, added after that review, has not been reviewed |
+| MX2 | Owner answers to design Q1–Q11, recorded in design.md. **Changes outside this spec, made by the coordinator** (review round 2 MEDIUM-5, round 3 MEDIUM-D): (a) contract rows A62/A63: helper-owned .NET spans, no contrib — done (their notes of 2026-12-05); (b) ADR-018: scope convention, no alpha, 1.21 bump owned by A64 SM2 — done (amendment of 2026-12-05); (c) `specs/semconv-v1.45/`: SM2 owns the bump, in **both** places: SV-D1 item 2 no longer says "owned by A62", and SM2's own row contains the bump (full package list, `Exporter.InMemory`, demo lock files) and no longer lists it under "Depends on" — done (checked 2026-12-07 in semconv r4.1) | MX1 | MQ1 | ✅ 2026-12-07 |
 | MX0 | Add the `MQ` prefix to `tools/trace_matrix.py` `ID_PATTERN` (`tools/trace_matrix.py:62`) and its tests (`tools/tests/test_spec_tools.py`), in the same change as the first package task. Add `tools/trace-allow.txt` entries for the `MQ` ids no test cites yet, and remove them as tests cite them | MX2 | MQ19 | ☐ |
 | MX3 | .NET dependency check (MQ-D19): confirm that A64 task **SM2**'s OTel 1.21.x bump (full package list, `Exporter.InMemory`, demo lock files) is merged; the messaging packages build and test on it. Verification only: no messaging-owned bump, no A62/R6 ownership | A64 SM2, MX2 | MQ1 | ☐ |
 | MX4 | Parity (MQ-D21): the `kafka_message` and `amqp_message` kinds and cases in `parity/cases.json` and `parity/README.md`, the schema in the four validators, a core Go runner skip by kind, and ext runners. Kafka (full KRaft env, health command) and RabbitMQ service containers, patch-pinned, in the Go, Python (every leg), Node.js and .NET jobs. `PARITY_REQUIRE_KAFKA` / `PARITY_REQUIRE_RABBITMQ`. Verify the `MESSAGE_TOO_LARGE` scenario per client (incompressible bytes, no compression) and the `reject-publish` confirm nack. **Release-gate extension:** Go `TestParityNoTaskSkipsAtRelease`, Python `test_no_task_skips_at_release` (`python/tests/test_parity.py:440-443`) and the Node.js gate also fail on `xfail:MX*` / `skip:MX*` (and `MT*`), each with a synthetic failing test; update `parity/README.md:135-146`. Statuses are `xfail:MX5`…`xfail:MX12` until each package passes | MX0 | MQ19 | ☐ |
@@ -80,14 +87,20 @@ first does it, and the other cites it. The .NET 1.21 bump belongs to A64 task SM
 | MX14 | Independent validation per package (AGENTS.md change loop step 3): an `observability` and a `dev` agent try to refute each of MX5–MX12 with file:line evidence. `code-review` on each diff. A CHANGELOG (Unreleased) entry per package | MX5–MX12 | all | ☐ |
 | MX15 | k8s01 validation (MQ-D22): single-node Kafka (KRaft, a Service name different from the advertised listener) and RabbitMQ in `dev-otel-libs`. Producer and consumer services per language with distinct `service.name`; the cross-language ring per system; link-only and delayed-consume probes. Assertions: per-backend service-graph edges (+1 per message, expired-edge delta), Tempo shape, span-metric dimensions recorded, the four metrics with exemplars resolving to the right span (Node.js NA), Loki records by `messaging_system_name` + `error_type` with bounded-window absence checks and a positive control, gauge vs `messages_ready`. Record the Collector, Tempo and tail-sampling timing settings. Probes in rotation within the namespace capacity. The observability reviewer scores per language and check; the report goes in this spec | MX14 | MQ19 | ☐ |
 | MX16 | Release plumbing: Node.js `ci/version.mjs` list and `verify-sums` count (+2), `check-pack.mjs`; .NET exactly-N package checks (`ci.yml:658-663, 853-858, 919`, +2); Go ext lists in `ci.yml` and `testing/verify.sh`; the Python extras in the release notes; the release skill's tag table and package lists; a `specs/README.md` reading-order entry | MX15 | MQ1 | ☐ |
-| MX17 | Docs (last, inside A50): root README matrix, `CONSUMING.md`, per-language README/HOW-TO/TESTS. Package READMEs: parent/link mode and its service-graph effects, the outbox deviation from semconv, scope names and a TraceQL example, the settlement attribute (.NET: extensions only), the gauge with its receiver mapping, the key option, double-instrumentation notes, the send-span end points, Python `poll()`. MkDocs library pages. "Known emitted-telemetry gaps" rows: Node.js no exemplars, client-side `error.type` per language, pika `SelectConnection` confirms, kafkajs batch span, `amq.gen-` detection only. CHANGELOG | MX16, A50 | MQ19 | ☐ |
+| MX17 | Docs (last, inside A50): root README matrix, `CONSUMING.md`, per-language README/HOW-TO/TESTS. Package READMEs: parent/link mode and its service-graph effects, the outbox deviation from semconv, scope names and a TraceQL example, the settlement attribute (.NET: extensions only), a warning that `message_id` and `correlation_id` are exported on RabbitMQ spans and must not hold business identifiers (Q10), the gauge with its receiver mapping, the key option, double-instrumentation notes, the send-span end points, Python `poll()`. MkDocs library pages. "Known emitted-telemetry gaps" rows: Node.js no exemplars, client-side `error.type` per language, pika `SelectConnection` confirms, kafkajs batch span, `amq.gen-` detection only. CHANGELOG; dashboard panels on the data of the demo leg | MX16, MX21, A50 | MQ19 | ☐ |
+| MX18 | Demo leg, brokers (design MQ-D25): review MQ-D25 first (`spec-refuter`, against the demo and soak designs). Then `demo-kafka` (KRaft, single node) and `demo-rabbitmq` in `dev-otel-libs` from the MX15 manifests: digests, `emptyDir`, probes, RabbitMQ credentials as DE-D13, Kafka without credentials; `demo.sh apply` / `delete` / `render`, the K-D2 pre-flight and `preflight.py` tests with their measured requests. Done when both brokers are Ready next to the four demo languages and the pre-flight passes | MX15 | MQ20 | ☐ |
+| MX19 | Demo leg, producer and consumer per language (Go, Python, Node.js, .NET): the api sends one Kafka and one RabbitMQ message where it writes the Redis message (`ok` only); the worker processes both and registers the queue depth gauge; clean shutdown of the clients; demo unit tests, lock files, image inputs in `demo-tag.sh`, images built and deployed. Done when the four languages run on k8s01 with both hops | MX18, semconv SM10 (same demo files) | MQ20 | ☐ |
+| MX20 | Demo leg, `verify.py demo`: one cell per system and language (send and process spans, parent and link, scope names, four metrics, exemplar; Node.js exemplar n/a), the messaging-edge threshold for three hops, the Redis picks kept on `messaging.system.name=redis`; `expected.json`, fixtures, `test_verify_demo.py`. Done when a run on k8s01 gives the expected result in every cell, scored per language by an observability reviewer | MX19 | MQ20 | ☐ |
+| MX21 | Demo leg, soak recalibration: fixed-family names and counts per cell (`cal.py`, `soakcount.py`), the drain check for Kafka lag and RabbitMQ ready messages, K-shut expectations, watch and roll lists with the two brokers, `sr10-gaps.json`, platform floors; tests; a K-cal dry run on k8s01 in which the copy totals are integral. The values are measured again by A66's own K-cal. Done when the dry run passes; **A66 starts after it** | MX20 | MQ20 | ☐ |
 
 Cross-spec dependencies:
 - A64 (semconv v1.45 migration, `specs/semconv-v1.45/`) owns the .NET 1.21
   bump that MX11/MX12 build on (MX3). The Go, Python and Node.js packages do
   not wait for A64: they emit v1.45 from the start, with local constants.
-- The R14 re-soak runs after MX16, with or without a messaging demo leg,
-  depending on design Q1.
+- The R14 re-soak (A66) runs after MX16 and MX21, with the messaging demo leg
+  (owner answer Q1, 2026-12-07). Order of the leg: MX15 → MX18 → MX19 → MX20 →
+  MX21 → A66. MX19 also waits for semconv SM10, which edits the same demo files
+  and `verify.py` lines.
 
 ## Review round 1 — dispositions (2026-12-04)
 
@@ -221,7 +234,7 @@ The upstream lines were re-read on 2026-12-07 at the release tags.
 | MEDIUM-A | .NET Kafka: restoring a stopped activity is refused, so the caller's activity leaks on the poll thread | **Applied**: clear, then restore only an activity that is not stopped (MQ-D24, MX11 test). `SuppressFlow()` is the recorded alternative |
 | MEDIUM-B | Go RabbitMQ with `Config.Recovery`: false `broker-nack`, or a span that never ends | **Applied**: close generation and confirm timeout (MQ-D11, MQ-D24, Q11, MX6 tests). Two remaining limits recorded. Extra, found while reading the recovery code: the Go gauge's `Close()` could block connection recovery (MQ-D13, MX13; **not verified**) |
 | MEDIUM-C | .NET RabbitMQ entry points have no usable name or timing | **Applied**: `UseOtelHelper()`, `CreateOtelHelperChannelAsync`, address from `IConnection.Endpoint`; `AddOtelHelperRabbitMQ` reaches no factory (MQ-D2, MQ-D3, MQ-D6, MQ-D20, MQ17, MX12) |
-| MEDIUM-D | semconv SV-D1 and the SM2 row do not say that SM2 owns the 1.21 bump | **Applied on this side only**: MX2 (c) covers both places (note in MQ-D19). `specs/semconv-v1.45/` is edited separately |
+| MEDIUM-D | semconv SV-D1 and the SM2 row do not say that SM2 owns the 1.21 bump | **Applied on this side only**: MX2 (c) covers both places (note in MQ-D19). `specs/semconv-v1.45/` is edited separately; closed 2026-12-07, both places are aligned |
 | MEDIUM-E | MQ17 and MQ-D17 contradict the .NET RabbitMQ row | **Applied**: exception stated in both |
 | LOW | Requirements text on ADR-018 is stale | **Applied**: cites the 2026-12-05 amendment |
 

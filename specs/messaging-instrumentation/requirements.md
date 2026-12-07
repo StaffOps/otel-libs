@@ -1,6 +1,6 @@
 # Messaging instrumentation (Kafka, RabbitMQ) — requirements
 
-**Status**: r4 — reviewed 2026-12-07; confirmation findings applied, owner questions open. r3 was reviewed on
+**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. r3 was reviewed on
 2026-12-05 (round 3: 5 MEDIUM, 1 LOW); r4 applies it. r2 was reviewed on
 2026-12-05 (`observability`, round 2: 4 HIGH, 0 BLOCKING); r3 applies it. r1 was reviewed on
 2026-12-04 (`spec-refuter`, `observability`; task MX1); r2 applies the
@@ -12,6 +12,11 @@ amended by [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) (design
 MQ-D1). Contract tasks: A62 (Kafka), A63 (RabbitMQ) in
 [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md).
 
+> *Amended 2026-12-07 (r4.1, owner answers Q1–Q11).* MQ20 is new (the demo
+> leg, Q1), and "changes to the demo and the soak workload" leaves the
+> out-of-scope list. MQ5 and MQ10 cite Q10, MQ12 cites Q2. The other answers
+> confirm what the spec already required.
+>
 > *Corrected 2026-12-07 (r4, after review round 3).*
 > 1. *MQ11: a Go publisher confirm lost to a close is never reported as a
 >    broker nack, also with the client's automatic recovery, and an open send
@@ -80,7 +85,7 @@ spec answers none of them again.
 | R3 | The helper owns the span shape (producer, consumer/process wrapper, header carrier, outbox API, links). R3 named the .NET upstreams as examples to use; the .NET ruling below supersedes that part. |
 | R4 | The consumer/process span is a CHILD of the producer context AND links to it, by default (single message); a link-only option exists. |
 | R5 | Outbox: the send span is a child of the stored context, plus a link to the relay's active span. |
-| R6 | Kafka clients: Go franz-go, Python confluent-kafka, Node.js kafkajs, .NET Confluent.Kafka. *Amended 2026-12-04 (owner ruling on .NET, below):* the alpha `OpenTelemetry.Instrumentation.ConfluentKafka` is not used. The .NET core bump to 1.21.x stays, owned by A64 task SM2 (coordinator decision 2026-12-05); it is not an A62 task. RabbitMQ clients are not part of R6 (design MQ-D23, owner confirmation Q9). |
+| R6 | Kafka clients: Go franz-go, Python confluent-kafka, Node.js kafkajs, .NET Confluent.Kafka. *Amended 2026-12-04 (owner ruling on .NET, below):* the alpha `OpenTelemetry.Instrumentation.ConfluentKafka` is not used. The .NET core bump to 1.21.x stays, owned by A64 task SM2 (coordinator decision 2026-12-05); it is not an A62 task. RabbitMQ clients are not part of R6 (design MQ-D23; confirmed by the owner 2026-12-07, Q9). |
 | R7 | `kafka.message.key` is not recorded by default (opt-in option). |
 | R8 | RabbitMQ: a nack/reject marks the consumer span as error ONLY if the handler throws; a deliberate nack sets an attribute, no error. DLQ depth: an opt-in helper utility (observable gauge, passive declare on its own channel, never consumes); the application chooses the queues. |
 | R9 | Instrumentation scope names: the helper's own, one per package, identical across the four languages, stable and documented. |
@@ -244,6 +249,9 @@ Terms:
   - `rabbitmq.destination.routing_key`, when not empty;
   - `rabbitmq.message.delivery_tag`;
   - `messaging.message.id` and `messaging.message.conversation_id`, when set.
+- The message and conversation ids are on spans by default (owner, Q10,
+  2026-12-07). The package documentation SHALL warn that an application that puts
+  business identifiers in `message_id` or `correlation_id` exports them.
 - WHEN the queue is server-named (`amq.gen-*`) or declared exclusive or
   auto-delete through the helper's knowledge of the consume call THEN
   `messaging.destination.anonymous=true` and/or
@@ -339,7 +347,7 @@ Terms:
   languages.
 - A metric SHALL NOT carry `messaging.destination.partition.id`,
   `kafka.offset`, `kafka.message.key`, `rabbitmq.message.delivery_tag`,
-  message or conversation ids, or any header value.
+  message or conversation ids (owner, Q10, 2026-12-07), or any header value.
 
 ### MQ11 — Failure status and `error.type` (ADR-016)
 
@@ -376,9 +384,9 @@ Terms:
     the language has one), `messaging.system.name`,
     `messaging.destination.name`, `messaging.operation.name` and
     `error.type`.
-- WHEN a send span fails THEN the helper SHALL write no record: the error is
-  returned to the caller (contract D15 amendment of 2026-11-19, client-span
-  rule; design MQ-D11; owner question Q2).
+- WHEN a send span fails THEN the helper SHALL mark the span only and write no
+  record: the error is returned to the caller (owner, Q2, 2026-12-07; contract
+  D15 amendment of 2026-11-19, client-span rule; design MQ-D11).
 - An `exception` event on a messaging span, if present, SHALL carry only
   `exception.type`.
 - The record SHALL NOT carry the message payload, the message key, or header
@@ -491,9 +499,17 @@ Terms:
   status. Today only .NET's does; task MX4 extends the Go, Python and
   Node.js gates.
 
+### MQ20 — Demo leg (owner, Q1, 2026-12-07)
+
+- In every language the demo SHALL send and process one Kafka and one RabbitMQ
+  message per successful order, through the opt-in packages (design MQ-D25).
+- `verify.py demo` SHALL check both hops in every language.
+- The leg SHALL be deployed, checked and calibrated for the soak before A66
+  starts, so that the 30 h K8a window runs with the packages loaded.
+
 ## Acceptance checklist
 
-- [ ] r4 reviewed and confirmation findings applied (MX1, done 2026-12-07); open questions answered (MX2).
+- [x] r4 reviewed and confirmation findings applied (2026-12-07); owner questions answered (MX2, 2026-12-07).
 - [ ] .NET core on OTel 1.21.x through A64, with the messaging packages
       building on it (MX3).
 - [ ] Eight packages implemented with tests (≥ 90 %), each refuted by an
@@ -504,6 +520,8 @@ Terms:
       a RabbitMQ), observed in Tempo, Loki and the metrics backend, including
       the cross-language ring, and scored per language by an observability
       reviewer (MX15).
+- [ ] Demo leg running on k8s01 in the four languages, checked by `verify.py
+      demo`, soak tooling recalibrated (MX18–MX21), before A66.
 - [ ] Release plumbing for the new package counts (MX16).
 - [ ] Docs: root README matrix, `CONSUMING.md`, per-language
       README/HOW-TO/TESTS, package READMEs, MkDocs pages, CHANGELOG (MX17,
@@ -522,4 +540,5 @@ Terms:
   kafka-python, kombu/Celery, `@confluentinc/kafka-javascript`, MassTransit.
 - Broker-side metrics beyond MQ14 (Collector `kafkametrics`,
   `rabbitmqreceiver`, RabbitMQ Prometheus plugin): platform concern.
-- Changes to the demo and the soak workload (design open question Q1).
+- Demo checks of handler failures, nacks, outbox and link-only: the MX15 probes
+  cover them (design MQ-D25).

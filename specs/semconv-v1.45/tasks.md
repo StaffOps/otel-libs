@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — tasks
 
-**Status**: r4 — to confirm (2026-12-07). Spec:
+**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Spec:
 [requirements](requirements.md), [design](design.md). Contract row: A64
 ([`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md));
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R9, R10, R12, R13.
@@ -18,6 +18,10 @@ the owner asks.
 > SM10 adds soak files and demo unit tests; SM13 lists B1–B18; the effort
 > estimate is recorded.
 
+> *Amended 2026-12-07 (r4.1, owner answers):* every question is answered, all as
+> recommended. No task gains or loses work. Q11 was adopted under the owner's
+> delegation in r4; the owner has since approved it personally.
+
 > *Corrected 2026-12-07 (r4, review of r3):* SM7 omitted the spans that carry
 > prepare, fetch and connect errors (S1) and put a test driver into consumers'
 > module graph; SM8, SM11, SM13, SM15 and SM17 follow S2–S6. Owner questions: Q14
@@ -31,7 +35,7 @@ the owner asks.
 
 | Task | Description | Depends on | Requirement | Status |
 |---|---|---|---|---|
-| SM-R | Confirm r4 (`spec-refuter` + `dev`: S1–S6 only); re-check cited upstream versions and lines on the day; owner answers the open questions (Q1–Q4, Q6, Q7, Q10, Q12) | — | all | ◐ r1 reviewed 2026-12-04 (spec + dev part A), r2 reviewed 2026-12-05 (round 2), r3 written and reviewed 2026-12-07, r4 written the same day |
+| SM-R | Confirm r4 (`spec-refuter` + `dev`: S1–S6 only); re-check cited upstream versions and lines on the day; owner answers the open questions (Q1–Q4, Q6, Q7, Q10, Q12: answered 2026-12-07) | — | all | ◐ r1 reviewed 2026-12-04 (spec + dev part A), r2 reviewed 2026-12-05 (round 2), r3 written and reviewed 2026-12-07, r4 written the same day; owner questions all answered 2026-12-07; r4 confirmed as reviewed by the coordinator the same day. **Still open**: this file holds no result of that confirmation for S1–S6, and no re-check of the cited upstream versions and lines is recorded (the r3 and r4 reading of 2026-12-07 covers the Go, XSAM, go-sql-driver and Python contrib sources; the other sources were read on 2026-12-04 and 2026-12-05) |
 | SM0 | `SV` in `tools/trace_matrix.py` `ID_PATTERN` and its tests, `tools/trace-allow.txt` entries for uncited SV ids (removed as tests cite them); same change as SM1 | SM-R | SV10 | ☐ |
 | SM1 | Parity: expect keys `resource_schema_url`, `server_span_attrs` / `client_span_attrs` in the README schema and four validators/runners; cases of design "Parity cases" (env `http,rpc` / `http,rpc/dup`); `xfail:SM2`…`xfail:SM6` and `xfail:SM17` until each language lands, none left at 0.3.0 final without an owner ruling (SV10); notes moved to v1.45.0; README "Rules the fixture cannot express" | SM0 | SV1, SV2, SV10, SV14 | ☐ |
 | SM2 | Schema `1.45.0` in four languages (SV-D1). **Go**: otel v1.48.0, contrib v0.73.0 (`otelhttp`, `otelgrpc`, `runtime`, `otelaws`), `otelslog` v0.21.1, the exporter versions of SV-D1, in all seven Go modules; first step: prove that XSAM v0.44.0 and redisotel v9.23.0 build and pass with them; imports `semconv/v1.45.0`; `otel/log/global` → `otel.SetLoggerProvider`/`GetLoggerProvider`; stdout exporter output diff (B15); shutdown, D1.c, resource-merge and error-handler tests re-run. The Go part, SM3 and SM17 are **one commit** (the suite is red in between). **.NET: owns the OpenTelemetry 1.20.1 → 1.21.0 bump**: the full package list of SV-D1 (core, exporters, contrib, AWS/Sql/Redis packages, `Exporter.InMemory` in the tests) and the five `dotnet/demo/*/packages.lock.json`; C6 test flipped incl. `IdentityResourceTests.cs:609`, foreign-schema test kept, comments; release-skill .NET SDK-bump checklist. Node.js lock `@opentelemetry/semantic-conventions` 1.45.0 (floor `^1.44.0` stays). Python caps to include SDK 1.46.x / contrib 0.67b1, lower leg kept, `ci/latest.txt`, `ci/lower.txt` | SM1 | SV1 | ☐ |
@@ -43,8 +47,8 @@ the owner asks.
 | SM8 | Python DB-API (SV-D8): extra; the per-driver table (targets, factories, maps; H2) with tracer and meter wrappers; private names behind one guard; already-instrumented detection in both call orders (M6); dbapi points forwarded to the helper histogram with the SQLAlchemy label set and a comparison test (S5; no `db.operation.name`, driver code from the exception being raised, sampled and unsampled, B2; no `returned_rows`); double-span spike (contextvar vs connection mark), `pool_pre_ping`, asyncio, `cursor_factory` and `AsyncConnection` tests; socket address; test infra (compose `depends_on`, build deps, binary wheels) | SM4 | SV7 | ☐ |
 | SM9 | Node.js mysql2 histogram (SV-D10) with tests against real MySQL; README line replaced | SM5 | SV8 | ☐ |
 | SM14 | Scope names (SV-D11): re-scope every tracer and meter provider the opt-ins pass (Go ext-local wrappers incl. redisotel `InstrumentMetrics` and XSAM `RegisterDBStatsMetrics`; Python SQLAlchemy pool meter and helper meter; Node.js `db.ts`), schema URL 1.45.0 on every owned or rewritten instrument and upstream's elsewhere, with a one-URL-per-metric test (M3), version source per language with a test; scope-keyed rules updated; .NET table per Q9; hand the scope-filter cross-spec case to scope-filter (SFT, after SM14) | SM3–SM6 | SV11 | ☐ |
-| SM15 | Span granularity (SV-D12): measure per package (success, failure, forced retry) in Docker; apply planned actions, never hiding a failure (Go: SM7's error-only spans, not the `Omit*` options); record evidence; owner rules gaps (Q10); tell A66 that DB span counts per call change before span-family bounds are set | SM3–SM8 | SV12 | ☐ |
-| SM16 | Core key inventory (SV-D13): per language, every semconv key and metric the core emits vs v1.45; Python system-metrics views for renamed names, `system.memory.state` per Q12, `process.runtime.cpython.*` reviewed; findings table in design SV-D13 | SM2 | SV13 | ☐ |
+| SM15 | Span granularity (SV-D12): measure per package (success, failure, forced retry) in Docker; apply planned actions, never hiding a failure (Go: SM7's error-only spans, not the `Omit*` options); record evidence; the Go gaps of Q10 are accepted (owner, 2026-12-07), any other gap the measurement finds goes to the owner; tell A66 that DB span counts per call change before span-family bounds are set | SM3–SM8 | SV12 | ☐ |
+| SM16 | Core key inventory (SV-D13): per language, every semconv key and metric the core emits vs v1.45; Python system-metrics views for renamed names, `system.memory.state` values kept as upstream emits them, gap recorded (Q12), `process.runtime.cpython.*` reviewed; findings table in design SV-D13 | SM2 | SV13 | ☐ |
 | SM17 | Go HTTP and runtime on contrib v0.73.0 (SV-D14, SV-D15): server tracer-provider wrapper redacting every `url.query` value and the parts that may hide one in the name (S2), the provider chosen before header extraction by extending A67's `contextParentHandler`; `httpClientSpanName`, `clientErrorTypeTransport` and the Labeler copy deleted, A56/A58 tests kept (the Labeler-precedence test rewritten), `CloseIdleConnections` kept; `ReadFrom` hook in the A40 handler, first 512 bytes through the hooked `Write` (S4); opt-in metrics by the order of SV-D14 item 4, per name, and the too-early warning (S3); diagnostics lines for the removed switches; `go.memory.used` attribute test; client and server metric labels read from a demo run into the SV-D14 table | SM2 (same commit), A67 (contract tasks) | SV14, SV15 | ☐ |
 | SM10 | Demo: seven app files and four demo test files to `messaging.system.name` (+ old key by default); `verify.py:1521`; fixtures regenerated; `expected.json` `go.b.db_client` → `pass`; soak file `sr10-gaps.json` (RPC, Go HTTP server and client rows, design "Demo, verify, soak"); A66 handoff (soak Collector span-metrics dimensions `rpc.status_code`, `messaging.system.name`; 41-boundary Go RPC histograms); demo run on `k8s01` with the observability reviewer's score (cells `e.edges`, `e.edge.db` confirm the Tempo version) | SM3–SM7, SM14, SM15, SM17 | SV6, SV10 | ☐ |
 | SM11 | MySQL probe (SV-D9, parameterized 1064): `testing/k8s/mysql/` manifests (MySQL by digest), probe images, `verify.py mysql`, `expected.json`; run on `k8s01`; per-language, per-check report here with reviewer scores; owner rules gaps | SM6–SM9, SM14, SM15 | SV9 | ☐ |
@@ -78,59 +82,58 @@ the author's and not reviewed.
 *Corrected 2026-12-07: r2's total said "≈ 25–32" plus 2–3; its rows add up to
 24–32 plus 2–3.*
 
-## Open questions for the owner (SM-R)
+## Owner questions (SM-R) — all answered
 
-Each with the spec's recommendation. *Updated 2026-12-07 (owner, relayed by the
-coordinator):* minor questions follow the written recommendation; a question
-whose answer a library user would notice stays with the owner.
+*Updated 2026-12-07 (r4.1):* no question is open. Each entry keeps the reason the
+recommendation gave.
 
 | State | Questions |
 |---|---|
-| Decided by the owner | Q13, Q14 |
+| Decided by the owner, 2026-12-07 | Q1, Q2, Q4, Q11, Q12, Q13, Q14 |
+| The spec's recommendation, adopted by the owner, 2026-12-07 | Q3, Q6, Q7, Q10 |
 | Answered by ADR-018 | Q8 (R6: core 1.21.x), Q9 (R9: an upstream scope name that cannot be changed is documented) |
-| Adopted from the recommendation under the owner's delegation, 2026-12-07 | Q5, Q11; also the remaining detail of Q8 (1.21.0, not the 1.22 release candidate) |
-| **Open** | Q1, Q2, Q3, Q4, Q6, Q7, Q10, Q12 |
+| Adopted from the recommendation under the owner's delegation, 2026-12-07 | Q5; also the remaining detail of Q8 (1.21.0, not the 1.22 release candidate) |
 
 
-- **Q1** (SV-D3) Python and Node.js gRPC: keep the 0.2.x keys by default next to
-  the v1.45 keys? *Recommend yes* (semconv transition plan; 0.2.x queries keep
+- **Q1** (SV-D3) **decided by the owner, 2026-12-07: yes.** Python and Node.js gRPC
+  keep the 0.2.x keys by default next to the v1.45 keys (semconv transition plan; 0.2.x queries keep
   working; `rpc` removes them).
-- **Q2** (SV-D4) AWS: keep `messaging.system` by default next to
-  `messaging.system.name`? *Recommend yes* (the same rule; departure from the
+- **Q2** (SV-D4) **decided by the owner, 2026-12-07: yes.** AWS keeps
+  `messaging.system` by default next to `messaging.system.name` (the same rule; departure from the
   messaging SHOULD limited to an addition).
-- **Q3** (SV-D5) Accept the pool-metric gaps (no `db.namespace`; the pre-stable
+- **Q3** (SV-D5) **the recommendation, adopted by the owner, 2026-12-07:** the
+  pool-metric gaps are accepted (no `db.namespace`; the pre-stable
   families of Go redisotel and MySqlConnector kept whole, incl.
-  `connections.max`; mysql2 none)? *Recommend yes*, documented, with the
-  promotion trigger.
-- **Q4** (SV-D6) RPC buckets follow upstream? With v0.73.0 this means 41
-  boundaries in Go now, about 2.6 times the series per RPC histogram. *Recommend
-  yes* (the gRPC recommendation; a view can reduce it), with the series count
+  `connections.max`; mysql2 none), documented, with the promotion trigger.
+- **Q4** (SV-D6) **decided by the owner, 2026-12-07: accepted.** RPC buckets follow
+  upstream: with v0.73.0, 41 boundaries in Go, about 2.6 times the series per RPC
+  histogram (the gRPC recommendation; a view can reduce it), with the series count
   checked in A66.
 - **Q5** *(adopted from the recommendation under the owner's delegation,
   2026-12-07: yes)* (SV-D7) Go A43: span duration as the value? *Recommend yes* (the
   difference is XSAM attribute work, unmeasured; the exemplar fix is the goal).
-- **Q6** (SM6) .NET MySqlConnector floor: *recommend keep 2.6.x*, test 2.6 and
-  3.0, normalize `error.type` to the MySQL error number in both.
-- **Q7** (SV-D8) Python: drop dbapi's `db.client.response.returned_rows` and
-  report MariaDB as `mysql`? *Recommend yes to both* (no other language emits
+- **Q6** (SM6) **the recommendation, adopted by the owner, 2026-12-07:** the .NET
+  MySqlConnector floor stays 2.6.x; test 2.6 and 3.0, normalize `error.type` to the MySQL error number in both.
+- **Q7** (SV-D8) **the recommendation, adopted by the owner, 2026-12-07:** Python
+  drops dbapi's `db.client.response.returned_rows` and reports MariaDB as `mysql` (no other language emits
   the metric; drivers cannot tell MariaDB).
 - **Q8** *(answered by ADR-018 R6, "1.21.x"; 1.21.0 adopted from the
   recommendation under the owner's delegation, 2026-12-07)* (SM2) .NET core: *recommend 1.21.0* (stable; 1.22.0-rc.1 is a release
   candidate).
 - **Q9** *(answered by ADR-018 R9 as amended 2026-12-05: documented)* (SV-D11) .NET driver and contrib source names: *recommend documented
   exceptions* (re-creating activities changes sampling and parenting; large).
-- **Q10** (SV-D12) Go: per-attempt spans under `ErrBadConn` retries,
+- **Q10** (SV-D12) **the recommendation, adopted by the owner, 2026-12-07.** Go: per-attempt spans under `ErrBadConn` retries,
   `ErrSkip` spans of drivers other than MySQL, and MySQL's rare skips with
-  interpolation on (SV-D7 a3): *recommend accept as gaps* for
+  interpolation on (SV-D7 a3) are accepted as gaps for
   0.3.0 (a `*sql.DB` wrapper is large), promotion trigger below.
-- **Q11** *(adopted from the recommendation under the owner's delegation,
-  2026-12-07: approved for tests only)* (SV-D7, SV-D8) Test-only drivers: mysqlclient (GPL-2.0), psycopg and
+- **Q11** (SV-D7, SV-D8) **approved personally by the owner, 2026-12-07, for tests
+  only, never shipped** (`steering/licensing-clean-room.md` requires the owner's yes).
+  Test-only drivers: mysqlclient (GPL-2.0), psycopg and
   psycopg2 (LGPL) in the Python test image, and `go-sql-driver/mysql` (MPL-2.0)
   in the separate test module `go/ext/otelsql/mysqltest`. Nothing is shipped and no
   consumer inherits a version (r3 had the Go driver in `ext/otelsql/go.mod`).
-  *Recommend approve* (`steering/licensing-clean-room.md` requires the owner's yes).
-- **Q12** (SV-D13) Python `system.memory.state` deprecated values: *recommend
-  keep upstream values and record the gap* (a view cannot compute `available`;
+- **Q12** (SV-D13) **decided by the owner, 2026-12-07: keep the old values.** Python
+  `system.memory.state` keeps upstream's deprecated values and the gap is recorded (a view cannot compute `available`;
   re-recording memory metrics is out of proportion), renames via views.
 - **Q13** (SV-D1) Go contrib v0.73.0: **decided by the owner, 2026-12-07: bump all
   of Go contrib**, `otelhttp` and `runtime` included, not only `otelgrpc` and

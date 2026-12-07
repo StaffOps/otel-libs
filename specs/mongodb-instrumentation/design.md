@@ -1,8 +1,9 @@
 # MongoDB instrumentation — design
 
-**Status**: draft **r4.4 — MG-D7 to confirm** (2026-12-07). r4.4 applies the
-review of r4.3 (one blocking, two high, all in MG-D7) and records the owner's
-answers of 2026-12-07. r4.2
+**Status**: r4.5 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
+r4.5 records the last owner answers (Q3, Q6, Q9, Q14, Q19, Q20) and applies C1, the
+one finding of the confirmation of r4.4. r4.4 applied the
+review of r4.3 (one blocking, two high, all in MG-D7). r4.2
 had a confirmation review (4 MEDIUM across three specs, nothing higher); r4.3
 applies the three that touch this one. r4.1
 (2026-12-05) was reviewed (round 2: 1 blocking, 1 high, 7 medium); r4.2
@@ -14,6 +15,19 @@ Requirements: [requirements.md](requirements.md). Tasks:
 `0.3.0` in the four languages (owner ruling R1 of 2026-12-04,
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md), the freeze
 reopened by the contract design D10 correction of 2026-12-04).
+
+> *Corrected 2026-12-07 (r4.5; confirmation of r4.4, finding C1; owner
+> answers of the same day). What changed:*
+> 1. *MG-D7 item 1, error table, row 1 applied "write error, write-concern
+>    error, command error" over all entries. Without the settings extension a
+>    recovered attempt stays a separate entry, so its command error could be
+>    reported for a bulk that failed for another reason, against MG4 and the
+>    "client without the settings extension" bullet. The row is split, and a
+>    command error is used only for a client bulk, from the last command.*
+> 2. *Q3: the query-text option is deferred to after `0.3.0`: MG-D4 rewritten;
+>    MG-D3, MG-D7 item 8 and MG-D8 follow.*
+> 3. *Q19: the attempt event is `otelhelper.db.attempt_failed`. Q6, Q9, Q14
+>    and Q20 confirm what the spec already said.*
 
 > *Corrected 2026-12-07 (r4.2; review round 2 of r4.1, each point read in
 > the driver source at the pinned tags). What r4.1 got wrong:*
@@ -419,7 +433,7 @@ service) are in task MT9d (r4 cited "MT9", split into MT9a–MT9f on
   before server selection). **Python**: namespace and collection from the
   bulk argument when present, else from the first command event (after start:
   recorded deviation from SC45/db/mongodb.md:101-109).
-- **`db.operation.batch.size` (recommended, owner to confirm: Q20)**: the
+- **`db.operation.batch.size` (owner Q20, 2026-12-07: follow semconv)**: the
   number of submitted requests, only for a collection or client `bulkWrite`
   with two or more, whatever its `db.operation.name`; never for
   `insertMany` / `updateMany` / `deleteMany` (one operation with several
@@ -467,7 +481,7 @@ service) are in task MT9d (r4 cited "MT9", split into MT9a–MT9f on
   application span's attributes are unchanged.
 - **Attempt events (owner Q16, 2026-12-04)**: for every attempt that
   failed and was followed by a retry, the operation span gets one span
-  event (name: owner Q19, proposed `otelhelper.mongo.attempt_failed`) with
+  event `otelhelper.db.attempt_failed` (owner Q19, 2026-12-07) with
   `error.type`, `db.response.status_code` (when the server sent a code) and
   the attempt's `network.peer.address` / `network.peer.port` — **no
   message, no stack** (ADR-014-safe). On by default. The final attempt's
@@ -523,8 +537,9 @@ service) are in task MT9d (r4 cited "MT9", split into MT9a–MT9f on
   **deliberate MongoDB choice, not the repo's SQL rule** (Go `ext/otelsql`
   also emits `db.name`, `go/ext/otelsql/sql.go:126-129`; Python SQL emits
   the full set in dup mode, contract design D1 row "Database semconv
-  opt-in", L-f). Owner Q9 offers the full set instead.
-- **No `db.query.summary`** (owner Q6 offers `{op} {collection}`). .NET's
+  opt-in", L-f). Confirmed by the owner (Q9, 2026-12-07).
+- **No `db.query.summary`** (owner Q6, 2026-12-07; SC45 says SHOULD when readily
+  available: a recorded departure). .NET's
   non-semconv `db.operation.summary` is dropped (MG-D7).
 - **Parity scope**: identical for server-coded failures; client-side
   `error.type` values follow each language's D15 default (recorded).
@@ -558,7 +573,9 @@ query depends on them).
 **Alternatives.** Command-level spans: rejected by Q12. Both levels as
 CLIENT spans: rejected (two database edges per call). Command child spans
 for attempt detail: rejected by Q16 (span events instead). Selected node
-in `server.address` by default: rejected (SC45, Q2). Cursor id only, no
+in `server.address` by default: rejected (SC45, Q2). The full legacy key set
+in dup mode, as Python SQL: rejected by Q9. `db.operation.batch.size` on
+`insertMany` (against SC45/db/mongodb.md:68-89) or nowhere: rejected by Q20. Cursor id only, no
 link: rejected where a link is possible (a link is navigable in Tempo).
 
 ## MG-D3 — How each language gets the operation span
@@ -610,8 +627,8 @@ link: rejected where a link is possible (a link is navigable in Tempo).
     of any monitor in `opts` (`WithNext` semantics; `SetMonitor` replaces)
     and returns the wrapper `*otelmongo.Client`. There is **no**
     `WrapClient` for a client built elsewhere (spec M5: the monitor could
-    not be attached; `network.peer.*`, attempt events and query text would
-    be silently missing).
+    not be attached; `network.peer.*` and attempt events would be silently
+    missing).
   - **Session**: `StartSession` / `UseSession` / `WithTransaction` return
     or pass a wrapper `Session` whose `CommitTransaction` and
     `AbortTransaction` are operation spans (MOT:578-580); `WithTransaction`
@@ -674,7 +691,7 @@ link: rejected where a link is possible (a link is navigable in Tempo).
     driver's public packages.
 - **Python — two patch points on pymongo, contrib not used (accepted,
   owner Q18, 2026-12-04)**, plus the span-less `insert_many` flag of MG-D2
-  (r4.2, sync and async; pending Q20).
+  (r4.2, sync and async; accepted with Q20, 2026-12-07).
   1. `MongoClient._retry_internal` and `AsyncMongoClient._retry_internal`
      (PYM/synchronous/mongo_client.py:2063, PYM/asynchronous/mongo_client.py:2069):
      every retryable read, write and cursor batch, server selection and
@@ -705,7 +722,7 @@ link: rejected where a link is possible (a link is navigable in Tempo).
   selection: MG-D2 (from the bulk object, else a recorded gap).
 - **Node.js — patches on the driver, contrib not used (accepted, Q18; r4.2
   adds points 3 and 4, accepted by the owner 2026-12-07, and the `insertMany`
-  flag, pending Q20).** The helper's own `InstrumentationBase` (official
+  flag, accepted with Q20 the same day).** The helper's own `InstrumentationBase` (official
   `@opentelemetry/instrumentation`) patches, with
   `InstrumentationNodeModuleFile`:
   1. `mongodb/lib/operations/execute_operation.js` `executeOperation(client,
@@ -728,7 +745,7 @@ link: rejected where a link is possible (a link is navigable in Tempo).
      `executeOperation`, so an empty transaction gives none.
   While 2, 3 or 4 is active, patch point 1 starts no span (private context
   key). `Collection.prototype.insertMany` is wrapped only to set the flag of
-  MG-D2 (pending Q20). **Recorded gap**: on a client that is not connected
+  MG-D2. **Recorded gap**: on a client that is not connected
   yet, `Collection.bulkWrite` / `insertMany` auto-connect **before** patch
   point 2 (NDRV/collection.ts `bulkWrite`), so the connect time is outside
   the span, and a failed connect raises without a span. Single operations
@@ -741,7 +758,7 @@ link: rejected where a link is possible (a link is navigable in Tempo).
   supported major/minor; the README states that bundled applications
   (the driver inlined by a bundler) are not patched (CommonJS file
   patching; ESM applications importing the CommonJS driver are covered —
-  spec review, checked). `network.peer.*`, attempt events and query text
+  spec review, checked). `network.peer.*` and attempt events
   need command events in the operation's async context (`monitorCommands`,
   MT6 spike), else recorded gaps.
 - **.NET — the native operation span** (MG-D7; scope `MongoDB.Driver`
@@ -775,42 +792,42 @@ async twice, misses internal paths); one choke point only — rejected (bulk
 errors outside it, spec B1); contrib kept with re-scoped command spans —
 rejected (double edges). Community .NET package: rejected (principle 1).
 
-## MG-D4 — Query text: none by default, redacted when enabled
+## MG-D4 — No query text in 0.3.0
 
-**Choice.** By default **no** `db.query.text` and no `db.statement` on the
-operation span, in every language (Go, Python, Node.js create the span and
-set none; .NET keeps the driver's `QueryTextMaxLength = 0`, whose
-non-zero value would record unredacted text on command spans).
+> *Amended 2026-12-07 (r4.5; owner answer Q3):* r4.4 also had an option that
+> recorded the first command document with every scalar replaced by `?`. The
+> owner deferred it to after `0.3.0`; its design is the reversal action below
+> and its promotion trigger is in tasks.md.
 
-With the helper option (Go `WithQueryText()`, Python `query_text=True`,
-Node.js `queryText: true`, .NET a `QueryText` option of the package) the
-**first command document of the operation** is recorded on the operation
-span with every scalar replaced by `?`, keys and nesting kept, without
-`lsid`, `$db`, `$clusterTime`, `signature`, cut at a fixed limit (proposed
-2 KiB, owner Q3). Source: the command-started event inside the operation
-(Go monitor, Python listener, Node.js `monitorCommands` if MT6's spike
-works — else no query text in Node.js, recorded; .NET the settings
-extension's event subscriber). **Sensitive commands** (MS:131-166) get no
-text and no failure detail in any mode, in all four languages. Never on
-the metric. Tests assert properties — no literal, keys kept, the four
-fields absent, both keys absent by default — not byte equality.
+**Choice.** **No** `db.query.text` and no `db.statement` on the
+operation span, in every language, and no option to add them (Go, Python,
+Node.js create the span and set none; .NET keeps the driver's
+`QueryTextMaxLength = 0`, whose non-zero value would record unredacted text
+on command spans). Never on the metric. **Sensitive commands** (MS:131-166)
+get no failure detail either, in all four languages. The parity case
+`mongo.find_attributes` asserts that both keys are absent.
 
 **Justification.** The MongoDB example leaves text unset
 (SC45/db/mongodb.md:125); SC45 allows sanitized text by default
 (SC45/db/database-spans.md:462-469) but A25/ADR-014 keep values out of
 spans; a MongoDB document can be large and nested.
 
-**Trade-offs.** Less detail when debugging; redacted text still shows field
-names (schema, not data); a retried or multi-command operation shows only
-its first command.
+**Trade-offs.** Less detail when debugging: the span says which operation and
+collection, not which filter.
 
-**When it would be wrong.** Field names are sensitive for a consumer.
+**When it would be wrong.** A slow or failing operation cannot be told from
+others on the same collection without its shape.
 
-**Reversal action.** Remove the option (breaking for its users) or relax the
-default after an owner ruling recorded here.
+**Reversal action.** Add the deferred option (additive, off by default): the
+first command document of the operation, every scalar replaced by `?`, keys
+and nesting kept, without `lsid`, `$db`, `$clusterTime` and `signature`, cut
+at a fixed limit (2 KiB was proposed), never for a sensitive command. Source:
+the command-started event (Go monitor, Python listener, Node.js
+`monitorCommands` if MT6's spike works, .NET the settings extension's
+subscriber).
 
-**Alternatives.** Upstream defaults: rejected (raw text on opt-in).
-Redacted text by default: rejected.
+**Alternatives.** The option in `0.3.0`: deferred by the owner (Q3). Upstream
+defaults: rejected (raw text on opt-in). Redacted text by default: rejected.
 
 ## MG-D5 — Failure: ERROR without description, numeric code, cancellation
 
@@ -1157,13 +1174,15 @@ gains the source, `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:65-66`)
      `NoWritesPerformed` does not replace the earlier one. So an entry keeps the
      replaced attempt's errors until the retry's outcome is known, and gets them
      back in that case. Attempt events do not depend on this.
-   - **Which error describes a failed operation** (r4.4). Decided by what the
+   - **Which error describes a failed operation** (r4.4; bulk rows corrected in r4.5,
+     C1). Decided by what the
      driver recorded on the **operation span** (CS/MongoTelemetry.cs:186-223), which
      reflects the exception the caller gets:
 
      | On the operation span | Exception raised | Code, type and message |
      |---|---|---|
-     | `exception.type` of a bulk exception (`…Operations.MongoBulkWriteOperationException`, `ClientBulkWriteException`) or a write-concern one (`MongoWriteConcernException`, `MongoDuplicateKeyException`) | it carries the kept errors | the MG-D5 order over all entries: write error (first entry that has one, lowest index), write-concern error, command error; type and message from the span's tags, except when the command error is chosen (a client bulk's top-level cause, whose own message only says "See InnerException"): then they come from that command's entry |
+     | `exception.type` = `…Operations.MongoBulkWriteOperationException`, `MongoWriteConcernException` or `MongoDuplicateKeyException` | it carries the kept write errors | over all entries: write error (first entry that has one, lowest index), then write-concern error; with neither, **no** code. Type and message from the span's tags. A command error is never used |
+     | `exception.type` = `ClientBulkWriteException` | it carries the kept errors and maybe a top-level cause | the same order, then the command error of the **last command's entry only**, ignoring a trailing `killCursors`; if that entry has none, **no** code. Type and message from the span's tags, except when the command error is chosen (the top-level cause; the exception's own message only says "See InnerException"): then they come from that command's entry |
      | status Error, no `exception.*` tags | a server command error or a server timeout, which the driver leaves to the command span | the error of the **last command's entry** (by the rule above); earlier batches' write errors are ignored |
      | any other `exception.type` (network, pool, client timeout, …) | that exception | `error.type` = that type, message from the tags, **no** `db.response.status_code`: a code of an earlier batch or attempt describes another error |
 
@@ -1180,7 +1199,10 @@ gains the source, `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:65-66`)
      looks like the next batch); every write-error and write-concern code
      (`error.type` is then the exception type); and the `NoWritesPerformed` rule (the
      last attempt's error is used). It cannot lose a write error to a wrong
-     retry decision, because it has none. Reads keep their attempt events.
+     retry decision, because it has none, and it does not report the code of a
+     recovered attempt: the table takes no command error for a collection bulk and
+     only the last command's for a client bulk (r4.5, C1). Reads keep their attempt
+     events.
    - **Orphan `getMore`** (caller-driven, spec B2) **and orphan `aggregate`**
      (a change-stream resume; no other sender was found in CS): promoted — the same activity is
      rewritten as an operation span: name `{op} {collection}`,
@@ -1219,7 +1241,7 @@ gains the source, `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:65-66`)
    `db.operation.summary` and `db.mongodb.*` removed, the harvested
    `db.mongodb.cursor_id` set on cursor-creating spans; status Ok → Unset; on
    failure ERROR without description, `db.response.status_code` = the code the
-   table of item 1 selects (none in its third row), `error.type` = that
+   table of item 1 selects (none where the table says so), `error.type` = that
    code, else the `exception.type` tag (= `GetType().FullName`, D-NET17),
    else `_OTHER`; `exception.message` / `exception.stacktrace` tags
    removed; cancellation (`System.OperationCanceledException` /
@@ -1298,9 +1320,7 @@ gains the source, `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:65-66`)
    the protected drivers of scope-filter SF-D6.d: the MongoDB source is
    subscribed on the builder, so a disabled-tracers pattern cannot remove it
    and it needs that spec's warning, not its protection.
-8. **Query text**: as r4 (driver's `QueryTextMaxLength` stays 0; the
-   helper option redacts the first command document from the extension's
-   `CommandStartedEvent` onto the operation span).
+8. **Query text**: none (MG-D4; the driver's `QueryTextMaxLength` stays 0).
 9. **Scope (owner Q17, 2026-12-04)**: the operation span's scope is
    `MongoDB.Driver`, documented in the README (R9); the metric and the
    record use `StaffOps.OtelHelper.Mongo`. No mirror activity (it would
@@ -1322,6 +1342,11 @@ code, type and message describe **the same error**, the one the caller catches; 
 read whose two attempts fail with different codes: the first code; a write whose
 retry fails with `NoWritesPerformed`: the first attempt's error; a network error in
 batch 2 after a write error in batch 1: the network type and no code.
+Added in r4.5 (C1): **MT9a**, no subscriber values, a first `insert` that fails with a
+retryable code, a second that succeeds at command level, and the bulk exception on
+the operation span: `error.type` is the exception type and there is no
+`db.response.status_code`. **MT9b**, the same against the replica set with a client
+that does not use the extension.
 
 **Trade-offs.** Two mechanisms are still open (operation ↔ client link,
 write-error code): MT9b spikes. The error rules copy the driver's choice of which
@@ -1395,7 +1420,8 @@ OpenTelemetry package, `AGENTS.md` principle 1).
     command span), name `find {collection}` (.NET's display name rewritten),
     keys, scope name (.NET `MongoDB.Driver`), `server.address` =
     configured, `db.system` per opt-in value, `db.mongodb.cursor_id` when a
-    cursor stays open;
+    cursor stays open, no `db.query.text`, `db.statement` or
+    `db.query.summary`;
   - `mongo.retry_one_span` — failpoint `{times: 1, blockConnection: true,
     blockTimeMS: 200, errorCode: 6}` on the first `find` (`HostUnreachable`:
     a retryable read in all four drivers and not a state change —
@@ -1403,7 +1429,7 @@ OpenTelemetry package, `AGENTS.md` principle 1).
     GOD/x/mongo/driver/errors.go:29-47,
     CS/Core/Operations/RetryabilityHelper.cs), the
     retry succeeds: exactly one span, status Unset, no `error.type`,
-    duration ≥ 0.2 s, **one attempt event** with `error.type` and
+    duration ≥ 0.2 s, **one attempt event** `otelhelper.db.attempt_failed` with `error.type` and
     `db.response.status_code` and no message, one metric point (spec M8;
     Node.js event assertion per MT6's spike);
   - `mongo.getmore_sibling` — `find` with `batchSize: 1` iterated by the
@@ -1445,7 +1471,7 @@ OpenTelemetry package, `AGENTS.md` principle 1).
     deadline as `maxTimeMS` (Go does, GOD/internal/driverutil/operation.go:44),
     so the server can answer first: the assertion is ERROR with either `50`
     in both keys, or the D15 default and no code;
-  - `mongo.query_text_redacted` (properties), `mongo.sensitive_command_blank`,
+  - `mongo.sensitive_command_blank`,
     `mongo.cancel_not_error`, `mongo.unsampled_record_and_metric` (.NET:
     the record of a forced, flags-`00` activity);
   - `mongo.metric_target_option` — the option drops collection and
@@ -1467,7 +1493,6 @@ OpenTelemetry package, `AGENTS.md` principle 1).
   | `bulk_names_and_size` | full | full | full | no size on `[InsertOne, InsertOne]` |
   | `client_bulk` | full | pymongo ≥ 4.9 | driver versions that have the API | no size on the failing sub-case |
   | `change_stream_resume` | full | full | full | no link |
-  | `query_text_redacted` | full | full | if MT6's spike works | full |
   | `sensitive_command_blank` | full | full | full | no server code |
   | `operation_duration_metric` | full | full | no exemplar | full |
 
@@ -1575,9 +1600,9 @@ scope version is the package version. Per language:
 - **Records**: the DB record channel of each language takes the package
   scope (core change, R1): Go `internal/exclog`, Python
   `_failure.emit_exception_record`, Node.js `internal/db`, .NET
-  `DbExceptionLog` category. Owner Q14 offers keeping the shared DB channel
-  scope instead (.NET `StaffOps.OtelHelper.Database`, used by the .NET
-  HOW-TO Loki query `logger="StaffOps.OtelHelper.Database"`).
+  `DbExceptionLog` category (owner Q14, 2026-12-07). The .NET HOW-TO Loki
+  query `logger="StaffOps.OtelHelper.Database"` therefore does not find
+  MongoDB records (documented in MT9f).
 
 The README of each package and the root README list the scope names (and
 `MongoDB.Driver` for .NET spans). Tests assert the scope of span, metric
@@ -1598,7 +1623,8 @@ consumer's tooling.
 CHANGELOG note (breaking for scope-based queries).
 
 **Alternatives.** Per-language idiomatic names: rejected (not identical).
-.NET mirror activity: rejected by Q17.
+.NET mirror activity: rejected by Q17. Records under the shared DB record
+channel scope: rejected by Q14.
 
 ## Backend impact (reference)
 
@@ -1620,7 +1646,7 @@ for cursors and idle change streams. The demo dashboards'
 `05-exemplars.json`) need MongoDB added or a loosened selector, and
 `getMore` grouping (MT8 / MT11).
 
-## Owner questions
+## Owner questions — all answered
 
 > *Amended 2026-12-04 (owner answers):* Q2, Q11 and Q12 decided (MG-D2,
 > MG-D9); Q13 answered by Q12 (MG-D7); Q7 and Q8 no longer arise
@@ -1638,14 +1664,17 @@ for cursors and idle change streams. The demo dashboards'
 > *Amended 2026-12-07 (r4.4; owner, relayed by the coordinator):* the Q18
 > extension is accepted. Minor questions follow the written recommendation; one
 > whose answer a library user would notice stays open. Adopted from the
-> recommendation under the owner's delegation, 2026-12-07: **Q4, Q10**. **Open: Q3,
-> Q6, Q9, Q14, Q19, Q20.**
+> recommendation under the owner's delegation, 2026-12-07: **Q4, Q10**.
+
+> *Amended 2026-12-07 (r4.5; owner):* Q3, Q6, Q9, Q14, Q19 and Q20 decided. No
+> question is open.
 
 - **Q1** *Withdrawn 2026-12-04:* Go uses the stable `mongo.ErrorCodes`.
 - **Q2** *Decided 2026-12-04 (owner):* configured address everywhere; a
   failed Python, Node.js or .NET spike ships with the selected node as a
   recorded gap plus follow-up MT12 (MG-D2).
-- **Q3** Query-text opt-in with redaction and a 2 KiB cap — or none at all?
+- **Q3** *Decided 2026-12-07 (owner):* the query-text option is deferred to
+  after `0.3.0` (MG-D4; promotion trigger in tasks.md).
 - **Q4** *Adopted from the recommendation under the owner's delegation,
   2026-12-07: accepted, with the shared matcher in an internal non-test
   package.* A MongoDB step (single-member replica set) in each language's CI
@@ -1654,13 +1683,12 @@ for cursors and idle change streams. The demo dashboards'
   accept?
 - **Q5** *No longer arises 2026-12-05:* contrib is not used (Q18), so
   `db.client.connection.count` is not emitted.
-- **Q6** `db.query.summary = {op} {collection}` (SC45 SHOULD when readily
-  available) — set it, or none?
+- **Q6** *Decided 2026-12-07 (owner):* `db.query.summary` stays unset (MG-D2).
 - **Q7** *No longer arises 2026-12-04:* write errors are raised Go errors
   at operation level (MG-D5).
 - **Q8** *No longer arises 2026-12-05:* no contrib `_span_dict` (Q18).
-- **Q9** Legacy keys: `db.system` only — or the full legacy set in dup mode
-  as Python SQL does?
+- **Q9** *Decided 2026-12-07 (owner):* `db.system` is the only legacy key
+  (MG-D2).
 - **Q10** *Adopted from the recommendation under the owner's delegation,
   2026-12-07: pymongo is installed on every leg, so nothing is omitted.* Python
   coverage: omit `ext/mongo.py` on legs without pymongo, or
@@ -1670,8 +1698,8 @@ for cursors and idle change streams. The demo dashboards'
 - **Q12** *Decided 2026-12-04 (owner):* one span per API call, retries
   included, all four languages (MG-D2).
 - **Q13** *Answered by Q12 2026-12-04:* .NET native operation span (MG-D7).
-- **Q14** Records under the package scope (`StaffOps.OtelHelper.Mongo`) —
-  or under each language's shared DB record channel scope?
+- **Q14** *Decided 2026-12-07 (owner):* records go under the package scope
+  (`StaffOps.OtelHelper.Mongo`, MG-D9).
 - **Q15** *Decided 2026-12-04 (owner):* Go wrapper types accepted, with the
   reflection completeness test, `Session` and `ChangeStream`, dark
   libraries/ODMs documented, `WrapClient` removed (MG-D3).
@@ -1687,15 +1715,12 @@ for cursors and idle change streams. The demo dashboards'
   signature-agnostic wrappers, a runtime version gate and a patch-level CI
   matrix (MG-D3). *Extended 2026-12-07 (owner):* the extra Node.js patch points,
   client `bulkWrite` and commit / abort, are accepted.
-- **Q20** (new 2026-12-07, B1) `db.operation.batch.size`: keep the semconv
-  rule, with a span-less flag on the public `insert_many` / `insertMany` in
+- **Q20** *Decided 2026-12-07 (owner):* `db.operation.batch.size` follows semconv, with a span-less flag on the public `insert_many` / `insertMany` in
   Python and Node.js, and a recorded .NET gap (none on a bulk of inserts only
-  or on a failed bulk; otherwise counted from the command events) —
-  **recommended, owner to confirm**. Alternatives: omit the attribute in
-  every language (full parity, less than SC45 recommends), or set it on
-  `insertMany` too (contradicts SC45/db/mongodb.md:68-89). Reversal if
-  confirmed and later unwanted: stop setting it and remove the two flags and
+  or on a failed bulk; otherwise counted from the command events; MG-D2).
+  Reversal if later unwanted: stop setting it and remove the two flags and
   the .NET counter (additive attribute, CHANGELOG note).
-- **Q19** Name of the attempt event (MG-D2), identical in the four
-  languages: `otelhelper.mongo.attempt_failed` (proposed; outside every
-  semconv namespace, so no future semconv key collides) — or another name?
+- **Q19** *Decided 2026-12-07 (owner):* the attempt event is
+  `otelhelper.db.attempt_failed`, identical in the four languages and reusable
+  by other database packages (MG-D2; outside every semconv namespace, so no
+  future semconv key collides).

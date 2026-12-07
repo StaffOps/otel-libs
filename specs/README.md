@@ -29,21 +29,21 @@ Planning artefacts for `otel-libs`. Conventions and principles live in
    [design](demo-environment/design.md) · [tasks](demo-environment/tasks.md)
 5. [`repo-tooling/`](repo-tooling/) — **active**. Hooks, spec lint,
    traceability, local verify, skills.
-6. [`mongodb-instrumentation/`](mongodb-instrumentation/) — **draft r4.4 — MG-D7 to confirm**
-   (2026-12-07; r4.3 reviewed the same day, dispositions in its tasks.md, six owner questions open). Task A61 (was A47):
+6. [`mongodb-instrumentation/`](mongodb-instrumentation/) — **r4.5**,
+   reviewed, owner questions answered 2026-12-07 — ready for implementation. Task A61 (was A47):
    opt-in MongoDB instrumentation in all four languages, shipping in `0.3.0`
    ([ADR-018](decisions/ADR-018-0.3.0-scope-expansion.md); *amended 2026-12-04: no longer .NET parked or code after `0.3.0` final*).
    [requirements](mongodb-instrumentation/requirements.md) ·
    [design](mongodb-instrumentation/design.md) · [tasks](mongodb-instrumentation/tasks.md)
-   [`messaging-instrumentation/`](messaging-instrumentation/) — **draft r4** (reviewed 2026-12-07; confirmation findings applied, owner questions open). Tasks A62/A63: opt-in
-   Kafka and RabbitMQ, helper-owned spans in all four languages.
+   [`messaging-instrumentation/`](messaging-instrumentation/) — **r4.1**, reviewed, owner questions answered 2026-12-07 — ready for implementation. Tasks A62/A63: opt-in
+   Kafka and RabbitMQ, helper-owned spans in all four languages, with a demo leg before A66 (MQ-D25, added after the review).
    [requirements](messaging-instrumentation/requirements.md) ·
    [design](messaging-instrumentation/design.md) · [tasks](messaging-instrumentation/tasks.md)
-   [`semconv-v1.45/`](semconv-v1.45/) — **draft r4 — to confirm** (2026-12-07, reviews up to r3 applied; Q13 and Q14 ruled by the owner, eight questions open). Task A64: semconv v1.43 → v1.45 for SQL/Redis/AWS and core keys,
+   [`semconv-v1.45/`](semconv-v1.45/) — **r4.1**, reviewed, owner questions answered 2026-12-07 — ready for implementation. Task A64: semconv v1.43 → v1.45 for SQL/Redis/AWS and core keys,
    all of Go contrib to v0.73.0, the .NET OpenTelemetry 1.21 bump, Go A43 fix, Python DB-API drivers, MySQL on `k8s01`.
    [requirements](semconv-v1.45/requirements.md) ·
    [design](semconv-v1.45/design.md) · [tasks](semconv-v1.45/tasks.md)
-   [`scope-filter/`](scope-filter/) — **draft r4** (reviewed 2026-12-07; confirmation findings applied, owner questions open). Task A65: `disabled_tracers` option (instrumentation scopes ignored, parent kept).
+   [`scope-filter/`](scope-filter/) — **r4.1**, reviewed, owner questions answered 2026-12-07 — ready for implementation. Task A65: `disabled_tracers` option (instrumentation scopes ignored, parent kept).
    [requirements](scope-filter/requirements.md) ·
    [design](scope-filter/design.md) · [tasks](scope-filter/tasks.md)
 7. [`decisions/`](decisions/) — decision records (index below).

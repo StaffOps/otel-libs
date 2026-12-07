@@ -1,9 +1,16 @@
 # Disabled tracers (instrumentation-scope filter) — design
 
-**Status**: r4 — reviewed 2026-12-07; confirmation findings applied, owner questions open. Review rounds 1
+**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Review rounds 1
 (2026-12-04), 2 and 3 (2026-12-05) done; dispositions in [tasks.md](tasks.md). Requirements:
 [requirements.md](requirements.md). Contract task A65; owner ruling R11
 ([ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md)).
+
+> *Amended 2026-12-07 (r4.1; owner answers; A67's final rule):* Q1–Q8 are
+> answered, all as recommended. SF-D6.a described A67 with its first rule
+> ("the global provider unless the parent is an SDK span"). The rule is now
+> "the parent's provider unless the parent has no real provider (a no-op
+> one)", so a disabled span needs no special case when the provider is
+> chosen: its provider is the filter, not a no-op one.
 
 > *Corrected 2026-12-07 (review round 3, r4). What r3 got wrong:*
 > 1. *.NET protected the SQL drivers through a registry that the SQL package
@@ -201,7 +208,8 @@ one as a deprecated alias warned once, remove at 1.0.
 
 **Alternatives.** `ignored_instrumentation_scopes` (R11 wording; longer, and
 "ignored" suggests export-time dropping); `disabled_instrumentation_scopes`
-(scope-neutral); `excluded_tracers`. Owner question Q1.
+(scope-neutral); `excluded_tracers`. The owner accepted `disabled_tracers`
+(Q1, 2026-12-07).
 
 ## SF-D3 — No environment variable in 0.3.0
 
@@ -232,7 +240,8 @@ row, a `resolve` snapshot field `disabled_tracers`, env parity cases; mark it
 for removal when the helper reads `OTEL_CONFIG_FILE` (whose
 `tracer_configurator` would then win per D1 precedence).
 
-**Alternatives.** The variable now (owner question Q2); reading only
+**Alternatives.** The variable now: rejected by the owner (Q2, 2026-12-07);
+reading only
 `tracer_configurator` from `OTEL_CONFIG_FILE` (rejected: the file is
 unsupported as a whole, A19); honoring `OTEL_PYTHON_TRACER_CONFIGURATOR`
 (Python only, loads arbitrary code by entry point, no parity); the
@@ -299,7 +308,7 @@ of them set the same list (unmeasured today).
 .NET prefix), make an explicit empty list mean "none" (as
 `disabled_metrics=[]` does), and add a CHANGELOG migration line.
 
-**Alternatives.** Kiota by default (owner question Q3).
+**Alternatives.** Kiota by default: rejected by the owner (Q3, 2026-12-07).
 
 ## SF-D6 — Mechanism per language
 
@@ -348,10 +357,14 @@ context holds only a **remote** parent (the remote span's `TracerProvider()`
 is the no-op provider, GOAPI/noop.go:85-104, nonrecording.go:9-16). That
 defect is contract task A67
 ([`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md)),
-whose fix takes the global provider unless the parent is an SDK span. A67
+whose fix uses the parent's provider unless the parent has no real provider
+(a no-op one), and the global provider then. *(Corrected 2026-12-07, r4.1:
+r4 quoted A67's first rule, "unless the parent is an SDK span".)* A
+`disabledSpan` reports the filter `f`, which is not a no-op provider, so A67's
+rule already takes `f` from it and the helper's client span is recorded. A67
 lands first, with its own reproduction and CHANGELOG entry; SFT4 then adds
-the matcher check and the disabled span type to the same function and keeps
-A67's test green.
+only the matcher check to the same function, tests the disabled parent and
+keeps A67's tests green.
 
 **Justification.** `noop.Tracer` keeps the parent context
 (GOAPI/noop/noop.go:54-73), but its span reports the no-op provider
@@ -586,7 +599,8 @@ names in `disabled_metrics`, not its scope name.
 wrapper keyed on scope, .NET do not `AddMeter`), with its own parity cases;
 revisit SF-D2's name at that point.
 
-**Alternatives.** One list for all three signals (owner question Q5).
+**Alternatives.** One list for all three signals: rejected by the owner (Q5,
+2026-12-07: traces only).
 
 ## SF-D8 — Parity: a new `scope_filter` kind
 
@@ -752,8 +766,7 @@ pattern therefore disables every tracer except the protected ones (and warns).
 The helper's default tracer name `otel-helper` (Upstream facts "Default
 tracer name") is **not** protected in r2: it is the scope of application
 spans created through the helper's convenience getter, so it is the
-application's telemetry (owner question Q7, recommendation: keep it
-unprotected).
+application's telemetry (owner, Q7, 2026-12-07: it stays unprotected).
 
 **Justification.** The helper's opt-in packages own span shapes the contract
 depends on (messaging consumer/producer spans, DB CLIENT spans for service
@@ -779,7 +792,8 @@ change in CHANGELOG as a behavior change.
 **Alternatives.** Fail setup on such a pattern (too strict for `*` and
 `StaffOps.*`, which are valid for third-party scopes too); warn but disable
 (silent loss stays one log line away); protect the upstream instrumentation
-scopes the core installs and `otel-helper` too (owner question Q7).
+scopes the core installs and `otel-helper` too (rejected: owner, Q7,
+2026-12-07).
 
 ## SF-D12 — Instrumentation wrappers write no failure record for a disabled tracer
 
@@ -864,36 +878,31 @@ application, with or without the option).
 | Go, Python, Node.js | After SM14, a pattern on an opt-in package's former upstream scope name has no effect on that package | root README options table, CHANGELOG migration note |
 | All | `StaffOps.OtelHelper.*` scopes are never disabled (warned); upstream instrumentation scopes and `otel-helper` are not protected | root README options table, per-language README |
 
-## Open questions (owner)
+## Owner questions — all answered 2026-12-07
 
-Each with its recommendation (unchanged in r4 except the .NET wording of Q7).
+Q1, Q2, Q3 and Q5 were accepted by the owner; Q4, Q6, Q7 and Q8 are the
+recommendation, adopted by the owner.
 
-- **Q1** Option name: `disabled_tracers` or `ignored_instrumentation_scopes`
-  (SF-D2). *Recommendation:* `disabled_tracers` (spec term, beside
-  `disabled_metrics`).
-- **Q2** An `OTEL_HELPER_DISABLED_TRACERS` variable now (SF-D3).
-  *Recommendation:* no; add on the first consumer request (additive).
-- **Q3** Empty default, or the Kiota names by default (SF-D5).
-  *Recommendation:* empty.
-- **Q4** .NET non-identical wildcard sources: warn only, or the
-  local-parent-only sampler filter of SF-D6.d's reversal.
-  *Recommendation:* warn only for 0.3.0.
-- **Q5** Traces only, or meters too (SF-D7). *Recommendation:* traces only.
-- **Q6** Go access to the SDK provider while wrapped (SF-D6.a). *r2
-  answered "ship `Unwrap()`" (recommended, owner to confirm); r3 refines it
-  after round 2: export `otelhelper.SDKTracerProvider()
-  (*sdktrace.TracerProvider, bool)` as the documented way, keep `Unwrap()` on
-  the wrapper for the interface assertion, forward `ForceFlush` —
-  recommended, owner to confirm.*
-- **Q7** Protection scope (SF-D11): only `StaffOps.OtelHelper.*` (plus the
-  .NET recorded database drivers), or also the upstream instrumentation scopes the core
-  installs, and the helper's default tracer name `otel-helper`.
-  *Recommendation:* only `StaffOps.OtelHelper.*` and the .NET
-  recorded database drivers (SF-D6.d). `otel-helper` stays unprotected because it names application
+- **Q1** *Decided 2026-12-07 (owner):* the option is `disabled_tracers` (SF-D2;
+  spec term, beside `disabled_metrics`).
+- **Q2** *Decided 2026-12-07 (owner):* no environment variable in 0.3.0
+  (SF-D3); added on the first consumer request (additive).
+- **Q3** *Decided 2026-12-07 (owner):* the default is empty (SF-D5).
+- **Q4** *Recommendation adopted by the owner, 2026-12-07:* .NET non-identical
+  wildcard sources are warned only in 0.3.0; the local-parent-only sampler
+  filter stays SF-D6.d's reversal.
+- **Q5** *Decided 2026-12-07 (owner):* traces only (SF-D7).
+- **Q6** *Recommendation adopted by the owner, 2026-12-07* (SF-D6.a): Go
+  exports `otelhelper.SDKTracerProvider() (*sdktrace.TracerProvider, bool)` as
+  the documented way to the SDK provider, keeps `Unwrap()` on the wrapper for
+  the interface assertion and forwards `ForceFlush`.
+- **Q7** *Recommendation adopted by the owner, 2026-12-07:* protection covers
+  only `StaffOps.OtelHelper.*` and the .NET recorded database drivers
+  (SF-D11, SF-D6.d). `otel-helper` stays unprotected because it names application
   spans (an application that lists it means it); the `*`-only warning covers
   accidents. Upstream scopes stay unprotected because the list would drift
   with upstream renames.
-- **Q8** Warn when a pattern names an opt-in package's former upstream scope
-  name (pre-SM14) (requirements SF10). *Recommendation:* no warning; a
-  CHANGELOG migration note and a Known-limitations row instead, since a
+- **Q8** *Recommendation adopted by the owner, 2026-12-07:* no warning when a
+  pattern names an opt-in package's former upstream scope name (pre-SM14,
+  requirements SF10); a CHANGELOG migration note and a Known-limitations row instead, since a
   per-language list of former names would drift.

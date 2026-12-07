@@ -1,12 +1,14 @@
 # MongoDB instrumentation — requirements
 
-**Status**: draft **r4.4 — MG-D7 to confirm** (2026-12-07; r4.4 applies the review
+**Status**: r4.5 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
+r4.5 records the owner's answers and applies the one finding of the confirmation of
+r4.4 (C1, MG-D7's error table). r4.4 applied the review
 of r4.3: MG-D7's error rules, and MG4 gains one sentence; r4.3 applied the
-confirmation review of r4.2). r4.1
+confirmation review of r4.2. r4.1
 (2026-12-05) was reviewed (round 2); r4.2 disposes of every finding (table in
 [tasks.md](tasks.md)). r4.1 applied the two reviews of r4 and recorded the
 owner answers Q15–Q18 of 2026-12-04. r3 had review rounds 1 and 2 and a spot check
-(2026-11-30). Review before commit is required (`specs/README.md`).
+(2026-11-30).
 Origin: contract task A47
 ([`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md)).
 Versioning: [ADR-017](../decisions/ADR-017-ship-new-opt-ins-in-the-next-minor.md)
@@ -30,6 +32,13 @@ Design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 > named; the out-of-scope list loses ".NET" and "demo and soak changes for
 > `0.3.0`" and gains semconv's `comment` context propagation and the
 > community .NET package.
+
+> *Amended 2026-12-07 (r4.5; owner answers Q3, Q6, Q9, Q14, Q19, Q20):* MG3
+> described a query-text option; the owner deferred it to after `0.3.0`, so the
+> package has none and MG3 says that no text is recorded. MG2 names the attempt
+> event and no longer marks the batch-size rule as a recommendation; MG3's
+> `db.query.summary` rule, MG2's legacy-key rule and MG8's record scope are
+> confirmed as written.
 
 > *Corrected 2026-12-07 (r4.2; review round 2 of r4.1):* MG2 asked for
 > `db.operation.batch.size` `0` on an empty bulk, which no driver sends, and
@@ -138,14 +147,13 @@ check them.
   `killCursors` and `endSessions` SHALL produce no span. Design MG-D2 lists
   the recorded exceptions to one span per call.
 - WHEN an attempt that sent a command fails and is followed by a retry THEN the operation span
-  SHALL get one span event (owner Q16, 2026-12-04; name per design Q19)
-  carrying `error.type`, `db.response.status_code` when the server sent a
+  SHALL get one span event `otelhelper.db.attempt_failed` (owner Q16, 2026-12-04;
+  name: owner Q19, 2026-12-07) carrying `error.type`, `db.response.status_code` when the server sent a
   code, and that attempt's `network.peer.address` / `network.peer.port`,
   and no message or stack trace. On by default.
 - `db.operation.batch.size` SHALL be the number of requests of a collection
   or client `bulkWrite` with two or more, and SHALL NOT be set on any other
-  call, `insertMany` included (**recommended, owner to confirm: design
-  Q20**). Recorded .NET gap: absent on a `bulkWrite` of inserts only and on a
+  call, `insertMany` included (owner Q20, 2026-12-07: follow semconv). Recorded .NET gap: absent on a `bulkWrite` of inserts only and on a
   failed `bulkWrite` (design MG-D2).
 - WHEN a Python call other than a bulk sends no command THEN its span SHALL
   have the reduced shape of design MG-D2 (no `db.namespace`, no collection,
@@ -173,18 +181,16 @@ check them.
 - The span name SHALL follow the semconv fallback of design MG-D2, the same
   in the four languages.
 - The legacy key `db.system` SHALL follow the contract rule "Database semconv
-  opt-in"; no other legacy MongoDB key SHALL be emitted.
+  opt-in"; no other legacy MongoDB key SHALL be emitted (owner Q9, 2026-12-07).
 
-### MG3 — No literal values in query text
+### MG3 — No query text
 
-- By default the span SHALL carry neither `db.query.text` nor `db.statement`.
-- WHEN the application enables the helper's query-text option THEN every
-  scalar value SHALL be replaced by `?`, and `lsid`, `$db`, `$clusterTime`,
-  `signature` SHALL be absent.
-- WHEN the command is a sensitive command (design MG-D4 list) THEN no query
-  text and no failure message SHALL be recorded, in any mode.
-- The helper SHALL NOT set `db.query.summary` unless the owner rules
-  otherwise (design Q6).
+- The helper SHALL put neither `db.query.text` nor `db.statement` on a span.
+  `0.3.0` has no option that does (owner Q3, 2026-12-07: deferred, promotion
+  trigger in tasks.md).
+- WHEN the command is a sensitive command (design MG-D4 list) THEN no failure
+  message SHALL be recorded.
+- The helper SHALL NOT set `db.query.summary` (owner Q6, 2026-12-07).
 
 ### MG4 — Failure status and error attributes
 
@@ -266,7 +272,7 @@ check them.
 ### MG8 — Instrumentation scope names (owner ruling R9)
 
 - Each package SHALL emit the spans it creates, its duration metric and
-  its records under **one helper-owned scope name, identical in the four
+  its records (owner Q14, 2026-12-07) under **one helper-owned scope name, identical in the four
   languages**
   — **`StaffOps.OtelHelper.Mongo`**, by the convention
   `StaffOps.OtelHelper.<Package>` the owner decided on 2026-12-04 for
@@ -286,8 +292,8 @@ check them.
 
 ## Acceptance checklist
 
-- [ ] MG-D7 of r4.4 confirmed (r4.2 and r4.3 reviewed 2026-12-07); ADR-017 accepted (2026-11-30) and ADR-018
-      (2026-12-04); owner decisions on the open design questions.
+- [x] MG-D7 of r4.4 confirmed 2026-12-07, finding C1 applied in r4.5; ADR-017 accepted (2026-11-30) and ADR-018
+      (2026-12-04); owner decisions on the design questions (2026-12-07).
 - [ ] Go, Python, Node.js and .NET packages implemented with tests (≥ 90%).
 - [ ] `mongo_command` parity cases passing in the four languages.
 - [ ] k8s01 validation (`dev-otel-libs`, MongoDB deployed there) observed in
@@ -301,6 +307,8 @@ check them.
 
 ## Out of scope
 
+- Query text (`db.query.text`), redacted or not: deferred to after `0.3.0`
+  (owner Q3, 2026-12-07; design MG-D4, promotion trigger in tasks.md).
 - MongoDB server-side metrics: platform concern.
 - Connection-pool metrics (`db.client.connection.*`, Development): promotion
   trigger in tasks.md. (r4 said "Node.js upstream's count is kept as is";

@@ -1,6 +1,6 @@
 # Messaging instrumentation (Kafka, RabbitMQ) — design
 
-**Status**: r4 — reviewed 2026-12-07; confirmation findings applied, owner questions open. Requirements:
+**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Contract
 tasks A62 (Kafka) and A63 (RabbitMQ). Scope decision:
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) (owner rulings
@@ -8,6 +8,12 @@ R1–R14 of 2026-12-04), plus two later rulings of that day: the scope-name
 convention and helper-owned .NET spans. requirements.md "Owner rulings
 applied" lists the rulings this spec uses; this design does not reopen them.
 
+> *Amended 2026-12-07 (r4.1, owner answers Q1–Q11).* MQ-D25 is new: the demo
+> leg (Q1), recorded without a completed review. Q2–Q11 confirm the choices
+> already made; the decisions they touch say so, and the options not taken are
+> listed as rejected. MQ-D19: the semconv side of the .NET 1.21 bump is aligned
+> (MX2 (c) closed).
+>
 > *Corrected 2026-12-07 (r4).* Review round 3 confirmed the four round-2
 > HIGHs as fixed and found 5 MEDIUM and 1 LOW. What r3 got wrong:
 > - MQ-D24: the .NET delivery handler restored the saved activity even when it
@@ -387,7 +393,8 @@ in the four languages.
 >    observability H5 showed that the composite carries routing-key
 >    cardinality into names and metric series, against
 >    SC45/messaging-spans.md:209-217 and messaging-metrics.md:116. r2 makes a
->    low-cardinality template the default (Q3: recommended, owner to confirm).*
+>    low-cardinality template the default (Q3: adopted by the owner,
+>    2026-12-07).*
 > 2. *r1 did not emit `messaging.destination.anonymous` / `temporary`, which
 >    are Conditionally Required (SC45/rabbitmq.md:79,81,329,331).*
 > 3. *r1 did not say where Go amqp091 and kafkajs get the configured address:
@@ -731,7 +738,7 @@ without wrapping every client method.
      confirms" says how the two are told apart; testing whether the channel
      is closed at that moment, as r3 did, is wrong with `Config.Recovery`
      (*corrected 2026-12-07, r4, MEDIUM-B*).
-   - **Go confirm not received in time**: `confirm-timeout` (MQ-D24, Q11).
+   - **Go confirm not received in time**: ERROR with `confirm-timeout` (MQ-D24).
    - **Anything else**: the language's D15 default type name, else `_OTHER`.
      This is recorded as language-specific (MQ19), as in MongoDB MG-D5.
 3. **`error.type` on process failures**: the D15 type of the handler's
@@ -752,10 +759,13 @@ without wrapping every client method.
    `FailureLog.cs:19`), so queries select the records by
    `messaging.system.name` + `error.type`, not by scope (observability M4).
 
-   A send failure writes **no** record: the error is returned to the caller.
+   A send failure marks the span only and writes **no** record: the error is
+   returned to the caller (owner, Q2, 2026-12-07).
    This follows the contract D15 amendment of 2026-11-19 for CLIENT spans
    (contract design, A37 table), with a PRODUCER send treated like a client
-   call (owner question Q2).
+   call. The DB CLIENT spans of A36 and MongoDB MG5 do write one, because server
+   error text can carry data; a produce or publish error rarely carries payload
+   text.
 5. **Events**: the helper adds no `exception` event (ADR-016 decision 2).
 
 **Justification.** ADR-014/016 and D15 are the repository's failure rules.
@@ -775,7 +785,7 @@ when semconv publishes one.
 
 **Alternatives.**
 - Upstream values as they are: rejected for parity.
-- A record per send failure: owner question Q2.
+- A record per send failure: rejected by the owner (Q2, 2026-12-07).
 
 ## MQ-D12 — RabbitMQ settlement rule (R8)
 
@@ -817,8 +827,8 @@ only. Spans that already ended are not changed.
 
 Key names: v1.45 has no settlement attribute (REG45:17-32; settle spans are
 the semconv mechanism, SC45/rabbitmq.md:419-501). The helper uses its own
-`otelhelper.` namespace and never a namespace semconv owns (owner question
-Q6).
+`otelhelper.` namespace and never a namespace semconv owns (adopted by the
+owner, Q6, 2026-12-07, instead of a reverse-domain prefix).
 
 **Justification.** Ruling R8. A deliberate dead-lettering is a business
 outcome, not a failure (ADR-016 decision 4).
@@ -845,8 +855,8 @@ settle CLIENT spans (the MQ-D5 reversal).
 >    non-monotonic Sum, with queue and vhost as resource attributes and
 >    `state` as the data-point attribute (review M4). It also reused a name
 >    in a namespace the helper does not own (semconv `naming.md:193-198`,
->    observability H4). r2 uses a helper-owned name (Q4: recommended, owner
->    to confirm).*
+>    observability H4). r2 uses a helper-owned name (Q4: adopted by the
+>    owner, 2026-12-07).*
 > 2. *Timeouts: amqp091-go `QueueDeclarePassive` takes no context
 >    (AMQPGO/channel.go:1200), and pika blocking calls have no per-call
 >    timeout. r2 states the abandon-and-close behaviour, and marks the 2 s
@@ -965,7 +975,8 @@ Attributes:
 Other rules:
 - RabbitMQ metrics therefore carry the template, never the composite
   destination name.
-- `messaging.destination.partition.id` is left off (owner question Q5).
+- `messaging.destination.partition.id` is left off (adopted by the owner, Q5,
+  2026-12-07).
 - `consumed.messages` counts messages given to a process span; a polled
   message that is never handed to the wrapper is not counted (documented).
 - The duration end points are in MQ-D24. Parity compares names, attribute
@@ -1007,9 +1018,10 @@ option, or stop recording a metric, with a CHANGELOG note.
 
 Note: RabbitMQ `messaging.message.id` and
 `messaging.message.conversation_id` stay on spans by default (semconv
-Recommended). Message ids are usually generated identifiers, and correlation
-ids are request-scoped. Where an application puts business identifiers in
-them, R7's reasoning would apply (owner question Q10).
+Recommended; owner, Q10, 2026-12-07) and are never on metrics. Message ids are
+usually generated identifiers, and correlation ids are request-scoped. An
+application that puts business identifiers in them exports those identifiers: the
+package READMEs warn about it (MX17).
 
 **Justification.** Ruling R7: keys often carry business identifiers.
 
@@ -1174,6 +1186,10 @@ note.
 > 2026-12-05, item 2). Two places in `specs/semconv-v1.45/` are not yet: SV-D1
 > item 2 ("owned by A62") and SM2's own row, which lists the bump as a
 > dependency. MX2 (c) checks both.
+
+> *Closed 2026-12-07 (r4.1).* Both are aligned since semconv r3: SV-D1 item 2 says
+> "SM2 owns that bump" and lists the packages, and SM2's row contains the bump
+> (`Exporter.InMemory` and the demo lock files included) and depends on SM1 only.
 
 **Choice.** The messaging packages do not own the bump. A64 task **SM2**
 (`specs/semconv-v1.45/`) moves every .NET OpenTelemetry package,
@@ -1399,7 +1415,7 @@ no confirms).
 > - no capacity budget.
 
 **Choice.** Run in namespace `dev-otel-libs` on k8s01, outside the demo and
-the soak.
+the soak. The demo leg is separate and comes after it (MQ-D25).
 
 - **Brokers**:
   - Kafka: a single-node Kafka in KRaft mode (`apache/kafka` image, one
@@ -1465,7 +1481,7 @@ run the same probes against compose brokers and record the gap.
 with the Collector and Tempo in compose, and record which assertions
 (service graph, exemplars) could not be checked. Either way, remove the
 k8s01 brokers and probes after the report and keep the manifests under
-`testing/k8s/`.
+`testing/k8s/` (MQ-D25 reuses the broker manifests).
 
 **Alternatives.** Strimzi: rejected (an operator for one test broker).
 
@@ -1473,7 +1489,7 @@ k8s01 brokers and probes after the report and keep the manifests under
 
 > *Added 2026-12-04 (r2, review H5).* r1 presented the RabbitMQ clients as
 > part of ruling R6. ADR-018 R6 names Kafka clients only, so they are a
-> design decision here and an owner confirmation item (Q9).
+> design decision here; the owner adopted them on 2026-12-07 (Q9).
 
 **Choice.**
 - Go: `github.com/rabbitmq/amqp091-go` ≥ v1.17.0.
@@ -1588,7 +1604,8 @@ as open, so r3's rule reported a false `broker-nack`. A custom
    channel) → `channel-error`; otherwise → `broker-nack`.
 3. **Bound.** A span still open after the confirm timeout ends with ERROR and
    `error.type=confirm-timeout`. Option `WithConfirmTimeout(d)`, default 30 s
-   (chosen, not measured; owner question Q11); `d <= 0` fails in code (R8).
+   (chosen, not measured; adopted by the owner, Q11, 2026-12-07); `d <= 0` fails
+   in code (R8).
    Every open span and its goroutine therefore end, whatever the broker or the
    recovery does. The application's own `DeferredConfirmation` is not touched.
 
@@ -1629,9 +1646,78 @@ the .NET restore rule: build the producer under
 - .NET, building the producer under `ExecutionContext.SuppressFlow()`:
   rejected. It removes every ambient value of the application from its own
   handlers, not only the activity.
+- Go, ending the span Unset at the confirm timeout: rejected (it hides a missing
+  confirm; Q11).
 - Go, a `NotifyPublish` listener to recognize real nacks (a reset does not
   notify it): rejected. It is notified after `Done()`, and a slow reader
   blocks the connection.
+
+## MQ-D25 — Demo leg: one Kafka and one RabbitMQ hop per language
+
+> *Added 2026-12-07 (r4.1; owner answer Q1).* The owner decided that the demo
+> gets a small Kafka and RabbitMQ leg, so that the 30 h K8a window exercises the
+> packages. The shape below is the author's and is recorded **without a
+> completed review**; MX18 starts by checking it against
+> [`../demo-environment/design.md`](../demo-environment/design.md).
+
+**Choice.** No new application pod and no change to the existing Redis hop.
+
+- **Producer**: the `demo-<lang>-api` service. Where it writes the Redis stream
+  message today (scenario `ok` only), it also sends one Kafka message and
+  publishes one RabbitMQ message, through the opt-in packages.
+- **Consumer**: the `demo-<lang>-worker` service processes both through the
+  packages' process wrappers, in the default child-plus-link mode.
+- **Destinations**, one set per language: topic, exchange and queue
+  `demo.<lang>.orders`.
+- **Gauge**: the worker registers the queue depth gauge (MQ-D13) for its own
+  RabbitMQ queue, because it is the part that keeps a channel (Python: a thread
+  and a connection) for the whole window.
+- **Brokers**: `demo-kafka` and `demo-rabbitmq` in `dev-otel-libs`, from the
+  MX15 manifests, pinned by digest, `emptyDir`, deployed and removed by
+  `demo.sh` with the other backing services. RabbitMQ credentials follow DE-D13.
+  Kafka has one plaintext listener inside the namespace and no credentials.
+  Requests and limits are `unmeasured` until MX18; the K-D2 pre-flight must fit
+  them, else the languages rotate (DE-D12).
+- **Only the success path.** Handler failures, nacks, outbox, link-only and
+  broker errors stay with the probes of MQ-D22.
+- **`verify.py demo`** gains one cell per system and language: the send span and
+  the process span (parent and link), their scope names, the four MQ-D14 metrics,
+  and an exemplar that resolves to the span (Node.js: n/a). The Redis picks must
+  keep selecting `messaging.system.name=redis`. The three hops share one
+  service-graph series (`api` → `worker`, `connection_type="messaging_system"`),
+  so today's threshold of 0.8 messages per `ok` order would pass with two hops
+  missing: it becomes three times as high, and each hop is proven in Tempo.
+- **Soak recalibration**: PRODUCER and CONSUMER spans are fixed span families
+  (soak K-D19), so the spans per `ok` request rise and no earlier K-cal value is
+  valid. MX21 updates the family names, the expected counts, the drain check
+  (Kafka lag and RabbitMQ ready messages, next to the Redis backlog), the watch
+  and roll lists, and `sr10-gaps.json`; A66's own K-cal then measures them.
+
+**Justification.** Owner answer Q1. The probes run for minutes; a leaked
+goroutine, thread, channel or callback shows only in a long window. The api and
+the worker already have distinct `service.name` values and already form a
+producer/consumer pair, so the leg costs two broker pods and no application pod.
+
+**Trade-offs.** Two more stateful pods on k8s01 during A66. Demo images of the
+four languages load the messaging packages, so a fault in one of them can fail
+the soak of everything else. At the demo's rate the leg says nothing about
+throughput.
+
+**When it would be wrong.** The brokers do not fit next to the four languages, or
+a broker problem (not a package problem) invalidates a K8a window.
+
+**Reversal action.** Remove the leg: the two sends, the two consumers, the broker
+manifests, the `verify.py` cells and the MX21 values; validate the packages by
+the MQ-D22 probes only, and record the missing long-window evidence as an
+owner-accepted gap in `../soak-simulation/`. ADR-018's reversal action says which
+soak cells run again.
+
+**Alternatives.**
+- Probes only: rejected by the owner (Q1).
+- Replacing the Redis hop: rejected. DE-D5, DE-D6 and the existing checks depend
+  on it, and Redis Streams stay a case the packages do not cover.
+- Separate producer and consumer services per language: rejected (eight more
+  pods for the same spans).
 
 ## Backend impact (reference)
 
@@ -1648,57 +1734,42 @@ A service gains:
 - ERROR records for handler failures on the D15 channel;
 - optionally `otelhelper_rabbitmq_queue_messages`.
 
-Dashboards in `dashboards/demo/` show no messaging today; a panel set is a
-docs/demo follow-up (owner question Q1).
+Dashboards in `dashboards/demo/` show no messaging today; a panel set on the
+data of the demo leg (MQ-D25) is a docs follow-up (MX17).
 
-## Open questions
+## Owner questions — all answered 2026-12-07
 
-Only questions the 2026-12-04 rulings do not answer. Q3 and Q4 have a
-reviewer recommendation that r2 already applies, for the owner to confirm.
+Only questions the 2026-12-04 rulings do not answer. Q1, Q2 and Q10 were
+decided by the owner; the others are the recommendation, adopted by the owner.
 
-- **Q1 Demo and soak.** R14's re-soak runs the existing demo workload. Do the
-  messaging packages get a demo leg (a Kafka or RabbitMQ hop in the demo, so
-  that the re-soak exercises them), or are they validated by the k8s01
-  probes (MQ-D22) only?
-- **Q2 Send-failure records.** MQ-D11 writes no record for a failed send.
-  The two precedents disagree:
-  - the HTTP/gRPC CLIENT-span rule (contract D15 amendment of 2026-11-19,
-    A37 table) writes no record, because the caller holds the error;
-  - the DB CLIENT spans of A36 and MongoDB MG5 **do** write one, because
-    server error text can carry data.
-
-  A produce or publish error rarely carries payload text. Keep "no record",
-  or write one per failed send?
-- **Q3 RabbitMQ names and metric destination — recommended, owner to
-  confirm.** Default template = the exchange (send) and the queue (process),
-  used in span names and metrics. The full composite stays only in the span
-  attribute `messaging.destination.name`. Anonymous/temporary queues are
-  flagged, with no destination in the name (MQ-D6; observability H5). The
-  alternative is r1's full composite in names and metrics.
-- **Q4 Gauge metric name — recommended, owner to confirm.**
-  `otelhelper.rabbitmq.queue.messages` `{message}` with
-  `otelhelper.rabbitmq.queue.name` / `.vhost.name`, mapped in the docs to the
-  receiver's `rabbitmq.message.current{state=ready}` (MQ-D13; observability
-  H4). The alternative is reusing the receiver's name: rejected, because the
-  type and attribute placement differ.
-- **Q5 Partition on metrics.** Leave `messaging.destination.partition.id`
-  off the metrics (MQ-D14), or keep it (semconv Recommended)?
-- **Q6 Helper attribute namespace.** `otelhelper.` for the settlement
-  attributes and the gauge (MQ-D12, MQ-D13), or a reverse-domain prefix that
-  matches the scope convention `StaffOps.OtelHelper.*`?
-- **Q7 Python extras.** `[rabbitmq]` pulls pika only (aio-pika is the
+- **Q1 Demo and soak** — *decided*: yes. The demo gets a small Kafka and
+  RabbitMQ leg, so that the 30 h K8a window exercises the packages (MQ-D25,
+  tasks MX18–MX21).
+- **Q2 Send-failure records** — *decided*: a failed send marks the span only, no
+  log record (MQ-D11).
+- **Q3 RabbitMQ names and metric destination** — *adopted*: the default template
+  is the exchange for send and the queue for process, used in span names and
+  metrics. The full composite stays only in the span attribute
+  `messaging.destination.name`. Anonymous and temporary queues are flagged, with
+  no destination in the name (MQ-D6; observability H5).
+- **Q4 Gauge metric name** — *adopted*: `otelhelper.rabbitmq.queue.messages`
+  `{message}` with `otelhelper.rabbitmq.queue.name` / `.vhost.name`, mapped in
+  the docs to the receiver's `rabbitmq.message.current{state=ready}` (MQ-D13;
+  observability H4).
+- **Q5 Partition on metrics** — *adopted*: no
+  `messaging.destination.partition.id` on metrics (MQ-D14).
+- **Q6 Helper attribute namespace** — *adopted*: `otelhelper.` for the
+  settlement attributes and the gauge (MQ-D12, MQ-D13).
+- **Q7 Python extras** — *adopted*: `[rabbitmq]` pulls pika only (aio-pika is the
   application's own dependency), and both extras stay out of `all` (MQ-D3).
-  Accept?
-- **Q8 kafkajs maintenance.** kafkajs has had no release since 2023-02-27,
-  and R6 picked it. Accept the promotion trigger in tasks.md, which moves
-  Node.js to `@confluentinc/kafka-javascript` and ports the helper's
-  instrumentation?
-- **Q9 RabbitMQ clients.** Confirm amqp091-go, pika + aio-pika, amqplib and
-  RabbitMQ.Client ≥ 7.3 (MQ-D23). ADR-018 R6 covers Kafka only.
-- **Q10 Message and correlation ids.** Keep `messaging.message.id` /
-  `messaging.message.conversation_id` on RabbitMQ spans by default (semconv
-  Recommended), or treat them like the Kafka key (opt-in, R7)?
-- **Q11 Go confirm timeout — recommended, owner to confirm** (*added
-  2026-12-07, r4*). A deferred publish with no confirm ends its span after
-  30 s with ERROR and `error.type=confirm-timeout`, configurable (MQ-D24). The
-  alternative is to end it Unset, which hides a missing confirm.
+- **Q8 kafkajs maintenance** — *adopted*: kafkajs (R6; no release since
+  2023-02-27), with the promotion trigger in tasks.md that moves Node.js to
+  `@confluentinc/kafka-javascript`.
+- **Q9 RabbitMQ clients** — *adopted*: amqp091-go, pika + aio-pika, amqplib and
+  RabbitMQ.Client ≥ 7.3 (MQ-D23).
+- **Q10 Message and correlation ids** — *decided*: `messaging.message.id` and
+  `messaging.message.conversation_id` are on RabbitMQ spans by default and never
+  on metrics, with a documentation warning about business identifiers (MQ-D15).
+- **Q11 Go confirm timeout** — *adopted*: a deferred publish with no confirm ends
+  its span after 30 s with ERROR and `error.type=confirm-timeout`, configurable
+  (MQ-D24).

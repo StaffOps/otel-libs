@@ -1,6 +1,6 @@
 # Disabled tracers (instrumentation-scope filter) — requirements
 
-**Status**: r4 — reviewed 2026-12-07; confirmation findings applied, owner questions open. Review round 1 (task SFT1:
+**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Review round 1 (task SFT1:
 spec reviewer + dev reviewer) done 2026-12-04, rounds 2 (dev reviewer) and 3
 done 2026-12-05; r2, r3 and r4 answer every finding (disposition tables in
 [tasks.md](tasks.md)). Origin: owner ruling R11 of 2026-12-04
@@ -9,6 +9,9 @@ A65, which promotes the Deferred row "Ignore configured instrumentation
 scopes" of [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md)
 (commit `a3f8120`). Ships in `0.3.0`, all four languages. Design:
 [design.md](design.md). Tasks: [tasks.md](tasks.md).
+
+> *Amended 2026-12-07 (r4.1, owner answers):* Q1–Q8 are answered, all as
+> recommended (design "Owner questions"); no requirement changed.
 
 > *Corrected 2026-12-07 (review round 3, r4). What r3 got wrong:*
 > 1. *SF8 and SF10 tied the .NET driver protection to what the SQL package

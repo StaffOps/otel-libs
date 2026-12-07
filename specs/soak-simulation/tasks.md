@@ -6,6 +6,8 @@ BLOCKED by two K0 reviews; r6 not yet reviewed — K0c). Phase S dropped
 (owner, 2026-11-19); Phase K on `k8s01` carries the D10 evidence. Spec: [requirements](requirements.md) ·
 [design](design.md). Feeds: config-contract-v0.3 D10 (rc soak) → `0.3.0` final.
 
+> **Note (2026-12-07)**: the soak recalibration for the demo's Kafka and RabbitMQ leg (owner) is specified in [`../messaging-instrumentation/`](../messaging-instrumentation/design.md) (design MQ-D25, task MX21) and lands before A66.
+
 ## Phase S — Docker Compose simulation (now)
 
 > *Dropped 2026-11-19 (owner ruling 1, K0b2).* Only Phase K runs. The rows

@@ -1,10 +1,9 @@
 # Semantic conventions v1.45 migration — requirements
 
-**Status**: r4 — to confirm (2026-12-07). r1 (2026-12-04), r2 (2026-12-05) and r3
-(2026-12-07) were reviewed; every finding's disposition is in
+**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
+r1 (2026-12-04), r2 (2026-12-05), r3 and r4 (2026-12-07) were reviewed; every finding's disposition is in
 [tasks.md](tasks.md) ("Review r1 dispositions", "Review round 2 dispositions", "Review of r3").
-Independent re-review
-required before commit (`specs/README.md`). Origin: task A64 of
+Origin: task A64 of
 [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md),
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) rulings R9, R10, R12
 and R13, and two owner rulings of 2026-12-04 relayed by the coordinator (scope
@@ -32,6 +31,10 @@ contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md)
 >    beyond gRPC (M13), the Go v1.48 bump effects (H6), version-dependent
 >    Python pool names (M2), the Collector span-metrics dimensions (found in
 >    r2), and the Python driver-instrumentation rules (S-H5).
+
+> *Amended 2026-12-07 (r4.1, owner answers):* every question is answered
+> ([tasks.md](tasks.md), "Owner questions"). No requirement changed its meaning; SV2,
+> SV3, SV4, SV7, SV12 and SV13 now cite the answer they rest on.
 
 > *Corrected 2026-12-07 (r4, review of r3; Q14 answered by the owner):* SV6 and
 > SV12 allowed a suppressed span to hide a failure (S1); SV7 did not require the
@@ -117,7 +120,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN Python or Node.js export a gRPC span THEN the 0.2.x keys
   (`rpc.grpc.status_code`, `rpc.system`, `rpc.service`, `rpc.method` with the
   method name only) SHALL follow the RPC opt-in rule of design SV-D3: kept by
-  default; with `rpc` in `OTEL_SEMCONV_STABILITY_OPT_IN` (and no `rpc/dup`)
+  default (owner, Q1, 2026-12-07); with `rpc` in `OTEL_SEMCONV_STABILITY_OPT_IN` (and no `rpc/dup`)
   removed and `rpc.method` set to the fully-qualified method; with `rpc/dup`
   kept, `rpc.method` fully qualified.
 - WHEN Go or .NET record `rpc.server.call.duration` or
@@ -136,7 +139,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `messaging.system.name` = `aws.sqs` or `aws.sns` in every language.
 - WHEN `OTEL_SEMCONV_STABILITY_OPT_IN` holds no `messaging` token, or holds
   `messaging/dup`, THEN the span SHALL also carry `messaging.system` with the
-  v1.43 registry value (`aws_sqs`, `aws.sns`) (design SV-D4).
+  v1.43 registry value (`aws_sqs`, `aws.sns`) (design SV-D4; owner, Q2, 2026-12-07).
 - WHEN it holds `messaging` without `messaging/dup` THEN the span SHALL NOT
   carry `messaging.system`.
 - WHEN the helper detects a messaging span THEN it SHALL accept either key and
@@ -159,7 +162,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   redisotel, .NET MySqlConnector) THEN the helper SHALL leave the family
   unchanged, including `db.client.connections.max` that the v1.45 schema maps to
   `db.client.connection.limit`, and the departure SHALL be documented (design
-  SV-D5).
+  SV-D5; owner, Q3, 2026-12-07).
 - WHEN `OTEL_HELPER_DISABLED_METRICS` names a pool metric THEN both the old and
   the renamed name SHALL disable it.
 
@@ -210,7 +213,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   context, sampled or not, with the same label set as the SQLAlchemy path (legacy
   keys by the opt-in rule, `db.response.status_code` and `error.type` on failure, no
   `db.operation.name`); `db.client.response.returned_rows` SHALL NOT be
-  exported (design SV-D8, Q7).
+  exported (design SV-D8; owner, Q7, 2026-12-07).
 - WHEN SQLAlchemy runs over an instrumented driver THEN one statement, a pool
   pre-ping included, SHALL produce one CLIENT span and one point (the SQLAlchemy
   one), with the sync and the asyncio engine.
@@ -291,7 +294,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN an upstream emits further DB CLIENT spans for the same call (per-attempt,
   row iteration, prepare, session reset, connect, pool pre-ping) THEN the helper
   SHALL suppress them, or the owner SHALL rule the gap; findings recorded in
-  design SV-D12 with evidence. A suppressed span SHALL NOT hide a failure: the
+  design SV-D12 with evidence. The Go gaps of Q10 are accepted (owner, 2026-12-07). A suppressed span SHALL NOT hide a failure: the
   error still gives a span and a record.
 - WHEN the helper records `db.client.operation.duration` THEN it SHALL record
   one point per API call.
@@ -301,7 +304,8 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN the Python helper enables `SystemMetricsInstrumentor` THEN metric names
   that v1.45 renamed SHALL be exported under the v1.45 name, and deprecated
   attribute values (`system.memory.state` `free`, `buffers`, `cached`) SHALL be
-  handled per design SV-D13 (owner Q12).
+  kept as upstream emits them, with the missing `available` a recorded gap (design
+  SV-D13; owner, Q12, 2026-12-07).
 - WHEN any helper's core emits another semconv key THEN SM16's inventory SHALL
   list it with its v1.45 status; a key that v1.45 renamed SHALL be migrated or
   recorded as an owner-ruled gap.
