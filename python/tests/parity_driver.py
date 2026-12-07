@@ -597,7 +597,7 @@ def kind_metrics_scrape(case: dict) -> dict:
     # B7/A21 fix round: colliding label names, suffix semantics, a mixed-case name.
     meter = metrics.get_meter("parity")
     meter.create_counter("parity.collide").add(1, {"a.b": "x", "a_b": "y"})
-    meter.create_counter("parity.collide_sorted").add(1, {"a.b": "y", "a_b": "x"})
+    meter.create_counter("parity.collide_order").add(1, {"a_b": "x", "a.b": "y"})
     meter.create_counter("probe.bytes-sent", unit="By").add(1)
     meter.create_counter("req.total.count").add(1)
     meter.create_gauge("ratio.load", unit="1").set(1)

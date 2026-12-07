@@ -76,6 +76,14 @@ func warnOncePerProcess(key, msg string, args ...any) {
 	diagLogger.Warn(msg, args...)
 }
 
+// infoOncePerProcess is diagLogger.Info deduplicated per process by key.
+func infoOncePerProcess(key, msg string, args ...any) {
+	if _, seen := deprecationsWarned.LoadOrStore("once:"+key, true); seen {
+		return
+	}
+	diagLogger.Info(msg, args...)
+}
+
 // warnUnsupported logs msg once per process for a set variable that is not
 // supported, naming the variable only (never its value).
 func warnUnsupported(variable, msg string) {

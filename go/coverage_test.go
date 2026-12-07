@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 // --- Functional options (With*) table-driven ---

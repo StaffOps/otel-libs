@@ -164,7 +164,7 @@ func Test_ConfigureTracing_Insecure(t *testing.T) {
 		SampleRatio:     1.0,
 	}
 	res := resource.Default()
-	tp, err := configureTracing(context.Background(), res, opts)
+	tp, _, err := configureTracing(context.Background(), res, opts)
 	if err != nil {
 		t.Fatalf("configureTracing(insecure=true) error = %v", err)
 	}
@@ -185,7 +185,7 @@ func Test_ConfigureTracing_TLS(t *testing.T) {
 		SampleRatio:     1.0,
 	}
 	res := resource.Default()
-	tp, err := configureTracing(context.Background(), res, opts)
+	tp, _, err := configureTracing(context.Background(), res, opts)
 	if err != nil {
 		t.Fatalf("configureTracing(insecure=false/TLS) error = %v", err)
 	}
@@ -420,7 +420,7 @@ func Test_ConfigureTracing_Debug_WithRatioBased(t *testing.T) {
 		DebugLevel:      true,
 	}
 	res := resource.Default()
-	tp, err := configureTracing(context.Background(), res, opts)
+	tp, _, err := configureTracing(context.Background(), res, opts)
 	if err != nil {
 		t.Fatalf("configureTracing(debug+ratio) error = %v", err)
 	}
@@ -442,7 +442,7 @@ func Test_ConfigureTracing_NoEndpoint(t *testing.T) {
 		SampleRatio:     1.0,
 	}
 	res := resource.Default()
-	tp, err := configureTracing(context.Background(), res, opts)
+	tp, _, err := configureTracing(context.Background(), res, opts)
 	if err != nil {
 		t.Fatalf("configureTracing(no endpoint) error = %v", err)
 	}

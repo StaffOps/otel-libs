@@ -729,8 +729,8 @@ alive by a failed build keeps sampling other tests' activities (it made two
 
 The wire side is the parity fixture: of the 26 `xfail:C12` cases 23 pass;
 `metrics.scrape_gauge_unit_one_ratio` and `metrics.scrape_ratio_inside_name`
-are `skip:no-upstream-dotnet-prom-ratio`, `metrics.scrape_colliding_label_values_sorted`
-`skip:no-upstream-dotnet-prom-label-order`. Across containers:
+are `skip:no-upstream-dotnet-prom-ratio`; `metrics.scrape_colliding_label_values_key_order`
+passes since the contract follows the specification's key order (2026-12-07). Across containers:
 `testing/e2e/dotnet-prom-scrape.sh` (the second app, bound to `127.0.0.1`,
 refuses the curl container).
 

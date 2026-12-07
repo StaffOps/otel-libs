@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
-	logglobal "go.opentelemetry.io/otel/log/global"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -242,7 +242,7 @@ func TestOTLPHTTPRedirectSetupLeaksNothing(t *testing.T) {
 	counter.Add(context.Background(), 1)
 	var rec otellog.Record
 	rec.SetBody(attribute.StringValue("a31"))
-	logglobal.GetLoggerProvider().Logger("a31").Emit(context.Background(), rec)
+	otel.GetLoggerProvider().Logger("a31").Emit(context.Background(), rec)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	shutErr := shutdown(ctx)

@@ -52,13 +52,15 @@ type Options struct {
 	// Default: 9464 (OTEL_HELPER_METRICS_PORT). 0 disables the listener while
 	// keeping the Prometheus reader active for MetricsHandler().
 	PrometheusMetricsPort int
-	// HTTPOptInMetrics records the HTTP metrics semconv v1.43 makes opt-in:
-	// http.server.active_requests and the request/response body sizes (contract
-	// D1 "HTTP opt-in metrics", ruled 2026-11-06, A30). false (default) =
-	// only http.server.request.duration and http.client.request.duration.
-	// Resolved from OTEL_HELPER_HTTP_OPT_IN_METRICS unless set in code. otelhttp
-	// v0.72 has no active-requests instrument, so in Go the switch brings back
-	// the body sizes only.
+	// HTTPOptInMetrics records the HTTP metrics semconv v1.45 makes opt-in
+	// (contract D1 "HTTP opt-in metrics", ruled 2026-11-06, A30). In Go
+	// (otelhttp v0.73) they are http.server.request.body.size,
+	// http.server.response.body.size, http.client.request.body.size and
+	// http.client.active_requests; there is no http.server.active_requests
+	// instrument. false (default) = only http.server.request.duration and
+	// http.client.request.duration, plus the names the user lists in otelhttp's
+	// own OTEL_GO_X_HTTP_METRICS_OPTIN. Resolved from
+	// OTEL_HELPER_HTTP_OPT_IN_METRICS unless set in code.
 	HTTPOptInMetrics bool
 	// OtlpProtocol selects the OTLP wire protocol: "grpc" or "http/protobuf".
 	// Empty = OTEL_EXPORTER_OTLP_<SIGNAL>_PROTOCOL > OTEL_EXPORTER_OTLP_PROTOCOL
@@ -213,9 +215,12 @@ func WithDisabledMetrics(patterns []string) Option {
 	return func(o *Options) { o.DisabledMetrics = patterns; o.disabledMetricsSet = patterns != nil }
 }
 
-// WithHTTPOptInMetrics turns the HTTP opt-in metrics on or off (the body
-// sizes; see Options.HTTPOptInMetrics), overriding
-// OTEL_HELPER_HTTP_OPT_IN_METRICS whatever the value (A30).
+// WithHTTPOptInMetrics turns the HTTP opt-in metrics on or off (see
+// Options.HTTPOptInMetrics), overriding OTEL_HELPER_HTTP_OPT_IN_METRICS and
+// OTEL_GO_X_HTTP_METRICS_OPTIN whatever the value (A30). When on, the helper
+// adds the metric names to OTEL_GO_X_HTTP_METRICS_OPTIN in the process
+// environment, which otelhttp reads when a handler or a transport is built:
+// call NewHTTPHandler and NewHTTPTransport after Setup.
 func WithHTTPOptInMetrics(on bool) Option {
 	return func(o *Options) { o.HTTPOptInMetrics = on; o.httpOptInSet = true }
 }

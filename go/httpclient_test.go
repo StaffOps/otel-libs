@@ -21,6 +21,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// TestHTTPClientSpanName (A58): the rule is otelhttp's own default since
+// v0.73.0; the helper installs no formatter.
 func TestHTTPClientSpanName(t *testing.T) {
 	for method, want := range map[string]string{
 		"GET": "GET", "POST": "POST", "PUT": "PUT", "DELETE": "DELETE", "PATCH": "PATCH",
@@ -33,9 +35,16 @@ func TestHTTPClientSpanName(t *testing.T) {
 		// otelhttp upper-cases known methods (http.request.method POST).
 		"post": "POST",
 	} {
-		r := &http.Request{Method: method}
-		if got := httpClientSpanName("ignored", r); got != want {
-			t.Errorf("httpClientSpanName(%q) = %q, want %q", method, got, want)
+		exp, _ := httpErrorTracing(t)
+		r := httptest.NewRequest(http.MethodGet, "http://backend.example/orders", nil)
+		r.Method = method
+		res, err := NewHTTPTransport(fixedRoundTripper{res: &http.Response{StatusCode: 200, Body: http.NoBody}}).RoundTrip(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if spans := clientSpans(exp); len(spans) != 1 || spans[0].Name != want {
+			t.Errorf("method %q: client spans %v, want one named %q", method, spans, want)
 		}
 	}
 }
@@ -185,12 +194,13 @@ func TestNewHTTPTransportTransportErrorKeepsTypeName(t *testing.T) {
 	}
 }
 
-// TestNewHTTPTransportApplicationLabeler: an application's client Labeler
-// value wins on the metric (exactly one error.type), and the Labeler is
-// copied per request: a 500 followed by a 200 on the same Labeler leaves the
-// 200 without error.type and the application's Labeler unchanged.
+// TestNewHTTPTransportApplicationLabeler: on a failed status otelhttp v0.73.0
+// appends its error.type after the Labeler's, so the status code wins over the
+// application's value (before, the application's won: B20), exactly one
+// error.type. A 500 followed by a 200 on the same Labeler leaves the 200
+// without error.type and the application's Labeler unchanged.
 func TestNewHTTPTransportApplicationLabeler(t *testing.T) {
-	t.Run("error.type wins", func(t *testing.T) {
+	t.Run("status code wins over error.type", func(t *testing.T) {
 		_, reader := httpErrorTracing(t)
 		srv := statusServer(t)
 		client := &http.Client{Transport: NewHTTPTransport(nil)}
@@ -201,8 +211,8 @@ func TestNewHTTPTransportApplicationLabeler(t *testing.T) {
 		if len(points) != 1 {
 			t.Fatalf("duration points = %d, want 1", len(points))
 		}
-		if v, _ := points[0].Value("error.type"); v.AsString() != "app_value" {
-			t.Errorf("metric error.type = %q, want app_value", v.Emit())
+		if v, _ := points[0].Value("error.type"); v.AsString() != "500" {
+			t.Errorf("metric error.type = %q, want 500", v.Emit())
 		}
 		if got := app.Get(); len(got) != 1 {
 			t.Errorf("application Labeler = %v, want only its own value", got)
@@ -273,10 +283,11 @@ func TestNewHTTPTransportApplicationLabelerTransportError(t *testing.T) {
 	}
 }
 
-// TestNewHTTPTransportApplicationLabelerSnapshot: the Labeler is copied when
-// the request starts; an attribute the application adds to its own Labeler
-// while the request runs does not reach that request's metric.
-func TestNewHTTPTransportApplicationLabelerSnapshot(t *testing.T) {
+// TestNewHTTPTransportApplicationLabelerLateAttribute: otelhttp reads the
+// Labeler when the response arrives, so an attribute the application adds
+// while the request runs reaches that request's metric (the helper no longer
+// copies the Labeler at the start, SV-D14 item 2).
+func TestNewHTTPTransportApplicationLabelerLateAttribute(t *testing.T) {
 	_, reader := httpErrorTracing(t)
 	app := &otelhttp.Labeler{}
 	app.Add(attribute.String("tenant", "t1"))
@@ -290,11 +301,10 @@ func TestNewHTTPTransportApplicationLabelerSnapshot(t *testing.T) {
 	if len(points) != 1 {
 		t.Fatalf("duration points = %d, want 1", len(points))
 	}
-	if _, ok := points[0].Value("late"); ok {
-		t.Error("an attribute added after the request started reached the metric")
-	}
-	if v, _ := points[0].Value("tenant"); v.AsString() != "t1" {
-		t.Errorf("tenant = %q, want t1", v.Emit())
+	for key, want := range map[attribute.Key]string{"late": "x", "tenant": "t1"} {
+		if v, _ := points[0].Value(key); v.AsString() != want {
+			t.Errorf("%s = %q, want %q", key, v.Emit(), want)
+		}
 	}
 }
 
@@ -340,37 +350,35 @@ func TestNewHTTPTransportHealthPathWithApplicationLabeler(t *testing.T) {
 	}
 }
 
-// TestClientErrorTypeTransportEdges: no Labeler, a nil response, an error
-// and a status below 100 (otelhttp marks it an error on the span).
-func TestClientErrorTypeTransportEdges(t *testing.T) {
-	req := func(ctx context.Context) *http.Request {
-		r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://example.invalid/", nil)
-		return r
-	}
-	// No Labeler in the context (outside otelhttp): nothing to label, no panic.
-	if _, err := (clientErrorTypeTransport{next: fixedRoundTripper{res: &http.Response{StatusCode: 503}}}).RoundTrip(req(context.Background())); err != nil {
-		t.Fatal(err)
-	}
+// TestNewHTTPTransportErrorTypeEdges (A56): the same error.type on the span and
+// on the metric at the edges of the status rule. For a round trip that returns
+// no response or an error it is the Go type name, with a leading "*" for a
+// pointer type on the span only (otelhttp's two formats).
+func TestNewHTTPTransportErrorTypeEdges(t *testing.T) {
 	for name, tc := range map[string]struct {
-		rt   fixedRoundTripper
-		want string
+		rt         fixedRoundTripper
+		span, metr string
 	}{
-		"nil response": {fixedRoundTripper{}, ""},
-		"error":        {fixedRoundTripper{res: &http.Response{StatusCode: 500}, err: errors.New("boom")}, ""},
-		"below 100":    {fixedRoundTripper{res: &http.Response{StatusCode: 42}}, "42"},
-		"399":          {fixedRoundTripper{res: &http.Response{StatusCode: 399}}, ""},
-		"400":          {fixedRoundTripper{res: &http.Response{StatusCode: 400}}, "400"},
+		"nil response": {fixedRoundTripper{}, "*errors.errorString", "errors.errorString"},
+		"error":        {fixedRoundTripper{res: &http.Response{StatusCode: 500}, err: errors.New("boom")}, "*errors.errorString", "errors.errorString"},
+		"below 100":    {fixedRoundTripper{res: &http.Response{StatusCode: 42}}, "42", "42"},
+		"399":          {fixedRoundTripper{res: &http.Response{StatusCode: 399}}, "", ""},
+		"400":          {fixedRoundTripper{res: &http.Response{StatusCode: 400}}, "400", "400"},
 	} {
-		l := &otelhttp.Labeler{}
-		_, _ = (clientErrorTypeTransport{next: tc.rt}).RoundTrip(req(otelhttp.ContextWithClientLabeler(context.Background(), l)))
-		got := ""
-		for _, kv := range l.Get() {
-			if kv.Key == "error.type" {
-				got = kv.Value.AsString()
-			}
+		exp, reader := httpErrorTracing(t)
+		res, err := NewHTTPTransport(tc.rt).RoundTrip(httptest.NewRequest(http.MethodGet, "http://example.invalid/", nil))
+		if err == nil {
+			_ = res.Body.Close()
 		}
-		if got != tc.want {
-			t.Errorf("%s: labeler error.type = %q, want %q", name, got, tc.want)
+		spans, points := clientSpans(exp), clientDurationPoints(t, reader)
+		if len(spans) != 1 || len(points) != 1 {
+			t.Fatalf("%s: %d spans and %d points, want 1 and 1", name, len(spans), len(points))
+		}
+		if got, _ := spanAttr(spans[0], "error.type"); got != tc.span {
+			t.Errorf("%s: span error.type = %q, want %q", name, got, tc.span)
+		}
+		if v, _ := points[0].Value("error.type"); v.AsString() != tc.metr {
+			t.Errorf("%s: metric error.type = %q, want %q", name, v.AsString(), tc.metr)
 		}
 	}
 }

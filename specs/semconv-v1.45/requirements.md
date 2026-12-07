@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — requirements
 
-**Status**: r4.2 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
+**Status**: r5.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 carries the corrections measured in the Go part.
 r1 (2026-12-04), r2 (2026-12-05), r3 and r4 (2026-12-07) were reviewed; every finding's disposition is in
 [tasks.md](tasks.md) ("Review r1 dispositions", "Review round 2 dispositions", "Review of r3").
 Origin: task A64 of
@@ -31,6 +31,13 @@ contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md)
 >    beyond gRPC (M13), the Go v1.48 bump effects (H6), version-dependent
 >    Python pool names (M2), the Collector span-metrics dimensions (found in
 >    r2), and the Python driver-instrumentation rules (S-H5).
+
+> *Corrected 2026-12-07 (r5.1, independent review of the Go change; design r5.1 note):*
+> SV14 gains the size limit and the panic text as a third limit; B27 covers older helpers.
+
+> *Corrected 2026-12-07 (r5, measured in the Go part; design r5 note):* SV10 missed
+> B34–B36. SV14 keeps its text: the rule it points to (design SV-D14 item 3) also hides a
+> name that carries an encoded separator (`token%3Dsecret=1`).
 
 > *Corrected 2026-12-07 (r4.2, upstream re-check J2; owner answer):* SV1 covered the
 > Go SDK's side effects but not those of the .NET 1.21 bump; SV10 missed B31–B33.
@@ -266,7 +273,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
 - WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B33) under "Breaking — telemetry output changes" and the
+  change (design B1–B36) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
   prerequisites"; the `url.query` exposure for applications that call otelhttp
   directly (B27) SHALL be the first Go line, marked as a security note. The upgrade order of B31 SHALL be a prominent note
@@ -325,8 +332,12 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN a server span from `NewHTTPHandler` records `url.query` THEN no parameter
   value SHALL reach the span, a sampler or a processor: every value is `REDACTED`,
   and a part whose name may hide one is `REDACTED` as a whole (design SV-D14 item 3;
-  Q14, owner, 2026-12-07). Spans of an application's own otelhttp handler are out
-  of reach and documented (B27). Client spans from `NewHTTPTransport`: `url.full` SHALL keep the ten-name redaction (A28, A30).
+  Q14, owner, 2026-12-07). The attribute SHALL have at most 2048 bytes, cut between two
+  parameters (*r5.1*). Spans of an application's own otelhttp handler, and of an older
+  helper built with otelhttp v0.73.0 or newer, are out of reach and documented (B27).
+  Documented limits: a secret as a well-formed parameter name, a secret in the path, and
+  the text of a panic that quotes the URL (`exception.message`; *r5.1*, unchanged
+  behavior, a separate task). Client spans from `NewHTTPTransport`: `url.full` SHALL keep the ten-name redaction (A28, A30).
 - WHEN a request carries a `traceparent` THEN the Go server span SHALL be
   recorded as a child of it (the redaction SHALL NOT change the provider chosen).
 - WHEN a Go HTTP client request runs THEN the span SHALL be named `{method}`

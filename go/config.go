@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/otel/propagation"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 // DeploymentEnvironment is the value of deployment.environment.name. The four
@@ -311,6 +311,36 @@ func (o *Options) warnDeprecatedEnv() {
 	}
 	if trimWS(os.Getenv(EnvExtraInstrumentation)) != "" {
 		warnUnused(EnvExtraInstrumentation, "import the ext/otelsql, ext/otelredis or ext/otelaws module instead")
+	}
+}
+
+// Switches otelgrpc and runtime v0.73.0 no longer read (specs/semconv-v1.45
+// design SV-D15).
+const (
+	envSemconvOptIn             = "OTEL_SEMCONV_STABILITY_OPT_IN"
+	envDeprecatedRuntimeMetrics = "OTEL_GO_X_DEPRECATED_RUNTIME_METRICS"
+)
+
+// reportRemovedSwitches says, once per process and per switch, that a
+// migration setting no longer changes the Go output (a setting that silently
+// does nothing is a silent loss).
+func reportRemovedSwitches() {
+	tokens := splitList(os.Getenv(envSemconvOptIn), true)
+	if containsStr(tokens, "rpc/old") {
+		warnOncePerProcess("removed:rpc/old",
+			"otelhelper: the rpc/old token has no effect in Go: gRPC spans and metrics always use the current names (rpc.server.call.duration, rpc.client.call.duration, rpc.status_code)",
+			"variable", envSemconvOptIn)
+	}
+	if containsStr(tokens, "rpc/dup") {
+		infoOncePerProcess("removed:rpc/dup",
+			"otelhelper: the rpc/dup token has no effect on Go gRPC telemetry, which always uses the current names (rpc.server.call.duration, rpc.client.call.duration, rpc.status_code); it still applies to AWS spans (ext/otelaws)",
+			"variable", envSemconvOptIn)
+	}
+	// Parsed as runtime v0.72.0 did.
+	if on, err := strconv.ParseBool(os.Getenv(envDeprecatedRuntimeMetrics)); err == nil && on {
+		warnOncePerProcess("removed:deprecated-runtime-metrics",
+			"otelhelper: "+envDeprecatedRuntimeMetrics+" has no effect: the process.runtime.go.* and runtime.uptime metrics no longer exist; use the go.* metrics",
+			"variable", envDeprecatedRuntimeMetrics)
 	}
 }
 

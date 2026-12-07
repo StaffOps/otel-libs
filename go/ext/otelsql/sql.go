@@ -8,7 +8,7 @@
 //	// All subsequent SQL operations produce spans and metrics, including the
 //	// db.sql.* connection pool metrics.
 //
-// Spans and measurements carry db.system.name (semantic conventions v1.43.0)
+// Spans and measurements carry db.system.name (semantic conventions v1.45.0)
 // and, until 1.0, the legacy db.system key (v1.26.0 values) so existing
 // dashboards keep working during the migration. OTEL_SEMCONV_STABILITY_OPT_IN
 // containing "database" (and not "database/dup") emits only db.system.name.
@@ -23,7 +23,7 @@
 // sql.stmt.exec, sql.stmt.query in XSAM's terms) carries db.query.summary —
 // the operations and tables of the text in order, as written, at most 255
 // characters, e.g. "INSERT orders" or "SELECT orders customers" — and is
-// named by it (semantic conventions v1.43). Without a summary (an empty or
+// named by it (semantic conventions v1.45). Without a summary (an empty or
 // unrecognized text) it is named after db.namespace (not for SQLite), else
 // db.system.name.
 // The text is never used for db.operation.name or db.collection.name. The
@@ -64,7 +64,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	semconvlegacy "go.opentelemetry.io/otel/semconv/v1.26.0"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 
 	// The core links the exception-record hook of internal/exclog (ADR-014).
 	_ "github.com/staffops/otel-libs/go"

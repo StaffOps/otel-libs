@@ -51,7 +51,7 @@ func resetCapturedHeaders() {
 }
 
 // exporterBodyError builds the error chain the OTLP/HTTP exporters return
-// for a non-retryable status (otlptracehttp v1.47.0 client.go:258-269).
+// for a non-retryable status (otlptracehttp v1.48.0 client.go:269-280).
 func exporterBodyError(body string) (wrapped, bodyErr error) {
 	bodyErr = fmt.Errorf("body: %s", body)
 	err := fmt.Errorf("failed to send to %s: %s (%w)", "http://collector:4318/v1/traces", "400 Bad Request", bodyErr)

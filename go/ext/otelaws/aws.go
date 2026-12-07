@@ -23,8 +23,10 @@
 //
 // Attribute values (contract D1 "AWS service attribute values", task A30):
 // server.address/server.port of the request URL on every call (otelaws
-// writes the SQS queue URL as server.address; dropped), messaging.system
-// "aws.sns" for SNS (otelaws writes "aws_sns"; SQS is "aws_sqs" already) and,
+// writes the SQS queue URL as server.address; dropped), messaging.system.name
+// "aws.sqs" / "aws.sns" (semconv v1.45) and, unless
+// OTEL_SEMCONV_STABILITY_OPT_IN holds messaging without messaging/dup, the
+// older messaging.system "aws_sqs" / "aws.sns" next to it and,
 // on DynamoDB spans, the legacy db.system=dynamodb next to
 // db.system.name=aws.dynamodb unless OTEL_SEMCONV_STABILITY_OPT_IN holds
 // database without database/dup; messaging.operation.name on SNS and SQS spans
@@ -65,18 +67,19 @@ import (
 const errorTypeKey attribute.Key = "error.type"
 
 // Keys and values the helper maps (contract D1 "AWS service attribute
-// values", ruled 2026-11-05, task A30), semconv v1.43.0.
+// values", ruled 2026-11-05, task A30), semconv v1.45.0.
 const (
-	serverAddressKey   attribute.Key = "server.address"
-	serverPortKey      attribute.Key = "server.port"
-	messagingSystemKey attribute.Key = "messaging.system"
-	dbSystemNameKey    attribute.Key = "db.system.name"
-	legacyDBSystemKey  attribute.Key = "db.system"
-	messagingOpKey     attribute.Key = "messaging.operation.name"
-	rpcSystemNameKey   attribute.Key = "rpc.system.name"
-	rpcSystemKey       attribute.Key = "rpc.system"
-	rpcServiceKey      attribute.Key = "rpc.service"
-	rpcMethodKey       attribute.Key = "rpc.method"
+	serverAddressKey       attribute.Key = "server.address"
+	serverPortKey          attribute.Key = "server.port"
+	messagingSystemNameKey attribute.Key = "messaging.system.name"
+	messagingSystemKey     attribute.Key = "messaging.system" // renamed in semconv v1.45
+	dbSystemNameKey        attribute.Key = "db.system.name"
+	legacyDBSystemKey      attribute.Key = "db.system"
+	messagingOpKey         attribute.Key = "messaging.operation.name"
+	rpcSystemNameKey       attribute.Key = "rpc.system.name"
+	rpcSystemKey           attribute.Key = "rpc.system"
+	rpcServiceKey          attribute.Key = "rpc.service"
+	rpcMethodKey           attribute.Key = "rpc.method"
 )
 
 // messagingOperations maps otelaws's SNS messaging.operation.name values
@@ -99,20 +102,25 @@ var messagingSpanKinds = map[string]trace.SpanKind{
 	"SNS.PublishBatch":     trace.SpanKindProducer,
 }
 
-// messagingSystems maps otelaws's messaging.system values to the semconv
-// registry values (registry/attributes/messaging.md: aws.sns, aws_sqs):
-// otelaws v0.72 writes "aws_sns" (snsattributes.go:18).
-var messagingSystems = map[string]string{"aws_sns": "aws.sns"}
+// messagingSystems maps a messaging system, as any otelaws version writes it,
+// to its semconv registry values: name is messaging.system.name (v1.45; what
+// otelaws v0.73 writes), old is messaging.system (v1.43)
+// (specs/semconv-v1.45 design SV-D4).
+var messagingSystems = map[string]struct{ name, old string }{
+	"aws.sqs": {"aws.sqs", "aws_sqs"},
+	"aws_sqs": {"aws.sqs", "aws_sqs"},
+	"aws.sns": {"aws.sns", "aws.sns"},
+	"aws_sns": {"aws.sns", "aws.sns"},
+}
 
 // legacyDBSystems is the legacy db.system value of a db.system.name, written
 // with it unless OTEL_SEMCONV_STABILITY_OPT_IN holds database without
 // database/dup (contract D1 "Database semconv opt-in", as ext/otelsql and
-// ext/otelredis): semconv v1.43 db.system.name aws.dynamodb, db.system dynamodb.
+// ext/otelredis): semconv v1.45 db.system.name aws.dynamodb, db.system dynamodb.
 var legacyDBSystems = map[string]string{"aws.dynamodb": "dynamodb"}
 
-// envSemconvOptIn and legacyKeysEnabled are ext/otelsql's (a separate module,
-// so copied): legacy keys unless the value holds database without
-// database/dup, tokens trimmed with the contract set and ASCII-folded (A25).
+// envSemconvOptIn selects the key generations: tokens trimmed with the
+// contract set and ASCII-folded (A25; as ext/otelsql, a separate module).
 const envSemconvOptIn = "OTEL_SEMCONV_STABILITY_OPT_IN"
 
 const trimChars = " \t\n\r\v\f"
@@ -152,13 +160,25 @@ func rpcModeFromEnv() rpcMode {
 	return mode
 }
 
-func legacyKeysEnabled() bool {
+// legacyKeys says which older keys are written next to the current ones.
+type legacyKeys struct {
+	database  bool // db.system
+	messaging bool // messaging.system
+}
+
+func legacyKeysFromEnv() legacyKeys {
+	return legacyKeys{database: legacyKept("database"), messaging: legacyKept("messaging")}
+}
+
+// legacyKept reports whether the older keys of a semconv category stay: unless
+// the variable holds category without category/dup.
+func legacyKept(category string) bool {
 	var stable, dup bool
 	for _, v := range strings.Split(os.Getenv(envSemconvOptIn), ",") {
 		switch asciiLower(strings.Trim(v, trimChars)) {
-		case "database":
+		case category:
 			stable = true
-		case "database/dup":
+		case category + "/dup":
 			dup = true
 		}
 	}
@@ -182,7 +202,7 @@ type codeHolderKey struct{}
 // once per config: a second call adds a second set of middleware (two spans
 // per call).
 func Instrument(cfg *aws.Config) {
-	awsotel.AppendMiddlewares(&cfg.APIOptions, awsotel.WithTracerProvider(errorSanitizingProvider{TracerProvider: otel.GetTracerProvider(), legacyKeys: legacyKeysEnabled(), rpc: rpcModeFromEnv()}))
+	awsotel.AppendMiddlewares(&cfg.APIOptions, awsotel.WithTracerProvider(errorSanitizingProvider{TracerProvider: otel.GetTracerProvider(), legacy: legacyKeysFromEnv(), rpc: rpcModeFromEnv()}))
 	cfg.APIOptions = append(cfg.APIOptions, errorCodeMiddleware, serverAddressMiddleware)
 }
 
@@ -190,7 +210,7 @@ func Instrument(cfg *aws.Config) {
 // request the SDK sends (Finalize, after endpoint resolution) on the call's
 // span, as Python botocore does (contract D1 "AWS service attribute values",
 // task A30): the host, and the URL's port or the scheme's default (443 for
-// https, 80 for http). otelaws v0.72 writes server.address only on SQS spans,
+// https, 80 for http). otelaws v0.73 writes server.address only on SQS spans,
 // set to the queue URL (sqsattributes.go); that value is dropped by
 // errorSanitizingSpan.
 func serverAddressMiddleware(stack *middleware.Stack) error {
@@ -265,24 +285,24 @@ func errorCode(err error) string {
 }
 
 // errorSanitizingProvider hands otelaws tracers whose spans drop the
-// description of an Error status. Contrib otelaws v0.72 starts the span with
+// description of an Error status. Contrib otelaws v0.73 starts the span with
 // its tracer in initializeMiddlewareAfter and, on error, calls
 // span.SetAttributes(semconv.ErrorType(err)) (the Go error type) and
 // span.SetStatus(codes.Error, err.Error()).
 type errorSanitizingProvider struct {
 	trace.TracerProvider
-	legacyKeys bool
-	rpc        rpcMode
+	legacy legacyKeys
+	rpc    rpcMode
 }
 
 func (p errorSanitizingProvider) Tracer(name string, opts ...trace.TracerOption) trace.Tracer {
-	return errorSanitizingTracer{Tracer: p.TracerProvider.Tracer(name, opts...), legacyKeys: p.legacyKeys, rpc: p.rpc}
+	return errorSanitizingTracer{Tracer: p.TracerProvider.Tracer(name, opts...), legacy: p.legacy, rpc: p.rpc}
 }
 
 type errorSanitizingTracer struct {
 	trace.Tracer
-	legacyKeys bool
-	rpc        rpcMode
+	legacy legacyKeys
+	rpc    rpcMode
 }
 
 // rpcAttributes rewrites otelaws's span-start RPC keys (rpc.system.name,
@@ -340,7 +360,7 @@ func (t errorSanitizingTracer) Start(ctx context.Context, name string, opts ...t
 	// otelaws uses the returned span for its attributes and the error
 	// (initializeMiddlewareAfter); the context keeps the SDK span, which its
 	// deserializeMiddleware reads and children see as their parent.
-	return ctx, &errorSanitizingSpan{Span: span, code: holder, legacyKeys: t.legacyKeys, operation: operationOf(name)}
+	return ctx, &errorSanitizingSpan{Span: span, code: holder, legacy: t.legacy, operation: operationOf(name)}
 }
 
 // errorSanitizingSpan keeps an Error code without its description, owns
@@ -348,38 +368,40 @@ func (t errorSanitizingTracer) Start(ctx context.Context, name string, opts ...t
 // drops droppedKeys.
 type errorSanitizingSpan struct {
 	trace.Span
-	code       *string
-	legacyKeys bool
-	operation  string // <Operation> of the span name <Service>.<Operation>
+	code      *string
+	legacy    legacyKeys
+	operation string // <Operation> of the span name <Service>.<Operation>
 }
 
 func (s *errorSanitizingSpan) SetAttributes(kv ...attribute.KeyValue) {
-	s.Span.SetAttributes(mapAttributes(kv, s.legacyKeys, s.operation)...)
+	s.Span.SetAttributes(mapAttributes(kv, s.legacy, s.operation)...)
 }
 
 // mapAttributes is what the span records of an otelaws attribute batch:
 // without error.type (owned by SetStatus), droppedKeys and otelaws's SQS
 // server.address (the queue URL; serverAddressMiddleware writes the host),
-// with messaging.system mapped to the semconv value and, in legacy mode, the
+// with the messaging system, read from either key, written as
+// messaging.system.name and, in legacy mode, messaging.system (SV-D4), and the
 // legacy db.system next to db.system.name (A30).
-func mapAttributes(kv []attribute.KeyValue, legacyKeys bool, operation string) []attribute.KeyValue {
+func mapAttributes(kv []attribute.KeyValue, legacy legacyKeys, operation string) []attribute.KeyValue {
 	kept := make([]attribute.KeyValue, 0, len(kv)+2)
 	var messaging, operationNamed bool
 	for _, a := range kv {
-		messaging = messaging || a.Key == messagingSystemKey
 		operationNamed = operationNamed || a.Key == messagingOpKey
 		switch {
 		case a.Key == errorTypeKey || droppedKeys[a.Key] || a.Key == serverAddressKey:
 			continue
-		case a.Key == messagingSystemKey:
-			if v, ok := messagingSystems[a.Value.AsString()]; ok {
-				a = messagingSystemKey.String(v)
+		case a.Key == messagingSystemNameKey || a.Key == messagingSystemKey:
+			if !messaging { // both keys in one batch: one system
+				kept = append(kept, messagingAttributes(a.Value.AsString(), legacy.messaging)...)
 			}
+			messaging = true
+			continue
 		case a.Key == messagingOpKey:
 			if v, ok := messagingOperations[a.Value.AsString()]; ok {
 				a = messagingOpKey.String(v)
 			}
-		case a.Key == dbSystemNameKey && legacyKeys:
+		case a.Key == dbSystemNameKey && legacy.database:
 			if v, ok := legacyDBSystems[a.Value.AsString()]; ok {
 				kept = append(kept, legacyDBSystemKey.String(v))
 			}
@@ -390,6 +412,20 @@ func mapAttributes(kv []attribute.KeyValue, legacyKeys bool, operation string) [
 		kept = append(kept, messagingOpKey.String(operation))
 	}
 	return kept
+}
+
+// messagingAttributes are the messaging-system keys for system; a value the
+// helper does not know passes unchanged.
+func messagingAttributes(system string, legacy bool) []attribute.KeyValue {
+	values, ok := messagingSystems[system]
+	if !ok {
+		values.name, values.old = system, system
+	}
+	attrs := []attribute.KeyValue{messagingSystemNameKey.String(values.name)}
+	if legacy {
+		attrs = append(attrs, messagingSystemKey.String(values.old))
+	}
+	return attrs
 }
 
 // operationOf is the <Operation> of an otelaws span name <Service>.<Operation>, or "".

@@ -209,8 +209,12 @@ func configureMetrics(ctx context.Context, res *resource.Resource, opts *Options
 	if patterns := trimPatterns(opts.DisabledMetrics); len(patterns) > 0 {
 		mpOpts = append(mpOpts, sdkmetric.WithView(disabledMetricsView(patterns)))
 	}
+	listed := otelhttpOptIn.resolve(opts.HTTPOptInMetrics)
 	if !opts.HTTPOptInMetrics {
-		mpOpts = append(mpOpts, sdkmetric.WithView(httpOptInMetricsView))
+		if opts.httpOptInSet {
+			listed = "" // WithHTTPOptInMetrics(false) wins over the user's list
+		}
+		mpOpts = append(mpOpts, sdkmetric.WithView(httpOptInMetricsView(listed)))
 	} else {
 		diagLogger.Info("otelhelper: HTTP opt-in metrics on: otelhttp records the body sizes, and has no http.server.active_requests instrument")
 	}
@@ -225,14 +229,14 @@ func configureMetrics(ctx context.Context, res *resource.Resource, opts *Options
 	return mp, release, registry, nil
 }
 
-// httpOptInMetrics are the HTTP metrics semconv v1.43 makes opt-in
+// httpOptInMetrics are the HTTP metrics semconv v1.45 makes opt-in
 // (docs/http/http-metrics.md): dropped from the OTel contrib instrumentation
 // scopes unless HTTPOptInMetrics is on (contract D1 "HTTP opt-in metrics",
 // ruled 2026-11-06, scoped 2026-11-08, A30), so an application's own
 // instrument of the same name is kept. The same list in Python; Node.js has
 // no view (instrumentation-http records only the two durations). otelhttp
-// v0.72 records the three body sizes (internal/semconv/server.go:40-55,
-// client.go:28,36).
+// v0.73 can record three body sizes and http.client.active_requests, when its
+// own variable lists them (httpoptin.go).
 var httpOptInMetrics = map[string]bool{
 	"http.server.active_requests": true, "http.client.active_requests": true,
 	"http.server.request.body.size": true, "http.server.response.body.size": true,
@@ -245,12 +249,15 @@ var httpOptInMetrics = map[string]bool{
 // contribScopePrefix is the instrumentation scope prefix of the OTel Go contrib instrumentations.
 const contribScopePrefix = "go.opentelemetry.io/contrib/instrumentation/"
 
-// httpOptInMetricsView drops the httpOptInMetrics instruments of the contrib scopes.
-func httpOptInMetricsView(inst sdkmetric.Instrument) (sdkmetric.Stream, bool) {
-	if httpOptInMetrics[inst.Name] && strings.HasPrefix(inst.Scope.Name, contribScopePrefix) {
-		return sdkmetric.Stream{Aggregation: sdkmetric.AggregationDrop{}}, true
+// httpOptInMetricsView drops the httpOptInMetrics instruments of the contrib
+// scopes, except the names in listed (the user's OTEL_GO_X_HTTP_METRICS_OPTIN).
+func httpOptInMetricsView(listed string) sdkmetric.View {
+	return func(inst sdkmetric.Instrument) (sdkmetric.Stream, bool) {
+		if httpOptInMetrics[inst.Name] && strings.HasPrefix(inst.Scope.Name, contribScopePrefix) && !listsMetric(listed, inst.Name) {
+			return sdkmetric.Stream{Aggregation: sdkmetric.AggregationDrop{}}, true
+		}
+		return sdkmetric.Stream{}, false
 	}
-	return sdkmetric.Stream{}, false
 }
 
 // disabledMetricsView returns a View that drops the instruments whose name

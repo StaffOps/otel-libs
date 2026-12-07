@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
-	logglobal "go.opentelemetry.io/otel/log/global"
 	nooplog "go.opentelemetry.io/otel/log/noop"
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
@@ -87,7 +86,7 @@ func lifecycleTest(t *testing.T) {
 	resetGlobals()
 	otel.SetTracerProvider(nooptrace.NewTracerProvider())
 	otel.SetMeterProvider(noopmetric.NewMeterProvider())
-	logglobal.SetLoggerProvider(nooplog.NewLoggerProvider())
+	otel.SetLoggerProvider(nooplog.NewLoggerProvider())
 	otel.SetTextMapPropagator(propagation.Baggage{}) // Setup would install tracecontext,baggage
 	origOTLP, origConsole, origLog := otlpTraceExporter, consoleSpanExporter, otlpLogExporter
 	t.Cleanup(func() {
@@ -124,7 +123,7 @@ func assertUntouched(t *testing.T) {
 	if _, ok := otel.GetMeterProvider().(*sdkmetric.MeterProvider); ok {
 		t.Error("global MeterProvider is an SDK provider after failed Setup")
 	}
-	if _, ok := logglobal.GetLoggerProvider().(*sdklog.LoggerProvider); ok {
+	if _, ok := otel.GetLoggerProvider().(*sdklog.LoggerProvider); ok {
 		t.Error("global LoggerProvider is an SDK provider after failed Setup")
 	}
 	if f := strings.Join(otel.GetTextMapPropagator().Fields(), ","); f != "baggage" {

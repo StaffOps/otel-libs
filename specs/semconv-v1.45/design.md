@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — design
 
-**Status**: r4.2 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Requirements:
+**Status**: r5.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 corrects it with what the Go part (SM2, SM3, SM17) measured. Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Origin: A64,
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R9, R10, R12, R13.
 
@@ -12,6 +12,34 @@ repository tags of contrib v0.72.0 / v0.73.0), XSAM otelsql v0.44.0,
 go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
+
+> *Corrected 2026-12-07 (r5.1, independent review of the Go change):*
+> 1. SV-D14 item 3 set no size limit: redaction makes a query longer, and one request with
+>    1 MB of `&` gave a 9 MB attribute that cost the whole export batch (H1). At most
+>    2048 bytes now.
+> 2. B27 named only applications that call otelhttp directly. `NewHTTPHandler` of every
+>    older helper leaks too when otelhttp is v0.73.0 or newer (H2): B27 is wider, and the
+>    Go release order is a hard requirement (tasks, SM2).
+> 3. SV-D14 item 4 told the helper's additions from the user's by comparing the whole
+>    variable: a child process, or an appended name, broke it (M1). They are marked now.
+> 4. The text of a panic was not named as a limit (M2).
+> 5. SV-D1's `Shutdown` proposal is implemented.
+
+> *Corrected 2026-12-07 (r5, measured while implementing the Go part of SM2, SM3 and
+> SM17; the same program run on otel v1.47.0 / contrib v0.72.0 and on v1.48.0 / v0.73.0):*
+> 1. Nothing covered the label order of `exporters/prometheus` v0.70.0: colliding
+>    labels are joined in key order, as the OTel specification requires (SV-D1, B34;
+>    contract row "Colliding label names" corrected by the coordinator's ruling).
+> 2. SV-D14 item 3's name rule let a value through when the client encoded its query
+>    twice (`token%3Dsecret=1`). It is stricter now.
+> 3. B26 said every contrib scope gains schema URL 1.45.0; the `otelhttp` scope has none.
+> 4. SV-D1 and B15 counted the helper's stdout log fallback among the changed outputs;
+>    it does not change.
+> 5. SV-D14 item 2 says that Labeler attributes added during a client request reach its
+>    metric, but the breaking table did not (B35).
+> 6. SV-D1 did not say that a second `Shutdown` does not repair the first, nor what an
+>    application loses.
+> 7. The inherited minimums missed `prometheus/client_golang` v1.25.0 (B36).
 
 > *Corrected 2026-12-07 (r4.2, upstream re-check J2; owner answer):* SV-D1 listed the
 > effects of the Go SDK bump and none for .NET. `OpenTelemetry.Api` 1.21.0 brings
@@ -223,14 +251,21 @@ cited behavior identical at the latest releases (0.302.0, 0.81.1, 0.79.1,
    - `go.opentelemetry.io/otel/log/global` moves to a deprecated compatibility
      module with one planned release; the helper (`otelhelper.go:14` and four
      test files) switches to `otel.SetLoggerProvider` / `otel.GetLoggerProvider`;
-   - stdout exporter output representation changes (`console.go:18-22`, the
-     stdout log fallback): SM2 diffs the output of the three stdout exporters
-     before and after and records a breaking row (B15) for anything a consumer
-     parses;
+   - stdout exporter output representation changes (`console.go:18-22`): SM2 diffs
+     the output of the three stdout exporters before and after and records a breaking
+     row (B15) for anything a consumer parses. *Corrected 2026-12-07 (r5, measured):
+     only `OTEL_<SIGNAL>_EXPORTER=console` changes. The stdout log fallback is the
+     helper's own slog handler, not `stdoutlog`, and its lines are the same;*
+   - *added 2026-12-07 (r5):* `exporters/prometheus` v0.70.0 joins the values of labels
+     that collide once sanitized in the order of the original keys; v0.69.0 sorted the
+     values (B34). The specification (v1.63.0, `prometheus_and_openmetrics.md`, "Metric
+     Attributes"): "the values MUST be concatenated together, separated by `;`, and
+     ordered by the lexicographical order of the original keys";
    - `TracerProvider.Shutdown` waits for in-flight processor calls and returns
      `ctx.Err()` **without shutting down any processor** when its context ends
      first: SM2 re-runs the lifecycle and shutdown tests and records any
-     difference;
+     difference. *Measured 2026-12-07 (r5):* see "`Shutdown` with a blocked
+     processor" below;
    - the OTLP trace and metric exporters now let an explicit scheme win over
      `_INSECURE`, as contract D1.c already does: SM2 re-runs the D1.c, parity
      `insecure` and resource-merge tests on v1.48.0 (LOW);
@@ -245,10 +280,37 @@ cited behavior identical at the latest releases (0.302.0, 0.81.1, 0.79.1,
    **Minimum versions a consumer inherits** through minimum version selection
    (B18; `go.mod` at the tags): Go **1.26.0**, unchanged; core module: otel
    v1.48.0, `google.golang.org/grpc` **v1.85.0** (from v1.83.2; the OTLP gRPC
-   exporters v1.48.0 need it too), `golang.org/x/net` v0.63.0;
+   exporters v1.48.0 need it too), `golang.org/x/net` v0.63.0, *added 2026-12-07 (r5):*
+   `prometheus/client_golang` **v1.25.0** (from v1.24.1, B36), with the new indirect
+   modules `cenkalti/backoff/v7` and `pandatix/go-abnf` (both MIT);
    `ext/otelaws`: `aws-sdk-go-v2` **v1.49.0** (from v1.47.5), `service/dynamodb`
    v1.74.4, `service/s3` v1.117.1, `service/sns` v1.48.3, `service/sqs` v1.53.3,
    `service/route53` v1.73.3, `smithy-go` v1.28.13.
+
+   **`Shutdown` with a blocked processor** *(added 2026-12-07, r5; measured with a batch
+   processor holding ten ended spans and an application processor blocked in `OnStart`,
+   a 200 ms context)*: v1.47.0 exported the ten spans; v1.48.0 exports **none**, returns
+   `context deadline exceeded`, leaves the exporter open, and a second `Shutdown` returns
+   nil without doing anything. The SDK waits for the calls in flight on **every**
+   processor before it shuts down **any**, so one blocked processor costs the spans
+   queued in the healthy ones when the process then exits.
+   - *Who is hit:* only an application that registers its own processor on the helper's
+     provider and whose `OnStart`, `OnEnd` or `ForceFlush` is still running when the
+     context ends, or that has a `ForceFlush` in flight longer than that context. The
+     helper's own processors do not block in `OnStart` / `OnEnd`.
+   - *The context cannot avoid it:* the same context bounds the wait and the flush, so a
+     shorter one loses the spans earlier and a longer one breaks the caller's deadline.
+   - *Implemented 2026-12-07 (r5.1, coordinator's decision):* the traces group calls
+     `Shutdown(ctx)` of the helper's own batch processors **first**, then
+     `TracerProvider.Shutdown(ctx)` (`go/tracing.go` `tracesShutdown`). The ten spans are
+     exported, and the application still gets the deadline error of its blocked
+     processor, once. A batch processor shuts down once (the provider's later call does
+     nothing) and ignores spans that end after it, which are dropped, as on v1.47.0.
+     With an already-ended context the flush now starts in the background, where the SDK
+     alone started nothing on either version.
+   - *Logs and metrics* (read in the source): `LoggerProvider.Shutdown` waits in the same
+     way, `MeterProvider.Shutdown` does not; both are the same code as in v1.47.0, and an
+     application cannot add a processor or a reader to a built provider. Not changed.
 
 **Justification.** The literal is a tested contract value. ADR-018 lands A61–A65
 in one release, so ADR-004 phasing does not apply. On core 1.20.1 a 1.45.0
@@ -987,7 +1049,8 @@ unless they start with `go/`.
      still does not forward. One documented promise ends: upstream appends its
      value **after** the Labeler's and the last one wins, so an application's
      `error.type` in the client Labeler no longer wins on a failed status.
-     Other Labeler keys still work, also when added during the request.
+     Other Labeler keys still work, also when added during the request: with the
+     copy they did not reach that request's metric (B35, *r5*).
    - *Transport errors*: unchanged (Go type name on span and metric).
    - *Server*: upstream still writes no `error.type`, so the A40 handler
      stays. Its status tracking mirrors upstream's `RespWriterWrapper`, which now
@@ -1020,9 +1083,21 @@ unless they start with `go/`.
      `=` characters (a bare or base64 token: `c2VjcmV0LXRva2Vu=`), or when the text
      before the first `=` is not `[A-Za-z0-9._~%\[\]-]{1,64}` (so a `;` or `?`, as in
      `a;secretvalue=1`, always hides the part). `flag=` therefore loses its name.
+     *Corrected 2026-12-07 (r5):* that rule allows `%`, so `token%3Dsecret=1`, which a
+     client that encodes its query twice sends, was exported as the name
+     `token%3Dsecret`. A name is now also hidden, as a whole part, when its
+     percent-encoding is malformed or when the decoded name holds `=`, `&`, `;`, `?`, `#`
+     or `%` (a `%` left after decoding is a further encoding, `token%253Dsecret=1`).
      What this guarantees is that **no parameter value** reaches a span; a service
      that uses a secret as a well-formed parameter *name* with a value still
-     exports that name. Rewriting before the SDK's `Start` means samplers
+     exports that name. *Added 2026-12-07 (r5.1):* the text of a panic is not covered
+     either: the SDK writes it in the span's exception event, and an error that quotes the
+     URL takes the query there (as before v0.73.0; a separate task). **Size:** the result
+     has at most 2048 bytes (`maxServerQuery`), cut only between two parts, with one last
+     `REDACTED` for the rest, which is not read. Each part gives at least nine bytes, so
+     this bounds the work too. Client `url.full` is not bounded: the application chooses
+     the URL, and it was the same before (measured: 1 MB of `sig=&` gives 2.7 MB, by
+     otelhttp's own redaction). Rewriting before the SDK's `Start` means samplers
      and processors never see the raw text either; adding a second attribute
      would not give that.
    - **The provider is chosen before the headers are extracted.** At the
@@ -1065,8 +1140,15 @@ unless they start with `go/`.
    lists > `OTEL_HELPER_HTTP_OPT_IN_METRICS`, for all names > off. So a user who
    lists only `http.server.request.body.size` gets that metric with the helper
    switch unset or `false`. *(r3 dropped it: the view ignored the variable.)*
-   - The helper reads the user's value **once, before its first write**, and keeps
-     it, so a second `Setup` does not take its own additions for the user's.
+   - ~~The helper reads the user's value **once, before its first write**, and keeps
+     it, so a second `Setup` does not take its own additions for the user's.~~
+     *Corrected 2026-12-07 (r5.1):* the helper writes its additions between the entries
+     `otelhelper-added` and `otelhelper-end`, and the user's value is what is outside them.
+     That holds for a second `Setup`, for a name the application appends later, and for a
+     helper in a child process that inherits the variable (its explicit `false` works).
+     otelhttp compares whole entries with metric names, so the two mean nothing to it
+     (tested). A child that uses otelhttp **without** the helper records the inherited
+     names: remove the variable from its environment.
    - When the helper switch turns metrics on, it adds
      `http.server.request.body.size`, `http.server.response.body.size`,
      `http.client.request.body.size` and the new `http.client.active_requests` to the
@@ -1206,25 +1288,28 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B12 | Demo apps write `messaging.system.name` | demo | `span.messaging.system` | `span.messaging.system.name` |
 | B13 | Opt-in scope names `StaffOps.OtelHelper.Sql` / `.Redis` / `.AWS`; Python helper meter renamed | Go, Python, Node.js; .NET per Q9 | `otel_scope_name="github.com/XSAM/otelsql"` etc. | `otel_scope_name="StaffOps.OtelHelper.Sql"` |
 | B14 | Fewer DB CLIENT spans per call (row, connect, prepare, reset, skip, pre-ping); Go keeps the row, connect and prepare spans when they fail | per SM15 | span counts per `db.system.name` drop | one per call |
-| B15 | Go stdout exporter output representation (otel v1.48.0) | Go | per SM2 diff | per SM2 diff |
+| B15 | Go `console` exporters (otel v1.48.0), *measured 2026-12-07 (r5)*: attributes as `{"key":value}`; on the resource and metric points one object instead of a list; log `Body` a plain value; other field order. The stdout log fallback does not change | Go | `{"Key":"s","Value":{"Type":"STRING","Value":"x"}}`; `"Body":{"Type":"STRING","Value":"hello"}` | `{"s":"x"}`; `"Body":"hello"` |
 | B16 | Go MySQL: no span for the skipped `ErrSkip` attempt; a prepare span only when it fails, named by the statement summary, with a duration point | Go | `sql.conn.exec` + `sql.conn.prepare` + `sql.stmt.exec` | `sql.stmt.exec` only |
 | B17 | Python system metrics renamed (`system.network.connection.count`, `process.unix.file_descriptor.count`, …) | Python | old names | v1.45 names |
 | B18 | .NET requires OpenTelemetry ≥ 1.21 (NU1605 for apps pinning 1.20.x) and `System.Diagnostics.DiagnosticSource` ≥ 11.0.0, also on net10.0 (NU1605 for apps pinning 10.x); Go consumers move to otel v1.48.0, contrib v0.73.0, grpc v1.85.0 and, with `ext/otelaws`, aws-sdk-go-v2 v1.49.0 (SV-D1); Go floor 1.26.0 unchanged | .NET, Go | — | — |
 | B19 | `http.server.request.duration` loses `server.address` and `server.port` | Go | `…{server_address="shop.example"}` | `service_name`, `http_route` |
 | B20 | `http.client.request.duration` loses `url.scheme` and gains `server.port` for default ports (80, 443); `server.address` / `server.port` (spans too) follow a `Host` the caller overrides; `error.type` = status code now wins over one in the client Labeler | Go | `…{url_scheme="https"}`; `…{server_port=""}` | `…{server_port="443"}` |
 | B21 | RPC duration buckets 14 → 41: no `le` 0.075, 0.75, 2.5, 7.5; about 2.6 times the series per RPC histogram (SV-D6) | Go | `…_bucket{le="0.75"}` | `…_bucket{le="0.8"}` |
-| B22 | Server spans from `NewHTTPHandler` gain `url.query`, parameter names only: every value is `REDACTED` (SV-D14). Spans of an application's own otelhttp handler: B27 | Go | — | `{span.url.query=~".*page=.*"}` |
+| B22 | Server spans from `NewHTTPHandler` gain `url.query`, parameter names only: every value is `REDACTED`, at most 2048 bytes (SV-D14). Spans of an application's own otelhttp handler: B27 | Go | — | `{span.url.query=~".*page=.*"}` |
 | B23 | AWS spans gain `aws.sns.topic.arn` (SNS publish) and `db.operation.name` (DynamoDB) | Go | — | new keys |
-| B24 | `error.type` of a single-error `errors.Join` is the inner error's type | Go | `error.type="*errors.joinError"` | the inner type |
+| B24 | `error.type` of a single-error `errors.Join` is the inner error's type (and, *r5*, `exception.type` of the failure record) | Go | `error.type="*errors.joinError"` | the inner type |
 | B25 | `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS` removed: no `process.runtime.go.*` / `runtime.uptime` (off by default since v0.72.0) | Go | `process_runtime_go_goroutines` | `go_goroutine_count` |
-| B26 | `/metrics` scope labels: `otel_scope_version` 0.73.0 and `otel_scope_schema_url` 1.45.0 on the contrib scopes; the runtime scope gains a schema URL, so series restart | Go | matchers on those labels | new values |
-| B27 | **Applications that call `otelhttp` directly, not through the helper. Possible secret exposure**: their server spans gain `url.query` with only five parameter names redacted (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `sig`, `X-Goog-Signature`); any other value (`access_token`, `token`, `code`) is exported. Also: `otelhttp.Transport` no longer exists (compile error), and their client spans are renamed | Go | `*otelhttp.Transport`; `{name="HTTP GET"}` | `http.RoundTripper`; `{name="GET"}`; use `NewHTTPHandler`, or remove `url.query` in the Collector |
+| B26 | `/metrics` scope labels: `otel_scope_version` 0.73.0 on the contrib scopes, so their series restart; `otel_scope_schema_url` 1.45.0 on `otelgrpc` (was 1.43.0; read in the source) and `runtime` (was empty; measured). *Corrected 2026-12-07 (r5): the `otelhttp` scope has no schema URL, before or after* | Go | matchers on those labels | new values |
+| B27 | **Applications that call `otelhttp` directly, and `NewHTTPHandler` of every helper version before this one (0.2.x, 0.3.0 up to rc.3) built with otelhttp ≥ v0.73.0, for example because another module raised it** *(second case added 2026-12-07, r5.1; reproduced)*. **Possible secret exposure**: their server spans gain `url.query` with only five parameter names redacted (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `sig`, `X-Goog-Signature`); any other value (`access_token`, `token`, `code`) is exported. Also: `otelhttp.Transport` no longer exists (compile error), and their client spans are renamed | Go | `*otelhttp.Transport`; `{name="HTTP GET"}` | `http.RoundTripper`; `{name="GET"}`; use `NewHTTPHandler`, or remove `url.query` in the Collector |
 | B28 | `go.opentelemetry.io/otel/log/global` left the log API module for a deprecated module with one planned release: an application that imports it does not build until `go mod tidy` adds it | Go | `global.SetLoggerProvider` | `otel.SetLoggerProvider`, `otel.GetLoggerProvider` |
 | B29 | With the HTTP opt-in metrics on: a new metric `http.client.active_requests` (series per method, `server.address`, `server.port`) | Go | — | `OTEL_HELPER_DISABLED_METRICS=http.client.active_requests` removes it |
 | B30 | Responses sent with `io.Copy` (`ReadFrom`): `http.response.body.size` (span, and metric when on) now counts the copied bytes, and the status is the 200 sent with the first byte, where a later ignored `WriteHeader(500)` used to be recorded with its `error.type` | Go | sizes of 0 or too low | real sizes |
 | B31 | **Upgrade Go before .NET.** .NET sends `traceparent` flags `03` (sampled) or `02`; Go otel ≤ v1.41.0 (Go helper 0.2.x, any Go service pinned there) rejects `03` and starts a new trace, directly behind .NET or further down the same trace | .NET → Go | a trace that ends at the Go service | Go helper 0.3.0, or otel ≥ v1.42.0, in every Go service the trace reaches |
 | B32 | Providers start in `StartingAsync`; a short flush or export timeout cancels the OTLP request in flight | .NET | — | per SM2 |
 | B33 | `/metrics`: duplicate series dropped, `# UNIT` lines changed | .NET | per SM2 diff | per SM2 diff |
+| B34 | *(r5)* `/metrics`: attribute keys that collide once sanitized (`a.b`, `a_b`) are joined in the order of the original keys, not sorted by value, on data points and `target_info` | Go; Python and Node.js with SM4, SM5 (.NET already does) | `a.b="y"`, `a_b="x"`: `{a_b="x;y"}` | `{a_b="y;x"}` |
+| B35 | *(r5)* Attributes added to the client Labeler while the request runs reach that request's `http.client.request.duration` (the helper no longer copies the Labeler at the start): new labels, so possibly more series | Go | — | — |
+| B36 | *(r5)* Go consumers move to `prometheus/client_golang` v1.25.0 | Go | — | — |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to

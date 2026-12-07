@@ -39,7 +39,7 @@ Planning artefacts for `otel-libs`. Conventions and principles live in
    Kafka and RabbitMQ, helper-owned spans in all four languages, with a demo leg before A66 (MQ-D25, review findings applied, to confirm at MX18).
    [requirements](messaging-instrumentation/requirements.md) ·
    [design](messaging-instrumentation/design.md) · [tasks](messaging-instrumentation/tasks.md)
-   [`semconv-v1.45/`](semconv-v1.45/) — **r4.2**, reviewed, owner questions answered 2026-12-07 — ready for implementation. Task A64: semconv v1.43 → v1.45 for SQL/Redis/AWS and core keys,
+   [`semconv-v1.45/`](semconv-v1.45/) — **r5.1** (r4.2 reviewed, owner questions answered 2026-12-07; Go part implemented, its review open). Task A64: semconv v1.43 → v1.45 for SQL/Redis/AWS and core keys,
    all of Go contrib to v0.73.0, the .NET OpenTelemetry 1.21 bump, Go A43 fix, Python DB-API drivers, MySQL on `k8s01`.
    [requirements](semconv-v1.45/requirements.md) ·
    [design](semconv-v1.45/design.md) · [tasks](semconv-v1.45/tasks.md)

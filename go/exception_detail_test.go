@@ -18,14 +18,14 @@ import (
 // Task A37 (ADR-014 decision 4, design D15 amendment 2026-11-19): otelgrpc
 // spans carry no status description — neither the handler's text on the
 // server nor the peer's status message on the client — while the status
-// code, error.type and rpc.response.status_code stay. No record: Go has no
+// code, error.type and rpc.status_code stay. No record: Go has no
 // exception object (owner decision 7).
 func TestGRPCSpansCarryNoStatusMessage(t *testing.T) {
 	tests := []struct {
 		method       string
 		client       otelcodes.Code
 		server       otelcodes.Code
-		clientStatus string // rpc.response.status_code
+		clientStatus string // rpc.status_code
 	}{
 		{"Internal", otelcodes.Error, otelcodes.Error, "INTERNAL"},
 		{"Plain", otelcodes.Error, otelcodes.Error, "UNKNOWN"},
@@ -52,8 +52,11 @@ func TestGRPCSpansCarryNoStatusMessage(t *testing.T) {
 				if s.Status.Code != c.want || s.Status.Description != "" {
 					t.Errorf("%v status = %v %q, want %v without a description", c.kind, s.Status.Code, s.Status.Description, c.want)
 				}
-				if got, ok := spanAttr(s, "rpc.response.status_code"); !ok || got != tt.clientStatus {
-					t.Errorf("%v rpc.response.status_code = %q (%v), want %q", c.kind, got, ok, tt.clientStatus)
+				if got, ok := spanAttr(s, "rpc.status_code"); !ok || got != tt.clientStatus {
+					t.Errorf("%v rpc.status_code = %q (%v), want %q", c.kind, got, ok, tt.clientStatus)
+				}
+				if got, ok := spanAttr(s, "rpc.response.status_code"); ok {
+					t.Errorf("%v still has rpc.response.status_code = %q (renamed in semconv v1.45)", c.kind, got)
 				}
 				if len(s.Events) != 0 {
 					t.Errorf("%v events = %v, want none", c.kind, s.Events)

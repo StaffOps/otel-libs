@@ -23,7 +23,7 @@ const defaultOTLPTimeout = 10 * time.Second
 
 // newOTLPHTTPClient is the http.Client passed to an OTLP/HTTP exporter
 // (WithHTTPClient). That option replaces the SDK's own client, so this one
-// reproduces it: the transport settings of the SDK's ourTransport (v1.47.0,
+// reproduces it: the transport settings of the SDK's ourTransport (v1.48.0,
 // itself a copy of net/http's DefaultTransport, proxy from the environment),
 // the helper-resolved TLS configuration, and the signal's export timeout as
 // the client timeout. It differs only in refusing redirects.

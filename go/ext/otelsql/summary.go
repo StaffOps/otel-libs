@@ -8,7 +8,7 @@ import (
 )
 
 // Query summary and span name of SQL query spans (contract design D16,
-// amendment of 2026-12-01, task A57, rule QS; semantic conventions v1.43
+// amendment of 2026-12-01, task A57, rule QS; semantic conventions v1.45
 // database spans). The same rules are implemented in Python (ext/sql),
 // Node.js (-sql) and .NET (DbSpanRules); parity/sql-query-summary.json holds
 // the shared vectors every language's tests read.

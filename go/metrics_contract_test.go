@@ -388,7 +388,7 @@ func Test_Sampler_StandardVarBeatsHelperVar(t *testing.T) {
 		t.Errorf("SampleRatio = %v, want 1.0 (helper var ignored when %s is set)", o.SampleRatio, EnvTracesSampler)
 	}
 
-	tp, err := configureTracing(context.Background(), resource.Default(), o)
+	tp, _, err := configureTracing(context.Background(), resource.Default(), o)
 	if err != nil {
 		t.Fatalf("configureTracing error = %v", err)
 	}
@@ -415,7 +415,7 @@ func Test_Sampler_ExplicitRatioBeatsStandardVar(t *testing.T) {
 	// precedence rule demands), the span must NOT be sampled.
 	t.Setenv(EnvTracesSampler, "always_on")
 	o := resolvedOptions(t, WithSampleRatio(0.0))
-	tp, err := configureTracing(context.Background(), resource.Default(), o)
+	tp, _, err := configureTracing(context.Background(), resource.Default(), o)
 	if err != nil {
 		t.Fatalf("configureTracing error = %v", err)
 	}

@@ -834,7 +834,7 @@ internal static class CaseKinds
         meter.CreateUpDownCounter<long>("parity.inflight", unit: "1").Add(1);
         // Label-name collision, suffix semantics and a mixed-case name (A21).
         meter.CreateCounter<long>("parity.collide").Add(1, new KeyValuePair<string, object?>("a.b", "x"), new KeyValuePair<string, object?>("a_b", "y"));
-        meter.CreateCounter<long>("parity.collide_sorted").Add(1, new KeyValuePair<string, object?>("a.b", "y"), new KeyValuePair<string, object?>("a_b", "x"));
+        meter.CreateCounter<long>("parity.collide_order").Add(1, new KeyValuePair<string, object?>("a_b", "x"), new KeyValuePair<string, object?>("a.b", "y"));
         meter.CreateCounter<long>("probe.bytes-sent", unit: "By").Add(1);
         meter.CreateCounter<long>("req.total.count").Add(1);
         meter.CreateObservableGauge("ratio.load", () => 1.0, unit: "1");

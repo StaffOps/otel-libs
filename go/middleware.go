@@ -30,8 +30,8 @@ import (
 // it added to the otelhttp Labeler, then the status code. The status is read
 // as otelhttp reads it: the first WriteHeader (1xx other than 101 ignored),
 // an implicit 200 on the first Write or Flush, 200 when the handler writes
-// nothing; a ReadFrom (io.Copy) is not seen. A panicking handler gets no
-// error.type. The writer the handler receives keeps the optional interfaces
+// nothing; a ReadFrom (io.Copy) sends 200 with its first byte. A panicking
+// handler gets no error.type. The writer the handler receives keeps the optional interfaces
 // of the server's (http.Flusher, http.Hijacker, io.ReaderFrom, http.Pusher).
 //
 // The server span comes from the TracerProvider of the span already in the
@@ -39,8 +39,20 @@ import (
 // outer middleware that only extracted the incoming headers is fine: its
 // context holds a span context without a provider, and the server span is
 // recorded under it (A67).
+//
+// url.query holds the parameter names only: every value is written as
+// REDACTED, and a part that may hide a value in its name is REDACTED as a
+// whole, before a sampler or a span processor sees it (redactServerQuery).
+// The server spans of an application's own otelhttp.NewHandler are not
+// covered: otelhttp v0.73.0 redacts five parameter names and exports every
+// other value.
+//
+// Call it after Setup when WithHTTPOptInMetrics(true) is used: otelhttp decides
+// which opt-in metrics a handler records when the handler is built.
 func NewHTTPHandler(handler http.Handler, operation string) http.Handler {
-	return contextParentHandler{next: otelhttp.NewHandler(httpErrorTypeHandler{next: handler}, operation)}
+	otelhttpOptIn.prepare(otelhttpServerOptIn)
+	return contextParentHandler{next: otelhttp.NewHandler(httpErrorTypeHandler{next: handler}, operation,
+		otelhttp.WithTracerProvider(serverProvider{}))}
 }
 
 // NewHTTPTransport wraps an http.RoundTripper with OTel tracing for outgoing requests.
@@ -49,8 +61,8 @@ func NewHTTPHandler(handler http.Handler, operation string) http.Handler {
 // ignored) get no client span and no client metric (otelhttp filter).
 // The values of the RedactedQueryParams() (request signatures, credentials,
 // session tokens: a presigned S3 URL) are written as REDACTED in url.full
-// (contract D1 "URL query redaction", A28). Server spans carry no url.query
-// (otelhttp v0.72 records url.path only).
+// (contract D1 "URL query redaction", A28). Server spans are stricter: see
+// NewHTTPHandler.
 //
 // The client span comes from the TracerProvider of the span in the request
 // context when it has a real one, else from the global provider: a context
@@ -59,30 +71,27 @@ func NewHTTPHandler(handler http.Handler, operation string) http.Handler {
 // Client spans are named "{method}" ("POST"; "HTTP" for a method outside the
 // nine standard ones), as in the other languages (design D16 amendment
 // 2026-11-30, A58). A response with a status of 400 or more (or below 100)
-// gives http.client.request.duration error.type = the status code ("502"),
-// the value otelhttp writes on the client span; a transport error keeps
-// otelhttp's Go type name ("net.OpError"). An error.type the application put
-// in the client Labeler (otelhttp.ContextWithClientLabeler) wins on the
-// metric for a status-code failure; on a transport error otelhttp's Go type
-// name wins (it appends its value after the Labeler's). That Labeler is
-// copied when the request starts (a snapshot) and never modified: attributes
-// added to it after the request starts do not reach that request's metric
-// (A56).
+// gives the span and http.client.request.duration error.type = the status
+// code ("502"); a transport error gives the Go type name, "*net.OpError" on the
+// span and "net.OpError" on the metric (A56). All of it is otelhttp's own since
+// v0.73.0. The attributes of a client Labeler
+// (otelhttp.ContextWithClientLabeler) reach the metric, those added while the
+// request runs included, but not its error.type on a failure: otelhttp appends
+// its value after the Labeler's.
 //
-// The returned RoundTripper is not an *otelhttp.Transport (since 0.3.0); it
-// implements CloseIdleConnections by forwarding to base when base does.
+// The returned RoundTripper implements CloseIdleConnections by forwarding to
+// base when base does.
 func NewHTTPTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return clientLabelerScope{base: base, next: otelhttp.NewTransport(clientErrorTypeTransport{next: base},
+	otelhttpOptIn.prepare(otelhttpClientOptIn)
+	return clientTransport{base: base, RoundTripper: otelhttp.NewTransport(base,
 		otelhttp.WithFilter(func(r *http.Request) bool {
 			return !isClientHealthPath(r.URL.Path)
 		}),
 		// url.full with the RedactedQueryParams values redacted (A28).
 		otelhttp.WithTracerProvider(redactingProvider{}),
-		// "{method}" instead of otelhttp's "HTTP {method}" (A58).
-		otelhttp.WithSpanNameFormatter(httpClientSpanName),
 	)}
 }
 

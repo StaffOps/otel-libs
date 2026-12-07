@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/codes"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -124,7 +124,7 @@ func WithSpan(ctx context.Context, tracer trace.Tracer, name string, fn func(con
 //
 // error.type is the first non-empty ErrorType() string method along err's
 // Unwrap chain (the upstream convention), else semconv.ErrorType of
-// go.opentelemetry.io/otel/semconv/v1.43.0, else %T when that panics (a
+// go.opentelemetry.io/otel/semconv/v1.45.0, else %T when that panics (a
 // typed-nil receiver).
 func RecordFailure(ctx context.Context, err error) {
 	if err == nil {

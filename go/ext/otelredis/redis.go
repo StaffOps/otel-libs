@@ -66,7 +66,7 @@ const connectionStringKey attribute.Key = "db.connection_string"
 // (config.go newConfig); dropped from spans in the stable database mode (A26).
 const legacySystemKey attribute.Key = "db.system"
 
-// dbSystemName is semconv v1.43.0 db.system.name for Redis.
+// dbSystemName is semconv v1.45.0 db.system.name for Redis.
 var dbSystemName = attribute.String("db.system.name", "redis")
 
 // envSemconvOptIn and the rule below are ext/otelsql's (a separate module, so

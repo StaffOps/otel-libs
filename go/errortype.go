@@ -7,6 +7,7 @@ package otelhelper
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strconv"
 	"sync"
@@ -15,7 +16,7 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/stats"
@@ -76,6 +77,10 @@ func (h httpErrorTypeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 	}()
 	st := &responseStatus{code: http.StatusOK}
+	write := func(b []byte) (int, error) {
+		st.implicitOK()
+		return w.Write(b)
+	}
 	ww := httpsnoop.Wrap(w, httpsnoop.Hooks{
 		WriteHeader: func(next httpsnoop.WriteHeaderFunc) httpsnoop.WriteHeaderFunc {
 			return func(code int) {
@@ -83,12 +88,25 @@ func (h httpErrorTypeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 				next(code)
 			}
 		},
-		Write: func(next httpsnoop.WriteFunc) httpsnoop.WriteFunc {
-			return func(b []byte) (int, error) {
-				st.implicitOK()
-				return next(b)
+		Write: func(httpsnoop.WriteFunc) httpsnoop.WriteFunc { return write },
+		// As otelhttp v0.73.0 (resp_writer_wrapper.go readFrom) and net/http:
+		// without a header yet, the first bytes go through Write, so an empty
+		// or failing source leaves the status open and a byte sends the 200.
+		ReadFrom: func(next httpsnoop.ReadFromFunc) httpsnoop.ReadFromFunc {
+			return func(src io.Reader) (int64, error) {
+				var n int64
+				if !st.headerWritten() {
+					var err error
+					n, err = io.Copy(writerFunc(write), io.LimitReader(src, sniffLen))
+					if err != nil || n < sniffLen {
+						return n, err
+					}
+				}
+				m, err := next(src)
+				return n + m, err
 			}
 		},
+		// Also FlushError (http.ResponseController): httpsnoop sends it through this hook.
 		Flush: func(next httpsnoop.FlushFunc) httpsnoop.FlushFunc {
 			return func() {
 				st.implicitOK()
@@ -105,6 +123,14 @@ func (h httpErrorTypeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		annotateHTTPServerError(r.Context(), code, noted)
 	}
 }
+
+// sniffLen is the prefix a ReadFrom copies through Write (net/http's and otelhttp's 512).
+const sniffLen = 512
+
+// writerFunc is a Writer without ReadFrom, so io.Copy uses Write.
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
 // httpFailureHolder carries, per request, the error.type RecordFailure (or a
 // failing WithSpan) gave the server span itself, whether or not that span is
@@ -143,9 +169,9 @@ func noteServerFailure(ctx context.Context, span trace.Span, typ string) {
 }
 
 // responseStatus mirrors otelhttp's RespWriterWrapper status tracking
-// (internal/request/resp_writer_wrapper.go, v0.72.0): the first WriteHeader
-// wins, 1xx other than 101 is ignored, Write and Flush imply 200, the
-// default is 200. Matching it exactly keeps error.type and
+// (internal/request/resp_writer_wrapper.go, v0.73.0): the first WriteHeader
+// wins, 1xx other than 101 is ignored, Write (a failed one too), Flush and the
+// first byte of a ReadFrom imply 200, the default is 200. Matching it exactly keeps error.type and
 // http.response.status_code in agreement.
 type responseStatus struct {
 	mu          sync.Mutex
@@ -164,6 +190,12 @@ func (s *responseStatus) writeHeader(code int) {
 }
 
 func (s *responseStatus) implicitOK() { s.writeHeader(http.StatusOK) }
+
+func (s *responseStatus) headerWritten() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.wroteHeader
+}
 
 func (s *responseStatus) get() int {
 	s.mu.Lock()
@@ -257,11 +289,11 @@ func (h grpcErrorTypeHandler) HandleRPC(ctx context.Context, rs stats.RPCStats) 
 
 // withoutStatusMessage is end, or a copy of it whose Error has the same gRPC
 // code and no message (task A37, design D15 amendment 2026-11-19). otelgrpc
-// v0.72.0 writes the status message as the span status description
-// (stats_handler.go:304-306 client, serverStatus for the six server codes):
+// v0.73.0 writes the status message as the span status description
+// (stats_handler.go handleRPC for a client, serverStatus for the six server codes):
 // a handler's or the peer's text, which can quote request values. It reads
 // only the code from End.Error otherwise (status, error.type,
-// rpc.response.status_code, metrics), so those stay the same. The other
+// rpc.status_code, metrics), so those stay the same. The other
 // handlers grpc-go calls get the original End: only otelgrpc sees the copy,
 // and no span wrapper enters the RPC context, where the sdktrace.ReadOnlySpan
 // assertions of spanErrorType (and of applications) would fail. Go has no
@@ -298,7 +330,7 @@ func grpcErrorType(code grpccodes.Code, server bool) (string, bool) {
 }
 
 // grpcCodeNames are the canonical status code names (the gRPC spec and
-// semconv rpc.response.status_code), indexed by code. codes.Code.String()
+// semconv rpc.status_code), indexed by code. codes.Code.String()
 // gives Go names (FailedPrecondition), so the helper keeps its own table.
 var grpcCodeNames = [...]string{
 	"OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED",

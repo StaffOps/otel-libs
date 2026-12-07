@@ -211,9 +211,8 @@ go-backend (HTTP :50051 — a net/http server; the port is historical)
 
 ### Traces
 
-Recorded from the Collector (otelhttp v0.72: server spans `<METHOD> <route>`;
-client spans `<METHOD>`, the helper's name since 0.3.0 — otelhttp's own is
-`HTTP <METHOD>`):
+Recorded from the Collector (server spans `<METHOD> <route>`, client spans
+`<METHOD>`):
 
 ```
 POST /detect                  (go-api, Server)

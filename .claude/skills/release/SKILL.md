@@ -529,13 +529,20 @@ task C3, 1.15.x → 1.20.x):
   replace and fetches the required core tag. Order, every Go release:
   1. tag and push `go/vX.Y.Z[-rc.N]` (the core) first;
   2. in a commit, set `require github.com/staffops/otel-libs/go vX.Y.Z[-rc.N]`
-     in `go/ext/otelsql/go.mod` (keep the replace), `go mod tidy` there and in
-     `go/demo`;
-  3. tag `go/ext/otelsql/vX.Y.Z[-rc.N]` on that commit (the other ext tags
-     may go with it).
-  CI step "ext/otelsql against its required core version, without the
-  replace" checks it (blocking on `v*`, informational elsewhere); run its
-  commands locally before tagging if the joint `v*` tag is not pushed.
+     in `go/ext/otelsql/go.mod` (keep the replace) and in `go/demo/go.mod`,
+     `go mod tidy` in both;
+  3. on that commit run the check below. **Do not create the ext tag if it
+     fails**: the module would export inbound query values through the older
+     core (specs/semconv-v1.45, B27). The Go proxy serves a tag as soon as it
+     is pushed and keeps it, so CI on the tag is only an alarm:
+     `docker run --rm -v "$PWD:/src:ro" -w /src golang:1.26 sh go/ext/check-core.sh otelsql`
+  4. tag `go/ext/otelsql/vX.Y.Z[-rc.N]` on that commit (the other ext tags
+     may go with it, at most three tags per push: more start no CI run).
+  This applies to every ext module that requires the core. CI step "Ext
+  modules against their required core version, without the replace" runs the
+  same check (blocking on `v*` and `go/ext/*` tags, informational elsewhere).
+  If a bad ext tag was pushed, do not move it: fix forward with the next
+  version and add a `retract` for the bad one.
   Before every core tag, check that the `go/internal/exclog` API stayed
   additive-only since the previous tag (`git diff <prev-tag> -- go/internal/exclog/`:
   no exported name or signature changed or removed; `contract_test.go`

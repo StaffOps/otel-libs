@@ -293,7 +293,7 @@ func TestErrorCode(t *testing.T) {
 
 func TestSanitizingSpanPassesOtherStatusesAndAttributes(t *testing.T) {
 	exp := installTracer(t)
-	tracer := errorSanitizingProvider{TracerProvider: otel.GetTracerProvider(), legacyKeys: true, rpc: rpcStable}.Tracer("t")
+	tracer := errorSanitizingProvider{TracerProvider: otel.GetTracerProvider(), legacy: legacyKeys{database: true, messaging: true}, rpc: rpcStable}.Tracer("t")
 	_, span := tracer.Start(context.Background(), "ok")
 	span.SetAttributes(attribute.String("kept", "v"), errorTypeKey.String("*smithy.OperationError"), attribute.String("aws.s3.copy_source", "b/k"))
 	span.SetStatus(codes.Ok, "")
@@ -387,7 +387,7 @@ func TestMapAttributes(t *testing.T) {
 		attribute.String("aws.s3.key", "k"),
 		attribute.String("keep", "v"),
 	}
-	got := attribute.NewSet(mapAttributes(in, true, "")...)
+	got := attribute.NewSet(mapAttributes(in, legacyKeys{database: true, messaging: true}, "")...)
 	if v, _ := got.Value(messagingSystemKey); v.AsString() != "aws.sns" {
 		t.Errorf("messaging.system %q, want aws.sns", v.AsString())
 	}
@@ -400,11 +400,11 @@ func TestMapAttributes(t *testing.T) {
 	if !got.HasValue("keep") {
 		t.Error("other attributes must pass")
 	}
-	sqsSet := attribute.NewSet(mapAttributes([]attribute.KeyValue{messagingSystemKey.String("aws_sqs")}, false, "")...)
+	sqsSet := attribute.NewSet(mapAttributes([]attribute.KeyValue{messagingSystemKey.String("aws_sqs")}, legacyKeys{messaging: true}, "")...)
 	if v, _ := sqsSet.Value(messagingSystemKey); v.AsString() != "aws_sqs" {
 		t.Errorf("aws_sqs changed to %q", v.AsString())
 	}
-	stable := attribute.NewSet(mapAttributes([]attribute.KeyValue{dbSystemNameKey.String("aws.dynamodb")}, false, "")...)
+	stable := attribute.NewSet(mapAttributes([]attribute.KeyValue{dbSystemNameKey.String("aws.dynamodb")}, legacyKeys{}, "")...)
 	if stable.HasValue(legacyDBSystemKey) {
 		t.Error("stable mode: no legacy db.system")
 	}
@@ -482,7 +482,7 @@ func TestRPCModes(t *testing.T) {
 // SNS messaging.operation.name is the AWS operation (A30, 2026-11-06).
 func TestSNSOperationName(t *testing.T) {
 	for in, want := range map[string]string{"publish_input": "Publish", "publish_batch_input": "PublishBatch", "other": "other"} {
-		got := attribute.NewSet(mapAttributes([]attribute.KeyValue{messagingOpKey.String(in)}, false, "")...)
+		got := attribute.NewSet(mapAttributes([]attribute.KeyValue{messagingOpKey.String(in)}, legacyKeys{}, "")...)
 		if v, _ := got.Value(messagingOpKey); v.AsString() != want {
 			t.Errorf("%s -> %q, want %q", in, v.AsString(), want)
 		}
@@ -537,7 +537,7 @@ func TestMessagingSpanKinds(t *testing.T) {
 		t.Errorf("operationOf = %q", got)
 	}
 	// An otelaws value already mapped is not doubled.
-	got := mapAttributes([]attribute.KeyValue{messagingSystemKey.String("aws_sns"), messagingOpKey.String("publish_input")}, false, "Publish")
+	got := mapAttributes([]attribute.KeyValue{messagingSystemKey.String("aws_sns"), messagingOpKey.String("publish_input")}, legacyKeys{}, "Publish")
 	if len(got) != 2 {
 		t.Errorf("mapAttributes = %v", got)
 	}

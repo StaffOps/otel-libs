@@ -52,7 +52,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/baggage"
 	otellog "go.opentelemetry.io/otel/log"
-	logglobal "go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -728,7 +727,7 @@ func runExport(t *testing.T, opts []Option, recv *fakeReceiver) map[string]any {
 		var rec otellog.Record
 		rec.SetBody(attribute.StringValue("parity-log"))
 		rec.SetSeverity(otellog.SeverityWarn)
-		logglobal.GetLoggerProvider().Logger("parity").Emit(ctx, rec)
+		otel.GetLoggerProvider().Logger("parity").Emit(ctx, rec)
 	}
 	shutdownWithin(shutdown, exportShutdownDeadline)
 	var recs []wireRecord
@@ -1250,8 +1249,8 @@ func runMetricsScrape(opts []Option) map[string]any {
 	// B7/A21 fix round: colliding label names, suffix semantics, a mixed-case name.
 	collide, _ := GetMeter("parity").Int64Counter("parity.collide")
 	collide.Add(context.Background(), 1, metric.WithAttributes(attribute.String("a.b", "x"), attribute.String("a_b", "y")))
-	collideSorted, _ := GetMeter("parity").Int64Counter("parity.collide_sorted")
-	collideSorted.Add(context.Background(), 1, metric.WithAttributes(attribute.String("a.b", "y"), attribute.String("a_b", "x")))
+	collideOrder, _ := GetMeter("parity").Int64Counter("parity.collide_order")
+	collideOrder.Add(context.Background(), 1, metric.WithAttributes(attribute.String("a_b", "x"), attribute.String("a.b", "y")))
 	sent, _ := GetMeter("parity").Int64Counter("probe.bytes-sent", metric.WithUnit("By"))
 	sent.Add(context.Background(), 1)
 	totalCount, _ := GetMeter("parity").Int64Counter("req.total.count")

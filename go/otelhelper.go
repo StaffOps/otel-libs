@@ -11,7 +11,6 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/log/global"
 	nooplog "go.opentelemetry.io/otel/log/noop"
 	"go.opentelemetry.io/otel/metric"
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
@@ -19,7 +18,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 )
@@ -177,13 +176,14 @@ func Setup(ctx context.Context, opts ...Option) (Shutdown, error) {
 		diagLogger.Info("otelhelper: OTEL_SDK_DISABLED=true: telemetry disabled, only propagators installed")
 		otel.SetTracerProvider(nooptrace.NewTracerProvider())
 		otel.SetMeterProvider(noopmetric.NewMeterProvider())
-		global.SetLoggerProvider(nooplog.NewLoggerProvider())
+		otel.SetLoggerProvider(nooplog.NewLoggerProvider())
 		otel.SetTextMapPropagator(options.propagator)
 		setPromInactive() // Prometheus deliberately off: 200, empty body
 		commit(p, options, nil)
 		return shutdownFn, nil
 	}
 
+	reportRemovedSwitches()
 	res := buildResource(options)
 	// The SDK providers re-parse OTEL_RESOURCE_ATTRIBUTES (WithResource merges
 	// resource.Environment()) and echo malformed items through otel.Handle:
@@ -209,12 +209,15 @@ func Setup(ctx context.Context, opts ...Option) (Shutdown, error) {
 	)
 
 	if options.IsSignalEnabled("traces") {
-		var err error
-		if tp, err = configureTracing(ctx, res, options); err != nil {
+		var (
+			stop func(context.Context) error
+			err  error
+		)
+		if tp, stop, err = configureTracing(ctx, res, options); err != nil {
 			return fail(err)
 		}
-		built = append(built, tp.Shutdown)
-		p.groups = append(p.groups, []func(context.Context) error{tp.Shutdown})
+		built = append(built, stop)
+		p.groups = append(p.groups, []func(context.Context) error{stop})
 	}
 
 	if options.IsSignalEnabled("metrics") && len(options.resolvedMetricExporters()) > 0 {
@@ -257,7 +260,7 @@ func Setup(ctx context.Context, opts ...Option) (Shutdown, error) {
 		otel.SetMeterProvider(noopmetric.NewMeterProvider())
 	}
 	if lp != nil {
-		global.SetLoggerProvider(lp)
+		otel.SetLoggerProvider(lp)
 	}
 	otel.SetTextMapPropagator(options.propagator)
 	if registry != nil {

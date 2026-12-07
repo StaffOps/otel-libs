@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -49,7 +49,7 @@ func isGRPCHealthMethod(name string) bool {
 	return strings.HasPrefix(strings.TrimPrefix(name, "/"), "grpc.health.v1.Health/")
 }
 
-// semconv v1.43 has no http.target key; older HTTP instrumentations set it.
+// semconv v1.45 has no http.target key; older HTTP instrumentations set it.
 const attrHTTPTarget = "http.target"
 
 // healthSampler drops health-check SERVER spans and defers everything else to

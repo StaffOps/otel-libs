@@ -186,9 +186,10 @@ Runtime and operations:
     under "Breaking — telemetry output changes" below.
     Health requests are now **counted** in `http.server.request.duration` and
     `rpc.server.call.duration` (still not traced): exclude probe routes and
-    `grpc.health.v1.Health/*` from SLI queries. Temporary bridges:
-    `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS=true`,
-    `OTEL_SEMCONV_STABILITY_OPT_IN=rpc/dup`.
+    `grpc.health.v1.Health/*` from SLI queries. *(Corrected 2026-12-07: the
+    temporary bridges `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS=true` and
+    `OTEL_SEMCONV_STABILITY_OPT_IN=rpc/dup` no longer exist with contrib
+    v0.73.0; move dashboards before upgrading.)*
 16. **`ext/otelredis` spans no longer carry command values** (`db.statement`)
     and gain pool metrics; `ext/otelsql` emits `db.system.name` (legacy
     `db.system` kept until 1.0).
@@ -5551,6 +5552,74 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **Go: semantic conventions v1.45, otel v1.48.0, contrib v0.73.0 (2026-12-07, SM2 Go part, SM3, SM17).**
+  - **Security: inbound query values in Go server spans.** `otelhttp` v0.73.0
+    records `url.query` on server spans and redacts only `X-Amz-Signature`,
+    `X-Amz-Credential`, `X-Amz-Security-Token`, `sig` and `X-Goog-Signature`.
+    Every other value (`access_token`, `token`, `code`) is exported by (1) a
+    handler you build with `otelhttp.NewHandler` yourself, and (2)
+    `NewHTTPHandler` of **every earlier helper version** (0.2.x, 0.3.0 up to
+    rc.3) when anything in your build raises `otelhttp` to v0.73.0 or newer.
+    Upgrade the helper together with `otelhttp` and use
+    `otelhelper.NewHTTPHandler`, or remove `url.query` in the Collector. Check
+    both versions with `go list -m github.com/staffops/otel-libs/go
+    go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`.
+  - **BREAKING:**
+    - Minimum versions: grpc v1.85.0, client_golang v1.25.0; with
+      `ext/otelaws`, aws-sdk-go-v2 v1.49.0. Go 1.26 is unchanged.
+    - `go.opentelemetry.io/otel/log/global` is a deprecated module of its own:
+      run `go mod tidy`, or use `otel.SetLoggerProvider` /
+      `otel.GetLoggerProvider`. `otelhttp.Transport` no longer exists: use
+      `http.RoundTripper`.
+    - The resource schema URL is `https://opentelemetry.io/schemas/1.45.0`.
+    - gRPC: `rpc.response.status_code` is now `rpc.status_code` on spans and
+      metrics. RPC histograms have 41 boundaries instead of 14 (no `le` 0.075,
+      0.75, 2.5, 7.5; about 2.6 times the series).
+    - `OTEL_SEMCONV_STABILITY_OPT_IN=rpc/dup` or `rpc/old` and
+      `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS` no longer bring back the 0.2 gRPC
+      and runtime metrics. Each gives one diagnostics line. This replaces the
+      "temporary bridges" of the migration guide.
+    - `http.server.request.duration` loses `server.address` and `server.port`.
+      `http.client.request.duration` loses `url.scheme` and always has
+      `server.port`. Client `server.address` and `server.port` follow an
+      overridden `Host`.
+    - Server spans from `NewHTTPHandler` gain `url.query` with every value
+      `REDACTED`, at most 2048 bytes. Not covered: a secret used as a parameter
+      name, a secret in the path, and the text of a panic that quotes the URL.
+    - Client Labeler: on a failed status, `error.type` is the status code even
+      when the Labeler has one. Attributes added during the request now reach
+      its metric.
+    - Responses sent with `io.Copy` report their real size and the status
+      actually sent.
+    - `OTEL_HELPER_HTTP_OPT_IN_METRICS=true` also records
+      `http.client.active_requests`. Names you list in
+      `OTEL_GO_X_HTTP_METRICS_OPTIN` are kept on their own; the helper adds its
+      names to that variable between `otelhelper-added` and `otelhelper-end`.
+      With `WithHTTPOptInMetrics(true)`, call `Setup` before `NewHTTPHandler` /
+      `NewHTTPTransport`.
+    - AWS: SQS and SNS spans gain `messaging.system.name` (`aws.sqs`,
+      `aws.sns`). `messaging.system` stays unless
+      `OTEL_SEMCONV_STABILITY_OPT_IN` contains `messaging` without
+      `messaging/dup`. SNS publish gains `aws.sns.topic.arn` (it holds the
+      account id) and DynamoDB gains `db.operation.name`.
+    - `error.type` and `exception.type` of an `errors.Join` with one error are
+      the inner error's type.
+    - Console exporters write attributes as `{"key":value}`. The stdout log
+      fallback is unchanged.
+    - `/metrics`: scope labels change, so series restart. When attribute names
+      collide once sanitized (`a.b` and `a_b`), the values are joined in the
+      order of the original names, as the OpenTelemetry specification requires:
+      `a.b="y"`, `a_b="x"` gives `a_b="y;x"` (was `x;y`), on data points and
+      `target_info`.
+  - **Changed:** `Shutdown` flushes and stops the helper's own span exporters
+    before the `TracerProvider`, so a span processor of yours that blocks no
+    longer costs the queued spans (otel v1.48.0 alone would drop them).
+  - **Fixed:** a request with invalid UTF-8 in its path or `User-Agent` no
+    longer loses the whole batch of spans over OTLP/gRPC (fixed by the new
+    OpenTelemetry versions).
+  - **CI:** `go/v*` and `go/ext/*/v*` tags now run the workflow and its gates;
+    `go/ext/check-core.sh` tests an ext module against the core version it
+    requires.
 - **Parity groundwork for semconv v1.45 (2026-12-07, SM0, SM1).** No library
   behavior changes.
   - Expect keys `server_span_attrs`, `client_span_attrs` and

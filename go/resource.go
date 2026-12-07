@@ -15,7 +15,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk"
 	"go.opentelemetry.io/otel/sdk/resource"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 // schemaURL is the semantic-conventions schema the helper's resource declares:
@@ -23,7 +23,7 @@ import (
 // (design D1 row "telemetry.sdk.* and the resource schema URL", 2026-10-29).
 // It must equal the imported semconv package's SchemaURL (tested); bumping it
 // is a contract change.
-const schemaURL = "https://opentelemetry.io/schemas/1.43.0"
+const schemaURL = "https://opentelemetry.io/schemas/1.45.0"
 
 // parsedResourceAttributes is the result of parseResourceAttributes.
 type parsedResourceAttributes struct {

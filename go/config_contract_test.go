@@ -28,13 +28,12 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
-	logglobal "go.opentelemetry.io/otel/log/global"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -802,7 +801,7 @@ func TestBuildResource_TelemetrySDKFromSDKAndSchemaURL(t *testing.T) {
 		got["telemetry.sdk.version"] != sdk.Version() || got["telemetry.distro.name"] != "d" {
 		t.Errorf("resource = %v", got)
 	}
-	if res.SchemaURL() != "https://opentelemetry.io/schemas/1.43.0" || semconv.SchemaURL != schemaURL {
+	if res.SchemaURL() != "https://opentelemetry.io/schemas/1.45.0" || semconv.SchemaURL != schemaURL {
 		t.Errorf("schema URL = %q (semconv package %q), want the contract literal", res.SchemaURL(), semconv.SchemaURL)
 	}
 }
@@ -1068,7 +1067,7 @@ func TestSetupSDKDisabled(t *testing.T) {
 	if _, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider); ok {
 		t.Error("an SDK TracerProvider was installed with OTEL_SDK_DISABLED=true")
 	}
-	if _, ok := logglobal.GetLoggerProvider().(*sdklog.LoggerProvider); ok {
+	if _, ok := otel.GetLoggerProvider().(*sdklog.LoggerProvider); ok {
 		t.Error("an SDK LoggerProvider was installed")
 	}
 }

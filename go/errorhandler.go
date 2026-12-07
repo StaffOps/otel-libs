@@ -22,8 +22,8 @@ import (
 // response body or a configured OTLP header value.
 
 // bodyPrefix starts the error the OTLP/HTTP exporters wrap around a non-2xx
-// response body (otlptracehttp / otlpmetrichttp v1.47.0 and otlploghttp
-// v0.23.0 client.go: fmt.Errorf("body: %s", respStr)).
+// response body (otlptracehttp / otlpmetrichttp v1.48.0 and otlploghttp
+// v0.24.0 client.go: fmt.Errorf("body: %s", respStr)).
 const bodyPrefix = "body: "
 
 // minMaskedValue is the shortest configured header value that is masked

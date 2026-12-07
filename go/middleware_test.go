@@ -100,7 +100,7 @@ func TestHTTPHandlerCreatesSpanForNonHealth(t *testing.T) {
 	}
 }
 
-// With otelhttp v0.72 and ServeMux patterns (Go >= 1.22; the module floor is
+// With otelhttp v0.73 and ServeMux patterns (Go >= 1.22; the module floor is
 // 1.26) the server span is
 // named after the matched route, whether NewHTTPHandler wraps the route's
 // handler (pattern known at span start) or the whole mux (span renamed after

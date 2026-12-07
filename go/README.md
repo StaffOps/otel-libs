@@ -57,6 +57,31 @@ go get github.com/staffops/otel-libs/go
 Requires Go **1.26** or newer (`go.mod`: `go 1.26`); CI runs 1.26.x and 1.27.x.
 Older toolchains fail with `go: go.mod requires go >= 1.26.0`.
 
+Your build inherits at least these versions (Go picks the highest one required):
+`go.opentelemetry.io/otel` v1.48.0, contrib `otelhttp` / `otelgrpc` / `runtime`
+v0.73.0, `google.golang.org/grpc` v1.85.0, `github.com/prometheus/client_golang`
+v1.25.0; with `ext/otelaws` also `github.com/aws/aws-sdk-go-v2` v1.49.0. If your
+code imports `go.opentelemetry.io/otel/log/global`, run `go mod tidy` (it is now
+a deprecated module of its own) or use `otel.SetLoggerProvider` /
+`otel.GetLoggerProvider`.
+
+> **Security: inbound query values in spans.** Since otelhttp v0.73.0 server
+> spans record `url.query`, with only five parameter names redacted
+> (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `sig`,
+> `X-Goog-Signature`). Any other value (`access_token`, `token`, `code`) is
+> exported by:
+>
+> - a handler you build with `otelhttp.NewHandler` yourself;
+> - `NewHTTPHandler` of **every helper version before this one** (0.2.x and the
+>   0.3.0 release candidates up to rc.3) when anything in your build raises
+>   otelhttp to v0.73.0 or newer. `go list -m
+>   github.com/staffops/otel-libs/go
+>   go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` shows both
+>   versions: upgrade the helper together with otelhttp.
+>
+> Use [`NewHTTPHandler`](#newhttphandlerhandler-httphandler-operation-string-httphandler),
+> or remove `url.query` in the Collector.
+
 ---
 
 ## Environment variables
@@ -114,7 +139,9 @@ back to the generic one, then to the default.
 | `OTEL_PROPAGATORS` | `tracecontext,baggage` | `tracecontext`, `baggage`, `none`. `b3`, `b3multi`, `jaeger`, `xray`, `ottrace` are warned and skipped |
 | `OTEL_SDK_DISABLED` | `false` | `true` installs no-op providers (no exporters, no `/metrics` listener) and logs one INFO line; propagation still works |
 | `OTEL_CONFIG_FILE` / `OTEL_EXPERIMENTAL_CONFIG_FILE` | _(unset)_ | Declarative configuration is **not supported**: ignored with one warning per process naming the variable (never the path) |
-| `OTEL_SEMCONV_STABILITY_OPT_IN` | _(unset)_ | Read by contrib instrumentations: `rpc/dup` or `rpc/old` (otelgrpc), `database` / `database/dup` (`ext/otelsql`, `ext/otelredis`, `ext/otelaws`), and by `ext/otelaws` `rpc` / `rpc/dup` (AWS RPC keys: legacy by default; A30). `rpc/dup` also switches otelgrpc to dup: old and new RPC metrics, double the series. `rpc` is harmless for otelgrpc (its default is already the new mode) |
+| `OTEL_SEMCONV_STABILITY_OPT_IN` | _(unset)_ | `database` / `database/dup` (`ext/otelsql`, `ext/otelredis`, `ext/otelaws`); `messaging` / `messaging/dup` and `rpc` / `rpc/dup` (`ext/otelaws`: SQS/SNS system key and AWS RPC keys, older keys kept by default). No token changes gRPC spans or metrics since otelgrpc v0.73: `rpc/old` gives one warning per process, `rpc/dup` one INFO line |
+| `OTEL_GO_X_HTTP_METRICS_OPTIN` | _(unset)_ | otelhttp's own experimental list of opt-in metric names, read when a handler or a transport is built. The names you list are kept whatever `OTEL_HELPER_HTTP_OPT_IN_METRICS` says; `WithHTTPOptInMetrics` wins over both. When the opt-in metrics are on, the helper adds its names to this variable in the process environment, between the entries `otelhelper-added` and `otelhelper-end` (otelhttp ignores both). A child process inherits them: a helper there does not take them for the user's; a child that uses otelhttp without the helper records those metrics unless you remove the variable from its environment |
+| `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` | _(unset)_ | Read by the SDK's periodic reader (otel v1.48): the most data points per metric export |
 
 ### Helper variables
 
@@ -125,7 +152,7 @@ back to the generic one, then to the default.
 | `OTEL_EXPORTER_PROMETHEUS_HOST` | every interface | Listener bind address: an IPv4/IPv6 literal (brackets allowed, no zone id) or `localhost` (= `127.0.0.1`); `::` = every interface. Unset binds every interface — **not** the spec default `localhost`, so other pods can scrape. Other values (host names, `*`) are warned and every interface is used; no code option (A29) |
 | `OTEL_HELPER_METRICS_PORT` | `9464` | Port of the standalone Prometheus `/metrics` listener (dual-stack, `GET`/`HEAD /metrics` only: other paths 404, other methods 405); ASCII digits with an optional `+`, in [0, 65535], anything else warns and uses 9464; `0` = no listener (mount `MetricsHandler()` yourself). Used when `OTEL_EXPORTER_PROMETHEUS_PORT` is unset or invalid. |
 | `OTEL_HELPER_DISABLED_METRICS` | _(unset)_ | Comma list of patterns (`http.server.*`), each a case-sensitive glob on the instrument name (`*` any run of characters, `.` and `/` included; `?` one character; everything else literal, no `[...]` classes); items trimmed, blank items ignored; matching instruments are dropped from every exporter |
-| `OTEL_HELPER_HTTP_OPT_IN_METRICS` | `false` | `true` keeps otelhttp's body-size histograms (`http.server.request.body.size`, `http.server.response.body.size`, `http.client.request.body.size`), dropped by default (semconv opt-in metrics; A30). `WithHTTPOptInMetrics(bool)` wins. otelhttp has no `http.server.active_requests`. The drop applies to the contrib instrumentation scopes: an application's own instrument of those names is kept |
+| `OTEL_HELPER_HTTP_OPT_IN_METRICS` | `false` | `true` records otelhttp's opt-in metrics: the body sizes (`http.server.request.body.size`, `http.server.response.body.size`, `http.client.request.body.size`) and `http.client.active_requests` (semconv opt-in metrics; A30). Order, per metric: `WithHTTPOptInMetrics(bool)` > the names listed in `OTEL_GO_X_HTTP_METRICS_OPTIN` > this variable > off. otelhttp has no `http.server.active_requests`. The drop applies to the contrib instrumentation scopes: an application's own instrument of those names is kept |
 | `OTEL_HELPER_SAMPLE_RATIO` | _(unset)_ | **Deprecated** (warns once): ratio in [0, 1] → `ParentBased(TraceIDRatioBased(x))`, only while `OTEL_TRACES_SAMPLER` is unset. Use `OTEL_TRACES_SAMPLER=parentbased_traceidratio` + `_ARG` |
 | `OTEL_HELPER_DISABLED_SIGNALS` | _(unset)_ | **Deprecated** (warns once): `traces`, `metrics`, `logs`. Use `OTEL_<SIGNAL>_EXPORTER=none`. Ignored for a signal whose `OTEL_<SIGNAL>_EXPORTER` holds a valid entry, and for metrics when `WithMetricExporters` is used; unknown entries warn once |
 | `OTEL_HELPER_EXTRA_INSTRUMENTATION` | _(unset)_ | **Removed** in Go 0.3.0: no effect, warns once when set. Import an [`ext/*` module](#opt-in-extensions-ext) instead |
@@ -158,7 +185,7 @@ Options passed to `Setup` win over every environment variable.
 | `WithPrometheusMetricsPort(port)` | Standalone `/metrics` port in [0, 65535] |
 | `WithoutMetricsListener()` | No standalone listener; mount `MetricsHandler()` on your mux |
 | `WithDisabledMetrics(patterns)` | Drop instruments matching the patterns (same glob as `OTEL_HELPER_DISABLED_METRICS`; items trimmed, blanks ignored); `nil` = use env, `[]string{}` = none (beats env) |
-| `WithHTTPOptInMetrics(on)` | Keep (`true`) or drop (`false`, the default) the semconv opt-in HTTP metrics (body sizes); wins over `OTEL_HELPER_HTTP_OPT_IN_METRICS` (A30) |
+| `WithHTTPOptInMetrics(on)` | Record (`true`) or drop (`false`) the semconv opt-in HTTP metrics (body sizes, `http.client.active_requests`); wins over `OTEL_HELPER_HTTP_OPT_IN_METRICS` and `OTEL_GO_X_HTTP_METRICS_OPTIN` (A30). Call `Setup` before `NewHTTPHandler` / `NewHTTPTransport`: otelhttp decides at construction, and one built earlier records only what the variable already listed (warned once) |
 | `WithDisabledSignals(signals)` | `traces`, `metrics`, `logs` (other names fail `Setup`); `nil` = use env, `[]string{}` = none |
 | `WithSampleRatio(ratio)` | Root-span ratio in [0, 1] → `ParentBased(TraceIDRatioBased)`, any value (1.0 included) beats `OTEL_TRACES_SAMPLER`; NaN / out of range fails `Setup` |
 | `WithHealthPaths(paths...)` | Replace the [health path list](#health-checks-spans-dropped-metrics-kept); `WithHealthPaths()` = none. Paths must be ASCII, start with `/`, no `?` `#` `,` |
@@ -187,7 +214,10 @@ pipeline (or returns `ctx.Err()` if its own context ends first).
 (errors joined), is idempotent (later or concurrent calls return the first
 result) and resets the helper, so a following `Setup` builds a new pipeline.
 Tracers, meters and instrumented handlers obtained *before* that new `Setup`
-stay bound to the shut-down providers — obtain them after it. The helper
+stay bound to the shut-down providers — obtain them after it. The helper flushes
+and stops its own span exporters first, then the `TracerProvider`: a span
+processor you registered yourself that blocks gives a deadline error, but does
+not cost the queued spans. The helper
 installs **no signal handlers**: see [Lifecycle](HOW-TO.md#8-lifecycle-and-graceful-shutdown).
 
 ### `GetTracer(name ...string) trace.Tracer` / `GetMeter(name ...string) metric.Meter`
@@ -236,11 +266,11 @@ the cancellation rule; a nil error does nothing.
 
 - **`error.type`** (also the record's `exception.type`): the first
   non-empty `ErrorType() string` method along the `Unwrap` chain wins (the
-  upstream convention; an empty one does not hide a deeper one), else `semconv.ErrorType` (semconv v1.43.0): a single-`%w`
-  wrapper is stripped, a pointer type prints the package name
+  upstream convention; an empty one does not hide a deeper one), else `semconv.ErrorType` (semconv v1.45.0): a single-`%w`
+  wrapper and an `errors.Join` of one error are stripped, a pointer type prints the package name
   (`*fs.PathError`), a value type the full import path. `errors.New`
   (`*errors.errorString`), several `%w` (`*fmt.wrapErrors`) and `errors.Join`
-  (`*errors.joinError`) are shared buckets: give application errors an
+  of several errors (`*errors.joinError`) are shared buckets: give application errors an
   `ErrorType()` method. A panicking `ErrorType()` (typed-nil receiver) falls
   back to `%T`; a panic value that is not an `error` gets `%T`.
 - **The record** goes through the helper's slog handler (OTel bridge with a
@@ -276,9 +306,32 @@ or not), else from the global provider. An outer middleware that only
 extracted the incoming headers is fine: the server span is recorded under the
 extracted parent (A67; otelhttp alone drops it).
 
+**`url.query` shows which parameters came, never their values.**
+`GET /orders?access_token=…&page=2` gives
+`access_token=REDACTED&page=REDACTED`. A part between two `&` is `REDACTED` as a
+whole when its name may hide a value: no `=` (`?eyJhbGci…`), nothing or only `=`
+after the first `=` (a padded base64 token; `flag=` loses its name too), a name
+longer than 64 characters or with a character outside `A-Za-z0-9._~%[]-` (so
+`a;token=x` is hidden), or a name with a malformed escape or an encoded
+separator (`token%3Dabc=1`). The query is rewritten before the span starts, so a
+custom sampler or span processor never sees it either. The attribute has at most
+2048 bytes: one last `REDACTED` stands for the parameters that do not fit, so a
+very long query cannot make the batch too large for the Collector. Limits:
+
+- a secret used as a well-formed parameter **name** that has a value is exported;
+- a secret in the **path** is in `url.path`, as before;
+- the text of a **panic** is yours: when a handler panics with an error that
+  quotes the URL, the SDK writes it, query included, in the span's exception
+  event (`exception.message`), as before.
+
+`http.server.request.duration` has `http.request.method`,
+`http.response.status_code`, `http.route`, `url.scheme` and
+`network.protocol.name` / `.version`; since otelhttp v0.73 no `server.address` or
+`server.port` (the client controls `Host`).
+
 A response with a 5xx status, or a code 600–999, gets `error.type` = the
 status code (`"500"`) on the server span and on
-`http.server.request.duration` (design D16, A40: otelhttp v0.72 sets it on
+`http.server.request.duration` (design D16, A40: otelhttp v0.73 sets it on
 client spans only):
 
 - **Span:** only when the span is recording, is an SDK span and has no
@@ -306,9 +359,10 @@ client spans only):
   the same `error.type`: otelhttp records them with the same attributes.
 - **Status as otelhttp reads it:** the first `WriteHeader` (1xx other than
   101 ignored), an implicit 200 on the first `Write` or `Flush`, 200 when the
-  handler writes nothing; a body sent with `ReadFrom` (`io.Copy` onto the
-  writer) before any `WriteHeader` is not seen (200). So `error.type` and
-  `http.response.status_code` never disagree.
+  handler writes nothing. A body sent with `io.Copy` (`ReadFrom`) sends the 200
+  with its first byte, so a later `WriteHeader(500)` is ignored, as net/http
+  ignores it; an empty or failing source leaves the status open. So `error.type`
+  and `http.response.status_code` never disagree.
 - The handler's writer keeps the server writer's optional interfaces
   (`http.Flusher`, `http.Hijacker`, `io.ReaderFrom`, `http.Pusher`;
   `httpsnoop`, a direct dependency since 0.3.0) and gains none.
@@ -328,6 +382,13 @@ not), else from the global provider. A context that holds only an extracted
 `traceparent` (a consumer that starts no span of its own) gets a client span
 under that remote parent (A67; otelhttp alone drops it).
 
+`http.client.request.duration` always has `server.port` (80 and 443 included)
+and no `url.scheme` since otelhttp v0.73; set
+`OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN=url.scheme` to get it back. When you
+override `req.Host`, `server.address` and `server.port` follow it, on the span
+too. `url.full` keeps the query with the `RedactedQueryParams()` values
+`REDACTED`.
+
 ### gRPC (stats handlers)
 
 | Function | Description |
@@ -343,12 +404,14 @@ conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCred
 ```
 
 Metrics: `rpc.server.call.duration` / `rpc.client.call.duration` (seconds,
-`rpc.system.name`, `rpc.method="pkg.Svc/Method"`). Server-side
+`rpc.system.name`, `rpc.method="pkg.Svc/Method"`, `rpc.status_code="NOT_FOUND"`;
+the 41 bucket boundaries gRPC recommends, `0 … 100`). Spans carry the same
+`rpc.status_code`, also `OK`. Server-side
 `grpc.health.v1.Health/*` calls are counted, their spans dropped; client-side
 health calls get neither span nor metric.
 
 Failed RPCs get `error.type` = the canonical status code name on the span
-(design D16, A46; otelgrpc v0.72 sets it on the metrics only), when the span
+(design D16, A46; otelgrpc v0.73 sets it on the metrics only), when the span
 is recording, is an SDK span and has none:
 
 | Span | Gets `error.type` for | Value |
@@ -366,12 +429,12 @@ the caller's, and not the enclosing server span when the call is made inside
 a gRPC handler with the handler's context.
 
 Failed RPC spans carry **no status description** (task A37, ADR-014
-decision 4): otelgrpc v0.72 wrote the gRPC status message there — the peer's
+decision 4): otelgrpc writes the gRPC status message there — the peer's
 text on CLIENT spans, the handler's `status.Error` text (or a plain error's
 `Error()`) on SERVER spans for the six codes above — and that text can quote
 request values. The handlers hand otelgrpc a copy of the end-of-RPC stats
 whose error keeps its code with an empty message, so the status code,
-`error.type`, `rpc.response.status_code` and the metrics stay; the caller
+`error.type`, `rpc.status_code` and the metrics stay; the caller
 still receives the full status; your own `SetStatus` description on the RPC
 span stays when the RPC ends OK or with a code otelgrpc leaves Unset (on a
 failure otelgrpc's own status replaces it). `NewHTTPTransport` client spans
@@ -449,7 +512,7 @@ Prometheus exposition of the helper's dedicated registry (not the
 
 | Area | Behavior |
 |------|----------|
-| Resource | `service.name`, `deployment.environment.name` (when resolved), `service.instance.id`, `telemetry.sdk.*`; schema URL `https://opentelemetry.io/schemas/1.43.0` |
+| Resource | `service.name`, `deployment.environment.name` (when resolved), `service.instance.id`, `telemetry.sdk.*`; schema URL `https://opentelemetry.io/schemas/1.45.0` |
 | Propagation | W3C TraceContext + Baggage (`OTEL_PROPAGATORS`) |
 | Sampler | `parentbased_always_on` by default ([ADR-002](https://github.com/StaffOps/otel-libs/blob/main/specs/decisions/ADR-002-parentbased-sampler.md)) wrapped by the health-check drop; tail sampling happens at the Collector |
 | Traces | Batch span processor → OTLP |
@@ -457,8 +520,12 @@ Prometheus exposition of the helper's dedicated registry (not the
 | Logs | Batch log processor → OTLP, via the slog handler above |
 | Diagnostics | Helper warnings go to a stderr `slog` text logger (never `slog.Default()`), and never print header values, client-key paths or URL userinfo/query |
 
-`OTEL_GO_X_DEPRECATED_RUNTIME_METRICS=true` also emits the 0.2.0
-`process.runtime.go.*` / `runtime.uptime` set.
+`OTEL_GO_X_DEPRECATED_RUNTIME_METRICS=true` has no effect since contrib v0.73
+(one warning per process): the 0.2.0 `process.runtime.go.*` / `runtime.uptime`
+metrics no longer exist. `process.runtime.go.goroutines` is `go.goroutine.count`;
+`mem.heap_*` are `go.memory.used` and `go.memory.allocated` (a different split);
+`gc.count` is `go.memory.gc.cycles`, recorded when you list it in
+`OTEL_GO_X_RUNTIME_METRICS_OPTIN`; the others have no successor.
 
 ### When no OTLP endpoint is configured
 
@@ -507,7 +574,7 @@ go get github.com/staffops/otel-libs/go/ext/otelsql
 ```
 
 ```go
-// AWS SDK v2: middleware on the aws.Config (semconv v1.43, rpc.system.name)
+// AWS SDK v2: middleware on the aws.Config (semconv v1.45)
 otelaws.Instrument(&cfg)
 
 // go-redis v9: tracing + pool metrics; call once per client
@@ -521,7 +588,7 @@ defer closeDB() // instead of db.Close(): unregisters the pool-metrics callback,
 
 | Module | What it instruments |
 |--------|---------------------|
-| `ext/otelaws` | AWS SDK v2 calls (S3, SQS, DynamoDB, …): spans `<Service>.<Operation>`, CLIENT except SQS/SNS send and publish (PRODUCER) and SQS receive (CONSUMER), with the legacy `rpc.system=aws-api`, `rpc.service`, `rpc.method=<Operation>` (`OTEL_SEMCONV_STABILITY_OPT_IN=rpc`: `rpc.system.name`, `rpc.method=<Service>/<Operation>`; `rpc/dup`: both), `server.address`/`server.port` of the request, `messaging.system` `aws.sns` / `aws_sqs`, `messaging.operation.name` = the AWS operation (`Publish`, `SendMessage`), DynamoDB `db.system.name=aws.dynamodb` plus the legacy `db.system=dynamodb` (same opt-in rule as `ext/otelsql`) |
+| `ext/otelaws` | AWS SDK v2 calls (S3, SQS, DynamoDB, …): spans `<Service>.<Operation>`, CLIENT except SQS/SNS send and publish (PRODUCER) and SQS receive (CONSUMER), with the legacy `rpc.system=aws-api`, `rpc.service`, `rpc.method=<Operation>` (`OTEL_SEMCONV_STABILITY_OPT_IN=rpc`: `rpc.system.name`, `rpc.method=<Service>/<Operation>`; `rpc/dup`: both), `server.address`/`server.port` of the request, `messaging.system.name` `aws.sqs` / `aws.sns` plus the older `messaging.system` `aws_sqs` / `aws.sns` (dropped when `OTEL_SEMCONV_STABILITY_OPT_IN` contains `messaging` without `messaging/dup`), `aws.sns.topic.arn` on SNS publish (it holds the AWS account id), `messaging.operation.name` = the AWS operation (`Publish`, `SendMessage`), DynamoDB `db.operation.name` and `db.system.name=aws.dynamodb` plus the legacy `db.system=dynamodb` (same opt-in rule as `ext/otelsql`) |
 | `ext/otelredis` | go-redis commands: spans named by the uppercased command (`SET`, `CLUSTER INFO`; a pipeline `SET GET`; the dial span `connect`) with `db.system.name=redis`, `db.operation.name` as go-redis provides it (`set`), no command values (`db.statement`) and no connection string; `db.client.connections.*` pool metrics (Prometheus `db_client_connections_usage`, `_max`, `_idle_max`, `_idle_min`, `_waits_total`, `_timeouts_total`, `_hits_total`, `_misses_total`, …) |
 | `ext/otelsql` | `database/sql` queries and `db.sql.*` pool metrics. `db.system.name` from the driver: `pgx`, `pgx/v5`, `postgres` → `postgresql`; `sqlite`, `sqlite3` → `sqlite`; `mysql`; `sqlserver`, `mssql` → `microsoft.sql_server`; else `other_sql`. The legacy `db.system` key is emitted too until 1.0, unless `OTEL_SEMCONV_STABILITY_OPT_IN` contains `database` without `database/dup`. `db.namespace` (and legacy `db.name` with the legacy keys) = the database name, see below. Failed operations carry `db.response.status_code` / `error.type`, see below. A pool-metrics registration failure is returned by `Open` (the DB is closed) |
 
@@ -679,7 +746,7 @@ changes" table). The changes most likely to need action:
 | `WithExtraInstrumentation`, `HasInstrumentation`, `OTEL_HELPER_EXTRA_INSTRUMENTATION` | Removed / no effect: import `ext/otelsql`, `ext/otelredis`, `ext/otelaws` |
 | `otelsql.Open` returned `(db, err)` | Returns `(db, closeDB, err)`: `defer closeDB()` |
 | `*Interceptor()` gRPC functions | `grpc.NewServer(otelhelper.GRPCServerOption())`, `grpc.NewClient(target, otelhelper.GRPCDialOption())` |
-| `http.server.duration` (ms), `rpc.server.duration` (ms), `process.runtime.go.*` | `http.server.request.duration` (s), `rpc.server.call.duration` (s), `go.*` runtime metrics — update queries |
+| `http.server.duration` (ms), `rpc.server.duration` (ms), `process.runtime.go.*` | `http.server.request.duration` (s), `rpc.server.call.duration` (s), `go.*` runtime metrics — update queries; no setting brings the old names back (`rpc/dup`, `rpc/old` and `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS` have no effect) |
 | Server span names from the `operation` argument | `<METHOD> <route>`: filter on `http.route` |
 | Health requests had no metric | Counted in `http.server.request.duration`: exclude probe routes in SLIs |
 | `MetricsHandler()` 503 when Prometheus was off | `200` with an empty body |
@@ -730,7 +797,10 @@ go/
 ├── logging.go         # LoggerProvider, per-record slog handler, NewLogger, DefaultLogLevel
 ├── console.go         # console (stdout) exporters
 ├── middleware.go      # NewHTTPHandler, NewHTTPTransport, gRPC stats handlers
+├── httpclient.go      # the RoundTripper NewHTTPTransport returns
+├── httpoptin.go       # HTTP opt-in metrics: order of the switches
 ├── parentprovider.go  # which TracerProvider starts an HTTP span (A67)
+├── urlredact.go       # query redaction of url.full and url.query
 ├── diag.go            # stderr diagnostics logger, redaction, warn-once
 ├── instrumentation.go # pointer to the ext/ modules
 ├── doc.go             # package documentation

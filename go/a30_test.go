@@ -2,8 +2,8 @@ package otelhelper
 
 // A30 (owner ruling Q1 (b), 2026-11-06; contract D1 "HTTP opt-in metrics"):
 // only the two HTTP durations by default; the body sizes behind
-// OTEL_HELPER_HTTP_OPT_IN_METRICS / WithHTTPOptInMetrics (otelhttp v0.72 has
-// no active-requests instrument).
+// OTEL_HELPER_HTTP_OPT_IN_METRICS / WithHTTPOptInMetrics (otelhttp v0.73 has
+// no server active-requests instrument).
 
 import (
 	"context"
@@ -33,6 +33,7 @@ func TestHTTPOptInMetrics(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			lifecycleTest(t)
+			resetHTTPOptIn(t)
 			if c.env != "" {
 				t.Setenv(EnvHTTPOptInMetrics, c.env)
 			}
@@ -69,7 +70,7 @@ func TestHTTPOptInMetricsView(t *testing.T) {
 		"http.server.active_requests": true, "http.server.request.body.size": true, "http.client.response.body.size": true,
 		"http.server.request.size": true, "http.server.request.duration": false, "http.client.request.duration": false, "orders.total": false,
 	} {
-		s, ok := httpOptInMetricsView(sdkmetric.Instrument{Name: name, Scope: instrumentation.Scope{Name: contribScopePrefix + "net/http/otelhttp"}})
+		s, ok := httpOptInMetricsView("")(sdkmetric.Instrument{Name: name, Scope: instrumentation.Scope{Name: contribScopePrefix + "net/http/otelhttp"}})
 		if ok != drop {
 			t.Errorf("%s: matched %v, want %v", name, ok, drop)
 		}
@@ -77,7 +78,7 @@ func TestHTTPOptInMetricsView(t *testing.T) {
 			t.Errorf("%s: aggregation %T, want drop", name, s.Aggregation)
 		}
 		// An application's own instrument of that name is kept (2026-11-08).
-		if _, ok := httpOptInMetricsView(sdkmetric.Instrument{Name: name, Scope: instrumentation.Scope{Name: "my-app"}}); ok {
+		if _, ok := httpOptInMetricsView("")(sdkmetric.Instrument{Name: name, Scope: instrumentation.Scope{Name: "my-app"}}); ok {
 			t.Errorf("%s of an application scope dropped", name)
 		}
 	}

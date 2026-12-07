@@ -269,8 +269,9 @@ helper's line below is written.
   literal), dropped from every exporter. 0.2.x matched case-insensitively and
   took `?` literally.
 - **Exposition gaps** (upstream exporter, recorded as parity skips): a Gauge in
-  unit `1` gets no `_ratio` suffix; colliding label values are joined in
-  attribute order (`a_b="y;x"`), not sorted as in Go.
+  unit `1` gets no `_ratio` suffix. Attribute names that collide once sanitized
+  (`a.b`, `a_b`) become one label with the values in the order of the original
+  keys, as the OTel specification requires and as in Go.
 - **Requests the listener answers** (upstream `HttpListener`, parity
   `skip:no-upstream-dotnet-prom-listener`): any HTTP method and any path under
   `/metrics/`; Go, Python and Node.js answer only `GET`/`HEAD /metrics`. With

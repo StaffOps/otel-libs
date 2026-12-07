@@ -8,6 +8,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/embedded"
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -39,22 +40,20 @@ func parentProvider(parent trace.Span) trace.TracerProvider {
 	return otel.GetTracerProvider()
 }
 
-// contextParentHandler runs outside otelhttp's server handler, which takes
-// the provider of any valid span already in the request context, a no-op one
-// included (v0.72.0 handler.go serveHTTP): an outer middleware that only
-// extracted the headers would cost the request its SERVER span. Such a span
-// is replaced by one with the same SpanContext that reports the global
-// provider. otelhttp.WithTracerProvider cannot do this: its tracer sees the
-// context after the headers were extracted over a local parent.
+// serverProviderKey is the context key of the provider contextParentHandler
+// chose for the request's SERVER span.
+type serverProviderKey struct{}
+
+// contextParentHandler runs outside otelhttp's server handler and chooses the
+// provider of the SERVER span from the span already in the request context.
+// The choice cannot wait for serverTracer.Start: otelhttp extracts the headers
+// first, and an incoming traceparent replaces the span in the context by one
+// without a provider. The private key survives the extraction.
 type contextParentHandler struct{ next http.Handler }
 
 func (h contextParentHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	span := trace.SpanFromContext(r.Context())
-	if !span.SpanContext().IsValid() || hasProvider(span) {
-		h.next.ServeHTTP(w, r)
-		return
-	}
-	inner := r.WithContext(trace.ContextWithSpan(r.Context(), globalProviderSpan{span}))
+	tp := parentProvider(trace.SpanFromContext(r.Context()))
+	inner := r.WithContext(context.WithValue(r.Context(), serverProviderKey{}, tp))
 	defer func() {
 		// net/http removes a form's temp files through its own request, also
 		// while a panic unwinds (otelhttp does the same for its copy).
@@ -65,7 +64,28 @@ func (h contextParentHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	h.next.ServeHTTP(w, inner)
 }
 
-// globalProviderSpan is a span that reports the global TracerProvider.
-type globalProviderSpan struct{ trace.Span }
+// serverProvider hands otelhttp's server handler tracers that start the span
+// on the provider contextParentHandler chose, with url.query redacted.
+type serverProvider struct{ embedded.TracerProvider }
 
-func (globalProviderSpan) TracerProvider() trace.TracerProvider { return otel.GetTracerProvider() }
+func (serverProvider) Tracer(name string, opts ...trace.TracerOption) trace.Tracer {
+	return serverTracer{name: name, opts: opts}
+}
+
+type serverTracer struct {
+	embedded.Tracer
+	name string
+	opts []trace.TracerOption
+}
+
+// Start returns the provider's own span, so sdktrace.ReadOnlySpan assertions
+// hold. otelhttp v0.73.0 passes url.query as a start attribute (handler.go
+// serveHTTP, RequestTraceAttrs): it is rewritten before the SDK's Start, so
+// samplers and processors never see the raw query.
+func (t serverTracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	tp, ok := ctx.Value(serverProviderKey{}).(trace.TracerProvider)
+	if !ok {
+		tp = otel.GetTracerProvider()
+	}
+	return tp.Tracer(t.name, t.opts...).Start(ctx, name, redactServerStart(opts)...)
+}

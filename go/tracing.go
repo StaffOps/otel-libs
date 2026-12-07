@@ -2,6 +2,7 @@ package otelhelper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -24,8 +25,9 @@ var (
 )
 
 // configureTracing builds the TracerProvider without installing it globally:
-// Setup installs every signal only after all of them were built (G1).
-func configureTracing(ctx context.Context, res *resource.Resource, opts *Options) (*sdktrace.TracerProvider, error) {
+// Setup installs every signal only after all of them were built (G1). The
+// returned function shuts the pipeline down (tracesShutdown).
+func configureTracing(ctx context.Context, res *resource.Resource, opts *Options) (*sdktrace.TracerProvider, func(context.Context) error, error) {
 	tpOpts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(res),
 		// Health-check server spans are dropped by the sampler (design D5).
@@ -38,7 +40,7 @@ func configureTracing(ctx context.Context, res *resource.Resource, opts *Options
 	// Processors are built here, not with WithBatcher: a batch processor
 	// starts its export goroutine on creation, so a later failure must shut
 	// down the ones already built (which also shuts down their exporters).
-	var processors []sdktrace.SpanProcessor
+	var batchers []sdktrace.SpanProcessor
 	for _, name := range opts.signalExporters(signalTraces) {
 		var exporter sdktrace.SpanExporter
 		var bspOpts []sdktrace.BatchSpanProcessorOption
@@ -57,16 +59,16 @@ func configureTracing(ctx context.Context, res *resource.Resource, opts *Options
 			exporter, err = consoleSpanExporter()
 		}
 		if err != nil {
-			for i := len(processors) - 1; i >= 0; i-- {
-				releaseOnFailure(ctx, "span processor", processors[i].Shutdown)
+			for i := len(batchers) - 1; i >= 0; i-- {
+				releaseOnFailure(ctx, "span processor", batchers[i].Shutdown)
 			}
-			return nil, fmt.Errorf("trace exporter: %w", err)
+			return nil, nil, fmt.Errorf("trace exporter: %w", err)
 		}
 		if n, ok := opts.batchSizeOverride("OTEL_BSP"); ok {
 			bspOpts = append(bspOpts, sdktrace.WithMaxExportBatchSize(n))
 		}
 		p := sdktrace.NewBatchSpanProcessor(exporter, bspOpts...)
-		processors = append(processors, p)
+		batchers = append(batchers, p)
 		tpOpts = append(tpOpts, sdktrace.WithSpanProcessor(p))
 	}
 	// With no exporter, spans still work in-process for context propagation;
@@ -76,7 +78,28 @@ func configureTracing(ctx context.Context, res *resource.Resource, opts *Options
 		tpOpts = append(tpOpts, sdktrace.WithSpanProcessor(&debugProcessor{}))
 	}
 
-	return sdktrace.NewTracerProvider(tpOpts...), nil
+	tp := sdktrace.NewTracerProvider(tpOpts...)
+	return tp, tracesShutdown(tp, batchers), nil
+}
+
+// tracesShutdown flushes and stops the helper's own batch processors, then the
+// provider. TracerProvider.Shutdown (since otel v1.48.0) first waits for the
+// calls in flight on every processor; when ctx ends meanwhile it shuts none
+// down, so one blocked processor of the application would cost the spans the
+// healthy ones hold. A batch processor shuts down once (the provider's later
+// call does nothing) and ignores spans that end after it.
+func tracesShutdown(tp *sdktrace.TracerProvider, batchers []sdktrace.SpanProcessor) func(context.Context) error {
+	return func(ctx context.Context) error {
+		var err error
+		for _, p := range batchers {
+			err = errors.Join(err, p.Shutdown(ctx))
+		}
+		// The same context error from both steps is reported once.
+		if tpErr := tp.Shutdown(ctx); tpErr != nil && !errors.Is(err, tpErr) {
+			err = errors.Join(err, tpErr)
+		}
+		return err
+	}
 }
 
 // buildSampler is the helper's sampler (R6, design D3, ADR-002) — the single

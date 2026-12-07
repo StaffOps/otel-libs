@@ -478,7 +478,7 @@ fail a case.
 
 | Language | Metric | Extra or missing attributes |
 |---|---|---|
-| Go (`otelhttp` v0.72) | `http.server.request.duration` | Extra `server.address`, `server.port`, `network.protocol.name` |
+| Go (`otelhttp` v0.73) | `http.server.request.duration`, `http.client.request.duration` | Extra `network.protocol.name`; no `server.address` / `server.port` on the server metric and no `url.scheme` on the client metric since v0.73 |
 | Node.js (`instrumentation-undici` 0.34) | `http.client.request.duration` (fetch / undici) | Extra `url.scheme` (the `node:http` client metric has none) |
 | Node.js | `http.client.request.duration` | `instrumentation-http` and `instrumentation-undici` both register the instrument, under different scopes and with different descriptions; the `/metrics` exposition has one family, so a single `# HELP` text is shown for both (dev review L3) |
 
@@ -528,6 +528,6 @@ fail a case.
   Python: the contrib gRPC instrumentation emits no RPC metrics (R7, amended).
 - Go `grpc.health_{check,watch}_no_span` pass since A7-go. In 0.2.0 the
   unary-server filter read `InterceptorInfo.Method`, which otelgrpc v0.56 left
-  empty, so health checks were traced. Since A2 the helper uses otelgrpc v0.72
+  empty, so health checks were traced. Since A2 the helper uses otelgrpc (v0.73 now)
   stats handlers **without** `WithFilter` (it would drop metrics too — design
   D5), and the A7 health sampler drops the spans while the RPC stays counted.

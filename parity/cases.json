@@ -4679,7 +4679,7 @@
       "id": "metrics.scrape_colliding_label_names_merged",
       "kind": "metrics_scrape",
       "requirement": "D1/A21",
-      "note": "Design D1 row \"Colliding label names\" (B7/A21 fix round): attribute keys that collide once sanitized (a.b, a_b) become one label, the values sorted and joined with ;, on data points and on target_info (Go's exporter; Prometheus rejects a repeated label name).",
+      "note": "Design D1 row \"Colliding label names\" (B7/A21 fix round): attribute keys that collide once sanitized (a.b, a_b) become one label, the values joined with ; in the order of the original keys, on data points and on target_info (Go's exporter; Prometheus rejects a repeated label name).",
       "env": {
         "OTEL_SERVICE_NAME": "parity-svc",
         "OTEL_RESOURCE_ATTRIBUTES": "x.y=1,x_y=2"
@@ -4708,32 +4708,32 @@
       }
     },
     {
-      "id": "metrics.scrape_colliding_label_values_sorted",
+      "id": "metrics.scrape_colliding_label_values_key_order",
       "kind": "metrics_scrape",
       "requirement": "D1/A21",
-      "note": "Design D1 row \"Colliding label names\" (final round): the merged values are sorted as strings, not ordered by key (Go exporter.go:652 and :692, slices.Sort(vals)): a.b=\"y\", a_b=\"x\" give a_b=\"x;y\"; the resource twin x.y=2, x_y=1 gives x_y=\"1;2\".",
+      "note": "Design D1 row \"Colliding label names\" (corrected 2026-12-07): the merged values follow the lexicographical order of the original keys (OTel specification v1.63.0, compatibility/prometheus_and_openmetrics.md \"Metric Attributes\", MUST), not the order of the values and not the insertion order: a_b=\"x\" then a.b=\"y\" give a_b=\"y;x\"; the resource twin x_y=1,x.y=2 gives x_y=\"2;1\". Was metrics.scrape_colliding_label_values_sorted.",
       "env": {
         "OTEL_SERVICE_NAME": "parity-svc",
-        "OTEL_RESOURCE_ATTRIBUTES": "x.y=2,x_y=1"
+        "OTEL_RESOURCE_ATTRIBUTES": "x_y=1,x.y=2"
       },
       "code": {},
       "expect": {
         "scrape": {
           "all": [
             {
-              "regex": "\nparity_collide_sorted_total\\{[^\n]*a_b=\"x;y\""
+              "regex": "\nparity_collide_order_total\\{[^\n]*a_b=\"y;x\""
             },
             {
-              "regex": "\ntarget_info\\{[^\n]*x_y=\"1;2\""
+              "regex": "\ntarget_info\\{[^\n]*x_y=\"2;1\""
             }
           ]
         }
       },
       "status": {
         "go": "pass",
-        "python": "pass",
-        "dotnet": "skip:no-upstream-dotnet-prom-label-order",
-        "nodejs": "pass"
+        "python": "xfail:SM4",
+        "dotnet": "pass",
+        "nodejs": "xfail:SM5"
       }
     },
     {
@@ -11461,7 +11461,7 @@
         "resource_schema_url": "https://opentelemetry.io/schemas/1.45.0"
       },
       "status": {
-        "go": "xfail:SM2",
+        "go": "pass",
         "python": "xfail:SM2",
         "dotnet": "xfail:SM2",
         "nodejs": "xfail:SM2"
@@ -11498,7 +11498,7 @@
         }
       },
       "status": {
-        "go": "xfail:SM3",
+        "go": "pass",
         "python": "xfail:SM4",
         "dotnet": "xfail:SM6",
         "nodejs": "xfail:SM5"
@@ -11527,7 +11527,7 @@
         }
       },
       "status": {
-        "go": "xfail:SM3",
+        "go": "pass",
         "python": "xfail:SM4",
         "dotnet": "xfail:SM6",
         "nodejs": "xfail:SM5"
@@ -11585,7 +11585,7 @@
         }
       },
       "status": {
-        "go": "xfail:SM3",
+        "go": "pass",
         "python": "xfail:SM4",
         "dotnet": "xfail:SM6",
         "nodejs": "xfail:SM5"
@@ -11625,7 +11625,7 @@
         }
       },
       "status": {
-        "go": "xfail:SM3",
+        "go": "pass",
         "python": "xfail:SM4",
         "dotnet": "xfail:SM6",
         "nodejs": "xfail:SM5"

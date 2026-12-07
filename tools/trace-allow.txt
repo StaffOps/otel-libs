@@ -67,8 +67,6 @@ DR13 pending DE12 docs (A50 docs pass; code and CI part applied 2026-11-27)
 # semconv-v1.45 (contract row A64): "SV<n> pending SM<x>" = no passing test cites the id yet
 # (a parity case with an xfail in any language is not evidence). Owner task from specs/semconv-v1.45/tasks.md
 # (Requirement column); it deletes its line when its tests cite the id (added by SM0, 2026-12-07).
-SV1 pending SM2 (parity case resource.schema_url_1_45 is xfail:SM2 in the four languages)
-SV2 pending SM3, SM4, SM5, SM6 (gRPC keys; parity cases grpc.*rpc_status_code*, grpc.rpc_*)
 SV3 pending SM3, SM4, SM5, SM6 (AWS messaging keys, one task per language)
 SV4 pending SM4, SM5, SM6 (pool metric names)
 SV5 pending SM3, SM4, SM5, SM6 (database and Redis citations moved to v1.45.0)
@@ -80,5 +78,3 @@ SV10 pending SM10, SM13 (demo, soak inputs, CHANGELOG; the parity release gates 
 SV11 pending SM14 (scope names)
 SV12 pending SM7, SM15 (one database span per API call)
 SV13 pending SM16 (core key inventory)
-SV14 pending SM17 (Go HTTP on otelhttp v0.73.0; parity case http.server_url_query_redacted guards the bump)
-SV15 pending SM17 (removed Go switches reported)

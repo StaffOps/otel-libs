@@ -114,10 +114,21 @@ a Labeler-only value makes the span say `503` and the metric
 change the server's value (`503` on both).
 
 The status is the first `WriteHeader`, else 200 on the first `Write`/`Flush`
-(otelhttp's rule); a body streamed with `io.Copy` (`ReadFrom`) before any
-`WriteHeader` counts as 200. 4xx responses get no `error.type`. The writer the
+(otelhttp's rule); a body streamed with `io.Copy` sends the 200 with its first
+byte, and a `WriteHeader(500)` after it is ignored. To answer 500 when the source
+fails, read the first bytes before you copy. 4xx responses get no `error.type`. The writer the
 handler receives still implements `http.Flusher` / `http.Hijacker` when the
 server's does.
+
+Server spans carry the parameter names of the query, never the values:
+`GET /orders?code=abc&page=2` gives `url.query` `code=REDACTED&page=REDACTED`
+([rules](README.md#newhttphandlerhandler-httphandler-operation-string-httphandler)).
+To search traces by a value that is safe to export, set it yourself:
+`trace.SpanFromContext(r.Context()).SetAttributes(attribute.Int("page", page))`.
+A handler you wrap with `otelhttp.NewHandler`, or an older helper with otelhttp
+v0.73.0 or newer, does not have this protection: it exports every value except
+five known signature parameters. Do not put the request URL in a panic value or
+an error you record: that text is exported as you wrote it.
 
 ---
 
@@ -139,16 +150,15 @@ A response with status 400 or more (or below 100) gives
 `http.client.request.duration` `error.type` = the status code (`502`), the same
 value as the client span; a transport error gives the Go error type
 (`net.OpError`). Node.js and .NET write no `error.type` on the metric for a
-status below 100 or of 600 and up; Go and Python do. An `error.type` you add to
-the client Labeler (`otelhttp.ContextWithClientLabeler`) wins on the metric for
-a status-code failure; on a transport error otelhttp's Go type name wins. The
-helper copies that Labeler when the request starts (a snapshot) and never
-modifies it: attributes added to your own Labeler after the request starts do
-not reach that request's metric, and reusing one Labeler across requests does
-not carry a status code from one to the next.
+status below 100 or of 600 and up; Go and Python do. Attributes you add to the
+client Labeler (`otelhttp.ContextWithClientLabeler`) reach the metric, also when
+you add them while the request runs. An `error.type` there does not win over
+otelhttp's on a failure (since v0.73; use another key). otelhttp never modifies
+your Labeler, so reusing one across requests carries no status code from one to
+the next.
 
-`NewHTTPTransport` returns an `http.RoundTripper` that is no longer an
-`*otelhttp.Transport`; `client.CloseIdleConnections()` still reaches the
+`NewHTTPTransport` returns an `http.RoundTripper` (otelhttp v0.73 no longer
+exports a `Transport` type); `client.CloseIdleConnections()` reaches the
 transport you wrapped.
 
 Pass the **span's** `ctx` (the one returned by `tracer.Start`), not
@@ -187,8 +197,8 @@ resp, err := pb.NewMyServiceClient(conn).MyMethod(ctx, req) // context in gRPC m
 
 The stats handlers cover unary and streaming RPCs. Metrics:
 `rpc.server.call.duration` / `rpc.client.call.duration` in seconds, with
-`rpc.method="pkg.Svc/Method"` (`OTEL_SEMCONV_STABILITY_OPT_IN=rpc/dup` emits the
-old `rpc.*.duration` set too).
+`rpc.method="pkg.Svc/Method"` and `rpc.status_code="NOT_FOUND"` (the span key
+too). The old `rpc.*.duration` set (milliseconds) can no longer be turned on.
 
 gRPC health RPCs (the whole `grpc.health.v1.Health` service: Check, Watch,
 List) are counted in `rpc.server.call.duration`; their server spans are dropped
@@ -210,7 +220,7 @@ and a normal outcome on the SERVER span. A handler returning a plain
 The status **description** of a failed RPC span is empty on both sides (task
 A37): otelgrpc would copy the gRPC status message there (the handler's text,
 or the peer's on the client), which can quote request values. The code,
-`error.type` and `rpc.response.status_code` are unchanged, and the caller
+`error.type` and `rpc.status_code` are unchanged, and the caller
 still gets the full status. Go writes no log record for it (there is no
 exception object); to keep the detail, log it in the handler or call
 `RecordFailure(ctx, err)` there (one correlated record, §3b):
@@ -339,11 +349,11 @@ the span's `trace_id` and `span_id`.
 
 **`error.type`.** The first non-empty `ErrorType() string` method along the
 `Unwrap` chain wins; an empty one at the top does not hide a deeper one.
-Otherwise `semconv.ErrorType` (semconv v1.43.0) is used: one `%w` wrapper is
-stripped; a pointer type prints the package name (`*fs.PathError`), a value
+Otherwise `semconv.ErrorType` (semconv v1.45.0) is used: one `%w` wrapper and an
+`errors.Join` of one error are stripped; a pointer type prints the package name (`*fs.PathError`), a value
 type the full import path (`github.com/<org>/app/orders.LimitError`).
 `errors.New` (`*errors.errorString`), several `%w` (`*fmt.wrapErrors`) and
-`errors.Join` (`*errors.joinError`) put unrelated failures in one bucket, so
+`errors.Join` of several errors (`*errors.joinError`) put unrelated failures in one bucket, so
 give application errors an `ErrorType()` method; it is also the way to get one
 value across languages. A typed-nil receiver whose `ErrorType()` panics falls
 back to `%T`, and its text is `<nil>`. The error tree is walked with cycle
@@ -535,7 +545,7 @@ Propagation (W3C TraceContext + Baggage) is automatic through
 `NewHTTPTransport`.
 
 Resulting trace for `POST /detect` in the [example apps](example/README.md)
-(recorded from the Collector, otelhttp v0.72):
+(recorded from the Collector):
 
 ```
 POST /detect                (go-api, Server)     ← NewHTTPHandler
@@ -756,7 +766,7 @@ return an error naming the option.
 | `deployment.environment.name` | `WithEnvironment` > `WithResourceAttributes[...]` > `OTEL_RESOURCE_ATTRIBUTES` > `ENVIRONMENT` > absent + one warning per process ([ADR-003](https://github.com/StaffOps/otel-libs/blob/main/specs/decisions/ADR-003-environment-unset-not-local.md)) |
 | `service.instance.id` | `WithResourceAttributes[...]` > `OTEL_RESOURCE_ATTRIBUTES` > a per-process UUID |
 | Blank identity values | Empty or whitespace-only (`service.name=`) at any level count as unset: the next level applies |
-| Other resource attributes | `WithResourceAttributes` > `OTEL_RESOURCE_ATTRIBUTES`; `telemetry.sdk.*` always the SDK's (a code value warns once, naming the key); an empty code key fails `Setup`; schema URL `https://opentelemetry.io/schemas/1.43.0` |
+| Other resource attributes | `WithResourceAttributes` > `OTEL_RESOURCE_ATTRIBUTES`; `telemetry.sdk.*` always the SDK's (a code value warns once, naming the key); an empty code key fails `Setup`; schema URL `https://opentelemetry.io/schemas/1.45.0` |
 | `OTEL_RESOURCE_ATTRIBUTES` parsing | Helper-owned: blank items ignored, split at the first `=`, values percent-decoded then trimmed; an item without `=`, with an empty or non-UTF-8 key, or a bad `%` escape is warned **by position only**, once per process. The SDK's own re-parse is kept from echoing items through `otel.Handle`. **Limitation:** the Go SDK providers still merge their own parse under the helper's resource, so a blank `deployment.environment.name=` comes back as `""` and a key with surrounding Unicode whitespace appears twice ([known gaps](https://github.com/StaffOps/otel-libs/blob/main/README.md#known-emitted-telemetry-gaps)) |
 | Sampler | Code ratio (`WithSampleRatio`, any value incl. 1.0) > `OTEL_TRACES_SAMPLER`/`_ARG` > `OTEL_HELPER_SAMPLE_RATIO` (only while `OTEL_TRACES_SAMPLER` is unset) > `parentbased_always_on`; health-drop wrapper on top |
 | Signals on/off | `OTEL_SDK_DISABLED=true` (no-op everything, one INFO line) / `OTEL_<SIGNAL>_EXPORTER` > `OTEL_HELPER_DISABLED_SIGNALS` (deprecated). A set standard variable — at least one valid entry, `none` included — keeps its signal out of the deprecated variable, and so does `WithMetricExporters` for metrics; unknown entries warn once. `WithDisabledSignals` entries are trimmed, lowercased and de-duplicated |
@@ -840,7 +850,9 @@ if err := otelredis.Instrument(rdb); err != nil { // once per client
 Span names and values since 0.3.0 (contract task A30), the same as Python and
 Node.js: Redis spans are `SET`, `SET GET` (pipeline) and `connect` (dial),
 not redisotel's `set` / `redis.pipeline set get` / `redis.dial`; AWS SNS
-spans carry `messaging.system="aws.sns"` (was `aws_sns`) and every AWS span
+and SQS spans carry `messaging.system.name` (`aws.sns`, `aws.sqs`) and, next to
+it, the older `messaging.system` (`aws.sns`, which was `aws_sns`; `aws_sqs`),
+which `OTEL_SEMCONV_STABILITY_OPT_IN=messaging` removes; every AWS span carries
 the request's `server.address`/`server.port` (SQS's queue URL is no longer
 `server.address`). `messaging.operation.name` is the AWS operation
 (`Publish` was `publish_input`). SQS and SNS send/publish spans are PRODUCER
@@ -849,9 +861,10 @@ CLIENT. The RPC keys are the legacy `rpc.system`, `rpc.service`,
 `rpc.method=<Operation>` by default, as Python and Node.js (0.3.0 release
 candidates wrote `rpc.system.name` and `rpc.method=<Service>/<Operation>`);
 set `OTEL_SEMCONV_STABILITY_OPT_IN=rpc` for the current keys or `rpc/dup`
-for both. `rpc/dup` also switches otelgrpc to dup, doubling the RPC metric
-series; `rpc` changes nothing for gRPC. HTTP body-size histograms are dropped
-unless `OTEL_HELPER_HTTP_OPT_IN_METRICS=true` (or `WithHTTPOptInMetrics(true)`);
+for both. Neither changes gRPC spans or metrics. The HTTP body sizes and
+`http.client.active_requests` are recorded only with
+`OTEL_HELPER_HTTP_OPT_IN_METRICS=true` (or `WithHTTPOptInMetrics(true)`, with
+`Setup` called before `NewHTTPHandler` / `NewHTTPTransport`);
 an application's own instrument of those names is kept. Update queries and
 dashboards on the old names, and the service-graph, spanmetrics and alert
 rules listed under "Trace-derived telemetry" in the migration guide.
@@ -1095,7 +1108,9 @@ For a local plaintext Collector use `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhos
 | `assignment mismatch: 2 variables but otelsql.Open returns 3 values` | `db, closeDB, err := otelsql.Open(...)` |
 
 Inspecting what is sent: `OTEL_TRACES_EXPORTER=otlp,console` (and the same for
-logs/metrics) prints every item on stdout as well.
+logs/metrics) prints every item on stdout as well. The format is the SDK's and
+has no compatibility guarantee: otel v1.48 writes attributes as `{"key":value}`
+instead of `{"Key":…,"Value":{"Type":…}}`. Do not parse it.
 
 ### SDK errors: response bodies and header values
 

@@ -41,7 +41,7 @@ func Test_OtlpProtocol_Tracing_Http_DeliversToV1Traces(t *testing.T) {
 		SampleRatio:     1.0,
 		OtlpProtocol:    ProtocolHTTP,
 	}
-	tp, err := configureTracing(context.Background(), resource.Default(), opts)
+	tp, _, err := configureTracing(context.Background(), resource.Default(), opts)
 	if err != nil {
 		t.Fatalf("configureTracing error = %v", err)
 	}

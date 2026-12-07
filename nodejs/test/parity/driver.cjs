@@ -706,7 +706,7 @@ async function kindMetricsScrape(c) {
   meter.createUpDownCounter('parity.inflight', { unit: '1' }).add(1);
   // B7/A21 fix round: colliding label names, suffix semantics, a mixed-case name.
   meter.createCounter('parity.collide').add(1, { 'a.b': 'x', a_b: 'y' });
-  meter.createCounter('parity.collide_sorted').add(1, { 'a.b': 'y', a_b: 'x' });
+  meter.createCounter('parity.collide_order').add(1, { a_b: 'x', 'a.b': 'y' });
   meter.createCounter('probe.bytes-sent', { unit: 'By' }).add(1);
   meter.createCounter('req.total.count').add(1);
   meter.createGauge('ratio.load', { unit: '1' }).record(1);
