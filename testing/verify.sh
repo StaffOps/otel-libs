@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --quick) quick=1 ;;
     # The go, py-* , node and dotnet steps then fail while a parity case is still
-    # skipped pending a task (CI does the same on release tags).
+    # xfail or skipped pending a task (CI does the same on release tags).
     --release) export PARITY_RELEASE=1 ;;
     --only)
       [ $# -ge 2 ] || { echo "--only needs a step name" >&2; exit 2; }

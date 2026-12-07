@@ -18,8 +18,8 @@ decision: ADR-008. Read the README before writing a case.
   `xfail:phase-c` is retired since C4), or a recorded .NET difference — a row
   of `specs/dotnet-otel-helper/design.md` D-NET15 (`skip:no-upstream-dotnet-…`,
   `skip:no-upstream-rpc-metrics`, `skip:no-prefork-model`,
-  `skip:no-detector-variable`); on this branch every `dotnet` status is `pass`
-  or a D-NET15 skip. A Node.js `skip` is
+  `skip:no-detector-variable`), or `xfail:<task-id>` for an open task of another
+  active spec (semconv `xfail:SM2`, `xfail:SM6`). A Node.js `skip` is
   either `skip:B<n>-<reason>` for an open Phase B task in
   `specs/nodejs-otel-helper/tasks.md`, or a recorded Node difference — a row
   of `specs/nodejs-otel-helper/design.md` D-JS14 (`skip:no-upstream-…`); see
@@ -44,7 +44,9 @@ decision: ADR-008. Read the README before writing a case.
   `-e PARITY_ONLY=<id>,<id>`; rebuild `fakeotlp-dotnet` when the receiver
   changed); they run every case.
 - Before a release tag, `testing/verify.sh --release` (`PARITY_RELEASE=1`)
-  fails while any status still names an open task (`xfail:*`, a Go/Python
-  task skip, `skip:B<n>-…`, .NET `skip:phase-c` or `skip:C<n>-…`).
+  fails while the language has an `xfail:*` or a skip that is not a recorded
+  difference, release candidates included. Recorded differences are exact lists
+  in the four runners; a new entry for a v1.45 key needs the owner's ruling
+  (`parity/README.md`).
 - Update the case count wherever docs state it (README parity section,
   CHANGELOG Internal) — grep for the old number.

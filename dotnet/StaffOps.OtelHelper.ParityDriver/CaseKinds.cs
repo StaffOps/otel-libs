@@ -622,6 +622,12 @@ internal static class CaseKinds
         var inboundTrace = traceparent?.Split('-') is { Length: 4 } parts ? parts[1] : null;
         snap["server_continues_inbound"] = inboundTrace is not null && servers.Count > 0 && servers.All(a => a.TraceId.ToHexString() == inboundTrace);
         SpanErrorType(snap, "server_span_error_type", servers);
+        SpanAttrs(snap, "server_span_attrs", servers);
+        if (run.Host.Services.GetRequiredService<TracerProvider>().GetResource().SchemaUrl is { Length: > 0 } schemaUrl)
+        {
+            snap["resource_schema_url"] = schemaUrl; // left out when the resource has none (SM1)
+        }
+
         snap["handler_child_spans"] = run.Spans.Ended().Count(a => a.DisplayName == "handler-child");
         var (_, text) = await ScrapeAsync(ListenerPort(run));
         snap["scrape"] = text;
@@ -662,6 +668,37 @@ internal static class CaseKinds
         sbyte or byte or short or ushort or int or uint or long or ulong => "<non-string:int64>",
         float or double or decimal => "<non-string:float64>",
         _ => "<non-string:slice>",
+    };
+
+    /// <summary>
+    /// Attributes of the first span into snap[field], each with its own JSON type (an int stays a number); left
+    /// out without a span (fixture fields server_span_attrs / client_span_attrs; SM1, 2026-12-07).
+    /// </summary>
+    private static void SpanAttrs(JsonObject snap, string field, List<Activity> spans)
+    {
+        if (spans.Count == 0)
+        {
+            return;
+        }
+
+        var attributes = new JsonObject();
+        foreach (var (key, value) in spans[0].TagObjects)
+        {
+            attributes[key] = AttrNode(value); // null stays: the OTLP exporter sends the key of a null tag
+        }
+
+        snap[field] = attributes;
+    }
+
+    private static JsonNode? AttrNode(object? value) => value switch
+    {
+        null => null,
+        string s => JsonValue.Create(s),
+        bool b => JsonValue.Create(b),
+        sbyte or byte or short or ushort or int or uint or long => JsonValue.Create(Convert.ToInt64(value, CultureInfo.InvariantCulture)),
+        float or double => JsonValue.Create(Convert.ToDouble(value, CultureInfo.InvariantCulture)),
+        Array items => new JsonArray(items.Cast<object?>().Select(AttrNode).ToArray()),
+        _ => JsonValue.Create(AttrString(value)),
     };
 
     private static List<Activity> ServerSpans(SpanCapture spans) => spans.Ended().Where(a => a.Kind == ActivityKind.Server).ToList();
@@ -722,6 +759,8 @@ internal static class CaseKinds
         snap["client_span_name"] = client.Count == 0 ? "none" : client[0].DisplayName;
         SpanErrorType(snap, "server_span_error_type", server);
         SpanErrorType(snap, "client_span_error_type", client);
+        SpanAttrs(snap, "server_span_attrs", server);
+        SpanAttrs(snap, "client_span_attrs", client);
         // Not a fixture field: every CLIENT span in end order, for task C11 (one CLIENT span per call).
         snap["client_span_names"] = ToJsonArray(client.Select(a => $"{a.Source.Name}:{a.DisplayName}"));
         var (_, text) = await ScrapeAsync(ListenerPort(run));

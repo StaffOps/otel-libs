@@ -5551,6 +5551,23 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **Parity groundwork for semconv v1.45 (2026-12-07, SM0, SM1).** No library
+  behavior changes.
+  - Expect keys `server_span_attrs`, `client_span_attrs` and
+    `resource_schema_url` in the four runners, and six cases (402 in total).
+    Five cover the 1.45.0 schema URL and the gRPC keys and are
+    `xfail:SM2`–`xfail:SM6` until each language lands;
+    `http.server_url_query_redacted` passes in all four.
+  - Release gates: Go, Python and Node.js now fail a release tag, release
+    candidates included, on any `xfail:*` and any skip that is not on the
+    runner's exact list of recorded differences. Before, only `skip:A…` (Go,
+    Python) and `skip:B…` (Node.js) failed. Each gate reads its own language.
+    The open `xfail:A51` statuses now block a release too.
+  - Matchers: in Go and Python, `prefix`, `regex` and `not_contains` on a
+    non-string value are a mismatch, as in Node.js and .NET; in Python a
+    boolean no longer equals 0 or 1.
+  - `tools/trace_matrix.py` tracks the `SV` requirements, and a parity case
+    that is an `xfail` in any language no longer counts as evidence.
 - **Go HTTP spans under a propagated-only parent (2026-12-07, A67).**
   - *Fixed:* `NewHTTPTransport` records its CLIENT span when the request
     context holds only a propagated span context (for example a consumer that

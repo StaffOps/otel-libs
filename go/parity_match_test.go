@@ -33,8 +33,8 @@ var snapshotSchema = map[string][]string{
 	"export":           {"received"},
 	"sampler":          {"sampled", "attributes"},
 	"propagation":      {"headers", "traceparent", "tracestate"},
-	"http_server":      {"server_spans", "server_continues_inbound", "response_statuses", "requests_counted", "handler_child_spans", "scrape", "server_span_error_type"},
-	"grpc_server":      {"server_spans", "rpcs_counted", "call_ok", "server_span_status", "server_span_name", "client_span_name", "server_span_error_type", "client_span_error_type"},
+	"http_server":      {"server_spans", "server_continues_inbound", "response_statuses", "requests_counted", "handler_child_spans", "scrape", "server_span_error_type", "server_span_attrs", "resource_schema_url"},
+	"grpc_server":      {"server_spans", "rpcs_counted", "call_ok", "server_span_status", "server_span_name", "client_span_name", "server_span_error_type", "client_span_error_type", "server_span_attrs", "client_span_attrs"},
 	"logging":          {},
 	"metrics_scrape":   {"scrape", "scrape_status"},
 	"metrics_listener": {"listener_statuses"},
@@ -210,6 +210,14 @@ func validateCase(c parityCase) []string {
 			}
 		}
 	}
+	for _, k := range []string{"server_span_attrs", "client_span_attrs"} {
+		if v, ok := c.Expect[k]; ok {
+			// Not a matcher on the whole object: the runners disagree on its text form.
+			if m, isMap := v.(map[string]any); !isMap || len(m) == 0 || isMatcher(m) {
+				errs = append(errs, fmt.Sprintf("%s must map attribute names to values or matchers", k))
+			}
+		}
+	}
 	errs = append(errs, checkMatcherDicts("expect", anyMapOf(c.Expect))...)
 	for _, lang := range []string{"go", "python", "dotnet", "nodejs"} {
 		if !validStatus.MatchString(c.Status[lang]) {
@@ -292,17 +300,111 @@ func walkRegexes(v any, fn func(string)) {
 	}
 }
 
+// recordedSkips are the accepted go differences (parity/README.md): no task
+// flips them, so they may ship. Every other skip must name a task.
+var recordedSkips = map[string]bool{
+	"skip:no-prefork-model":                        true,
+	"skip:no-detector-variable":                    true,
+	"skip:no-logger-name":                          true,
+	"skip:go-sdk-logs-env-values":                  true,
+	"skip:no-upstream-go-http-raw-path":            true,
+	"skip:no-upstream-go-otelhttp-active-requests": true,
+	"skip:no-upstream-go-otlptranslator-tokens":    true,
+	"skip:no-upstream-go-resource-env-merge":       true,
+}
+
+// taskSkip is a skip naming the task that flips it, of any spec: skip:A19-no-api, skip:SM3.
+var taskSkip = regexp.MustCompile(`^skip:[A-Z]+[0-9]+[a-z]?(-[A-Za-z0-9._-]+)?$`)
+
+func unrecordedSkip(status string) bool {
+	return strings.HasPrefix(status, "skip:") && !recordedSkips[status]
+}
+
+// pendingAtRelease lists the go statuses that must not ship: every xfail and
+// every skip that is not a recorded difference.
+func pendingAtRelease(cases []parityCase) []string {
+	var out []string
+	for _, c := range cases {
+		if st := c.Status["go"]; strings.HasPrefix(st, "xfail:") || unrecordedSkip(st) {
+			out = append(out, fmt.Sprintf("%s: status.go %q", c.ID, st))
+		}
+	}
+	return out
+}
+
+// TestParitySkipsNameTaskOrRecordedDifference: in every run, a go skip names a
+// task or is on the list above.
+func TestParitySkipsNameTaskOrRecordedDifference(t *testing.T) {
+	for _, c := range loadParityCases(t) {
+		if st := c.Status["go"]; unrecordedSkip(st) && !taskSkip.MatchString(st) {
+			t.Errorf("%s: status.go %q names no task and no recorded difference", c.ID, st)
+		}
+	}
+	for status, task := range map[string]bool{
+		"skip:A19-no-api": true, "skip:SM3": true, "skip:MT9c-driver": true, "skip:SFT4-no-api": true,
+		"skip:no-rpc-status-yet": false, "skip:pending-SM3": false, "skip:phase-b": false,
+	} {
+		if got := taskSkip.MatchString(status); got != task {
+			t.Errorf("%s: task skip=%v, want %v", status, got, task)
+		}
+	}
+}
+
 // TestParityNoTaskSkipsAtRelease fails a release build (PARITY_RELEASE=1)
-// while any case is still skipped pending a task ("skip:A…").
+// while any go status is an xfail or a skip that is not a recorded difference
+// (SM1). The other languages' gates check their own statuses.
 func TestParityNoTaskSkipsAtRelease(t *testing.T) {
 	if os.Getenv("PARITY_RELEASE") == "" {
 		t.Skip("set PARITY_RELEASE=1 for the release gate")
 	}
-	for _, c := range loadParityCases(t) {
-		for lang, st := range c.Status {
-			if strings.HasPrefix(st, "skip:A") {
-				t.Errorf("%s: status.%s %q still pending a task", c.ID, lang, st)
-			}
+	for _, p := range pendingAtRelease(loadParityCases(t)) {
+		t.Errorf("%s must not ship", p)
+	}
+}
+
+// TestParityReleaseGateStatuses: what the release gate rejects, on synthetic
+// cases (SM1); task prefixes of later specs need no change here.
+func TestParityReleaseGateStatuses(t *testing.T) {
+	for status, pending := range map[string]bool{
+		"xfail:A51": true, "xfail:SM3": true, "xfail:MT4": true, "xfail:MX5": true, "xfail:SFT4": true, "xfail:phase-c": true,
+		"skip:A19-no-api": true, "skip:SM3": true, "skip:MT4-driver": true, "skip:MX5-broker": true, "skip:SFT4-no-api": true,
+		"skip:phase-b": true, "skip:no-rpc-status-yet": true, "skip:pending-SM3": true,
+		"pass": false, "skip:no-prefork-model": false, "skip:go-sdk-logs-env-values": false,
+	} {
+		if got := len(pendingAtRelease([]parityCase{{ID: "x", Status: map[string]string{"go": status, "python": "pass"}}})) == 1; got != pending {
+			t.Errorf("%s: pending=%v, want %v", status, got, pending)
+		}
+		if p := pendingAtRelease([]parityCase{{ID: "x", Status: map[string]string{"go": "pass", "python": status}}}); len(p) != 0 {
+			t.Errorf("%s: another language's status is reported: %v", status, p)
+		}
+	}
+}
+
+// TestParitySpanAttrsSchema: the span-attribute expect keys map attribute
+// names to values or matchers; a matcher on the whole object is a fixture error.
+func TestParitySpanAttrsSchema(t *testing.T) {
+	status := map[string]string{"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}
+	raw := map[string]any{"id": 1, "kind": 1, "env": 1, "code": 1, "expect": 1, "status": 1}
+	attrs := map[string]any{"rpc.status_code": "OK", "rpc.system": map[string]any{"absent": true}}
+	for _, tt := range []struct {
+		kind, key string
+		value     any
+		valid     bool
+	}{
+		{"grpc_server", "server_span_attrs", attrs, true},
+		{"grpc_server", "client_span_attrs", attrs, true},
+		{"http_server", "server_span_attrs", attrs, true},
+		{"http_server", "resource_schema_url", "https://example.com/1", true},
+		{"http_server", "client_span_attrs", attrs, false},
+		{"grpc_server", "resource_schema_url", "https://example.com/1", false},
+		{"resolve", "server_span_attrs", attrs, false},
+		{"grpc_server", "server_span_attrs", "OK", false},
+		{"grpc_server", "server_span_attrs", map[string]any{}, false},
+		{"http_server", "server_span_attrs", map[string]any{"not_contains": "x"}, false},
+	} {
+		c := parityCase{ID: "x", Kind: tt.kind, Expect: map[string]any{tt.key: tt.value}, Status: status, raw: raw}
+		if errs := validateCase(c); (len(errs) == 0) != tt.valid {
+			t.Errorf("%s %s=%v: valid=%v, want %v (%v)", tt.kind, tt.key, tt.value, len(errs) == 0, tt.valid, errs)
 		}
 	}
 }
@@ -325,6 +427,7 @@ func TestParityMatcher(t *testing.T) {
 	ok := []map[string]any{
 		{"a": map[string]any{"prefix": "unknown_service"}, "n": float64(3), "warning": "OTEL_FOO"},
 		{"b": map[string]any{"absent": true}},
+		{"b": map[string]any{"not_contains": "x"}}, // holds on an absent field
 		{"a": map[string]any{"all": []any{map[string]any{"regex": "x$"}, map[string]any{"not_contains": "go"}}}},
 		{"warning_count": map[string]any{"OTEL_FOO": float64(2)}},
 	}
@@ -336,6 +439,9 @@ func TestParityMatcher(t *testing.T) {
 	bad := []map[string]any{
 		{"a": map[string]any{"not_contains": "unknown"}},
 		{"n": float64(4)},
+		{"n": map[string]any{"prefix": "3"}}, // text matchers apply to strings only
+		{"n": map[string]any{"regex": "3"}},
+		{"n": map[string]any{"not_contains": "x"}},
 		{"a": map[string]any{"regex": "("}}, // compile error → mismatch, not panic
 		{"warning_count": map[string]any{"OTEL_FOO": float64(1)}},
 	}
@@ -492,9 +598,15 @@ func matchValue(path string, want, got any, has bool) []string {
 		}
 		return out
 	}
-	s := fmt.Sprint(got)
+	// Text matchers apply to strings only: a present value of another type is a
+	// mismatch, never stringified (parity/README.md).
+	s, isStr := got.(string)
 	for _, op := range sortedKeys(m) {
 		arg := m[op]
+		if (op == "prefix" || op == "regex" || op == "not_contains") && has && !isStr {
+			out = append(out, fmt.Sprintf("%s: %s applies to strings, got %v", path, op, got))
+			continue
+		}
 		switch op {
 		case "absent":
 			if arg == true && has {

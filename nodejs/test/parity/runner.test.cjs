@@ -22,7 +22,7 @@
 //
 // Environment: FAKEOTLP_* (testing/README.md), PARITY_REQUIRE_FAKEOTLP (a
 // receiver-dependent case fails instead of skipping), PARITY_RELEASE (release
-// gate: no `skip:B…` left for nodejs), PARITY_CASES (fixture path).
+// gate: no `xfail:…` and only recorded-difference skips left for nodejs), PARITY_CASES (fixture path).
 
 const test = require('node:test');
 const { describe } = require('node:test');
@@ -35,7 +35,7 @@ const path = require('node:path');
 const tls = require('node:tls');
 const {
   CASES_PATH, PERMANENT_SKIPS, SCHEMA, NeedsReceiver,
-  loadCases, parseFixture, nodeStatus, validateCase, receiver, expand, destIps, childEnv, runCase, matchExpect, verdict,
+  loadCases, parseFixture, nodeStatus, pendingAtRelease, validateCase, receiver, expand, destIps, childEnv, runCase, matchExpect, verdict,
 } = require('./harness.cjs');
 
 // ── tests ───────────────────────────────────────────────────────────────
@@ -103,14 +103,57 @@ describe('parity fixture', () => {
     for (const c of CASES) assert.doesNotThrow(() => mapOptions(c.code), c.id);
   });
 
-  test('release gate: no nodejs case still skipped pending a task', { skip: process.env.PARITY_RELEASE ? false : 'set PARITY_RELEASE=1 for the release gate' }, () => {
-    const pending = CASES.filter((c) => nodeStatus(c).startsWith('skip:B')).map((c) => `${c.id}: ${nodeStatus(c)}`);
-    assert.deepEqual(pending, []);
+  test('release gate: no nodejs case still xfail or skipped pending a task', { skip: process.env.PARITY_RELEASE ? false : 'set PARITY_RELEASE=1 for the release gate' }, () => {
+    assert.deepEqual(pendingAtRelease(CASES), []); // SM1
   });
 });
 
 describe('parity harness (matcher and schema are test infrastructure)', () => {
   const base = { id: 'x', env: {}, code: {}, status: { go: 'pass', python: 'pass', dotnet: 'xfail:phase-c', nodejs: 'skip:B3-resolver' } };
+
+  test('release gate statuses: every xfail and every skip that is not a recorded difference (SM1)', () => {
+    const statuses = {
+      'xfail:A51': true, 'xfail:SM5': true, 'xfail:MT6': true, 'xfail:MX5': true, 'xfail:SFT6': true, 'xfail:phase-b': true,
+      'skip:B4a-resolver': true, 'skip:SM5': true, 'skip:MT6-driver': true, 'skip:MX5-broker': true, 'skip:SFT6-no-api': true, 'skip:phase-b': true,
+      'skip:no-rpc-status-yet': true, 'skip:pending-SM5': true,
+      pass: false, 'skip:no-upstream-rpc-metrics': false, 'skip:no-upstream-node-bin-padding': false,
+    };
+    for (const [status, pending] of Object.entries(statuses)) {
+      assert.deepEqual(pendingAtRelease([{ id: 'x', status: { go: 'pass', nodejs: status } }]), pending ? [`x: ${status}`] : [], status);
+      assert.deepEqual(pendingAtRelease([{ id: 'x', status: { go: status, nodejs: 'pass' } }]), [], status);
+    }
+  });
+
+  test('span attribute keys map attribute names to values or matchers (SM1)', () => {
+    const attrs = { 'rpc.status_code': 'OK', 'rpc.system': { absent: true } };
+    for (const [kind, key, value, valid] of [
+      ['grpc_server', 'server_span_attrs', attrs, true],
+      ['grpc_server', 'client_span_attrs', attrs, true],
+      ['http_server', 'server_span_attrs', attrs, true],
+      ['http_server', 'resource_schema_url', 'https://example.com/1', true],
+      ['http_server', 'client_span_attrs', attrs, false],
+      ['grpc_server', 'resource_schema_url', 'https://example.com/1', false],
+      ['resolve', 'server_span_attrs', attrs, false],
+      ['grpc_server', 'server_span_attrs', 'OK', false],
+      ['grpc_server', 'server_span_attrs', null, false],
+      ['grpc_server', 'server_span_attrs', {}, false],
+      ['http_server', 'server_span_attrs', { not_contains: 'x' }, false],
+    ]) {
+      const errs = validateCase({ ...base, kind, expect: { [key]: value } });
+      assert.equal(errs.length === 0, valid, `${kind} ${key} ${JSON.stringify(value)}: ${errs.join('; ')}`);
+    }
+  });
+
+  test('driver: an undefined attribute stays in the snapshot as null (the OTLP exporter sends its key)', () => {
+    const { spanAttrs } = require('./driver.cjs');
+    const exporter = { getFinishedSpans: () => [{ kind: 1, attributes: { a: undefined, b: 5, c: 'x' } }] };
+    const snap = {};
+    spanAttrs(snap, 'server_span_attrs', exporter, 1);
+    spanAttrs(snap, 'client_span_attrs', exporter, 2);
+    const read = JSON.parse(JSON.stringify(snap)); // as the runner reads it
+    assert.deepEqual(read, { server_span_attrs: { a: null, b: 5, c: 'x' } });
+    assert.ok(matchExpect({ server_span_attrs: { a: { absent: true } } }, read).length);
+  });
 
   test('operators', () => {
     const snap = { a: 'unknown_service:node', n: 3, log: 'x OTEL_FOO y', diagnostics: 'OTEL_FOO\nOTEL_FOO' };

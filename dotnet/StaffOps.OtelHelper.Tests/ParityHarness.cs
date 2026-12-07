@@ -50,8 +50,8 @@ internal static class ParityHarness
         ["export"] = new[] { "received" },
         ["sampler"] = new[] { "sampled", "attributes" },
         ["propagation"] = new[] { "headers", "traceparent", "tracestate" },
-        ["http_server"] = new[] { "server_spans", "server_continues_inbound", "response_statuses", "requests_counted", "handler_child_spans", "scrape", "server_span_error_type" },
-        ["grpc_server"] = new[] { "server_spans", "rpcs_counted", "call_ok", "server_span_status", "server_span_name", "client_span_name", "server_span_error_type", "client_span_error_type" },
+        ["http_server"] = new[] { "server_spans", "server_continues_inbound", "response_statuses", "requests_counted", "handler_child_spans", "scrape", "server_span_error_type", "server_span_attrs", "resource_schema_url" },
+        ["grpc_server"] = new[] { "server_spans", "rpcs_counted", "call_ok", "server_span_status", "server_span_name", "client_span_name", "server_span_error_type", "client_span_error_type", "server_span_attrs", "client_span_attrs" },
         ["logging"] = Array.Empty<string>(),
         ["metrics_scrape"] = new[] { "scrape", "scrape_status" },
         ["metrics_listener"] = new[] { "listener_statuses" },
@@ -205,6 +205,16 @@ internal static class ParityHarness
         if (expect.ContainsKey("received"))
         {
             ValidateReceived(expect["received"], errs);
+        }
+
+        foreach (var key in new[] { "server_span_attrs", "client_span_attrs" })
+        {
+            // Not a matcher on the whole object: the runners disagree on its text form.
+            if (expect.ContainsKey(key)
+                && !(expect[key] is JsonObject { Count: > 0 } attrs && !attrs.Any(kv => MatcherKeys.Contains(kv.Key))))
+            {
+                errs.Add($"{key} must map attribute names to values or matchers");
+            }
         }
 
         errs.AddRange(CheckMatchers("expect", expect));

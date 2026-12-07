@@ -30,8 +30,9 @@ jobs:
     env:
       # Parity release gate (parity/README.md): on the joint v* release tag (Go
       # and Python ship the contract together, ADR-004)
-      # TestParityNoTaskSkipsAtRelease fails while a case is still skipped
-      # pending a task; empty elsewhere (the test skips). A go/v* module tag
+      # TestParityNoTaskSkipsAtRelease fails while a status is an xfail or a
+      # skip that is not a recorded difference, release candidates included;
+      # empty elsewhere (the test skips). A go/v* module tag
       # does not trigger this workflow (tags above), so it runs no gate.
       PARITY_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '' }}
     # Redis for the A26 real-server tests (testing/docker-compose.yml redis-test).
@@ -297,8 +298,8 @@ jobs:
         working-directory: nodejs
     env:
       # Parity release gate (parity/README.md): on a nodejs/v* tag the runner's
-      # "release gate" test fails while a nodejs case is still skipped pending
-      # a task (skip:B…); empty elsewhere (the test skips).
+      # "release gate" test fails while a nodejs status is an xfail or a skip
+      # that is not a recorded difference; empty elsewhere (the test skips).
       PARITY_RELEASE: ${{ startsWith(github.ref, 'refs/tags/nodejs/v') && '1' || '' }}
     # Databases for @staffops/otel-helper-sql (task B10a) and Redis for
     # @staffops/otel-helper-redis (task B10b): the same throwaway credentials

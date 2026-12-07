@@ -29,8 +29,8 @@ const SCHEMA = {
   export: ['received'],
   sampler: ['sampled', 'attributes'],
   propagation: ['headers', 'traceparent', 'tracestate'],
-  http_server: ['server_spans', 'server_continues_inbound', 'response_statuses', 'requests_counted', 'handler_child_spans', 'scrape', 'server_span_error_type'],
-  grpc_server: ['server_spans', 'rpcs_counted', 'call_ok', 'server_span_status', 'server_span_name', 'client_span_name', 'server_span_error_type', 'client_span_error_type'],
+  http_server: ['server_spans', 'server_continues_inbound', 'response_statuses', 'requests_counted', 'handler_child_spans', 'scrape', 'server_span_error_type', 'server_span_attrs', 'resource_schema_url'],
+  grpc_server: ['server_spans', 'rpcs_counted', 'call_ok', 'server_span_status', 'server_span_name', 'client_span_name', 'server_span_error_type', 'client_span_error_type', 'server_span_attrs', 'client_span_attrs'],
   logging: [],
   metrics_scrape: ['scrape', 'scrape_status'],
   metrics_listener: ['listener_statuses'],
@@ -74,6 +74,13 @@ function loadCases(file = CASES_PATH) {
 /** The nodejs status (no per-version override exists for Node). */
 function nodeStatus(c) {
   return String(c.status?.nodejs ?? '');
+}
+
+/** nodejs statuses that must not ship: every xfail and every skip that is not a recorded difference (same rule as Go and Python). */
+function pendingAtRelease(cases) {
+  return cases
+    .filter((c) => nodeStatus(c).startsWith('xfail:') || (nodeStatus(c).startsWith('skip:') && !PERMANENT_SKIPS.has(nodeStatus(c))))
+    .map((c) => `${c.id}: ${nodeStatus(c)}`);
 }
 
 /** Objects that contain a matcher op may contain only matcher ops. */
@@ -154,6 +161,12 @@ function validateCase(c) {
         for (const f of Object.keys(want)) if (!RECORD_FIELDS.has(f)) errs.push(`received.${sig} field ${JSON.stringify(f)} unknown`);
       }
     }
+  }
+  for (const key of ['server_span_attrs', 'client_span_attrs']) {
+    if (!has(expect, key)) continue;
+    const names = isObject(expect[key]) ? Object.keys(expect[key]) : [];
+    // Not a matcher on the whole object: the runners disagree on its text form.
+    if (names.length === 0 || names.some((k) => MATCHER_KEYS.has(k))) errs.push(`${key} must map attribute names to values or matchers`);
   }
   errs.push(...checkMatchers('expect', expect));
   const status = isObject(c.status) ? c.status : {};
@@ -444,5 +457,5 @@ function verdict(c, snap, { requireReceiver = Boolean(process.env.PARITY_REQUIRE
 
 module.exports = {
   CASES_PATH, CHILD_TIMEOUT_MS, PERMANENT_SKIPS, SCHEMA, NeedsReceiver,
-  loadCases, parseFixture, nodeStatus, validateCase, receiver, expand, destIps, childEnv, runCase, matchExpect, verdict,
+  loadCases, parseFixture, nodeStatus, pendingAtRelease, validateCase, receiver, expand, destIps, childEnv, runCase, matchExpect, verdict,
 };

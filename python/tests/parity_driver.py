@@ -387,6 +387,15 @@ def _span_error_type(snap: dict, field: str, exporter, kind) -> None:
     snap[field] = "none"
 
 
+def _span_attrs(snap: dict, field: str, exporter, kind) -> None:
+    """Attributes of the first span of ``kind`` into ``snap[field]``, each with its own JSON type (an int stays a
+    number); left out without such a span (fixture fields server_span_attrs / client_span_attrs; SM1, 2026-12-07)."""
+    for s in exporter.get_finished_spans():
+        if s.kind == kind:
+            snap[field] = dict(s.attributes or {})
+            return
+
+
 def _client_span_name(exporter) -> str:
     """Name of the first CLIENT span, or "none" (fixture field client_span_name; A30, 2026-11-08)."""
     from opentelemetry.trace import SpanKind
@@ -465,6 +474,9 @@ def kind_http_server(case: dict) -> dict:
     snap["server_spans"] = _server_spans(exporter)
     snap["server_continues_inbound"] = _server_continues_inbound(exporter, case["input"].get("traceparent"))
     _span_error_type(snap, "server_span_error_type", exporter, SpanKind.SERVER)
+    _span_attrs(snap, "server_span_attrs", exporter, SpanKind.SERVER)
+    if schema_url := trace.get_tracer_provider().resource.schema_url:  # left out when the resource has none (SM1)
+        snap["resource_schema_url"] = schema_url
     snap["handler_child_spans"] = sum(1 for s in exporter.get_finished_spans() if s.name == "handler-child")
     snap["scrape"] = _scrape()
     snap["requests_counted"] = _scrape_count(r"^http_server(_request)?_duration[a-z_]*_count[{ ]")
@@ -542,6 +554,8 @@ def kind_grpc_server(case: dict) -> dict:
 
     _span_error_type(snap, "server_span_error_type", exporter, SpanKind.SERVER)
     _span_error_type(snap, "client_span_error_type", exporter, SpanKind.CLIENT)
+    _span_attrs(snap, "server_span_attrs", exporter, SpanKind.SERVER)
+    _span_attrs(snap, "client_span_attrs", exporter, SpanKind.CLIENT)
     snap["rpcs_counted"] = _scrape_count(r"^rpc_server(_call)?_duration[a-z_]*_count[{ ]")
     _flush_and_shutdown()
     return snap

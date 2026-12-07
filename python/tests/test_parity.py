@@ -46,9 +46,9 @@ _SCHEMA = {
     "sampler": {"sampled", "attributes"},
     "propagation": {"headers", "traceparent", "tracestate"},
     "http_server": {"server_spans", "server_continues_inbound", "response_statuses", "requests_counted", "handler_child_spans", "scrape",
-                    "server_span_error_type"},
+                    "server_span_error_type", "server_span_attrs", "resource_schema_url"},
     "grpc_server": {"server_spans", "rpcs_counted", "call_ok", "server_span_status", "server_span_name", "client_span_name",
-                    "server_span_error_type", "client_span_error_type"},
+                    "server_span_error_type", "client_span_error_type", "server_span_attrs", "client_span_attrs"},
     "logging": set(),
     "metrics_scrape": {"scrape", "scrape_status"},
     "metrics_listener": {"listener_statuses"},
@@ -65,6 +65,10 @@ _INPUT_SCHEMA = {
 _SIGNALS = {"traces", "metrics", "logs"}
 _RECORD_FIELDS = {"proto", "tls", "port", "path", "raw_path", "encoding", "headers", "timeout_ms", "absent"}
 _MATCHER_KEYS = {"prefix", "regex", "absent", "not_contains", "all", "lte", "gte"}
+# Accepted python differences (parity/README.md): no task flips them, so they may ship. Every other skip names a task.
+_RECORDED_SKIPS = {"skip:no-upstream-rpc-metrics", "skip:no-upstream-python-case-preserving-names",
+                   "skip:no-upstream-python-prom-scope-labels"}
+_TASK_SKIP_RE = re.compile(r"^skip:[A-Z]+[0-9]+[a-z]?(-[A-Za-z0-9._-]+)?$")  # a task of any spec: skip:A19-no-api, skip:SM4
 _STATUS_RE = re.compile(r"^(pass|xfail:[A-Za-z0-9.-]+|skip:[A-Za-z0-9._-]+)$")
 
 
@@ -163,6 +167,11 @@ def validate_case(case: dict) -> list[str]:
                     errs.append(f"received.{sig} must be an object")
                     continue
                 errs += [f"received.{sig} field {f!r} unknown" for f in want if f not in _RECORD_FIELDS]
+    for key in ("server_span_attrs", "client_span_attrs"):
+        attrs = expect.get(key)
+        # Not a matcher on the whole object: the runners disagree on its text form.
+        if key in expect and not (isinstance(attrs, dict) and attrs and not _MATCHER_KEYS & attrs.keys()):
+            errs.append(f"{key} must map attribute names to values or matchers")
     errs += _check_matchers("expect", expect)
     status = case.get("status") if isinstance(case.get("status"), dict) else {}
     for lang in ("go", "python", "dotnet", "nodejs"):
@@ -304,7 +313,9 @@ def parity_results(request) -> dict[str, dict]:
 # ── matching (mirrors go/parity_match_test.go) ────────────────────────────
 
 def _norm(v):
-    if isinstance(v, bool) or v is None or isinstance(v, str):
+    if isinstance(v, bool):
+        return ("bool", v)  # True == 1 in Python; the fixture keeps booleans and numbers apart
+    if v is None or isinstance(v, str):
         return v
     if isinstance(v, (int, float)):
         return float(v)
@@ -324,10 +335,13 @@ def _match_value(path: str, want, got, has: bool) -> list[str]:
         gd = got if isinstance(got, dict) else {}
         return [m for k in sorted(want) for m in _match_value(f"{path}.{k}", want[k], gd.get(k), k in gd)]
     out = []
-    text = "" if got is None else str(got)
+    # Text matchers apply to strings only: a present value of another type is a mismatch, never stringified (parity/README.md).
+    text = got if isinstance(got, str) else ""
     for op in sorted(want):
         arg = want[op]
-        if op == "absent":
+        if op in ("prefix", "regex", "not_contains") and has and not isinstance(got, str):
+            out.append(f"{path}: {op} applies to strings, got {got!r}")
+        elif op == "absent":
             if arg is True and has:
                 out.append(f"{path}: want absent, got {got!r}")
             if arg is False and not has:
@@ -436,10 +450,30 @@ def test_parity(case: dict, parity_results: dict) -> None:
     assert not mismatches, "\n  ".join([f"parity case {case['id']} failed:"] + mismatches)
 
 
+def _own_statuses(cases: list[dict]) -> list[tuple[str, str]]:
+    """(where, status) of every python status, ``python@sdk>=`` overrides included."""
+    return [(f"{c['id']}: {k}={v}", v) for c in cases for k, v in c["status"].items()
+            if k == "python" or k.startswith("python@")]
+
+
+def _unrecorded_skip(status: str) -> bool:
+    return status.startswith("skip:") and status not in _RECORDED_SKIPS
+
+
+def _pending_at_release(cases: list[dict]) -> list[str]:
+    """Python statuses that must not ship: every xfail and every skip that is not a recorded difference.
+    The other languages' gates check their own statuses."""
+    return [where for where, s in _own_statuses(cases) if s.startswith("xfail:") or _unrecorded_skip(s)]
+
+
+def test_every_skip_names_a_task_or_a_recorded_difference() -> None:
+    assert not [where for where, s in _own_statuses(_CASES) if _unrecorded_skip(s) and not _TASK_SKIP_RE.match(s)]
+
+
 @pytest.mark.skipif(not os.environ.get("PARITY_RELEASE"), reason="set PARITY_RELEASE=1 for the release gate")
 def test_no_task_skips_at_release() -> None:
-    """A release build fails while any case is still skipped pending a task ("skip:A…")."""
-    pending = [f"{c['id']}: {k}={v}" for c in _CASES for k, v in c["status"].items() if str(v).startswith("skip:A")]
+    """A release build fails while any python status is an xfail or a skip that is not a recorded difference (SM1)."""
+    pending = _pending_at_release(_CASES)
     assert not pending
 
 
@@ -462,16 +496,61 @@ class TestHarness:
                               '"input": {"requests": ["/"], "response_status": ' + literal + '}}')
             assert (validate_case(case) == []) is valid, literal
 
+    @pytest.mark.parametrize(("status", "pending"), [
+        ("xfail:A51", True), ("xfail:SM4", True), ("xfail:MT5", True), ("xfail:MX5", True), ("xfail:SFT5", True),
+        ("xfail:phase-c", True), ("skip:A19-no-api", True), ("skip:SM4", True), ("skip:MT5-driver", True),
+        ("skip:MX5-broker", True), ("skip:SFT5-no-api", True), ("skip:phase-b", True),
+        ("skip:no-rpc-status-yet", True), ("skip:pending-SM4", True),
+        ("pass", False), ("skip:no-upstream-rpc-metrics", False),
+    ])
+    def test_release_gate_statuses(self, status, pending):
+        # SM1: what the release gate rejects; task prefixes of later specs need no change here.
+        assert bool(_pending_at_release([{"id": "x", "status": {"python": status}}])) is pending
+        assert bool(_pending_at_release([{"id": "x", "status": {"python": "pass", "python@sdk>=1.43": status}}])) is pending
+        assert not _pending_at_release([{"id": "x", "status": {"python": "pass", "go": status, "nodejs": status}}])
+
+    @pytest.mark.parametrize(("status", "task"), [
+        ("skip:A19-no-api", True), ("skip:SM4", True), ("skip:MT9c-driver", True), ("skip:SFT5-no-api", True),
+        ("skip:no-rpc-status-yet", False), ("skip:pending-SM4", False), ("skip:phase-b", False),
+    ])
+    def test_task_skip_form(self, status, task):
+        assert bool(_TASK_SKIP_RE.match(status)) is task
+
+    def test_span_attrs_schema(self):
+        base = {"id": "x", "env": {}, "code": {}, "status": dict.fromkeys(("go", "python", "dotnet", "nodejs"), "pass")}
+        attrs = {"rpc.status_code": "OK", "rpc.system": {"absent": True}}
+        for kind, key, value, valid in (
+            ("grpc_server", "server_span_attrs", attrs, True),
+            ("grpc_server", "client_span_attrs", attrs, True),
+            ("http_server", "server_span_attrs", attrs, True),
+            ("http_server", "resource_schema_url", "https://example.com/1", True),
+            ("http_server", "client_span_attrs", attrs, False),
+            ("grpc_server", "resource_schema_url", "https://example.com/1", False),
+            ("resolve", "server_span_attrs", attrs, False),
+            ("grpc_server", "server_span_attrs", "OK", False),
+            ("grpc_server", "server_span_attrs", None, False),
+            ("grpc_server", "server_span_attrs", {}, False),
+            ("http_server", "server_span_attrs", {"not_contains": "x"}, False),
+        ):
+            assert (validate_case({**base, "kind": kind, "expect": {key: value}}) == []) is valid, (kind, key, value)
+
     def test_operators(self):
         snap = {"a": "unknown_service:python", "n": 3, "log": "x OTEL_FOO y", "diagnostics": "OTEL_FOO\nOTEL_FOO"}
         assert match_expect({"a": {"prefix": "unknown_service"}, "n": 3, "warning": "OTEL_FOO"}, snap) == []
         assert match_expect({"b": {"absent": True}}, snap) == []
+        assert match_expect({"b": {"not_contains": "x"}}, snap) == []  # holds on an absent field
         assert match_expect({"a": {"all": [{"regex": "python$"}, {"not_contains": "go"}]}}, snap) == []
         assert match_expect({"warning_count": {"OTEL_FOO": 2}}, snap) == []
         assert match_expect({"warning_count": {"OTEL_FOO": 1}}, snap)
         assert match_expect({"a": {"not_contains": "python"}}, snap)
         assert match_expect({"a": {"regex": "("}}, snap)  # bad regex → mismatch, not a crash
         assert match_expect({"n": 4}, snap)
+        for op in ("prefix", "regex", "not_contains"):  # text matchers apply to strings only
+            assert match_expect({"n": {op: "3" if op != "not_contains" else "x"}}, snap), op
+        assert match_expect({"b": True}, {"b": 1})  # a boolean is not a number, at any depth
+        assert match_expect({"b": 0}, {"b": False})
+        assert match_expect({"b": [1]}, {"b": [True]})
+        assert match_expect({"b": [True, 1]}, {"b": [True, 1.0]}) == []
 
     def test_unexpected_error_fails_unless_expected(self):
         assert match_expect({}, {"error": "boom"}) == ["unexpected error: boom"]

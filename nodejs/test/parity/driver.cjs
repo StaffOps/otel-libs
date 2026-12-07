@@ -389,6 +389,16 @@ function spanErrorType(snap, field, exporter, kind) {
 }
 
 /**
+ * Attributes of the first span of `kind` into `snap[field]`, each with its own JSON type (a number stays a
+ * number); left out without such a span (fixture fields server_span_attrs / client_span_attrs; SM1, 2026-12-07).
+ * An undefined value becomes null: JSON would drop the key, the OTLP exporter sends it.
+ */
+function spanAttrs(snap, field, exporter, kind) {
+  const span = exporter.getFinishedSpans().find((s) => s.kind === kind);
+  if (span !== undefined) snap[field] = Object.fromEntries(Object.entries(span.attributes).map(([k, v]) => [k, v ?? null]));
+}
+
+/**
  * A string error.type as is; any other type is "<non-string:T>" (T: bool, int64, float64 or slice, the same
  * vocabulary in the four drivers), so a number 500 never matches "500".
  */
@@ -540,6 +550,10 @@ async function kindHttpServer(c) {
   snap.server_spans = serverSpans(exporter);
   snap.server_continues_inbound = serverContinuesInbound(exporter, c.input?.traceparent);
   spanErrorType(snap, 'server_span_error_type', exporter, SPAN_KIND_SERVER);
+  spanAttrs(snap, 'server_span_attrs', exporter, SPAN_KIND_SERVER);
+  need(testingApi, ['getResource'], 'B3', '@staffops/otel-helper/testing');
+  const schemaUrl = testingApi.getResource()?.schemaUrl;
+  if (schemaUrl) snap.resource_schema_url = schemaUrl; // left out when the resource has none (SM1)
   snap.handler_child_spans = exporter.getFinishedSpans().filter((s) => s.name === 'handler-child').length;
   const { text } = await scrape();
   snap.scrape = text;
@@ -648,6 +662,8 @@ async function kindGrpcServer(c) {
   snap.client_span_name = clientSpanName(exporter);
   spanErrorType(snap, 'server_span_error_type', exporter, SPAN_KIND_SERVER);
   spanErrorType(snap, 'client_span_error_type', exporter, SPAN_KIND_CLIENT);
+  spanAttrs(snap, 'server_span_attrs', exporter, SPAN_KIND_SERVER);
+  spanAttrs(snap, 'client_span_attrs', exporter, SPAN_KIND_CLIENT);
   snap.rpcs_counted = await scrapeCount(/^rpc_server(_call)?_duration[a-z_]*_count[{ ]/);
   await shutdown();
   return snap;
@@ -897,4 +913,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { CODE_KEYS, KINDS, classify, mapOptions, need, grpcTimeoutMs, signalOf, DRIVER: path.resolve(__filename) };
+module.exports = { CODE_KEYS, KINDS, classify, mapOptions, need, grpcTimeoutMs, signalOf, spanAttrs, DRIVER: path.resolve(__filename) };

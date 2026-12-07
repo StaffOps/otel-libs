@@ -10,7 +10,7 @@ not linked from the "Shipped (historical" item of specs/README.md), in one of
 these forms:
   "### R1 — ...", "### SR4 — ..."          (heading, levels 2-4)
   "- **G3** ...", "- **RT2 Guard** ..."    (bold bullet)
-with a prefix R, G, P, SR, RT, JS or DN. A requirement's text runs to the next
+with a prefix R, G, P, SR, SV, RT, JS, DN or DR. A requirement's text runs to the next
 definition or heading; it is a SHALL requirement when that text contains
 "SHALL".
 
@@ -26,8 +26,9 @@ Citations (word-bounded id, T-D4):
 Agent tooling directories (.claude/, holding worktree copies of the repo) and
 .git/ are never searched.
   * parity/cases.json: a case's "id", "requirement" or "note" field, counted
-    only when the case passes in at least one language (an xfail/skip-only
-    case is not evidence)
+    only when the case passes in at least one language and is an xfail in none
+    (a requirement some language still fails is not covered; a skip-only case
+    is not evidence either)
   * testing/e2e/** text files (go.sum excluded)
 
 In the test files (the Go, Python and tools test globs above) only lines from
@@ -59,7 +60,7 @@ from pathlib import Path
 
 from speclib import REPO_ROOT, active_spec_dirs, rel
 
-ID_PATTERN = r"(?:SR|RT|JS|DN|DR|R|G|P)\d+"
+ID_PATTERN = r"(?:SR|SV|RT|JS|DN|DR|R|G|P)\d+"
 DEF_HEADING_RE = re.compile(rf"^#{{2,4}}\s+({ID_PATTERN})\b")
 DEF_BULLET_RE = re.compile(rf"^\s*[-*]\s+\*\*({ID_PATTERN})\b")
 HEADING_RE = re.compile(r"^#{1,6}\s")
@@ -219,7 +220,8 @@ def collect_citations(root: Path, reqs: dict[str, Requirement]) -> None:
     if cases_path.is_file():
         cases = json.loads(cases_path.read_text(encoding="utf-8"))["cases"]
         for case in cases:
-            if "pass" not in (case.get("status") or {}).values():
+            statuses = [str(s) for s in (case.get("status") or {}).values()]
+            if "pass" not in statuses or any(s.startswith("xfail:") for s in statuses):
                 continue
             blob = " ".join(str(case.get(k, "")) for k in ("id", "requirement", "note"))
             for rid in set(rx.findall(blob)):

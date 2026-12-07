@@ -38,12 +38,24 @@ suite runs every case. **`cases.json` is hand-maintained**: edit it directly
 | `export` | — | Setup, emit one span + counter + log, shut down, read the receiver | `received{traces,metrics,logs}` → records `{proto, tls, port, path, raw_path, encoding, headers, timeout_ms}` (`path` decoded, `raw_path` as sent with escapes kept; `timeout_ms` from the gRPC `grpc-timeout` header) |
 | `sampler` | `scenario`: `root`, `remote_sampled`, `remote_unsampled`, `remote_sampled_debug_tracestate`, `remote_sampled_debug_baggage`, `local_child_of_root`, `local_child_of_remote_unsampled` | Start one span | `sampled`, `attributes` |
 | `propagation` | `traceparent`, `tracestate` (an inbound context, strings; added 2026-11-19, A49; read by the Go, Python and Node.js drivers, no case uses them yet — the first one waits for .NET task C22) | Extract the inbound context with the configured propagator (none without `input`), then inject inside `parity-span`, started under it, with baggage `parity=1`. .NET does not read the input yet (task C22 of `specs/dotnet-otel-helper/tasks.md`, parked). *Updated 2026-11-30 (C22):* the .NET driver reads it too; case `propagation.traces_disabled_inbound_passed_unchanged` uses it, in every language | `headers` (sorted names), `traceparent`, `tracestate` (the injected values; absent when not injected; added 2026-11-19, A49; no case asserts them yet) |
-| `http_server` | `requests`, `traceparent`, `child_span`, `allow_server_error` (fix round 2 of C10, 2026-11-10: without it a 5xx response is an adapter error in every driver, so a failing request cannot satisfy `server_spans: 0` or `requests_counted`), `response_status` (a JSON integer literal from 200 to 599 — `500.0` and `5e2` are rejected, 1xx is undefined: the status the handler answers, without an exception; a 5xx also needs `allow_server_error`; unset, the handler answers as before; added 2026-11-18, design D16) | Serve the requests through the helper's HTTP server instrumentation; optionally the handler starts `handler-child` | `response_statuses` (each request's HTTP status), `server_spans`, `server_continues_inbound` (a SERVER span exists and every SERVER span is in the inbound `traceparent`'s trace; added 2026-11-10, C10 fix round 1), `handler_child_spans`, `requests_counted` (HTTP server duration `_count` from the helper's `/metrics`), `scrape` (that `/metrics` text; added 2026-11-02, Node B7), `server_span_error_type` (the `error.type` attribute of the first SERVER span, when it is a string; a value of another type is reported as `<non-string:T>` with T `bool`, `int64`, `float64` or `slice`, so it never matches a string; `none` without a SERVER span; left out of the snapshot when the span has no `error.type`, so `{"absent": true}` asserts "a span, no attribute"; added 2026-11-18, design D16, R12) |
-| `grpc_server` | `method` | One call on an instrumented server (`/parity.v1.Echo/NotFound` answers NOT_FOUND; added 2026-11-02, A22; `/parity.v1.Echo/FailedPrecondition` and `/parity.v1.Echo/Internal` answer FAILED_PRECONDITION and INTERNAL; added 2026-11-18, design D16) | `server_spans`, `rpcs_counted`, `call_ok`, `server_span_status` (status code of the first SERVER span: `UNSET`, `ERROR`, `OK`, or `none`; added 2026-11-02, A22), `server_span_name` (name of the first SERVER span, or `none`; added 2026-11-05, A30), `client_span_name` (the same for the first CLIENT span; added 2026-11-08, A30), `server_span_error_type` / `client_span_error_type` (the `error.type` of the first SERVER / CLIENT span, with the `http_server` rule: `none` without the span, left out when the span has none; added 2026-11-18, design D16, R12) |
+| `http_server` | `requests`, `traceparent`, `child_span`, `allow_server_error` (fix round 2 of C10, 2026-11-10: without it a 5xx response is an adapter error in every driver, so a failing request cannot satisfy `server_spans: 0` or `requests_counted`), `response_status` (a JSON integer literal from 200 to 599 — `500.0` and `5e2` are rejected, 1xx is undefined: the status the handler answers, without an exception; a 5xx also needs `allow_server_error`; unset, the handler answers as before; added 2026-11-18, design D16) | Serve the requests through the helper's HTTP server instrumentation; optionally the handler starts `handler-child` | `response_statuses` (each request's HTTP status), `server_spans`, `server_continues_inbound` (a SERVER span exists and every SERVER span is in the inbound `traceparent`'s trace; added 2026-11-10, C10 fix round 1), `handler_child_spans`, `requests_counted` (HTTP server duration `_count` from the helper's `/metrics`), `scrape` (that `/metrics` text; added 2026-11-02, Node B7), `server_span_error_type` (the `error.type` attribute of the first SERVER span, when it is a string; a value of another type is reported as `<non-string:T>` with T `bool`, `int64`, `float64` or `slice`, so it never matches a string; `none` without a SERVER span; left out of the snapshot when the span has no `error.type`, so `{"absent": true}` asserts "a span, no attribute"; added 2026-11-18, design D16, R12), `server_span_attrs` (below), `resource_schema_url` (the schema URL of the installed provider's resource; left out when it has none; assert `server_spans` ≥ 1 with it, because Go reads it from a recorded span; both added 2026-12-07, semconv SM1) |
+| `grpc_server` | `method` | One call on an instrumented server (`/parity.v1.Echo/NotFound` answers NOT_FOUND; added 2026-11-02, A22; `/parity.v1.Echo/FailedPrecondition` and `/parity.v1.Echo/Internal` answer FAILED_PRECONDITION and INTERNAL; added 2026-11-18, design D16) | `server_spans`, `rpcs_counted`, `call_ok`, `server_span_status` (status code of the first SERVER span: `UNSET`, `ERROR`, `OK`, or `none`; added 2026-11-02, A22), `server_span_name` (name of the first SERVER span, or `none`; added 2026-11-05, A30), `client_span_name` (the same for the first CLIENT span; added 2026-11-08, A30), `server_span_error_type` / `client_span_error_type` (the `error.type` of the first SERVER / CLIENT span, with the `http_server` rule: `none` without the span, left out when the span has none; added 2026-11-18, design D16, R12), `server_span_attrs` / `client_span_attrs` (below; added 2026-12-07, semconv SM1) |
 | `logging` | optional `attributes` (an object of strings: the record's attributes, emitted in key order — Go `Warn(msg, k, v, …)`, Python `extra=`, Node.js `warn(msg, attributes)`, .NET the record state; added 2026-11-11, .NET C13), optional `in_span` (a boolean: the record is emitted inside a valid, non-recording span context with the fixed ids trace `4bf92f3577b34da6a3ce929d0e0e4736`, span `00f067aa0ba902b7`, whatever tracer is installed — Go `trace.ContextWithSpanContext` + `WarnContext`, Python `trace.use_span(NonRecordingSpan(…))`, Node.js `context.with(trace.setSpan(…, trace.wrapSpanContext(…)))`, .NET an `Activity` whose parent is the fixed span (its own span id cannot be set); added 2026-11-11, .NET C14a round 3, fixed ids round 4) | Emit one WARN record `parity-console-record` through the helper's logger | (common fields) |
 | `metrics_scrape` | — | Increment `parity.requests` and `parity.payload` (unit `By`, by 5; added 2026-11-02, Node B7), record the Gauge `parity.utilization` (unit `1`, 0.5) and add 1 to the UpDownCounter `parity.inflight` (unit `1`; both A21), scrape the helper's `/metrics` | `scrape`, `scrape_status` (HTTP status of the mounted handler: 503 before/after/failed setup, 200 when Prometheus is deliberately inactive — design "Mounted /metrics handler status") |
 | `metrics_listener` | `requests` (`"METHOD /path"` strings); optional `connect_host`: `"127.0.0.1"` (the default) or `"localhost"` (the runner connects to every address the resolver returns and sends `Host: localhost`; added 2026-11-11, .NET C12 fix round 1) | Set `OTEL_HELPER_METRICS_PORT` to a free port, set up, send each request to the helper's own listener (added 2026-11-02, A21) | `listener_statuses` (HTTP status per request) |
 | `fork` | — | Python: import the helper, `os.fork()` twice, set up in each child (gunicorn `post_fork` model). Node.js: `cluster.fork()` twice, set up in each worker (design D-JS13). Go: `skip:no-prefork-model` | `instance_ids`, `instance_ids_distinct` |
+
+`server_span_attrs` / `client_span_attrs`: the attributes of the first SERVER /
+CLIENT span, each with its own JSON type (an integer `5` never matches `"5"`);
+an attribute without a value is `null`, not absent; the object is
+left out without such a span. The expectation maps attribute names to values or
+matchers (`{"rpc.status_code": "OK", "rpc.system": {"absent": true}}`) and is
+partial: attributes it does not name are not checked. An empty object, or a
+matcher on the whole object (`{"not_contains": …}`), is a fixture error: the
+runners disagree on an object's text form, so a case cannot sweep every
+attribute: it names the keys that can carry the value
+(`http.server_url_query_redacted`). `{"absent": true}` also holds without a span: assert a present
+attribute of the same span (or `server_spans`) with it.
 
 Common fields, every kind: `error` (present only when setup failed),
 `diagnostics` (structured capture: Go — otel error handler, otel internal
@@ -98,7 +110,7 @@ what reached the wire), never from resolved options.
 | `"field": value` | exact (numbers compare as floats, lists in order) |
 | `{"prefix": "…"}` / `{"regex": "…"}` | prefix / regex search (Go `regexp`, Python `re.search`, JS `RegExp` with the `u` flag). Dialect: the common subset of RE2, Python `re` and JS — no inline flags (`(?i)`), lookaround or backreferences |
 | `{"absent": true}` | field not present |
-| `{"not_contains": "…"}` | **extension**: substring must not appear (RE2 has no lookahead) |
+| `{"not_contains": "…"}` | **extension**: substring must not appear (RE2 has no lookahead); holds when the field is absent |
 | `{"all": [m1, m2]}` | **extension**: every matcher must hold |
 | `{"lte": n}` / `{"gte": n}` | **extension**: numeric bounds. For a gRPC `timeout_ms` bound, `lte` is the configured value plus one encoding unit: `grpc-timeout` is rounded up to its unit (10 ms for 1–10 s in gRPC core) |
 | nested object | matched key by key (partial) |
@@ -132,15 +144,28 @@ fields" (b), root README "Known emitted-telemetry gaps"), and the
 `skip:no-upstream-go-*` / `skip:go-sdk-*` / `skip:no-detector-variable`
 rows named in their cases' notes.
 
-**Release gate:** `skip:A…` (a case waiting for a task's API) must not survive a
-release. `PARITY_RELEASE=1` enables `TestParityNoTaskSkipsAtRelease` (Go) and
-`test_no_task_skips_at_release` (Python), which fail while any remain; the
-release task (A11) runs them. For Node the same variable enables
-`release gate: no nodejs case still skipped pending a task`, which fails while
-any `nodejs` status starts with `skip:B` (B14). For .NET the same variable
+Every skip is either a **recorded difference**, on the exact list of its runner
+(Go `recordedSkips`, Python `_RECORDED_SKIPS`, Node.js `PERMANENT_SKIPS`, .NET
+`PermanentSkips` plus its Prometheus family), or names the task that flips it;
+each suite checks its own language in every run. A new list entry for a case that
+asserts a v1.45 key needs a reference to the owner's ruling in the case's note
+(SV10, ADR-018).
+
+**Release gate:** at a release tag, **release candidates included**, a language
+may have only `pass` and recorded-difference skips: any `xfail:*` and any other
+skip fails, whatever the task prefix. `PARITY_RELEASE=1` enables
+`TestParityNoTaskSkipsAtRelease` (Go, the `go` statuses),
+`test_no_task_skips_at_release` (Python, `python` and its `python@sdk>=`
+overrides) and `release gate: no nodejs case still xfail or skipped pending a task`
+(Node.js, `nodejs`); each gate reads its own language, because each language has
+its own release (Go and Python share the `v*` tag). *Changed 2026-12-07 (semconv
+SM1):* before, Go and Python failed only on `skip:A…` and Node.js only on
+`skip:B…`, so an `xfail` passed a release. `go/v*` and `go/ext/*/v*` module tags
+trigger no CI run, so no gate, until MongoDB task MT10. For .NET the same variable
 enables `Release_gate_no_dotnet_case_still_xfail_or_skipped_pending_a_task`,
 which fails while any `dotnet` status is `xfail:*`, `skip:phase-c` or
-`skip:C<n>-…` (DN11; C4; CI sets it on `dotnet/v*` tags). *Wired 2026-11-04 (B14):*
+`skip:C<n>-…` (DN11; C4; CI sets it on `dotnet/v*` tags); a skip that names a
+task of another spec fails the .NET suite in every run (below). *Wired 2026-11-04 (B14):*
 CI sets `PARITY_RELEASE=1` on release tags — `go-test` and `python-test` on
 `v*`, `node-test` on `nodejs/v*` — and `testing/verify.sh --release` sets it
 locally (the compose test services pass it through).
@@ -406,18 +431,19 @@ docker compose -f testing/docker-compose.yml run --rm -e PARITY_ONLY=export.grpc
 ### Rules the fixture cannot express (A30, 2026-11-08)
 
 Redis span names and `db.operation.name`; AWS span names, kinds, RPC modes and
-attribute values (`messaging.system`, `db.system.name`, `server.*`); URL query
+attribute values (`messaging.system`, its v1.45 name `messaging.system.name`,
+`db.system.name`, `server.*`); URL query
 redaction. The fixture has no Redis, AWS or HTTP-client kind, so these stay
 unit- and opt-in-package tests per language (a future `aws_call` / `redis_call`
 kind backed by fakes would close it).
 
 ### Text matchers apply to strings only
 
-In the Node runner `prefix`, `regex` and `not_contains` on a present
+In the four runners `prefix`, `regex` and `not_contains` on a present
 non-string value are a mismatch (a number, list or object is never
 stringified — Go's `fmt.Sprint`, Python's `str()` and JSON would disagree).
-This is the intended rule for all three runners; Go and Python follow in a
-config-contract task. No fixture case relies on stringification today.
+Go and Python follow the rule since 2026-12-07 (semconv SM1); before, they
+stringified. A boolean never equals a number either.
 
 ## Adapter boundaries
 
@@ -452,7 +478,7 @@ fail a case.
 
 | Language | Metric | Extra or missing attributes |
 |---|---|---|
-| Go (`otelhttp` v0.72) | `http.server.request.duration` | Extra `server.address`, `server.port`, `network.protocol.name`; no `error.type` on 5xx |
+| Go (`otelhttp` v0.72) | `http.server.request.duration` | Extra `server.address`, `server.port`, `network.protocol.name` |
 | Node.js (`instrumentation-undici` 0.34) | `http.client.request.duration` (fetch / undici) | Extra `url.scheme` (the `node:http` client metric has none) |
 | Node.js | `http.client.request.duration` | `instrumentation-http` and `instrumentation-undici` both register the instrument, under different scopes and with different descriptions; the `/metrics` exposition has one family, so a single `# HELP` text is shown for both (dev review L3) |
 

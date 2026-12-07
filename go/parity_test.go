@@ -948,6 +948,24 @@ func paritySpanErrorType(snap map[string]any, field string, exp *tracetest.InMem
 	snap[field] = "none"
 }
 
+// paritySpanAttrs sets snap[field] to the attributes of the first span of the
+// kind, each with its own JSON type (an int64 stays a number); the field is
+// left out without such a span (fixture fields server_span_attrs and
+// client_span_attrs; added 2026-12-07, SM1).
+func paritySpanAttrs(snap map[string]any, field string, exp *tracetest.InMemoryExporter, kind trace.SpanKind) {
+	for _, s := range exp.GetSpans() {
+		if s.SpanKind != kind {
+			continue
+		}
+		attrs := map[string]any{}
+		for _, kv := range s.Attributes {
+			attrs[string(kv.Key)] = kv.Value.AsInterface()
+		}
+		snap[field] = attrs
+		return
+	}
+}
+
 // errorTypeValue is a string error.type as is; any other type becomes
 // "<non-string:T>" (T: bool, int64, float64 or slice, the same vocabulary in
 // the four drivers), so an int64 500 never matches "500".
@@ -1040,6 +1058,11 @@ func runHTTPServer(t *testing.T, opts []Option, input map[string]any) map[string
 	snap["server_spans"] = countSpans(exp, isServer)
 	snap["server_continues_inbound"] = serverContinuesInbound(exp, tp)
 	paritySpanErrorType(snap, "server_span_error_type", exp, trace.SpanKindServer)
+	paritySpanAttrs(snap, "server_span_attrs", exp, trace.SpanKindServer)
+	// The installed provider's resource, read from a recorded span (SM1); left out when it has no schema URL.
+	if spans := exp.GetSpans(); len(spans) > 0 && spans[0].Resource.SchemaURL() != "" {
+		snap["resource_schema_url"] = spans[0].Resource.SchemaURL()
+	}
 	snap["handler_child_spans"] = countSpans(exp, func(s tracetest.SpanStub) bool { return s.Name == "handler-child" })
 	snap["scrape"] = scrapeText()
 	snap["requests_counted"] = scrapeCount(httpServerCountRe)
@@ -1107,6 +1130,8 @@ func runGRPCServer(t *testing.T, opts []Option, input map[string]any) map[string
 	snap["client_span_name"] = clientSpanName(exp)
 	paritySpanErrorType(snap, "server_span_error_type", exp, trace.SpanKindServer)
 	paritySpanErrorType(snap, "client_span_error_type", exp, trace.SpanKindClient)
+	paritySpanAttrs(snap, "server_span_attrs", exp, trace.SpanKindServer)
+	paritySpanAttrs(snap, "client_span_attrs", exp, trace.SpanKindClient)
 	snap["rpcs_counted"] = scrapeCount(rpcServerCountRe)
 	return snap
 }

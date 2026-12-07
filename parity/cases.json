@@ -4037,7 +4037,7 @@
       "id": "grpc.server_span_name_semconv",
       "kind": "grpc_server",
       "requirement": "R10",
-      "note": "RPC semconv span name (contract D1 row 'gRPC span names', A30, 2026-11-05): a gRPC span is named {rpc.method}, the fully-qualified method without the leading '/' (semconv v1.43 docs/rpc/rpc-spans.md). Go otelgrpc already; Python renames contrib's '/pkg.Svc/Method' (GrpcSpanNameProcessor); Node starts instrumentation-grpc's 'grpc.pkg.Svc/Method' under it.",
+      "note": "RPC semconv span name (contract D1 row 'gRPC span names', A30, 2026-11-05): a gRPC span is named {rpc.method}, the fully-qualified method without the leading '/' (semconv v1.45.0 docs/rpc/rpc-spans.md). Go otelgrpc already; Python renames contrib's '/pkg.Svc/Method' (GrpcSpanNameProcessor); Node starts instrumentation-grpc's 'grpc.pkg.Svc/Method' under it.",
       "env": {
         "OTEL_SERVICE_NAME": "parity-svc"
       },
@@ -4084,7 +4084,7 @@
       "id": "http.server_5xx_error_type",
       "kind": "http_server",
       "requirement": "R12",
-      "note": "Design D16 (2026-11-17, task A46 owns the cases): an HTTP SERVER span whose response is 5xx carries error.type = the status code as a string (semconv v1.43 HTTP server). The handler answers 500 without an exception.",
+      "note": "Design D16 (2026-11-17, task A46 owns the cases): an HTTP SERVER span whose response is 5xx carries error.type = the status code as a string (semconv v1.45.0 HTTP server). The handler answers 500 without an exception.",
       "env": {
         "OTEL_SERVICE_NAME": "parity-svc"
       },
@@ -4195,7 +4195,7 @@
       "id": "http.server_4xx_no_error_type",
       "kind": "http_server",
       "requirement": "R12",
-      "note": "Design D16 (task A46), negative case: a 4xx is not a server error (semconv v1.43 HTTP server), so the SERVER span has no error.type.",
+      "note": "Design D16 (task A46), negative case: a 4xx is not a server error (semconv v1.45.0 HTTP server), so the SERVER span has no error.type.",
       "env": {
         "OTEL_SERVICE_NAME": "parity-svc"
       },
@@ -11433,6 +11433,234 @@
               "not_contains": "parity-query-s3cr3t"
             }
           ]
+        }
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "resource.schema_url_1_45",
+      "kind": "http_server",
+      "requirement": "SV1",
+      "note": "Semconv design SV-D1 (2026-12-07): the resource the helper installs declares schema URL 1.45.0, the same literal in the four languages. Today all four declare 1.43.0; SM2 moves them.",
+      "env": {
+        "OTEL_SERVICE_NAME": "parity-svc"
+      },
+      "code": {},
+      "input": {
+        "requests": [
+          "/work"
+        ]
+      },
+      "expect": {
+        "server_spans": 1,
+        "resource_schema_url": "https://opentelemetry.io/schemas/1.45.0"
+      },
+      "status": {
+        "go": "xfail:SM2",
+        "python": "xfail:SM2",
+        "dotnet": "xfail:SM2",
+        "nodejs": "xfail:SM2"
+      }
+    },
+    {
+      "id": "grpc.server_rpc_status_code_name",
+      "kind": "grpc_server",
+      "requirement": "SV2",
+      "note": "Semconv v1.45.0 gRPC keys (design SV-D3), failed call, SERVER and CLIENT span: rpc.status_code is the canonical code name, rpc.system.name is grpc, and rpc.response.status_code (only 0.3 release candidates carried it) is gone. Today Go and .NET write rpc.response.status_code; Python and Node.js write only the 0.2.x keys.",
+      "env": {
+        "OTEL_SERVICE_NAME": "parity-svc"
+      },
+      "code": {},
+      "input": {
+        "method": "/parity.v1.Echo/NotFound"
+      },
+      "expect": {
+        "call_ok": false,
+        "server_spans": 1,
+        "server_span_attrs": {
+          "rpc.status_code": "NOT_FOUND",
+          "rpc.system.name": "grpc",
+          "rpc.response.status_code": {
+            "absent": true
+          }
+        },
+        "client_span_attrs": {
+          "rpc.status_code": "NOT_FOUND",
+          "rpc.system.name": "grpc",
+          "rpc.response.status_code": {
+            "absent": true
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:SM3",
+        "python": "xfail:SM4",
+        "dotnet": "xfail:SM6",
+        "nodejs": "xfail:SM5"
+      }
+    },
+    {
+      "id": "grpc.ok_rpc_status_code_name",
+      "kind": "grpc_server",
+      "requirement": "SV2",
+      "note": "Design SV-D3: rpc.status_code is also written for a successful call, on both spans.",
+      "env": {
+        "OTEL_SERVICE_NAME": "parity-svc"
+      },
+      "code": {},
+      "input": {
+        "method": "/parity.v1.Echo/Ping"
+      },
+      "expect": {
+        "call_ok": true,
+        "server_spans": 1,
+        "server_span_attrs": {
+          "rpc.status_code": "OK"
+        },
+        "client_span_attrs": {
+          "rpc.status_code": "OK"
+        }
+      },
+      "status": {
+        "go": "xfail:SM3",
+        "python": "xfail:SM4",
+        "dotnet": "xfail:SM6",
+        "nodejs": "xfail:SM5"
+      }
+    },
+    {
+      "id": "grpc.rpc_mode_drops_legacy_keys",
+      "kind": "grpc_server",
+      "requirement": "SV2",
+      "note": "Design SV-D3: the token rpc (without rpc/dup) removes the 0.2.x keys, keeps the v1.45 ones (rpc.status_code, rpc.system.name) and makes rpc.method fully qualified, on both spans. http is listed too, so Python keeps the stable HTTP conventions. Go and .NET never write the 0.2.x keys; they fail today on the status key only.",
+      "env": {
+        "OTEL_SERVICE_NAME": "parity-svc",
+        "OTEL_SEMCONV_STABILITY_OPT_IN": "http,rpc"
+      },
+      "code": {},
+      "input": {
+        "method": "/parity.v1.Echo/Ping"
+      },
+      "expect": {
+        "call_ok": true,
+        "server_spans": 1,
+        "server_span_attrs": {
+          "rpc.status_code": "OK",
+          "rpc.system.name": "grpc",
+          "rpc.method": "parity.v1.Echo/Ping",
+          "rpc.response.status_code": {
+            "absent": true
+          },
+          "rpc.grpc.status_code": {
+            "absent": true
+          },
+          "rpc.system": {
+            "absent": true
+          },
+          "rpc.service": {
+            "absent": true
+          }
+        },
+        "client_span_attrs": {
+          "rpc.status_code": "OK",
+          "rpc.system.name": "grpc",
+          "rpc.method": "parity.v1.Echo/Ping",
+          "rpc.response.status_code": {
+            "absent": true
+          },
+          "rpc.grpc.status_code": {
+            "absent": true
+          },
+          "rpc.system": {
+            "absent": true
+          },
+          "rpc.service": {
+            "absent": true
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:SM3",
+        "python": "xfail:SM4",
+        "dotnet": "xfail:SM6",
+        "nodejs": "xfail:SM5"
+      }
+    },
+    {
+      "id": "grpc.rpc_dup_keeps_status_code",
+      "kind": "grpc_server",
+      "requirement": "SV2",
+      "note": "Design SV-D3: with rpc/dup the v1.45 key is written, rpc.response.status_code is not, and rpc.method is fully qualified (one key cannot hold both values). Whether the 0.2.x keys stay differs by language and is unit-tested.",
+      "env": {
+        "OTEL_SERVICE_NAME": "parity-svc",
+        "OTEL_SEMCONV_STABILITY_OPT_IN": "http,rpc/dup"
+      },
+      "code": {},
+      "input": {
+        "method": "/parity.v1.Echo/Ping"
+      },
+      "expect": {
+        "call_ok": true,
+        "server_spans": 1,
+        "server_span_attrs": {
+          "rpc.status_code": "OK",
+          "rpc.system.name": "grpc",
+          "rpc.response.status_code": {
+            "absent": true
+          },
+          "rpc.method": "parity.v1.Echo/Ping"
+        },
+        "client_span_attrs": {
+          "rpc.status_code": "OK",
+          "rpc.system.name": "grpc",
+          "rpc.response.status_code": {
+            "absent": true
+          },
+          "rpc.method": "parity.v1.Echo/Ping"
+        }
+      },
+      "status": {
+        "go": "xfail:SM3",
+        "python": "xfail:SM4",
+        "dotnet": "xfail:SM6",
+        "nodejs": "xfail:SM5"
+      }
+    },
+    {
+      "id": "http.server_url_query_redacted",
+      "kind": "http_server",
+      "requirement": "SM1",
+      "note": "Semconv design SV-D14 item 3: the value of access_token in the query reaches none of the span attributes that can carry a URL (an absent key holds; url.path is exact, so a span without attributes fails). The url.query text differs by language and is unit-tested, as is the sweep over every attribute. Go records no url.query before otelhttp v0.73.0, so there the case guards the bump (SM17).",
+      "env": {
+        "OTEL_SERVICE_NAME": "parity-svc"
+      },
+      "code": {},
+      "input": {
+        "requests": [
+          "/orders?access_token=parity-secret&page=2"
+        ]
+      },
+      "expect": {
+        "server_spans": 1,
+        "server_span_attrs": {
+          "url.query": {
+            "not_contains": "parity-secret"
+          },
+          "url.full": {
+            "not_contains": "parity-secret"
+          },
+          "url.path": "/orders",
+          "http.target": {
+            "not_contains": "parity-secret"
+          },
+          "http.url": {
+            "not_contains": "parity-secret"
+          }
         }
       },
       "status": {

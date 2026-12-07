@@ -258,7 +258,9 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 
 - WHEN 0.3.0 final is tagged THEN every parity case asserting a v1.45 key SHALL
   pass in all four languages or be an owner-ruled gap (ADR-018); `xfail:<task>`
-  is allowed only before final.
+  is allowed only before final. The release gates are stricter than that: they
+  reject an `xfail` at every release tag, release candidates included (as .NET
+  DN11; SM1, 2026-12-07).
 - WHEN the demo apps write messaging spans THEN they SHALL write
   `messaging.system.name` (and, by the SV-D4 default, `messaging.system`), and
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.

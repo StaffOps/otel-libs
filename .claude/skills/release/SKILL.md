@@ -74,14 +74,16 @@ normalization (`v0.3.0-rc.3` = `0.3.0rc3`), .NET with every project
    local runs used to skip (Python 3.13 + lower deps broke rc.1), and
    `--release` sets `PARITY_RELEASE=1`, so the parity release gate runs: Go
    `TestParityNoTaskSkipsAtRelease` and Python `test_no_task_skips_at_release`
-   fail while a case is still `skip:A…`, the Node runner's `release gate`
-   test while a `nodejs` status is still `skip:B…`. CI sets the same
+   fail, and the Node runner's `release gate` test fails, while a status of
+   that language is an `xfail:*` or a skip that is not on the runner's exact
+   list of recorded differences (parity/README.md "Release gate"; release
+   candidates included). CI sets the same
    variable on release tags (`go-test`/`python-test` on `v*`, `node-test` on
    `nodejs/v*`), so a pending skip fails the tag's run before any publish job.
    **`--release` is not scoped to one language** (2026-11-04): it exports
    `PARITY_RELEASE=1` for every step the run executes, so a plain
-   `--release` before a Node.js tag also fails on a Go/Python case still
-   `skip:A…` (and before a `v*` tag on a Node case still `skip:B…`), which
+   `--release` before a Node.js tag also fails on an open Go/Python status
+   (and before a `v*` tag on an open Node one), which
    that tag's CI would not check. Scope it with `--only`: before a
    `nodejs/v*` tag `testing/verify.sh --release --only node` (plus the
    non-gating steps you want, e.g. `--only spec-lint --only trace`); before a

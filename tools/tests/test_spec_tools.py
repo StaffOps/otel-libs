@@ -316,6 +316,25 @@ class TraceTest(Tree):
         self.assertIn("DR95", reqs)
         self.assertEqual(reqs["DR95"].citations, ["go/y_test.go:1"])
 
+    def test_semconv_requirement_ids(self) -> None:
+        # SV<n> ids (specs/semconv-v1.45) are requirements, distinct from R<n> and SR<n>.
+        write(self.root, "specs/beta/requirements.md", "### SV96 — Semconv\nIt SHALL migrate.\n")
+        self.assertEqual(self.reqs()["SV96"].citations, [])
+        code, out = run_main(trace_tool.main, ["--root", str(self.root), "--check"])
+        self.assertEqual(code, 1)
+        self.assertIn("UNCOVERED SV96", out)
+        write(self.root, "go/z_test.go", "func TestZ(t *testing.T) { // SV96, not SV960\n}\n")
+        self.assertEqual(self.reqs()["SV96"].citations, ["go/z_test.go:1"])
+
+    def test_case_with_any_xfail_is_not_evidence(self) -> None:
+        for status, cited in (({"go": "pass", "python": "xfail:SM4"}, False),
+                              ({"go": "pass", "python": "pass", "python@sdk>=1.43": "xfail:SM4"}, False),
+                              ({"go": "pass", "python": "skip:no-upstream-x"}, True),
+                              ({"go": "skip:no-upstream-x"}, False)):
+            cases = [{"id": "c3", "requirement": "P99", "status": status}]
+            write(self.root, "parity/cases.json", json.dumps({"cases": cases}))
+            self.assertEqual(self.reqs()["P99"].citations, ["parity:c3"] if cited else [], status)
+
     def test_duplicate_id_is_an_error(self) -> None:
         write(self.root, "specs/beta/requirements.md", "### R91 — again\nSHALL\n")
         with self.assertRaises(SystemExit):

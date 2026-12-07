@@ -228,6 +228,27 @@ public class ParityHarnessTests
         Assert.Contains(ParityHarness.ValidateCase(Obj(json)), e => e.Contains(error, StringComparison.Ordinal));
     }
 
+    // SM1 (2026-12-07): the same rules in the Go, Python and Node.js runners.
+    [Theory]
+    [InlineData("grpc_server", "server_span_attrs", """{"rpc.status_code": "OK", "rpc.system": {"absent": true}}""", true)]
+    [InlineData("grpc_server", "client_span_attrs", """{"rpc.status_code": "OK"}""", true)]
+    [InlineData("http_server", "server_span_attrs", """{"url.query": {"not_contains": "x"}}""", true)]
+    [InlineData("http_server", "resource_schema_url", "\"https://example.com/1\"", true)]
+    [InlineData("http_server", "client_span_attrs", """{"rpc.status_code": "OK"}""", false)]
+    [InlineData("grpc_server", "resource_schema_url", "\"https://example.com/1\"", false)]
+    [InlineData("resolve", "server_span_attrs", """{"rpc.status_code": "OK"}""", false)]
+    [InlineData("grpc_server", "server_span_attrs", "\"OK\"", false)]
+    [InlineData("grpc_server", "server_span_attrs", "null", false)]
+    [InlineData("grpc_server", "server_span_attrs", "{}", false)]
+    [InlineData("http_server", "server_span_attrs", """{"not_contains": "x"}""", false)]
+    public void ValidateCase_span_attribute_keys_map_names_to_values(string kind, string key, string value, bool valid)
+    {
+        var c = Obj("""{"id": "x", "env": {}, "code": {}, "status": {"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}}""");
+        c["kind"] = kind;
+        c["expect"] = new JsonObject { [key] = JsonNode.Parse(value) };
+        Assert.Equal(valid, ParityHarness.ValidateCase(c).Count == 0);
+    }
+
     // D16 parity cases (2026-11-18): the same rule in the Go, Python and Node.js runners.
     [Theory]
     [InlineData("200", true)]
