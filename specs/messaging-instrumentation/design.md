@@ -1,6 +1,6 @@
 # Messaging instrumentation (Kafka, RabbitMQ) — design
 
-**Status**: r3 — not yet re-reviewed, 2026-12-05. Requirements:
+**Status**: r4 — reviewed 2026-12-07; confirmation findings applied, owner questions open. Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Contract
 tasks A62 (Kafka) and A63 (RabbitMQ). Scope decision:
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) (owner rulings
@@ -8,6 +8,20 @@ R1–R14 of 2026-12-04), plus two later rulings of that day: the scope-name
 convention and helper-owned .NET spans. requirements.md "Owner rulings
 applied" lists the rulings this spec uses; this design does not reopen them.
 
+> *Corrected 2026-12-07 (r4).* Review round 3 confirmed the four round-2
+> HIGHs as fixed and found 5 MEDIUM and 1 LOW. What r3 got wrong:
+> - MQ-D24: the .NET delivery handler restored the saved activity even when it
+>   was already stopped, which the runtime refuses (MEDIUM-A).
+> - MQ-D11, MQ-D24: the Go "channel is closed" test fails with
+>   `Config.Recovery`, where a lost confirm resolves after the channel is open
+>   again. Now a close-generation rule and a confirm timeout, Q11 (MEDIUM-B).
+>   MQ-D13: closing the Go gauge channel can block connection recovery (found
+>   while applying MEDIUM-B).
+> - MQ-D2, MQ-D3, MQ-D6, MQ-D20: the .NET RabbitMQ entry points had no usable
+>   names or timing (MEDIUM-C).
+> - MQ-D17: the choice did not allow for its own .NET RabbitMQ row (MEDIUM-E).
+> - MQ-D19: what the coordinator still has to align (MEDIUM-D, task MX2 (c)).
+>
 > *Corrected 2026-12-05 (r3).* Review round 2 (`observability`, at tags:
 > Confluent.Kafka v2.16.0, RabbitMQ.Client v7.3.0, amqp091-go v1.17.0,
 > kotel v1.7.1, dotnet/runtime v10.0.0) found 4 HIGH, 0 BLOCKING. Changes:
@@ -185,7 +199,7 @@ cannot be undone (Go tags, npm names, GitHub Releases).
 | Node.js Kafka | kafkajs 2.x | none; own `InstrumentationBase` patching the `Kafka` constructor (to capture `brokers`, *review* M2), `Kafka.prototype.producer` / `consumer` | send spans for `send()` / `sendBatch()`, an automatic process span for `eachMessage`, `withProcessSpan()` for `eachBatch` users, outbox, links, failure, metrics |
 | Node.js RabbitMQ | amqplib 2.x | none; own `InstrumentationBase` patching `connect`, `Channel.publish` / `sendToQueue` / `consume` / `nack` / `reject` / `nackAll`, `ConfirmChannel.publish` | the process span ends when the handler settles (not at ack); handler errors recorded; settlement interception; gauge |
 | .NET Kafka | Confluent.Kafka 2.x | none: the contrib is **not** referenced | builder **subclasses** `OtelHelperProducerBuilder<K,V>(ProducerConfig, KafkaOptions?)` and `OtelHelperConsumerBuilder<K,V>(ConsumerConfig, KafkaOptions?)`, whose `Build()` returns decorators. They subclass because `ProducerBuilder.Config` / `ConsumerBuilder.Config` are `internal protected` (CKNET/ProducerBuilder.cs:65, ConsumerBuilder.cs:32), so an extension method cannot read `bootstrap.servers`, `client.id`, `group.id` or `dotnet.producer.enable.delivery.reports`, and `IConsumer` exposes no group id. The contrib does the same (NETK/InstrumentedProducerBuilder.cs:13,44). r2 proposed `BuildWithOtelHelper` extensions (review round 2, HIGH-1). The producer decorator starts the send span, injects into a copy of the headers, and covers `ProduceAsync` (until the delivery result) and `Produce(…, handler)` (the handler wrapped: partition/offset after ack, ERROR on a failed report; *review* H1). `ProcessAsync(consumeResult, handler)` gives the process span. Metrics, outbox, links, record |
-| .NET RabbitMQ | RabbitMQ.Client ≥ 7.3.0 | none: the native sources are **not** subscribed, and their propagation is kept off (MQ-D20) | `IChannel` extensions `PublishAsync(...)` (send span, copied headers with the OTel propagator and `Baggage.Current`, publisher confirms when the channel tracks them; *review* B2/H6). A consumer decorator `OtelHelperAsyncConsumer(inner, queue)` gives the process span around `HandleBasicDeliverAsync`, plus the R8 attribute, metric and record. `NackAsync` / `RejectAsync` extensions, outbox, links, gauge |
+| .NET RabbitMQ | RabbitMQ.Client ≥ 7.3.0 | none: the native sources are **not** subscribed, and their propagation is kept off (MQ-D20) | `factory.UseOtelHelper()` and `connection.CreateOtelHelperChannelAsync(...)` (MQ-D20, MQ-D6). `IChannel` extensions `PublishAsync(...)` (send span, copied headers with the OTel propagator and `Baggage.Current`, publisher confirms when the channel tracks them; *review* B2/H6). A consumer decorator `OtelHelperAsyncConsumer(inner, queue)` gives the process span around `HandleBasicDeliverAsync`, plus the R8 attribute, metric and record. `NackAsync` / `RejectAsync` extensions, outbox, links, gauge |
 
 **Paths that give no span** (*added 2026-12-05, r3, review round 2
 MEDIUM-6*). Send spans are automatic only where the helper can hook the
@@ -243,9 +257,22 @@ record attribute changes in CHANGELOG.
 Entry points. These are indicative; the implementing task records the final
 names here.
 
+*Added 2026-12-07 (r4, MEDIUM-C), .NET RabbitMQ:*
+- `AddOtelHelperRabbitMQ()` adds the package's source and meter through the
+  `TelemetryOptions` lists (as `AddOtelHelperSql` does), stores the options
+  and starts the MQ-D17 guard. It reaches **no** `ConnectionFactory`,
+  connection or channel, whether or not they are registered in the container.
+- `ConnectionFactory UseOtelHelper(this ConnectionFactory factory)` is what
+  makes a factory "helper-configured" (MQ-D20).
+- `Task<IChannel> CreateOtelHelperChannelAsync(this IConnection connection,
+  CreateChannelOptions? options = null, CancellationToken ct = default)`
+  creates the channel and records its address (MQ-D6). It cannot be called
+  `CreateChannelAsync`: C# prefers the instance method of that name
+  (RMQN/IConnection.cs:272), so the extension would never run.
+
 | Capability | Go | Python | Node.js | .NET |
 |---|---|---|---|---|
-| Enable | Kafka: `otelkafka.New(opts...)` → `ClientOpts()` (hooks) for `kgo.NewClient`, configured with `WithSeedBrokers`-equivalent bootstrap. RabbitMQ: `otelrabbitmq.Dial(url, opts...)` / `DialConfig`, or `New(WithServerAddress(host, port))` for an existing connection | `kafka_producer(conf)` / `instrument_producer(p, conf)`; `kafka_consumer(conf)` / `instrument_consumer(c, conf)`; `instrument_rabbitmq()` | `kafkaInstrumentation()` / `rabbitmqInstrumentation()` passed to `setup({instrumentations})` | `AddOtelHelperKafka()` / `AddOtelHelperRabbitMQ()` on `IServiceCollection`; Kafka: `new OtelHelperProducerBuilder<K,V>(config)` / `new OtelHelperConsumerBuilder<K,V>(config)`; RabbitMQ: the factory / `CreateChannelAsync` extensions and `PublishAsync` of MQ-D2 |
+| Enable | Kafka: `otelkafka.New(opts...)` → `ClientOpts()` (hooks) for `kgo.NewClient`, configured with `WithSeedBrokers`-equivalent bootstrap. RabbitMQ: `otelrabbitmq.Dial(url, opts...)` / `DialConfig`, or `New(WithServerAddress(host, port))` for an existing connection | `kafka_producer(conf)` / `instrument_producer(p, conf)`; `kafka_consumer(conf)` / `instrument_consumer(c, conf)`; `instrument_rabbitmq()` | `kafkaInstrumentation()` / `rabbitmqInstrumentation()` passed to `setup({instrumentations})` | `AddOtelHelperKafka()` / `AddOtelHelperRabbitMQ()` on `IServiceCollection`; Kafka: `new OtelHelperProducerBuilder<K,V>(config)` / `new OtelHelperConsumerBuilder<K,V>(config)`; RabbitMQ: `factory.UseOtelHelper()` before the first connection, `connection.CreateOtelHelperChannelAsync(options?, ct)`, and `PublishAsync` of MQ-D2 |
 | Send | automatic (hooks) / `Publish`, `PublishWithDeferredConfirm` (a raw `PublishWithContext` gives no span) | automatic (proxy / patch; a raw confluent-kafka producer gives no span) | automatic (patch) | decorator / `PublishAsync` extension (a raw `BasicPublishAsync` gives no span) |
 | Process | `Process(ctx, rec, fn, opts...)` / `Process(ctx, d, fn, opts...)` | `with process(msg, ...)` or `@processor` | automatic for `eachMessage` and `channel.consume`; `withProcessSpan(msg, fn, opts)` | `ProcessAsync(...)`; RabbitMQ consumer decorator |
 | Outbox | `StoreContext(ctx)`, `WithOutbox(ctx, stored)` | `store_context()`, `with outbox(stored):` | `storeContext()`, `withOutbox(stored, fn)` | `MessagingContext.Store()`, `using (Outbox.Begin(stored))` |
@@ -420,7 +447,7 @@ in the four languages.
   | Python | the producer/consumer configuration (`bootstrap.servers`) and the pika `ConnectionParameters` / aio-pika URL seen by the patches |
   | Node.js | the patched `Kafka` constructor (`brokers`) and amqplib `connect(url|options)` |
   | .NET Kafka | the `ProducerConfig` / `ConsumerConfig` held by the helper builder subclass (HIGH-1) |
-  | .NET RabbitMQ | `IChannel` exposes no connection. A registry (`ConditionalWeakTable<IChannel, Address>`) is filled by the helper's `CreateChannelAsync` extension, on connections from a factory configured through `AddOtelHelperRabbitMQ` or the helper's factory extension (`HostName`, `Port`, or `Uri` host/port), or set explicitly with `WithServerAddress`. A channel not in the registry gets no `server.*`, as in Go (review round 2, MEDIUM-1) |
+  | .NET RabbitMQ | `IChannel` exposes no connection. A registry (`ConditionalWeakTable<IChannel, Address>`) is filled by `CreateOtelHelperChannelAsync` from `IConnection.Endpoint` (RMQN/IConnection.cs:94: the host name and port given to the factory, not the resolved IP), or set explicitly with `WithServerAddress`. It needs no helper-configured factory. With a list of endpoints it is the entry the connection is using when the channel is created. A channel not in the registry gets no `server.*`, as in Go (review round 2, MEDIUM-1; *source and name changed 2026-12-07, r4, MEDIUM-C*) |
 
   Tests cover a bootstrap/host name that differs from the broker's
   advertised listener (MQ-D22).
@@ -696,10 +723,15 @@ without wrapping every client method.
    - **RabbitMQ publisher-confirm nack**: `broker-nack`. In .NET it is a
      `PublishException` with `IsReturn == false`. In Go, amqp091 marks
      pending confirmations as not acked when the channel closes
-     (AMQPGO/confirms.go:199-214, `setAck(false)`). So when `Done()` fires
-     with `!Acked()` and the channel is closed, `error.type` is the close
-     reason's AMQP name (e.g. `channel-error`, or `connection-forced`), not
-     `broker-nack` (*added 2026-12-05, r3, MEDIUM-2*).
+     (AMQPGO/confirms.go:199-214, `setAck(false)`). A
+     confirmation lost to a close has the close reason's AMQP name (e.g.
+     `connection-forced`; `channel-error` when the application closed the
+     channel, the code of amqp091's `ErrClosed`, AMQPGO/types.go:44), not
+     `broker-nack` (*added 2026-12-05, r3, MEDIUM-2*). MQ-D24 "Go deferred
+     confirms" says how the two are told apart; testing whether the channel
+     is closed at that moment, as r3 did, is wrong with `Config.Recovery`
+     (*corrected 2026-12-07, r4, MEDIUM-B*).
+   - **Go confirm not received in time**: `confirm-timeout` (MQ-D24, Q11).
    - **Anything else**: the language's D15 default type name, else `_OTHER`.
      This is recorded as language-specific (MQ19), as in MongoDB MG-D5.
 3. **`error.type` on process failures**: the D15 type of the handler's
@@ -855,6 +887,18 @@ reopens it on the next collection.
   - Go runs the declares in a goroutine. At the deadline it closes the whole
     gauge channel, never reusing it, so that a late reply cannot be matched
     to the next request; the next collection opens a new channel.
+    *Added 2026-12-07 (r4):* with `Config.Recovery`, a channel that an error
+    closed stays in the connection's registry (AMQPGO/connection.go:1196-1205).
+    `Close()` on it only sets `closeInit` and returns (channel.go:671-692), and
+    a later connection recovery then fails on that channel
+    (channel.go:2437-2439, connection.go:1809-1815). From the source, a gauge
+    that closes its channel while the connection is down could therefore stop
+    the **application's** connection from recovering **(not verified)**. So
+    with recovery enabled the gauge never calls `Close()` on a channel that is
+    already closed: it skips collections until the library has reopened it.
+    A connection lost between the check and `Close()` is a remaining race.
+    MX13 tests both; if either blocks recovery, the Go gauge uses a connection
+    of its own without `Config.Recovery`, as Python does.
   - Python's helper thread closes and reopens its connection.
   - Node.js and .NET close the channel / cancel the token.
 
@@ -1026,9 +1070,17 @@ MQ16; CHANGELOG).
 > helper subscribed the upstream sources. They are rewritten: the helper
 > subscribes neither, and it warns when something else does.
 
+> *Corrected 2026-12-07 (r4, MEDIUM-E).* The choice said the helper always
+> stands down. The .NET RabbitMQ row never did; the exception is now stated.
+
 **Choice.** When an upstream instrumentation of the same client is active,
 the helper's automatic span paths for that client stay off, and one
-diagnostics line names the upstream. In Python and Go the upstream keeps
+diagnostics line names the upstream. **Exception, .NET RabbitMQ:** the
+helper's spans stay and the native spans are warned about. Its send and
+process spans come from calls the application makes on purpose (`PublishAsync`,
+the consumer decorator), the native sources can be subscribed by any component
+at any time, and on a helper-configured factory they cannot write headers
+(MQ-D20). In Python and Go the upstream keeps
 working. Node.js keeps its fail-fast pattern for misuse in code.
 
 | Language | Detected | Action |
@@ -1050,13 +1102,15 @@ consumer on the inner span. Repository precedent: `warn_foreign`, the
 `-redis` rejection.
 
 **Trade-offs.** In Python and Go the helper silently falls back to the
-upstream's shape, with one line only. In .NET the double spans are only
+upstream's shape, with one line only. With .NET RabbitMQ the double spans are only
 warned about.
 
 **When it would be wrong.** Users rely on the helper to disable the upstream.
 
 **Reversal action.** Make the helper uninstrument the upstream where its API
-allows (Python `uninstrument()`), with a CHANGELOG note.
+allows (Python `uninstrument()`), with a CHANGELOG note. For .NET RabbitMQ,
+make `PublishAsync` and the decorator pass through without a span while native
+activities are seen, and drop the exception from MQ17.
 
 **Alternatives.** Refuse to start (throw) everywhere: rejected (contract
 principle 8).
@@ -1116,6 +1170,11 @@ note.
 > and the demo lock files. The coordinator aligns SV-D1 and ADR-018. Nothing
 > on the messaging side frames the bump as A62's or R6's.
 
+> *Note 2026-12-07 (r4, MEDIUM-D).* ADR-018 is aligned (amendment of
+> 2026-12-05, item 2). Two places in `specs/semconv-v1.45/` are not yet: SV-D1
+> item 2 ("owned by A62") and SM2's own row, which lists the bump as a
+> dependency. MX2 (c) checks both.
+
 **Choice.** The messaging packages do not own the bump. A64 task **SM2**
 (`specs/semconv-v1.45/`) moves every .NET OpenTelemetry package,
 `OpenTelemetry.Exporter.InMemory` and the demo lock files to 1.21.x. The
@@ -1167,12 +1226,20 @@ lands. The bump itself stays with SM2.
 - **RabbitMQ.Client 7.3**:
   - The helper never calls `AddSource` for `RabbitMQ.Client.*`, so with no
     other subscriber the native `ActivitySource`s create no activities.
-  - On every factory the helper configures (through `AddOtelHelperRabbitMQ`
-    or the helper's factory extension), it sets
+  - On every **helper-configured** factory, one on which the application
+    called `factory.UseOtelHelper()`, the helper sets
     `ConnectionTracingOptions.Propagator = DistributedContextPropagator.CreateNoOutputPropagator()`,
     unconditionally (RMQN/ConnectionTracingOptions.cs:36-86; used by the
     injector, RabbitMQActivitySource.cs:177-193). Native spans that another
     component enables can then exist, but they never write headers.
+  - *Added 2026-12-07 (r4, MEDIUM-C).* `UseOtelHelper()` must run before the
+    first connection: each `CreateConnectionAsync` copies `TracingOptions`
+    (RMQN/ConnectionFactory.cs:691), so a later call reaches only later
+    connections, and an application that assigns `TracingOptions` afterwards
+    undoes it. It assigns a new `ConnectionTracingOptions` that keeps the
+    application's other members and replaces `Propagator`; replacing a
+    propagator the application had set writes one diagnostics line.
+    `AddOtelHelperRabbitMQ()` configures no factory (MQ-D3).
   - On a factory the helper did not configure, the guarantee does not hold.
     MQ-D17 warns when native activities appear.
 
@@ -1181,8 +1248,9 @@ failure rule.
 
 **Trade-offs.** Depends on a RabbitMQ.Client setting whose name can change in
 a minor. The helper's spans and any native spans an application re-enables
-would coexist (warned), without propagating. Applications must create their
-connections through a helper-configured factory for the guarantee.
+would coexist (warned), without propagating. Applications must call
+`UseOtelHelper()` on each factory, before its first connection, for the
+guarantee.
 
 **When it would be wrong.** A RabbitMQ.Client release removes or ignores
 `ConnectionTracingOptions.Propagator`.
@@ -1191,7 +1259,11 @@ connections through a helper-configured factory for the guarantee.
 the native injector runs (wrap the properties object at send), or require
 the application's factory through the helper. Record it here.
 
-**Alternatives.** Keep the native spans (r1): superseded by the owner ruling. Set the propagator only after a conflict is detected (r2): rejected, because detection is after the fact.
+**Alternatives.** Keep the native spans (r1): superseded by the owner ruling. Set the
+propagator only after a conflict is detected (r2): rejected, because detection
+is after the fact. Have `AddOtelHelperRabbitMQ()` decorate an
+`IConnectionFactory` registered in the container: rejected, it would miss
+factories built by hand and depend on registration order.
 
 ## MQ-D21 — Parity fixture kinds and CI brokers
 
@@ -1451,7 +1523,7 @@ the same point, per client:
 | confluent-kafka | the delivery report is served. The helper's per-message callback calls the application's per-message callback, or else the configuration's `on_delivery`, so the helper needs the producer configuration (`kafka_producer(conf)` / `instrument_producer(p, conf)`). Reports are served only inside `poll()` / `flush()`, so a span is open until the application polls (documented, test) |
 | kafkajs | the `send()` / `sendBatch()` promise settles |
 | Confluent.Kafka (.NET) | Delivery reports on (default): the `ProduceAsync` task completes, or the wrapped `Produce` delivery handler runs. Reports off (`dotnet.producer.enable.delivery.reports=false`, read from the builder subclass's config): `ProduceAsync` returns at enqueue with `Offset.Unset` (CKNET/Producer.cs:968-983), so the span ends at return, with no partition/offset. The decorator passes a null handler through and never substitutes one, because upstream throws `InvalidOperationException` for a non-null handler in that mode (:1028-1031). Background poll off (`dotnet.producer.enable.background.poll=false`): handlers run only in `Poll()`, so the span stays open until the application polls (as Python). *Added 2026-12-05 (r3, MEDIUM-3)* |
-| amqp091-go | `Publish`: `PublishWithContext` returns (frame written). `PublishWithDeferredConfirm`: the deferred confirmation resolves, watched by the helper through its `Done()` channel. Ack → Unset; nack → `broker-nack`; not acked because the channel closed → the close reason (MQ-D11; *r3, MEDIUM-2*) |
+| amqp091-go | `Publish`: `PublishWithContext` returns (frame written). `PublishWithDeferredConfirm`: the deferred confirmation resolves, watched by the helper through its `Done()` channel. Ack → Unset; nack → `broker-nack`; lost to a channel or connection close → the close reason; none within the confirm timeout → `confirm-timeout` ("Go deferred confirms" below, MQ-D11) |
 | pika `BlockingConnection` | `basic_publish` returns; with `confirm_delivery()` the call raises on a nack, which is mapped to `broker-nack` |
 | pika `SelectConnection` | `basic_publish` returns. Confirms arrive later on a callback and are **not** mapped to the span (recorded difference, out of scope) |
 | aio-pika | `Exchange.publish` returns; with publisher confirms (the channel default) that includes the confirm |
@@ -1471,11 +1543,60 @@ activity current after `Produce` returns. So:
 2. In the wrapped handler, on the delivery thread: save `Activity.Current`,
    set the send activity current, set partition/offset or the failure, record
    the metrics (so the exemplar names the send span), `Stop()`, then restore
-   the saved value, and only after that call the application's handler.
+   the saved value by the rule below, and only after that call the
+   application's handler.
 
-Tests assert `Activity.Current` on both threads before and after.
+*Restore rule (corrected 2026-12-07, r4, MEDIUM-A; r3 restored the saved value
+unconditionally):* set `Activity.Current = null`, then set the saved activity
+only if it is not null and not stopped. Confluent.Kafka starts its poll loop in
+the producer's constructor (CKNET/Producer.cs:106-133, called at :882), and
+the new task keeps the `Activity.Current` of the code that built the producer.
+That activity has normally stopped by the time a report arrives. The runtime
+refuses to make a stopped activity current (DNR/Activity.cs:1409-1418), so r3's
+restore did nothing and left the caller's activity, set by `Stop()`, on the
+poll thread. Clearing first also covers an activity that stops between the
+check and the assignment. Step 1 uses the same rule.
+
+Tests assert `Activity.Current` on both threads before and after, also for a
+producer built inside an activity that then stops.
 `ProduceAsync` needs none of this: the activity is stopped on the awaiting
 continuation, in the caller's flow.
+
+**Go deferred confirms** (*added 2026-12-07, r4, MEDIUM-B*). Without
+`Config.Recovery`, a close resolves every pending confirmation as not acked at
+once. With it, an abnormal close leaves them pending (AMQPGO/channel.go:315-321)
+until the library reopens the channel, whose reset resolves them as not acked
+(channel.go:2529-2540, confirms.go:126-136). At that moment the channel counts
+as open, so r3's rule reported a false `broker-nack`. A custom
+`ConnectionRecovery` that gives up without cleanup never resolves them. So:
+1. **Close generation.** Before its first deferred publish on a channel, the
+   helper registers a `NotifyClose` listener **with a buffer of at least 1**,
+   read by one goroutine per channel
+   that owns a generation number and the close reason. *(Corrected 2026-12-07,
+   confirmation review M-4: the buffer was not stated. The library sends the
+   notification without blocking and, when the listener is not ready, hands it
+   to a background goroutine (AMQPGO/channel.go:285-302), so with an unbuffered
+   listener a busy owner goroutine would answer rule 2 before the reason
+   arrives. The library's own listener has a buffer of 1, channel.go:2301.)* Each publish takes the
+   current generation. A close notification ends every open span of that
+   generation at once with the close reason, without waiting for recovery, and
+   starts a new generation. A later result for an ended span is ignored.
+2. **Classification.** When a confirmation resolves as not acked, the watcher
+   asks that goroutine, which reads any waiting close notification before it
+   answers (the library notifies before it resets). Generation over → the
+   close reason; listener closed without an error (the application closed the
+   channel) → `channel-error`; otherwise → `broker-nack`.
+3. **Bound.** A span still open after the confirm timeout ends with ERROR and
+   `error.type=confirm-timeout`. Option `WithConfirmTimeout(d)`, default 30 s
+   (chosen, not measured; owner question Q11); `d <= 0` fails in code (R8).
+   Every open span and its goroutine therefore end, whatever the broker or the
+   recovery does. The application's own `DeferredConfirmation` is not touched.
+
+Remaining limits, documented in the README: a real nack followed at once by a
+close can be reported with the close reason; and the library sends no close
+notification for a channel error during its own topology recovery
+(channel.go:284), so a message published in that window, which the library
+tells applications not to do, can be reported as `broker-nack`.
 
 **Justification.** One rule ("until the client reports the outcome"), as
 close as each client allows. Chaining `on_delivery` keeps the application's
@@ -1486,18 +1607,31 @@ callbacks working.
   does not compare them.
 - Python Kafka spans depend on the application polling.
 - pika `SelectConnection` confirm nacks are not on spans.
+- Go: one goroutine per channel that uses deferred confirms, and one per open
+  deferred publish. A confirm that arrives after the timeout leaves an ERROR
+  span for a message the broker accepted.
 
 **When it would be wrong.** Users read `messaging.client.operation.duration`
-as broker latency in every language.
+as broker latency in every language, or a broker regularly confirms later than
+the Go timeout.
 
 **Reversal action.** End every send span at the call return (enqueue time),
-in the four languages, and record broker ack separately (CHANGELOG).
+in the four languages, and record broker ack separately (CHANGELOG). For the Go
+timeout alone: raise the default, or end the span Unset at the timeout. For
+the .NET restore rule: build the producer under
+`ExecutionContext.SuppressFlow()`.
 
 **Alternatives.**
 - End at call return everywhere: rejected (failures reported later would
   never mark the span).
 - The helper calls `poll(0)` itself: rejected (it changes the application's
   threading).
+- .NET, building the producer under `ExecutionContext.SuppressFlow()`:
+  rejected. It removes every ambient value of the application from its own
+  handlers, not only the activity.
+- Go, a `NotifyPublish` listener to recognize real nacks (a reset does not
+  notify it): rejected. It is notified after `Done()`, and a slow reader
+  blocks the connection.
 
 ## Backend impact (reference)
 
@@ -1564,3 +1698,7 @@ reviewer recommendation that r2 already applies, for the owner to confirm.
 - **Q10 Message and correlation ids.** Keep `messaging.message.id` /
   `messaging.message.conversation_id` on RabbitMQ spans by default (semconv
   Recommended), or treat them like the Kafka key (opt-in, R7)?
+- **Q11 Go confirm timeout — recommended, owner to confirm** (*added
+  2026-12-07, r4*). A deferred publish with no confirm ends its span after
+  30 s with ERROR and `error.type=confirm-timeout`, configurable (MQ-D24). The
+  alternative is to end it Unset, which hides a missing confirm.

@@ -1,17 +1,28 @@
 # Messaging instrumentation (Kafka, RabbitMQ) — requirements
 
-**Status**: r3 — not yet re-reviewed, 2026-12-05. r2 was reviewed on
+**Status**: r4 — reviewed 2026-12-07; confirmation findings applied, owner questions open. r3 was reviewed on
+2026-12-05 (round 3: 5 MEDIUM, 1 LOW); r4 applies it. r2 was reviewed on
 2026-12-05 (`observability`, round 2: 4 HIGH, 0 BLOCKING); r3 applies it. r1 was reviewed on
 2026-12-04 (`spec-refuter`, `observability`; task MX1); r2 applies the
 findings and the owner ruling of the same day that .NET spans are
-helper-owned. An independent re-review is required before commit
-(`specs/README.md`). Design: [design.md](design.md). Tasks:
+helper-owned. Design: [design.md](design.md). Tasks:
 [tasks.md](tasks.md). Versioning:
 [ADR-017](../decisions/ADR-017-ship-new-opt-ins-in-the-next-minor.md) as
 amended by [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) (design
 MQ-D1). Contract tasks: A62 (Kafka), A63 (RabbitMQ) in
 [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md).
 
+> *Corrected 2026-12-07 (r4, after review round 3).*
+> 1. *MQ11: a Go publisher confirm lost to a close is never reported as a
+>    broker nack, also with the client's automatic recovery, and an open send
+>    span is bounded in time (MEDIUM-B).*
+> 2. *MQ17: the first bullet excluded what the .NET RabbitMQ bullet requires;
+>    the exception is stated, and "helper-configured factory" is defined
+>    (MEDIUM-C, MEDIUM-E).*
+> 3. *"Owner rulings applied" said ADR-018 does not yet hold the scope-name
+>    convention and the .NET ruling; it does since its 2026-12-05 amendment
+>    (LOW).*
+>
 > *Corrected 2026-12-05 (r3, after review round 2).*
 > 1. *MQ1 and the R6 row: A64 task **SM2** owns the .NET 1.21 bump
 >    (coordinator decision, HIGH-4). r2 said "A64 / SV-D1".*
@@ -76,8 +87,8 @@ spec answers none of them again.
 | R10 | Semantic conventions v1.45 everywhere (these packages included; the migration of the existing opt-ins is A64). |
 | R14 | Final validation is a full combined four-language re-soak (K-cal, K8b + K8b-x, K-shut + K3 + K5, K8a at 30 h). |
 
-Later rulings of 2026-12-04, not yet written into ADR-018 (the coordinator
-amends ADR-018):
+Later rulings of 2026-12-04, recorded in ADR-018 by its amendment of
+2026-12-05 (items 1 and 2):
 
 - **Scope-name convention**: `StaffOps.OtelHelper.<Package>` for every opt-in
   package, identical in the four languages (MQ16).
@@ -347,6 +358,12 @@ Terms:
 - On success the status SHALL stay Unset. The helper SHALL never set Ok.
 - No span attribute, status description or event SHALL carry an exception
   message, a stack trace or broker error text.
+- Go RabbitMQ, deferred confirms: a confirmation lost because the channel or
+  connection closed SHALL be reported with the close reason, never as
+  `broker-nack`, with or without the client's automatic recovery, except for
+  the limits recorded in design MQ-D24. WHEN no confirmation arrives within the
+  confirm timeout THEN the span SHALL end with ERROR and
+  `error.type=confirm-timeout`.
 
 ### MQ12 — Exception detail in a correlated log (ADR-014)
 
@@ -427,18 +444,20 @@ Terms:
 ### MQ17 — No double instrumentation
 
 - WHEN an upstream instrumentation of the same client is active in the
-  process THEN the helper SHALL NOT also create spans for the same operations
+  process THEN, except for .NET RabbitMQ (below), the helper SHALL NOT also create spans for the same operations
   or inject headers a second time. Design MQ-D17 lists what each language
   detects.
   - The helper SHALL write one diagnostics line naming the upstream package.
   - Node.js: `setup()` rejects a raw upstream instance, as for `-redis`.
 - .NET: the helper SHALL NOT subscribe the native `RabbitMQ.Client.*`
   sources or the ConfluentKafka contrib source.
-  - On every RabbitMQ `ConnectionFactory` the helper configures, it SHALL set
+  - On every RabbitMQ `ConnectionFactory` the helper configures (the
+    application called `UseOtelHelper()` on it before its first connection),
+    it SHALL set
     a no-output propagator in the native tracing options, so that native
     spans never write headers (design MQ-D20).
-  - WHEN another component makes the native sources emit THEN one diagnostics
-    line SHALL be written. On a factory the helper did not configure, the
+  - WHEN another component makes the native RabbitMQ sources emit THEN the
+    helper's spans SHALL stay and one diagnostics line SHALL be written. On a factory the helper did not configure, the
     native injector can still overwrite `traceparent`; the line says so.
 - A message SHALL never get two send spans or two process spans from the
   helper itself (wrapper and automatic path on one message).
@@ -474,7 +493,7 @@ Terms:
 
 ## Acceptance checklist
 
-- [ ] r2 re-review clean (MX1); open questions answered (MX2).
+- [ ] r4 reviewed and confirmation findings applied (MX1, done 2026-12-07); open questions answered (MX2).
 - [ ] .NET core on OTel 1.21.x through A64, with the messaging packages
       building on it (MX3).
 - [ ] Eight packages implemented with tests (≥ 90 %), each refuted by an

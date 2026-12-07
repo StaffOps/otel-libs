@@ -1,9 +1,10 @@
 # MongoDB instrumentation — requirements
 
-**Status**: draft **r4.1, 2026-12-05 — not yet re-reviewed**. r4
-(2026-12-04) had two independent reviews (observability, spec); r4.1
-applies every finding or argues against it and records the owner answers
-Q15–Q18 of 2026-12-04. r3 had review rounds 1 and 2 and a spot check
+**Status**: draft **r4.3 — .NET part (MG-D7) to confirm** (2026-12-07; r4.3
+applies the confirmation review of r4.2, and MG5 gains a recorded .NET gap). r4.1
+(2026-12-05) was reviewed (round 2); r4.2 disposes of every finding (table in
+[tasks.md](tasks.md)). r4.1 applied the two reviews of r4 and recorded the
+owner answers Q15–Q18 of 2026-12-04. r3 had review rounds 1 and 2 and a spot check
 (2026-11-30). Review before commit is required (`specs/README.md`).
 Origin: contract task A47
 ([`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md)).
@@ -28,6 +29,17 @@ Design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 > named; the out-of-scope list loses ".NET" and "demo and soak changes for
 > `0.3.0`" and gains semconv's `comment` context propagation and the
 > community .NET package.
+
+> *Corrected 2026-12-07 (r4.2; review round 2 of r4.1):* MG2 asked for
+> `db.operation.batch.size` `0` on an empty bulk, which no driver sends, and
+> for a rule the .NET native span cannot always meet (now pending owner Q20,
+> with the gaps named); it did not say that an iteration without a command
+> has no span, that only attempts that sent a command give an event, or what
+> a Python call without a command carries. MG4 said "the first write error",
+> which is not stable across drivers, and did not cover swallowed
+> `abortTransaction` errors, change-stream resumes or an empty Go `FindOne`.
+> MG7 required the same scope name everywhere, contradicting MG8 for .NET
+> spans. GridFS (Go, .NET) and Go client encryption are out of scope.
 
 > *Amended 2026-12-05 (r4.1; reviews of r4 by `observability` and `spec`,
 > 2026-12-04; owner answers Q15–Q18 of 2026-12-04):* MG2 justified
@@ -93,8 +105,8 @@ Go, Python, Node.js and .NET, one opt-in package each, all in `0.3.0`
 | Language | Package | Upstream | Scope of the spans (MG8) |
 |---|---|---|---|
 | Go | module `github.com/staffops/otel-libs/go/ext/otelmongo` | wrapper types (`Client`, `Database`, `Collection`, `IndexView`, `SearchIndexView`, `Cursor`, `ChangeStream`, `Session`) over `go.mongodb.org/mongo-driver/v2` ≥ v2.5.0, entry point `otelmongo.Connect` (the driver has no operation hook; design MG-D3, owner Q15 accepted 2026-12-04) plus the helper's own `event.CommandMonitor` | the helper's |
-| Python | extra `staffops-otel-helper[mongo]` (not in `all`), module `staffops_otel_helper.ext.mongo` | pymongo's private `_retry_internal` and bulk `execute` paths wrapped (sync and async), version-gated, plus the helper's own `CommandListener`; contrib pymongo not used (MG-D3, owner Q18 accepted 2026-12-04) | the helper's |
-| Node.js | `@staffops/otel-helper-mongo` | the helper's own `InstrumentationBase` patching the driver's internal `executeOperation` and `BulkOperationBase.execute`, version-gated; contrib instrumentation-mongodb not used (MG-D3, Q18) | the helper's |
+| Python | extra `staffops-otel-helper[mongo]` (not in `all`), module `staffops_otel_helper.ext.mongo` | pymongo's private `_retry_internal` and bulk `execute` paths wrapped (sync and async), a flag on the public `insert_many` (Q20), version-gated, plus the helper's own `CommandListener`; contrib pymongo not used (MG-D3, owner Q18 accepted 2026-12-04) | the helper's |
+| Node.js | `@staffops/otel-helper-mongo` | the helper's own `InstrumentationBase` patching the driver's internal `executeOperation`, `BulkOperationBase.execute`, `ClientBulkWriteExecutor.execute` and the session's commit / abort, a flag on the public `insertMany` (Q20), version-gated; contrib instrumentation-mongodb not used (MG-D3, Q18) | the helper's |
 | .NET | `StaffOps.OtelHelper.Mongo` | the native `MongoDB.Driver` (≥ 3.7) operation span, fixed by a processor; its command spans dropped (design MG-D7) | the driver's `MongoDB.Driver` for spans (documented, R9; owner Q17 decided 2026-12-04), the helper's for metric and records |
 
 Requirement ids use the prefix `MG`; task MT0 makes `tools/trace_matrix.py`
@@ -121,15 +133,22 @@ check them.
   (`getMore`) SHALL be its own span, a sibling of the cursor-creating span;
   both SHALL carry `db.mongodb.cursor_id` (non-zero), and in Go, Python and
   Node.js the `getMore` span SHALL link to the cursor-creating span.
+  An iteration that sends no command SHALL produce no span.
   `killCursors` and `endSessions` SHALL produce no span. Design MG-D2 lists
   the recorded exceptions to one span per call.
-- WHEN an attempt fails and is followed by a retry THEN the operation span
+- WHEN an attempt that sent a command fails and is followed by a retry THEN the operation span
   SHALL get one span event (owner Q16, 2026-12-04; name per design Q19)
   carrying `error.type`, `db.response.status_code` when the server sent a
   code, and that attempt's `network.peer.address` / `network.peer.port`,
   and no message or stack trace. On by default.
-- `db.operation.batch.size` SHALL be set only on a `bulkWrite` with two or
-  more requests (`0` when empty), never on `insertMany`.
+- `db.operation.batch.size` SHALL be the number of requests of a collection
+  or client `bulkWrite` with two or more, and SHALL NOT be set on any other
+  call, `insertMany` included (**recommended, owner to confirm: design
+  Q20**). Recorded .NET gap: absent on a `bulkWrite` of inserts only and on a
+  failed `bulkWrite` (design MG-D2).
+- WHEN a Python call other than a bulk sends no command THEN its span SHALL
+  have the reduced shape of design MG-D2 (no `db.namespace`, no collection,
+  name `{op} {server.address[:server.port]}`), a recorded gap.
 - The span SHALL carry `db.system.name=mongodb`, `db.namespace`,
   `db.collection.name` when the call targets a collection,
   `db.operation.name` = the command name of the call per the shared
@@ -172,9 +191,15 @@ check them.
   write or write-concern error such as a duplicate key, a client-side
   error) THEN the span SHALL end with status ERROR without description and,
   when a server code exists, SHALL carry `db.response.status_code` = that
-  code (for a write / bulk-write error the first write error's; a code
+  code (for a write or bulk-write error the write error with the lowest
+  request index, then a write-concern error, then the top-level cause; a code
   of `0` is not a server code) as a decimal string and `error.type` = that
   string.
+- WHEN a change stream resumes after a failed `getMore` THEN that `getMore`
+  span SHALL be a failure, and the resume `aggregate` a new span.
+- WHEN the driver swallows an `abortTransaction` error, or a Go call returns
+  `mongo.ErrNoDocuments`, THEN the span SHALL NOT be ERROR and no record
+  SHALL be written.
 - WHEN an attempt fails and a retry succeeds THEN the span SHALL NOT be
   ERROR and SHALL NOT carry `error.type`.
 - WHEN the failure carries no server code THEN `error.type` SHALL be the
@@ -197,7 +222,9 @@ check them.
   DB record channel. WHEN the command is a sensitive command (MG3) THEN the
   record SHALL carry no message (body and `exception.message` empty), only
   the type and the codes.
-- WHEN the span is not sampled THEN the record SHALL still be written once.
+- WHEN the span is not sampled THEN the record SHALL still be written once
+  (recorded .NET gap: not while metrics are off or the duration metric is
+  disabled, design MG-D7 item 6).
   Its `trace_id` / `span_id` point at a trace the backend does not store, so
   Loki → Tempo navigation does not resolve for such a record (recorded,
   documented in the package README); the same holds for a sampled span
@@ -226,8 +253,8 @@ check them.
 ### MG7 — Parity
 
 - The four languages SHALL emit the same span name, keys, values, status,
-  scope name, record and metric for the same API call and server-coded
-  failure, including a call recovered by a retry; known differences SHALL be recorded in design MG-D2 / MG-D7 and,
+  scope name (.NET spans excepted: `MongoDB.Driver`, MG8), record and metric for the same API call and server-coded
+  failure, including a call recovered by a retry; known differences SHALL be recorded in design MG-D2 / MG-D3 / MG-D7 and the per-case table of MG-D8, and,
   once shipped, in `docs/site/library/overview.md` "Known emitted-telemetry
   gaps".
 - The `mongo_command` parity cases (design MG-D8) SHALL pass in Go, Python
@@ -257,7 +284,7 @@ check them.
 
 ## Acceptance checklist
 
-- [ ] Re-review of r4.1 clean (r4 reviewed 2026-12-04); ADR-017 accepted (2026-11-30) and ADR-018
+- [ ] .NET part of r4.3 (MG-D7) confirmed (r4.2 reviewed 2026-12-07); ADR-017 accepted (2026-11-30) and ADR-018
       (2026-12-04); owner decisions on the open design questions.
 - [ ] Go, Python, Node.js and .NET packages implemented with tests (≥ 90%).
 - [ ] `mongo_command` parity cases passing in the four languages.
@@ -286,4 +313,6 @@ check them.
   on by default: semconv v1.45.0 `docs/db/mongodb.md:128-196`, design SC45).
 - The community .NET package `MongoDB.Driver.Core.Extensions.DiagnosticSources`
   (not an OpenTelemetry package, `AGENTS.md` principle 1; design MG-D7).
+- GridFS in Go and .NET and `ClientEncryption` in Go: no spans, a recorded
+  gap (design MG-D3; promotion trigger in tasks.md).
 - MongoDB driver v1 (Go) and `MongoDB.Driver` < 3.7 (.NET).

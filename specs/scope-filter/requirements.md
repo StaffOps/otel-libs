@@ -1,15 +1,22 @@
 # Disabled tracers (instrumentation-scope filter) — requirements
 
-**Status**: r3 — not yet re-reviewed (2026-12-05). Review round 1 (task SFT1:
-spec reviewer + dev reviewer) done 2026-12-04, round 2 (dev reviewer) done
-2026-12-05; r2 and r3 answer every finding (disposition tables in
-[tasks.md](tasks.md)). Independent re-review required
-before commit (`specs/README.md`). Origin: owner ruling R11 of 2026-12-04
+**Status**: r4 — reviewed 2026-12-07; confirmation findings applied, owner questions open. Review round 1 (task SFT1:
+spec reviewer + dev reviewer) done 2026-12-04, rounds 2 (dev reviewer) and 3
+done 2026-12-05; r2, r3 and r4 answer every finding (disposition tables in
+[tasks.md](tasks.md)). Origin: owner ruling R11 of 2026-12-04
 ([ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md)), contract task
 A65, which promotes the Deferred row "Ignore configured instrumentation
 scopes" of [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md)
 (commit `a3f8120`). Ships in `0.3.0`, all four languages. Design:
 [design.md](design.md). Tasks: [tasks.md](tasks.md).
+
+> *Corrected 2026-12-07 (review round 3, r4). What r3 got wrong:*
+> 1. *SF8 and SF10 tied the .NET driver protection to what the SQL package
+>    registers. It now follows `AdditionalMeters`, which is what makes the
+>    helper's DB duration recorder create activities; the internal registry
+>    is dropped.*
+> 2. *SF4 promised the same explicit-failure behavior everywhere; .NET's
+>    `RecordFailure` marks the parent activity under a disabled source.*
 
 > *Corrected 2026-12-05 (review round 2, r3). What r2 got wrong:*
 > 1. *SF4 said the filter runs before every record-writing wrapper. In
@@ -178,7 +185,10 @@ check them.
 - The application's **explicit failure APIs** (Go `WithSpan` /
   `RecordFailure` and each language's equivalent, ADR-016) SHALL still write
   their record when given a span of a disabled tracer, correlated to the
-  parent's trace and span ids.
+  parent's trace and span ids. Go, Python, Node.js, and .NET `WithSpan` /
+  `WithSpanAsync` SHALL NOT mark the parent span; .NET
+  `Failures.RecordFailure` marks `Activity.Current`, the parent, because a
+  disabled source yields no activity (accepted difference, design SF-D12).
 - WHEN traces are disabled (`OTEL_HELPER_DISABLED_SIGNALS` / code disabled
   signals) or the SDK is (`OTEL_SDK_DISABLED=true`) THEN the option SHALL be
   accepted and validated, and SHALL write no INFO line and no SF7 warning.
@@ -221,11 +231,14 @@ check them.
     provider without `replaceGlobals`);
   - .NET: an `AdditionalActivitySources` wildcard item that is not identical
     to a pattern but can match a common name with one (glob intersection),
-    a pattern matching a source of an instrumentation package the helper
-    registers, or a match that differs only in letter case from the
+    a pattern that can match a source of an
+    instrumentation package the core or an opt-in package registers, a
+    pattern that can match a protected database driver source (SF8), or a match that differs only in letter case from the
     case-sensitive reading (design SF-D6.d).
 - Warning and INFO texts SHALL contain the fixed substrings of design
-  SF-D9, so the fixture can assert them in every language.
+  SF-D8, so the fixture can assert them in every language; the .NET source
+  warnings SHALL NOT contain the substrings of the `*`-only and
+  protected-prefix warnings.
 
 ### SF8 — .NET: never subscribe
 
@@ -233,12 +246,16 @@ check them.
   `AdditionalActivitySources` item added by the application THEN the helper
   SHALL NOT call `AddSource` for it. An application wildcard item textually
   identical to a pattern (case-insensitive) SHALL also be dropped.
-- Sources the helper's opt-in packages add to the helper's source list (the
-  SQL drivers) SHALL be protected: kept, warned (SF7, SF10). They are
-  declared through an internal registry in the core (design SF-D6.d).
-  Sources an opt-in package subscribes inside an upstream `Add*Instrumentation`
-  call (SqlClient, Redis, AWS) are outside the helper's list: a matching
-  pattern SHALL only warn.
+- WHEN `AdditionalMeters` contains `Npgsql` or `MySqlConnector`, listed by
+  the SQL package or by the application, THEN that driver's source SHALL be
+  protected: kept if it is subscribed, and a matching pattern warned (SF7)
+  (design SF-D6.d). A driver source listed without its meter is an ordinary
+  item.
+- WHEN an application wildcard item is dropped THEN the protected names it
+  covered SHALL stay subscribed.
+- Sources an opt-in package subscribes on the provider builder (SqlClient,
+  Redis, AWS) are outside the helper's list: a matching pattern SHALL only
+  warn.
 - The helper SHALL NOT filter .NET activities with a sampler or processor
   (design SF-D6.d).
 
@@ -258,8 +275,9 @@ check them.
 - After SM14, a pattern on an opt-in package's former upstream scope name
   (for example the SQL wrapper's upstream name) SHALL NOT disable that
   package's spans, which now carry the helper's name.
-- .NET: the sources an opt-in package registers SHALL be protected the same
-  way, whatever their name (SF8).
+- .NET: the database driver sources of SF8 SHALL be protected the same way;
+  sources subscribed on the provider builder are kept because the option
+  cannot reach them (SF8).
 
 ## Acceptance checklist
 

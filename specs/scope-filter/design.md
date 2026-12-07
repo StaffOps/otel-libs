@@ -1,9 +1,26 @@
 # Disabled tracers (instrumentation-scope filter) — design
 
-**Status**: r3 — not yet re-reviewed (2026-12-05). Review rounds 1
-(2026-12-04) and 2 (2026-12-05) done; dispositions in [tasks.md](tasks.md). Requirements:
+**Status**: r4 — reviewed 2026-12-07; confirmation findings applied, owner questions open. Review rounds 1
+(2026-12-04), 2 and 3 (2026-12-05) done; dispositions in [tasks.md](tasks.md). Requirements:
 [requirements.md](requirements.md). Contract task A65; owner ruling R11
 ([ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md)).
+
+> *Corrected 2026-12-07 (review round 3, r4). What r3 got wrong:*
+> 1. *.NET protected the SQL drivers through a registry that the SQL package
+>    fills. The propagation-only activities come from the DB duration
+>    recorder, which is driven by `AdditionalMeters`, so an application that
+>    lists the `Npgsql` meter without the SQL package was not protected.
+>    Protection now follows `AdditionalMeters`; the registry and the three
+>    `InternalsVisibleTo` entries are dropped, and the warn-only names are
+>    core constants (SF-D6.d).*
+> 2. *SF-D12 said the explicit failure APIs behave the same everywhere. In
+>    .NET a disabled source returns no activity, so `RecordFailure` falls
+>    back to `Activity.Current` and marks the **parent** ERROR (SF-D12, Known
+>    limitations).*
+> 3. *The harness reads the Go SDK provider through `SDKTracerProvider()`, not
+>    `Unwrap()` (SF-D6.a, SF-D8, as SFT3 already said); the remote-parent
+>    defect is contract task A67 and lands before SFT4; the .NET source
+>    warnings have their own substrings (SF-D8).*
 
 > *Corrected 2026-12-05 (review round 2, r3). What r2 got wrong:*
 > 1. *SF-D12 claimed the filter runs before every record-writing wrapper.
@@ -104,8 +121,10 @@ the re-review re-checks them.
 | .NET Drop | `Drop` → `PropagationData` (an unrecorded `Activity` with its own span id becomes current) when the parent is a root or remote, `None` (no activity) for a local parent | NETSDK:601-606,645-652 |
 | .NET subscription case | Source names and wildcard prefixes are matched with `OrdinalIgnoreCase` | NETSDK:412-466 |
 | .NET DB listener | The helper's DB duration `ActivityListener` listens to the driver sources itself and asks `PropagationData` for them, independently of `AddSource` | `dotnet/StaffOps.OtelHelper/Metrics/DbOperationDuration.cs:139-147,237-238` |
-| .NET internals access | `InternalsVisibleTo` lists only `Tests`, `ParityDriver` and `Profiling` (the Profiling precedent for an opt-in package) | `dotnet/StaffOps.OtelHelper/StaffOps.OtelHelper.csproj:15-18` |
-| .NET SQL driver sources | The SQL package adds `Npgsql` and `MySqlConnector` to `AdditionalActivitySources` in a `PostConfigure` | `dotnet/StaffOps.OtelHelper.Sql/OtelSqlExtensions.cs:44-50` |
+| .NET recorded drivers | Metrics setup leases the recorder for the `DbMetricViews.Drivers` (`Npgsql`, `MySqlConnector`) found in `AdditionalMeters`, whoever listed them, unless the helper exports no metrics or a disabled-metric pattern drops the instrument | `dotnet/StaffOps.OtelHelper/MetricsSetup.cs:361-363,390-395`; `Metrics/DbMetricViews.cs:27` |
+| .NET upstream source names | The core already holds the names as constants: `OpenTelemetry.Instrumentation.SqlClient`, `OpenTelemetry.Instrumentation.StackExchangeRedis`, prefix `AWSSDK.` | `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:56,61`; `Tracing/AwsSpanRules.cs:39` |
+| .NET failure APIs | `RecordFailure(e, activity)` marks `activity ?? Activity.Current`; `WithSpan` / `WithSpanAsync` pass their own activity with no fallback, so a null one marks nothing and only the record is written | `dotnet/StaffOps.OtelHelper/Failures.cs:43-47,54-75`; `ActivitySourceExtensions.cs:228-243` |
+| .NET SQL driver sources | The SQL package adds `Npgsql` and `MySqlConnector` to `AdditionalActivitySources` **and** `AdditionalMeters` in a `PostConfigure` | `dotnet/StaffOps.OtelHelper.Sql/OtelSqlExtensions.cs:46-62` |
 | .NET configurator | None in NETSDK 1.20.1 (only sampler configurators) | NETSDK:77-93 |
 | Kiota Go | Every span start calls `otel.GetTracerProvider().Tracer(name)`; the adapter's request span and handler spans are passed on as `ctx`; `SetContentFromParsable` starts a span and drops its context | KGO `nethttp_request_adapter.go:144,359`, `pipeline.go:49`, `observability_options.go:17`; `request_information.go:414,421` |
 | Kiota Python | Module-level `trace.get_tracer(name, VERSION)`; the request span is started with no context and children get `set_span_in_context(parent)` explicitly; no `use_span`/`attach` in `kiota_http`; abstractions uses `start_as_current_span` around serialization only | KPY `kiota_http/httpx_request_adapter.py:61,161,165-167`, `middleware/middleware.py:91`, `observability_options.py:46-48`; `kiota_abstractions/request_information.py:35-36,172` |
@@ -304,7 +323,8 @@ whose methods are no-ops, `SpanContext()` returns the parent's (empty
 without a valid parent) and `TracerProvider()` returns `f`. The wrapper
 exposes `Unwrap() *sdktrace.TracerProvider` and forwards `ForceFlush` (not
 `Shutdown`, which the pipeline owns through `tp.Shutdown`); the parity
-harness and the tests that type-assert the global use `Unwrap()`. The
+harness and the tests that type-assert the global use `SDKTracerProvider()`
+(below). The
 helper's `redactingTracer.Start` (`go/urlredact.go:106-111`) checks the
 installed matcher **before** taking a provider from the parent span, so a
 listed otelhttp scope is disabled with or without an SDK parent.
@@ -322,16 +342,16 @@ installed SDK provider whether or not it is wrapped; the wrapper's
 private to the API (GOGLOBAL/state.go:92-96, trace.go:59-74), so the helper
 cannot tell whether any exist.
 
-*Must not regress (2026-12-05):* `redactingTracer.Start` already drops the
-helper's HTTP client span when the context holds only a **remote** parent
-(the remote span's `TracerProvider()` is the no-op provider,
-GOAPI/noop.go:85-104, nonrecording.go:9-16). That defect is outside this
-spec and gets its own contract task (filed by the coordinator; fix: take the
-global provider unless the parent is an SDK span or the helper's disabled
-span). SFT4 edits the same function: its change SHALL keep today's behavior
-for every other parent kind, recognize the disabled span type, and not make
-the remote-parent case worse; the separate task fixes it with its own
-reproduction and CHANGELOG entry.
+*Order with A67 (2026-12-07; r3 cited an unnamed contract task):*
+`redactingTracer.Start` already drops the helper's HTTP client span when the
+context holds only a **remote** parent (the remote span's `TracerProvider()`
+is the no-op provider, GOAPI/noop.go:85-104, nonrecording.go:9-16). That
+defect is contract task A67
+([`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md)),
+whose fix takes the global provider unless the parent is an SDK span. A67
+lands first, with its own reproduction and CHANGELOG entry; SFT4 then adds
+the matcher check and the disabled span type to the same function and keeps
+A67's test green.
 
 **Justification.** `noop.Tracer` keeps the parent context
 (GOAPI/noop/noop.go:54-73), but its span reports the no-op provider
@@ -341,12 +361,12 @@ OTELHTTP/transport.go:233-239), so under a Kiota span the helper's own client
 span would be silently lost. The helper span type returns `f` instead, so
 the client span is recorded with the caller's span as parent. Kiota obtains
 its tracer at each span start (KGO), so the set-once delegation does not
-affect it. `Unwrap()` keeps the existing test seams (three type assertions,
-Upstream facts) and gives applications an escape hatch.
+affect it. `SDKTracerProvider()` replaces the three type assertions of the tests
+(Upstream facts) and gives applications an escape hatch.
 
 **Trade-offs.** (1) `otel.GetTracerProvider().(*sdktrace.TracerProvider)` in
-application code fails while the option is set (`Unwrap()` documented
-instead). (2) A library that takes its tracer from an SDK parent span's
+application code fails while the option is set (`SDKTracerProvider()`
+documented instead). (2) A library that takes its tracer from an SDK parent span's
 `TracerProvider()` gets the unwrapped SDK provider (GOSDK/span.go:789-791)
 and bypasses the filter, except the helper's own transport (checked above);
 Kiota does not (every KGO site uses `otel.GetTracerProvider()`). (3) Tracers
@@ -458,20 +478,44 @@ breaks `releaseDelegate`'s identity check).
 names from what the helper passes to `AddSource` (`TracerSetup.cs:156-160`):
 the service name, each exact `AdditionalActivitySources` item the
 application added, and an application wildcard item identical to a pattern.
-Protected and kept, with one warning each: the sources the opt-in packages
-put in the helper's list (the SQL drivers, which the DB duration listener
-also keeps alive, so disabling them would still create propagation-only
-activities with their own span ids, Upstream facts ".NET DB listener"). The
-mechanism is an internal registry in the core (an `internal` singleton
-service, `ProtectedActivitySources`, that a package fills when it registers
-its sources), reachable from the opt-in assemblies through new
-`InternalsVisibleTo` entries for `StaffOps.OtelHelper.Sql`, `.Redis` and
-`.AWS`, as `Profiling` already has (`StaffOps.OtelHelper.csproj:15-18`).
-Warn-only, because the helper never adds them itself: the sources of the
-instrumentation packages the core registers (`TracerSetup.cs:24-26`; SFT7
-lists the exact names at 1.20.1) and the sources the opt-in packages
-subscribe inside an upstream `Add*Instrumentation` call (SqlClient, Redis,
-AWS). Case folding uses `OrdinalIgnoreCase` to match the SDK exactly, which
+
+*Protected drivers* (kept, one warning per pattern): each
+`DbMetricViews.Drivers` name (`Npgsql`, `MySqlConnector`) that is in the
+resolved `AdditionalMeters`, whoever put it there. That is the condition
+under which metrics setup can lease the DB duration recorder
+(`MetricsSetup.cs:361-363`), whose listener creates propagation-only
+activities with their own span ids even when the source is not subscribed.
+The SQL package always adds both meters, so its drivers are always
+protected, also with metrics off. A driver source the application lists
+without its meter is an ordinary item and can be disabled. When an
+application wildcard identical to a pattern is dropped, the helper subscribes
+the protected names it covered instead (the protected drivers by name, and
+`StaffOps.OtelHelper.*`).
+
+*Warn-only* (the helper never adds these sources itself, so it cannot remove
+them): the sources of the instrumentation packages the core registers
+(`TracerSetup.cs:24-26`; SFT7 lists the exact names) and the sources an
+opt-in package subscribes on the provider builder: SqlClient,
+StackExchange.Redis and `AWSSDK.*`, from the constants the core already has
+(Upstream facts ".NET upstream source names"). A package that later
+subscribes another upstream source on the builder adds its constant in its
+own task. *Clarified 2026-12-07 (confirmation review M-3):* for
+`MongoDB.Driver` that is MongoDB task MT9a. Its source stays subscribed on the
+builder, so a pattern cannot remove it: it needs the warning, not the
+protection above, although the duration recorder also listens to it. The
+recorder is leased for it through the meter `StaffOps.OtelHelper.Mongo` in
+`AdditionalMeters`, by a mapping outside `DbMetricViews.Drivers` (MongoDB
+design MG-D7 item 7), so the protected set does not change. The core cannot tell
+whether an opt-in package is installed, so the text is conditional ("a source
+subscribed by an instrumentation package is not removed").
+
+No registry and no new `InternalsVisibleTo` entry: an opt-in package and the
+core meet only through the public `TelemetryOptions` lists. The packages
+reference the core with a minimum version (`>=`), so an internal API between
+them could break when a newer core is resolved with an older package; this
+design has none.
+
+Case folding uses `OrdinalIgnoreCase` to match the SDK exactly, which
 also folds non-ASCII letters: a recorded exception to the contract's
 ASCII-only folding (contract design D1 row "ASCII case folding"). The
 case-only warning can fire only for names the helper itself passes to
@@ -490,7 +534,7 @@ entry and gives the four languages the same API. A sampler is unsafe:
 `Drop` with a root or remote parent yields `PropagationData`, an unrecorded
 activity with its own span id that becomes current (NETSDK:645-652); the
 `HttpClient` child then parents to it and, under `parentbased_*`, is itself
-not recorded. Protecting the opt-in sources is the .NET form of SF10.
+not recorded. Protecting the recorded drivers is the .NET form of SF10.
 
 **Trade-offs.** Sources subscribed by a wildcard the helper cannot subtract,
 or by the application's own builder calls, stay subscribed; the helper warns
@@ -498,16 +542,25 @@ for the first and documents the second. .NET matches case-insensitively
 where the others do not.
 
 **When it would be wrong.** If consumers commonly subscribe with broad
-wildcards (`Microsoft.*`) and still want Kiota out.
+wildcards (`Microsoft.*`) and still want Kiota out, or if the recorder gets a
+second trigger besides `AdditionalMeters` (the protection condition must then
+follow it).
 
 **Reversal action.** Add a sampler filter for matching sources that returns
 `Drop` only when the parent is local (where the SDK yields `None`,
 NETSDK:651-652) and warns once when a matching source starts a root or
-remote-parent activity; document the caveat.
+remote-parent activity; document the caveat. For the protection condition:
+replace the `AdditionalMeters` test with the recorder's new trigger and update
+the SFT7 tests.
 
 **Alternatives.** Sampler or processor filter (above); expanding wildcards
 against the sources loaded at build time (sources created later are missed);
-letting opt-in sources be disabled (breaks SF3 for the SQL drivers).
+letting the recorded drivers be disabled
+(breaks SF3 for them); an internal registry filled by the opt-in packages
+(r3: misses a driver meter the application lists itself, and adds an internal
+API across packages with a `>=` floor); protecting the drivers only while the
+recorder is leased (the same pattern would then change meaning with the
+metrics exporter or a disabled-metric pattern).
 
 ## SF-D7 — Traces only
 
@@ -558,7 +611,7 @@ library tracer and make it current; **inject** `traceparent` into a carrier
 (inside the library context, before the child); start `parity-child` from
 `parity.app` under the library context and end it; end the library span
 (and the parent); flush; read finished spans through a test exporter (Go
-via `Unwrap()`, the other drivers through the seam their `sampler` driver
+via `SDKTracerProvider()`, the other drivers through the seam their `sampler` driver
 uses; SFT3 records each seam).
 
 Snapshot fields:
@@ -573,6 +626,9 @@ Snapshot fields:
 Fixed substrings for assertions (SF7, SF-D9): INFO `disabled tracers:`;
 star-only warning `disables every tracer`; protected warning `helper scope
 stays enabled`; .NET wildcard warning `not subtracted from wildcard source`;
+.NET protected-driver warning `database driver source is kept`; .NET
+warn-only sources `subscribed by an instrumentation package is not removed`;
+.NET letter-case warning `matches only when letter case is ignored`;
 Python `OTEL_PYTHON_TRACER_CONFIGURATOR is not honored`. Each language's
 prefix (`otelhelper:`, `[OtelHelper]`) comes before the substring; cases
 match the substring only.
@@ -597,7 +653,7 @@ Cases (status `xfail:SFT4`…`SFT7` per language until its task lands). Every
 | `on_meter_unaffected` | `["parity.lib"]`, `library_meter: true` | `metric_names` contains `parity.lib.calls` |
 | `blank_items_ignored` | `["", "  ", "parity.lib"]` | no library span; no `error` |
 | `info_line` | `["parity.lib"]` | `helper_log` contains `disabled tracers:` |
-| `star_only` | `["*"]` | `span_names` = `[]`; `child_parent` = `not_recorded`; `injected_parent` = `root`; `warning_count` 1 for `disables every tracer` **and** 1 for `helper scope stays enabled` (`*` intersects `StaffOps.OtelHelper.*`); other warnings, such as .NET's instrumentation-package warnings, are allowed |
+| `star_only` | `["*"]` | `span_names` = `[]`; `child_parent` = `not_recorded`; `injected_parent` = `root`; `warning_count` 1 for `disables every tracer` **and** 1 for `helper scope stays enabled` (`*` intersects `StaffOps.OtelHelper.*`); the .NET source warnings use their own substrings, so they never change these two counts; they are allowed |
 | `helper_scope_protected` | `["StaffOps.OtelHelper.*"]`, `scope: StaffOps.OtelHelper.Parity` | library span recorded; `warning_count` 1 for `helper scope stays enabled` |
 | `python_tracer_configurator_warned` (kind `resolve`) | none; env `OTEL_PYTHON_TRACER_CONFIGURATOR=x` | Python: `warning_count` 1 for `OTEL_PYTHON_TRACER_CONFIGURATOR is not honored`; Go, Node.js, .NET `skip:python-only-variable` (accepted difference in `parity/README.md`) |
 | `traces_disabled_silent` (kind `resolve`) | `["parity.lib"]`, env `OTEL_HELPER_DISABLED_SIGNALS=traces` | no `error`; `helper_log` `not_contains` `disabled tracers:` |
@@ -687,8 +743,9 @@ decision, since R11 says all four).
 
 **Choice.** A tracer whose name starts with `StaffOps.OtelHelper.` (the
 owner's convention, ADR-018 R9, applied by SM14; case-sensitive except in
-.NET, SF-D4) is never disabled, whatever the patterns; in .NET the sources
-the opt-in packages register are protected whatever their name (SF-D6.d).
+.NET, SF-D4) is never disabled, whatever the patterns; in .NET the recorded
+database driver sources are protected too, and sources that packages subscribe
+on the builder are out of reach (SF-D6.d).
 Each pattern that can match a protected name (glob intersection with
 `StaffOps.OtelHelper.*`) is warned at setup, naming the pattern. A `*`-only
 pattern therefore disables every tracer except the protected ones (and warns).
@@ -751,7 +808,18 @@ still do. Per language:
 - **Explicit failure APIs:** Go `WithSpan` / `RecordFailure`
   (`go/failure.go:66-127,158-163`) and each language's equivalent keep
   writing their record when handed a span of a disabled tracer; the record
-  carries the parent's trace and span ids (the disabled span's context).
+  carries the parent's trace and span ids (the disabled span's context). In
+  Go, Python and Node.js the parent span itself is not marked.
+- **.NET explicit failure APIs (accepted difference):** a disabled source
+  returns no activity. `WithSpan` / `WithSpanAsync` mark nothing and write the
+  record in the current context (the parent's ids), as the other languages
+  do. `Failures.RecordFailure(e, activity)` with that null activity, or
+  `RecordFailure(e)`, uses `Activity.Current` and sets ERROR and `error.type`
+  on the **parent** (`Failures.cs:43-47`), besides writing the record. The
+  fallback stays: null is the documented default argument, and the API cannot
+  tell "disabled source" from "argument omitted". An application that does
+  not want the parent marked uses `WithSpan`, or guards the
+  call with `if (activity is not null)`, which also drops the record.
 
 **Justification.** An instrumentation record exists to carry detail its span
 keeps out (ADR-014); with the span gone, the parent's own instrumentation
@@ -761,20 +829,24 @@ because some tracer was disabled would hide an application decision, which
 "failures must be loud" forbids.
 
 **Trade-offs.** A failure that only the disabled library saw leaves no record.
-Two small marker mechanisms (Go package, Node.js `WeakSet`).
+Two small marker mechanisms (Go package, Node.js `WeakSet`). .NET's
+`RecordFailure` marks the parent.
 
 **When it would be wrong.** If a disabled library swallows errors the
-application never sees.
+application never sees, or if .NET applications commonly call `RecordFailure`
+for failures they handle inside a disabled source's span.
 
 **Reversal action.** Remove the marker checks so the wrappers write their
 record correlated to the parent span ids, and flip the unit tests' expected
-results in SFT4–SFT6.
+results in SFT4–SFT6. For .NET, add an overload that takes the activity
+without the `Activity.Current` fallback and document it for this case.
 
 **Alternatives.** A parity case (vacuous, SF-D8); asking the forwarder
 `isDisabled(name)` in Node.js's `exceptionDetailTracerProvider` at
 `getTracer` time (the answer can change at re-setup, while the wrapped tracer
 is kept); suppressing explicit failure records too (hides application
-decisions).
+decisions); removing the .NET fallback (changes `RecordFailure(e)` for every
+application, with or without the option).
 
 ## Known limitations (reference)
 
@@ -785,14 +857,16 @@ decisions).
 | Go | Tracers obtained before the first `Setup` stay bound to the first `Setup`'s provider (pre-existing): they keep its list and export nothing after its `Shutdown` | Go README |
 | Python | Only the first setup's list ever applies (traces stay off after a re-setup) | Python README |
 | Python, Node.js | No effect when another provider owns the global (warned) | README per language |
-| .NET | Case-insensitive matching; non-identical wildcard `AdditionalActivitySources` items and the application's own `AddSource` calls are not subtracted; instrumentation-package and opt-in sources are kept (warned) | .NET README |
+| .NET | Case-insensitive matching; non-identical wildcard `AdditionalActivitySources` items and the application's own `AddSource` calls are not subtracted; sources of instrumentation packages, and the database drivers whose meter is in `AdditionalMeters`, are kept (warned) | .NET README |
+| .NET | Under a disabled source, `Failures.RecordFailure` marks the parent activity ERROR (`Activity.Current` fallback); the other languages leave the parent unmarked. `WithSpan` does not mark it | .NET README, HOW-TO |
+| .NET | The DB duration recorder is process-wide: a second container that records a driver keeps creating its propagation-only activities even if this container disabled that source | .NET README |
 | All | Traces only; meters and loggers unaffected; instrumentation wrappers write no failure record for a disabled tracer, explicit failure APIs still do | root README options table |
 | Go, Python, Node.js | After SM14, a pattern on an opt-in package's former upstream scope name has no effect on that package | root README options table, CHANGELOG migration note |
 | All | `StaffOps.OtelHelper.*` scopes are never disabled (warned); upstream instrumentation scopes and `otel-helper` are not protected | root README options table, per-language README |
 
 ## Open questions (owner)
 
-Each with the r2 recommendation.
+Each with its recommendation (unchanged in r4 except the .NET wording of Q7).
 
 - **Q1** Option name: `disabled_tracers` or `ignored_instrumentation_scopes`
   (SF-D2). *Recommendation:* `disabled_tracers` (spec term, beside
@@ -812,10 +886,10 @@ Each with the r2 recommendation.
   the wrapper for the interface assertion, forward `ForceFlush` —
   recommended, owner to confirm.*
 - **Q7** Protection scope (SF-D11): only `StaffOps.OtelHelper.*` (plus the
-  .NET opt-in sources), or also the upstream instrumentation scopes the core
+  .NET recorded database drivers), or also the upstream instrumentation scopes the core
   installs, and the helper's default tracer name `otel-helper`.
-  *Recommendation:* only `StaffOps.OtelHelper.*` and the .NET opt-in
-  sources. `otel-helper` stays unprotected because it names application
+  *Recommendation:* only `StaffOps.OtelHelper.*` and the .NET
+  recorded database drivers (SF-D6.d). `otel-helper` stays unprotected because it names application
   spans (an application that lists it means it); the `*`-only warning covers
   accidents. Upstream scopes stay unprotected because the list would drift
   with upstream renames.
