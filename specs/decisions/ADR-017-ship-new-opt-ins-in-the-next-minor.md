@@ -25,6 +25,22 @@
 >
 > *Corrected 2026-11-30 (review round 2):* Consequences missed the Python
 > latest-leg install change and the coverage gate on legs without the extra.
+>
+> *Amended 2026-12-04 (owner, ADR-018):* the 0.3.0 scope grows
+> ([ADR-018](ADR-018-0.3.0-scope-expansion.md), rulings R1, R2, R6): MongoDB
+> ships in `0.3.0` in **all four languages** (.NET unparked), and two new
+> opt-ins, **Kafka** and **RabbitMQ**, ship in `0.3.0` in all four languages.
+> Option (d) and owner rulings 1 and 3 stand; ruling 2 and ruling 4's
+> `.github/` line change (dated notes under Owner rulings), and the
+> Consequences' "none before `0.3.0` final" no longer holds for MongoDB,
+> Kafka and RabbitMQ (dated note there). Kafka and RabbitMQ follow the same
+> release mechanics as MongoDB: one Go `ext` module per package (first tag
+> cut with the core `0.3.0`, mirrored numbering), Python extras of the one
+> distribution, npm packages in lockstep with the core set, .NET packages in
+> the `dotnet/vX` set. Package names are fixed by
+> `specs/messaging-instrumentation/` and
+> [`../mongodb-instrumentation/`](../mongodb-instrumentation/design.md).
+> Not yet reviewed (ADR-018 status).
 
 ## Context
 
@@ -123,6 +139,21 @@ bump, no contract change (ADR-004).
 
 Real changes when MongoDB ships (none before `0.3.0` final):
 
+> *Amended 2026-12-04 (owner, ADR-018):* "none before `0.3.0` final" no
+> longer holds: MongoDB, Kafka and RabbitMQ all ship in `0.3.0`, so every
+> change below lands **before** `0.3.0` final, once per new package — three
+> Go ext modules in the hard-coded `ci.yml` and `testing/verify.sh` loops,
+> the Go ext coverage gate and core-compatibility step where a module
+> requires the core, service containers for MongoDB, Kafka and RabbitMQ
+> (the `PARITY_REQUIRE_*` switches per the feature specs), three Python
+> extras (each out of `all` if its contrib floor sits above the lower
+> leg's pins, as for `[mongo]`), the Node.js set from six to nine packages
+> (`ci/version.mjs`, `verify-sums`, `check-pack.mjs`, the publish lists),
+> the .NET set from five to eight packages (`publish-dotnet-release`), and
+> the release skill's tag table and package lists. The `go/**` trigger
+> (MT10) is in the same scope. Exact package counts follow the names the
+> specs fix.
+
 - **`ci.yml`**: add `ext/otelmongo` to the hard-coded Go ext loops (build/vet/
   test `ci.yml:83`, govulncheck `:115`); a coverage gate for Go ext modules
   (none today, `:77-88`; MG7 needs 90 %); the core-compatibility step
@@ -175,12 +206,20 @@ only" implicit; (b) and (c) were rejected for their prerequisites.
 1. **Option (d), hybrid: accepted.**
 2. **Python**: a new opt-in ships as a **minor** release (`0.4.0` for
    `[mongo]`); a patch was the rejected alternative.
+   *Amended 2026-12-04 (owner, ADR-018 R1, R2):* `[mongo]`, and the new
+   Kafka and RabbitMQ extras, ship in **`0.3.0`** (itself a minor over the
+   released `0.2.x` lines), not `0.4.0`. The minor rule stands for opt-ins
+   added after `0.3.0`.
 3. **Go**: ext modules **mirror the core version** (existing practice; a new
    module's first tag is cut with a core release); independent SemVer from
    `v0.1.0` was rejected.
 4. **Go-only tags**: add `go/**` tags to the CI trigger **with a release
    gate**, instead of a manual `verify.sh --release` rule (MongoDB spec task
    MT10; `.github/` unchanged until then).
+   *Amended 2026-12-04 (owner, ADR-018):* MT10 and the other `.github/`
+   changes listed under Consequences land **before `0.3.0` final**, with
+   tasks A61–A63 of the config contract (MongoDB, Kafka, RabbitMQ), because
+   their Go ext modules are first tagged with the core `0.3.0`.
 
 The adversarial review (rounds 1, 2 and the r3 spot check, 2026-11-30) was
 completed before the rulings.

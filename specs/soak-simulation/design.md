@@ -243,6 +243,39 @@ that release. **Reversal action (access)**: the argocd session deletes
 `dev-otel-libs:otel-libs-soak` and its bindings (label
 `otel-libs/temporary=soak-access`) once the K11 evidence is committed;
 date recorded in `tasks.md`.)*
+*(Owner ruling 2026-12-04 (later, options round;
+[ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R14, design D10
+correction to rule (2) of this date) — not yet reviewed: the 0.3.0 scope
+grows (MongoDB, Kafka, RabbitMQ, semconv v1.45 in all four languages), so
+`k8a-20261204c` no longer covers the shipped commit and the final
+validation (contract task A66) is a full combined four-language re-soak
+from the VPS: K-cal → K8b + K8b-x → K-shut + K3 + K5 → K8a, then K11.
+**B1**: K8a runs at **30 h = 12 h warm-up + 18 h judged** (K0e-1
+restored). This answers the fired 2026-11-25 reversal ("a release needs the
+SR4 leak claim → re-run K8a at 30 h") and K11's open decision (1); the 12 h
+verdicts of `k8a-20261124b` and `k8a-20261204c` stay as history. **B2**
+replaces the node-worker reversal of the 2026-12-04 note above (the 59.3 MB
+last-15-min median and 0.5 × limit second-half slope triggers): node-worker
+memory — and every other container's — is judged with the normal S-D5
+rules (slope over the judged span and over its second half, the 1.10 ratio
+report-only), **no report-only memory rows**, no `--report-only` flag in
+the verdict; a step in RSS or working set inside the **last 60 min of the
+judged span** extends the window (the loop keeps running and the judged span
+grows, so that its end is not a step that the slope rules cannot read yet);
+the step threshold and the extension cap are set in task K8a before the run
+starts (`unmeasured` today). V8 heap metrics are read if the Node.js demo
+can emit them (a narrowing of AG12, settled with the demo change; until
+then Node.js runtime state stays not judged). *Trade-offs:* a 30 h window
+plus a possible extension costs at least 30 h of cluster time per attempt
+and an invalid run restarts it; judging memory normally can fail on
+settling steps late in the judged span, which the extension only partly
+absorbs. *When wrong:* the window keeps extending because a container
+steps without end (a leak, or a periodic step of the runtime), or the
+extension makes the run too long to hold the platform guard clean.
+**Reversal action**: cap the extension and judge what the capped window
+shows (a FAIL goes to the owner as an accepted gap or a fix before the
+release), or the owner rules a container's memory rows report-only for that
+run with a dated note here, as on 2026-12-04.)*
 *(Owner ruling 2026-11-23, after the K-count code review — integer gauges,
 `unmeasured`: for threads, goroutines, FDs and the .NET thread-pool count and
 queue length, when every sample of the span is an integer, the slope limit

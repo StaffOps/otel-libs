@@ -1,0 +1,825 @@
+# Disabled tracers (instrumentation-scope filter) — design
+
+**Status**: r3 — not yet re-reviewed (2026-12-05). Review rounds 1
+(2026-12-04) and 2 (2026-12-05) done; dispositions in [tasks.md](tasks.md). Requirements:
+[requirements.md](requirements.md). Contract task A65; owner ruling R11
+([ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md)).
+
+> *Corrected 2026-12-05 (review round 2, r3). What r2 got wrong:*
+> 1. *SF-D12 claimed the filter runs before every record-writing wrapper.
+>    False in Node.js (the A37 detail provider wraps the forwarder from
+>    outside and wraps `NOOP_TRACER`'s spans) and in Go (`exclog` wraps the
+>    global from outside, and cannot import the root package). SF-D12 now
+>    marks disabled spans (Go `internal/scopefilter`, a Node.js `WeakSet`)
+>    and the wrappers skip marked spans; the parity case `on_error_no_record`
+>    passed vacuously in all four languages and is replaced by unit tests on
+>    real record paths.*
+> 2. *Explicit failure APIs (Go `WithSpan` / `RecordFailure`, ADR-016) always
+>    write a record; SF-D12 now leaves them alone.*
+> 3. *The Go re-`Setup` warning was not implementable; dropped (SF-D6.a).*
+> 4. *.NET's "opt-in packages declare their source names to the core" had no
+>    mechanism; an internal registry and `InternalsVisibleTo` entries now do
+>    it, and upstream-subscribed opt-in sources are warn-only (SF-D6.d).*
+> 5. *Node.js matcher plumbing through the delegate slot, the Go `Unwrap()`
+>    on an unexported type, `trace.WithNewRoot()`, the `star_only` snapshot,
+>    .NET's non-ASCII case folding, and the Python configurator warning's
+>    traces-off case were unspecified or wrong.*
+> 6. *Citations: the Node.js `setup.ts` path is
+>    `nodejs/packages/otel-helper/src/internal/setup.ts`.*
+
+> *Corrected 2026-12-04 (review round 1, r2). What r1 got wrong:*
+> 1. *SF-D11 protected no scope that exists today and justified itself with
+>    the lab's test 3, whose HTTP client span is never under a helper scope.
+>    Protection now waits on semconv SM14 (SF-D10), covers the .NET opt-in
+>    package sources, and the default tracer name `otel-helper` is Q7.*
+> 2. *.NET: the SDK subscribes sources case-insensitively; the DB duration
+>    listener keeps `Npgsql` / `MySqlConnector` activities alive even when the
+>    helper does not `AddSource` them (SF-D6.d); wildcard warnings now need a
+>    possible common name.*
+> 3. *Go: tracers obtained before the first `Setup` bind once; the helper's
+>    `redactingTracer` bypasses the filter under an SDK parent; the parity
+>    harness type-asserts the global (SF-D6.a: `Unwrap()` now, Q6).*
+> 4. *Python: `NoOpTracer` returns a non-recording parent span itself, and the
+>    helper's contrib wrappers patch methods on the span they receive, so they
+>    would patch the parent's span object; r1's re-setup wording was wrong
+>    (after `shutdown_telemetry()` traces stay off) (SF-D6.b).*
+> 5. *Blank items are ignored by the contract list rule (SF-D2); failure
+>    records were unspecified (SF-D12); the parity snapshot was ambiguous
+>    and the .NET `on_*` cases would pass with no implementation (SF-D8).*
+> 6. *Citations: `go/go.mod` otelhttp is line 11; "a few days" was an invented
+>    figure (now unmeasured).*
+
+Upstream facts were read on 2026-12-04 at the version in each abbreviation;
+the re-review re-checks them.
+
+- **SPEC** = `open-telemetry/opentelemetry-specification@7394f2119f3b`, `specification/trace/`
+- **CFG** = `open-telemetry/opentelemetry-configuration@b68eacd17a82`, `schema/tracer_provider.yaml`
+- **GOAPI** = `go.opentelemetry.io/otel/trace@v1.47.0`; **GOGLOBAL** = `go.opentelemetry.io/otel@v1.47.0/internal/global/`;
+  **GOSDK** = `go.opentelemetry.io/otel/sdk@v1.47.0/trace`; **OTELHTTP** = `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.72.0`
+  (the helper's pins, `go/go.mod:11,13,26,29`)
+- **PYAPI** = `opentelemetry-api` 1.45.2 (installed wheel) and tag `v1.42.0` (the helper's floor, `python/pyproject.toml:16-17`);
+  **PYSDK** = `opentelemetry-sdk`, same versions
+- **JSAPI** = `@opentelemetry/api` 1.10.0 (`nodejs/packages/otel-helper/package.json:144`); **JSSDK** = `@opentelemetry/sdk-trace` 3.0.0
+- **NETSDK** = `open-telemetry/opentelemetry-dotnet` tag `core-1.20.1`, `src/OpenTelemetry/Trace/TracerProviderSdk.cs`
+  (the helper's pin, `dotnet/StaffOps.OtelHelper/StaffOps.OtelHelper.csproj:22`)
+- **KGO** = `kiota-http-go` v1.7.0, `kiota-abstractions-go` v1.12.2 (the lab's lock);
+  **KPY** = `microsoft-kiota-http` / `microsoft-kiota-abstractions` 1.18.0 wheels;
+  **KTS** = `microsoft/kiota-typescript@4c62ebbab3c1` (main) **and** the locked `1.0.0-preview.114` tarballs
+  (`dist/es/src/observabilityOptions.js:16`, `requestInformation.js:296`: same names);
+  **KNET** = `Microsoft.Kiota.Abstractions` / `Microsoft.Kiota.Http.HttpClientLibrary` 2.2.0 (string literals of the assemblies only: the source names are **unconfirmed** until SFT7 reads the code)
+
+## Upstream facts (reference)
+
+| Item | Fact | Source |
+|---|---|---|
+| Standard concept | A `TracerConfig` has one parameter, `enabled` (default `true`); a disabled `Tracer` MUST behave as the No-op Tracer; status Development | SPEC/sdk.md:200-218 |
+| Configurator | A `TracerConfigurator` computes the config per `InstrumentationScope`; the provider applies it to tracers obtained before and after a change | SPEC/sdk.md:104-108,112-125,127-150 |
+| No-op tracer | MUST return a non-recording span with the `SpanContext` of the parent context; an already non-recording parent SHOULD be returned directly; no parent → an empty non-recording span | SPEC/api.md:909-921 |
+| Declarative config | `tracer_provider.tracer_configurator/development.tracers[]` = `{name, config: {enabled}}`; `name` matches exactly or as a case-sensitive wildcard, `?` one character, `*` any run including none | CFG:24-25,563-578 (configurator), 579-596 (matcher, `name` 584-591), 597-606 (`enabled` 603) |
+| Env var | The SDK environment-variable spec defines none for tracer configuration (searched `tracer_config`, `TRACER_CONFIG`, `DISABLED_TRACER`: no match) | SPEC/../configuration/sdk-environment-variables.md |
+| Python SDK variable | `OTEL_PYTHON_TRACER_CONFIGURATOR` names a configurator for the SDK's auto-configuration; a provider built in code (as the helper's) does not read it | PYSDK 1.45.2 `sdk/environment_variables/__init__.py:820-829` |
+| Go no-op | `noop.Tracer.Start` returns a span with the parent's `SpanContext` (the parent itself if non-recording) in a child context | GOAPI/noop/noop.go:54-73 |
+| Go no-op span provider | `noop.Span.TracerProvider()` returns the no-op `TracerProvider` | GOAPI/noop/noop.go:112 |
+| Go provider from parent | The helper's `redactingTracer.Start` takes `parent.TracerProvider()` when the request context holds a valid span; otelhttp does the same without `WithTracerProvider` | `go/urlredact.go:94-111`, `go/middleware.go:66-77`; OTELHTTP/transport.go:233-239 |
+| Go SDK span provider | An SDK span's `TracerProvider()` is the SDK provider object itself | GOSDK/span.go:789-791,903 |
+| Go global delegation | The global's delegate is set **once** (`delegateTraceOnce`); tracers obtained before the first `SetTracerProvider` resolve `provider.Tracer(name, opts...)` of that first provider and keep it | GOGLOBAL/state.go:92-96; trace.go:59-74,138-140 |
+| Go type assertions in tests | The parity harness and two tests assert the global is `*sdktrace.TracerProvider` | `go/parity_test.go:866-871`, `go/lifecycle_test.go:120`, `go/config_contract_test.go:1068` |
+| Go exception records | The helper's `exclog` span wrapper writes the record before its `IsRecording` check | `go/internal/exclog/exclog.go:135-148` |
+| Go failure APIs | `WithSpan` and `RecordFailure` always emit a failure record through `applyFailure` | `go/failure.go:66-107,108-127,158-163` |
+| Go `exclog` placement | The opt-in wrappers wrap the global from outside (`exclog.TracerProvider(otel.GetTracerProvider(), …)`); the root package imports `internal/exclog`, so `exclog` cannot import the root | `go/ext/otelsql/sql.go:154`; `go/exclog.go:10` |
+| Go new root | `noop.Tracer.Start` ignores `trace.WithNewRoot()` | GOAPI/noop/noop.go:54-73 |
+| Go SDK configurator | None in GOSDK (no `Configurator`/`TracerConfig` symbol in `sdk/trace`) | GOSDK grep |
+| Python no-op | `NoOpTracer.start_span` returns the current span **object** if it is a `NonRecordingSpan`, else `NonRecordingSpan(parent_span_context)`; `INVALID_SPAN` only when the parent's context is not a `SpanContext` | PYAPI 1.45.2 `trace/__init__.py:461-473`; v1.42.0 `:463-477` |
+| Python span patching | The helper's contrib tracer wrappers replace methods on the span instance they receive | `python/staffops_otel_helper/_db_status.py:484-504`, `_grpc_status.py:76-90` |
+| Python proxy | `ProxyTracer._tracer` resolves `_TRACER_PROVIDER.get_tracer(name, version, schema_url, attributes)` on first use after the global is set, else uses its own `NoOpTracer` | PYAPI 1.45.2 `trace/__init__.py:404-441`; `ProxyTracerProvider` `:244-262` |
+| Python SDK configurator | Private, experimental: `_TracerConfig(is_enabled)`, `TracerProvider(_tracer_configurator=…)`, `_set_tracer_configurator`; a disabled SDK tracer returns `NonRecordingSpan(parent_span_context)` | PYSDK 1.45.2 `sdk/trace/__init__.py:1058,1155-1156,1223-1246,1263,1302-1311`; v1.42.0 `:1099,1202,1271` |
+| Python re-setup | After `shutdown_telemetry()`, a new setup leaves traces and metrics off (set-once globals) | `python/staffops_otel_helper/setup.py:59-62,432-438` |
+| Node.js no-op | `NoopTracer.startSpan` → `NonRecordingSpan(parent)` for a valid parent, empty for `root: true` or none; `startActiveSpan` activates it | JSAPI `dist/trace/NoopTracer.mjs:11-36` |
+| Node.js helper no-op | The helper's `NOOP_TRACER` has the same behavior; its forwarding provider is the API global and caches one `ForwardingTracer` per scope key, its delegate tracer derived from the current delegate | `nodejs/packages/otel-helper/src/internal/forwarding.ts:98-112,115-169` (cache `:144-156`); `nodejs/packages/otel-helper/src/internal/setup.ts:974-984` |
+| Node.js A37 wrapper | `exceptionDetailTracerProvider(tracerProvider, name)` wraps whatever the forwarder's `getTracer` returns (also `NOOP_TRACER`) for http, undici, express and grpc; `applyExceptionDetail` writes the record | `nodejs/packages/otel-helper/src/internal/instrumentation.ts:569-573`; `exception-detail.ts:118,283-288` |
+| Node.js delegate slot | `forwardTo` swaps a delegate with an undo for failed setups; `releaseDelegate` compares `getDelegate()` by identity; reset clears delegates | `nodejs/packages/otel-helper/src/internal/setup.ts:690-695,1261-1263,1370-1374` |
+| Node.js SDK configurator | None in JSSDK 3.0.0 (no `tracerConfigurator` symbol) | JSSDK grep |
+| Default tracer name | The helper's `GetTracer` / `get_tracer` / `getTracer` with no name use `otel-helper` | `go/otelhelper.go:292`, `python/staffops_otel_helper/__init__.py:39`, `nodejs/packages/otel-helper/src/internal/api.ts:19` |
+| Sampler Drop keeps no parent | A dropped span is a non-recording span with a **new** span id; a child parents to that unexported id | GOSDK/tracer.go:101-131; PYSDK 1.45.2 `:1189,1198,1219`; JSSDK `dist/Tracer.mjs:48,70-82` |
+| .NET Drop | `Drop` → `PropagationData` (an unrecorded `Activity` with its own span id becomes current) when the parent is a root or remote, `None` (no activity) for a local parent | NETSDK:601-606,645-652 |
+| .NET subscription case | Source names and wildcard prefixes are matched with `OrdinalIgnoreCase` | NETSDK:412-466 |
+| .NET DB listener | The helper's DB duration `ActivityListener` listens to the driver sources itself and asks `PropagationData` for them, independently of `AddSource` | `dotnet/StaffOps.OtelHelper/Metrics/DbOperationDuration.cs:139-147,237-238` |
+| .NET internals access | `InternalsVisibleTo` lists only `Tests`, `ParityDriver` and `Profiling` (the Profiling precedent for an opt-in package) | `dotnet/StaffOps.OtelHelper/StaffOps.OtelHelper.csproj:15-18` |
+| .NET SQL driver sources | The SQL package adds `Npgsql` and `MySqlConnector` to `AdditionalActivitySources` in a `PostConfigure` | `dotnet/StaffOps.OtelHelper.Sql/OtelSqlExtensions.cs:44-50` |
+| .NET configurator | None in NETSDK 1.20.1 (only sampler configurators) | NETSDK:77-93 |
+| Kiota Go | Every span start calls `otel.GetTracerProvider().Tracer(name)`; the adapter's request span and handler spans are passed on as `ctx`; `SetContentFromParsable` starts a span and drops its context | KGO `nethttp_request_adapter.go:144,359`, `pipeline.go:49`, `observability_options.go:17`; `request_information.go:414,421` |
+| Kiota Python | Module-level `trace.get_tracer(name, VERSION)`; the request span is started with no context and children get `set_span_in_context(parent)` explicitly; no `use_span`/`attach` in `kiota_http`; abstractions uses `start_as_current_span` around serialization only | KPY `kiota_http/httpx_request_adapter.py:61,161,165-167`, `middleware/middleware.py:91`, `observability_options.py:46-48`; `kiota_abstractions/request_information.py:35-36,172` |
+| Kiota Node.js | `trace.getTracer(name).startActiveSpan(…)` at each step | KTS `packages/http/fetch/src/observabilityOptions.ts:32-33`, `fetchRequestAdapter.ts:167,434`; `packages/abstractions/src/requestInformation.ts:134,144` |
+| Kiota .NET | String literals `Microsoft.Kiota.Abstractions` and `Microsoft.Kiota.Http.HttpClientLibrary` in the assemblies (unconfirmed as source names) | KNET |
+| Helper .NET sources | `AddSource(serviceName)` and each `AdditionalActivitySources` item; instrumentation packages registered by the helper; opt-in packages register their own sources | `dotnet/StaffOps.OtelHelper/TracerSetup.cs:24-26,156-160`; `Resolution/TelemetryResolver.cs:97`; `dotnet/StaffOps.OtelHelper.Sql/OtelSqlExtensions.cs:41-42`, `dotnet/StaffOps.OtelHelper.Redis/OtelRedisExtensions.cs:47,78`, `dotnet/StaffOps.OtelHelper.AWS/OtelAwsExtensions.cs:36` |
+| Python helper provider | `HelperTracerProvider` (an SDK `TracerProvider` subclass) already overrides `get_tracer` by scope name (A37) | `python/staffops_otel_helper/_exception_detail.py:419-431`; `tracing.py:191` |
+
+## SF-D1 — Semantics: a disabled tracer, not a dropped span
+
+**Choice.** A matching tracer behaves as the specification's disabled
+`Tracer` (`TracerConfig.enabled = false`): a no-op that returns a
+non-recording span carrying the parent's `SpanContext` (SPEC/sdk.md:212-213,
+api.md:914-920). Nothing is created that a child could point to.
+
+**Justification.** It is the only shape that keeps the tree intact: the child
+of the library's span parents to the library's parent, because the library's
+"span" *is* the parent's context. It is also the standard concept, so a
+future move to the SDK's own configurator (when Go, Node.js and .NET ship one,
+and Python makes it public) changes the mechanism, not the behavior.
+
+**Trade-offs.** The library loses everything it would have put on its span
+(attributes, events, status); a failure it records only on its span is
+invisible (SF-D12). In the Kiota case the helper's HTTP client span carries
+the request's status and `error.type`, so nothing the lab reads is lost.
+
+**When it would be wrong.** If an application needs the library's timing
+(for example serialization cost) in traces: then it should not list the
+scope.
+
+**Reversal action.** Remove the option from the four languages (a breaking
+removal of a public option: deprecate for one minor, warn, then remove), and
+point users to the Collector `filter` processor with its orphan caveat.
+
+**Alternatives.** (a) Collector `filter`/tail drop: orphans the HTTP client
+span (Deferred row). (b) Span processor dropping at end or export: the child
+already references the dropped span id: orphans. (c) Sampler returning Drop:
+every SDK gives the dropped span a new span id (Upstream facts "Sampler Drop
+keeps no parent"), so children orphan, and under `parentbased_*` the children
+inherit "not sampled" and are dropped too. (d) Re-parenting children in a
+processor: parent ids are read-only after start in every SDK.
+
+## SF-D2 — Option name and shape
+
+**Choice.** `disabled_tracers` in each language's naming style: Go
+`WithDisabledTracers(patterns []string)` and `Options.DisabledTracers
+[]string` (a slice like `WithDisabledMetrics`, `go/options.go:212`, so an
+explicit empty list is expressible; nil = not set), Python
+`TelemetryOptions.disabled_tracers: list[str] | None`, Node.js
+`disabledTracers?: readonly string[]`, .NET
+`TelemetryOptions.DisabledTracers: List<string>?` (the shape of
+`HealthPaths`; .NET's `DisabledMetrics` is a comma string and is not the
+model). Parity code key `disabled_tracers`. Items follow the D1 list-item
+rules (trimmed, blanks ignored, `config-contract-v0.3/design.md:158`;
+Node.js `resolve.ts:228`).
+
+**Justification.** "Disabled tracer" is the specification's term for exactly
+this behavior (SPEC/sdk.md:212), and it sits beside the existing
+`disabled_signals` / `disabled_metrics` options (a list of names or
+patterns, code wins). In every language a tracer's name is the
+instrumentation scope name; in .NET the `ActivitySource` plays the tracer's
+role, which the .NET docs say once.
+
+**Trade-offs.** The owner's ruling calls it the "instrumentation-scope ignore
+option" (R11); `disabled_tracers` does not repeat that wording. "Tracer"
+reads oddly in .NET.
+
+**When it would be wrong.** If meters and loggers are later filtered by the
+same list (SF-D7 reversal): then a scope-neutral name fits better.
+
+**Reversal action.** Before `0.3.0` final: rename in the four languages and
+the fixture (no release has shipped it). After: add the new name, keep the old
+one as a deprecated alias warned once, remove at 1.0.
+
+**Alternatives.** `ignored_instrumentation_scopes` (R11 wording; longer, and
+"ignored" suggests export-time dropping); `disabled_instrumentation_scopes`
+(scope-neutral); `excluded_tracers`. Owner question Q1.
+
+## SF-D3 — No environment variable in 0.3.0
+
+**Choice.** Code option only. No `OTEL_HELPER_*` variable. Python warns once
+when `OTEL_PYTHON_TRACER_CONFIGURATOR` is set, because the helper's provider
+does not read it (Upstream facts "Python SDK variable").
+
+**Justification.** OTel defines the concept only in the declarative
+configuration file (CFG `tracer_configurator/development`), which the helper
+does not support (A19); no SDK environment variable exists, so principle 6
+would allow an `OTEL_HELPER_*` variable, but nothing requires one. The scopes
+come from the application's dependencies and change with their versions:
+the code that imports the library is the place that knows them. Adding a
+variable later is additive; removing one is breaking. A variable costs a D1
+row, a parser per language, a `resolve` snapshot field and parity cases. The
+Python warning keeps "failures loud" for a user who sets the SDK's own knob
+and expects it to work under the helper.
+
+**Trade-offs.** An operator cannot disable a noisy scope without a rebuild.
+
+**When it would be wrong.** If a deployment needs to switch scopes off per
+environment or without a release (a request from a consumer, or a case where
+a library's spans were noisy only under load).
+
+**Reversal action.** Add `OTEL_HELPER_DISABLED_TRACERS` (comma list, the D1
+list-item rules of `OTEL_HELPER_DISABLED_METRICS`, code > env), a contract D1
+row, a `resolve` snapshot field `disabled_tracers`, env parity cases; mark it
+for removal when the helper reads `OTEL_CONFIG_FILE` (whose
+`tracer_configurator` would then win per D1 precedence).
+
+**Alternatives.** The variable now (owner question Q2); reading only
+`tracer_configurator` from `OTEL_CONFIG_FILE` (rejected: the file is
+unsupported as a whole, A19); honoring `OTEL_PYTHON_TRACER_CONFIGURATOR`
+(Python only, loads arbitrary code by entry point, no parity); the
+instrumentation-selection variables `OTEL_PYTHON_DISABLED_INSTRUMENTATIONS`
+and `OTEL_NODE_ENABLED_INSTRUMENTATIONS` / `_DISABLED_` (they select
+instrumentations to install, not tracers of libraries that self-instrument
+like Kiota; the helper honors neither today, grep 2026-12-04 — out of scope).
+
+## SF-D4 — Matching: the contract glob, on the name only
+
+**Choice.** The glob grammar of contract design D1 row "Disabled-metric
+patterns": `*` any run (`.` and `/` included), `?` one character,
+everything else literal, anchored at both ends; matched against the tracer
+name only. Case-sensitive in Go, Python and Node.js; **case-insensitive
+(ordinal) in .NET**, where the SDK subscribes sources case-insensitively
+(NETSDK:412-466), so a case-sensitive pattern would leave a differently
+cased source subscribed. Each language reuses its existing matcher (Go
+`globMatch`, Node.js's own matcher; Python a small matcher on the
+case-preserved name, not `fnmatch`, which reads `[...]`; .NET a matcher with
+an ignore-case flag). Each language also gets a **glob-intersection** test
+(do two patterns match at least one common name: a dynamic program over the
+two patterns), used for the setup-time protected-prefix warning (SF7, SF-D11)
+and the .NET wildcard-source warning (SF-D6.d).
+
+**Justification.** It is the declarative configuration's tracer matcher
+(exact or `?`/`*` wildcard, case-sensitive, CFG:584-591) and the repo already
+documents and tests it. Kiota needs a prefix in .NET (`Microsoft.Kiota.*`)
+and two names elsewhere; a glob covers both. .NET's case rule follows what
+the SDK actually subscribes; a mismatch is warned (SF7).
+
+**Trade-offs.** No regex, no negation. `*` also crosses `/`, so
+`github.com/microsoft/*` disables every scope under that path. .NET differs
+in case handling from the other three (documented, and pinned by a parity
+case).
+
+**When it would be wrong.** If a consumer needs to exclude one name from a
+pattern (negation) or match on version.
+
+**Reversal action.** Add a negation prefix (`!`) evaluated after positive
+patterns, in all four matchers and the fixture; version matching would need a
+`name@version` syntax and a new decision.
+
+**Alternatives.** Exact names only (forces listing every Kiota source in
+.NET); prefix-only (diverges from the declarative config and from
+`disabled_metrics`); regex (dialect differences across four languages);
+case-sensitive .NET (leaves differently cased sources subscribed).
+
+## SF-D5 — Default list: empty
+
+**Choice.** No scope is disabled unless the application lists it.
+
+**Justification.** Kiota's spans are valid telemetry for other users;
+silently hiding a library's spans contradicts "failures must be loud" and
+would surprise anyone debugging Kiota itself. The lab sets the list in its
+shared service template once.
+
+**Trade-offs.** Every Kiota consumer must know to set it; the docs carry a
+Kiota example per language.
+
+**When it would be wrong.** If most consumers of the helper use Kiota and all
+of them set the same list (unmeasured today).
+
+**Reversal action.** Ship a documented default list (the Kiota names / the
+.NET prefix), make an explicit empty list mean "none" (as
+`disabled_metrics=[]` does), and add a CHANGELOG migration line.
+
+**Alternatives.** Kiota by default (owner question Q3).
+
+## SF-D6 — Mechanism per language
+
+Each language disables tracers where the global tracer provider hands them
+out, so the decision is made per tracer name and applies to tracers obtained
+before setup through the API's own delegation (Go: only for the first
+`Setup`, SF-D6.a). With no usable item nothing below is installed (SF1).
+**Reversal action** for the common choice (decide at the global provider):
+per language, see SF-D6.a–d; the fallback everywhere is a per-language
+unit-tested wrapper around the SDK provider object only.
+
+### SF-D6.a — Go: a filtering provider and a helper span type
+
+**Choice.** When the list is non-empty, `Setup` installs
+`otel.SetTracerProvider(f)` with `f = &scopeFilterProvider{sdk: tp, …}`
+instead of `tp` (`go/otelhelper.go:248-253`). `f.Tracer(name, opts…)` returns
+`tp.Tracer` for an enabled name and a `disabledTracer` otherwise.
+`disabledTracer.Start` reads `trace.SpanFromContext(ctx)` and returns
+`trace.ContextWithSpan(ctx, s)` with `s` a helper `disabledSpan{sc, f}`
+whose methods are no-ops, `SpanContext()` returns the parent's (empty
+without a valid parent) and `TracerProvider()` returns `f`. The wrapper
+exposes `Unwrap() *sdktrace.TracerProvider` and forwards `ForceFlush` (not
+`Shutdown`, which the pipeline owns through `tp.Shutdown`); the parity
+harness and the tests that type-assert the global use `Unwrap()`. The
+helper's `redactingTracer.Start` (`go/urlredact.go:106-111`) checks the
+installed matcher **before** taking a provider from the parent span, so a
+listed otelhttp scope is disabled with or without an SDK parent.
+`disabledTracer.Start` honors `trace.WithNewRoot()` (an empty span context,
+as Node.js `root: true`), which `noop.Tracer` ignores. The types embed
+`embedded.TracerProvider`, `embedded.Tracer` and `embedded.Span`. The
+disabled span type lives in a new `go/internal/scopefilter` package
+(`IsDisabled(trace.Span) bool`) so `internal/exclog` can recognize it
+(SF-D12). For applications the root package exports
+`SDKTracerProvider() (*sdktrace.TracerProvider, bool)`, returning the
+installed SDK provider whether or not it is wrapped; the wrapper's
+`Unwrap()` stays available through the documented assertion
+`interface{ Unwrap() *sdktrace.TracerProvider }`. No warning on a later
+`Setup`: the tracers the global handed out before the first `Setup` are
+private to the API (GOGLOBAL/state.go:92-96, trace.go:59-74), so the helper
+cannot tell whether any exist.
+
+*Must not regress (2026-12-05):* `redactingTracer.Start` already drops the
+helper's HTTP client span when the context holds only a **remote** parent
+(the remote span's `TracerProvider()` is the no-op provider,
+GOAPI/noop.go:85-104, nonrecording.go:9-16). That defect is outside this
+spec and gets its own contract task (filed by the coordinator; fix: take the
+global provider unless the parent is an SDK span or the helper's disabled
+span). SFT4 edits the same function: its change SHALL keep today's behavior
+for every other parent kind, recognize the disabled span type, and not make
+the remote-parent case worse; the separate task fixes it with its own
+reproduction and CHANGELOG entry.
+
+**Justification.** `noop.Tracer` keeps the parent context
+(GOAPI/noop/noop.go:54-73), but its span reports the no-op provider
+(`noop.go:112`); the helper's HTTP client transport and otelhttp take the
+provider from the parent span (`go/urlredact.go:107-110`,
+OTELHTTP/transport.go:233-239), so under a Kiota span the helper's own client
+span would be silently lost. The helper span type returns `f` instead, so
+the client span is recorded with the caller's span as parent. Kiota obtains
+its tracer at each span start (KGO), so the set-once delegation does not
+affect it. `Unwrap()` keeps the existing test seams (three type assertions,
+Upstream facts) and gives applications an escape hatch.
+
+**Trade-offs.** (1) `otel.GetTracerProvider().(*sdktrace.TracerProvider)` in
+application code fails while the option is set (`Unwrap()` documented
+instead). (2) A library that takes its tracer from an SDK parent span's
+`TracerProvider()` gets the unwrapped SDK provider (GOSDK/span.go:789-791)
+and bypasses the filter, except the helper's own transport (checked above);
+Kiota does not (every KGO site uses `otel.GetTracerProvider()`). (3) Tracers
+obtained before the first `Setup` stay bound to the first `Setup`'s provider
+(pre-existing behavior, GOGLOBAL/state.go:92-96): they keep its list and
+export nothing after its `Shutdown`. All three go into the Go README.
+
+**When it would be wrong.** If an application must type-assert the global to
+the SDK provider, or a library to disable resolves its tracer from the parent
+span.
+
+**Reversal action.** When the Go SDK ships a tracer configurator, configure
+`tp` with it and install `tp` directly (removes limitations 1 and 2); keep
+`SDKTracerProvider()` (it then returns the global directly) and `Unwrap()`
+as deprecated for one minor.
+
+**Alternatives.** `noop.Tracer` (loses the helper's client span, above);
+returning `ctx` unchanged with a wrapper span (Kiota's later
+`SpanFromContext(ctx).SetAttributes` would write on the caller's span); a
+test-only hook instead of an exported accessor (keeps the API smaller, no
+escape hatch for applications); only the `Unwrap()` method on the unexported
+type (r2; applications would need an anonymous-interface assertion to reach
+it).
+
+### SF-D6.b — Python: override `get_tracer` in `HelperTracerProvider`
+
+**Choice.** `HelperTracerProvider.get_tracer` checks the name first and
+returns a helper `_DisabledTracer` for a disabled name, before the A37
+wrapping (`_exception_detail.py:427-431`). Its `start_span` always builds a
+**new** `NonRecordingSpan(get_current_span(context).get_span_context())`
+(an invalid context stays invalid); `start_as_current_span` activates that
+span. Both accept the positional and keyword arguments of the API's
+`Tracer.start_span` / `start_as_current_span`, because `ProxyTracer`
+forwards `*args, **kwargs` as given (PYAPI 1.45.2 `:435-441`). The same small helper serves semconv design SV-D8 item 4 ("a
+non-recording span that keeps the parent context"): one module, two users.
+Order with semconv SV-D11: the opt-in packages' wrapping providers re-scope
+to `StaffOps.OtelHelper.<Package>` **outside** and then call the global
+provider's `get_tracer` with the re-scoped name, so the filter sees the
+helper's name and protection (SF-D11) applies; a test pins this order.
+
+**Justification.** Not the API `NoOpTracer`: for a non-recording parent it
+returns that very span object (PYAPI 1.45.2 `:461-463`), and the helper's
+contrib tracer wrappers patch methods on the span they receive
+(`_db_status.py:484-504`, `_grpc_status.py:76-90`), so they would patch the
+parent's span. A fresh span carries the same `SpanContext`, so SF3 holds. The
+global stays the helper's SDK provider: the identity check of
+`setup.py:452-460`, `add_span_processor` and `force_flush` keep working. A
+`ProxyTracer` obtained by a module-level `get_tracer` before setup resolves
+through `_TRACER_PROVIDER.get_tracer(...)` on first use (PYAPI `:421-433`).
+
+**Trade-offs.** After `shutdown_telemetry()` a new setup leaves traces off
+(`setup.py:432-438`), so the list of the first setup is the only one that
+ever applies. The option has no effect when another TracerProvider was
+already the global (SF7 warning).
+
+**When it would be wrong.** If a library passes an explicit
+`tracer_provider` that is not the global.
+
+**Reversal action.** When the SDK's tracer configurator becomes public, pass
+it at construction and drop the override (keep the fresh-span helper for
+SV-D8).
+
+**Alternatives.** The API `NoOpTracer` (r1; patching hazard above); the SDK's
+private `_tracer_configurator` (an underscore API in an experimental area);
+a wrapper provider as the global (breaks the identity check and the SDK
+methods applications call on the global).
+
+### SF-D6.c — Node.js: decide in the forwarding provider
+
+**Choice.** The helper's `ForwardingTracerProvider` (the API global,
+`forwarding.ts:115-142`) gets a matcher beside its delegate:
+`getDelegate()` keeps returning the provider (so `releaseDelegate`'s identity
+check holds), a new `setMatcher()` is called next to `setDelegate()` in
+`forwardTo`, whose undo restores the previous matcher on a failed setup, and
+the reset path clears both (`setup.ts:690-695,1261-1263,1370-1374`). Each
+change replaces an internal state object `{delegate, matcher}`;
+`ForwardingTracer.current()` derives its tracer from that object (the
+`Derived` cache key, `forwarding.ts:144-156`), returning a disabled tracer
+for a match. The disabled tracer behaves as `NOOP_TRACER`
+(`forwarding.ts:98-112`) and adds every span it returns to a module-level
+`WeakSet` that the A37 detail wrapper consults (SF-D12). A re-setup swaps
+the state object, so tracers obtained earlier follow the new list.
+
+**Justification.** The forwarder already is where every tracer comes from
+(owned global, `nodejs/packages/otel-helper/src/internal/setup.ts:974`) and where re-setup rebinding happens (design
+D-JS10); `NOOP_TRACER` keeps a valid parent and builds a new span
+(`trace.wrapSpanContext`), matching JSAPI `NoopTracer.mjs:11-36`. Kiota calls
+`trace.getTracer(name)` at each step (KTS), so the API proxy reaches the
+forwarder.
+
+**Trade-offs.** With a foreign global provider (no `replaceGlobals`) the
+option has no effect (SF7 warning). Instrumentations handed the forwarder
+directly (`nodejs/packages/otel-helper/src/internal/setup.ts:1001`) are filtered too, which is the intent.
+
+**When it would be wrong.** If an application uses the SDK provider object
+directly instead of the API global.
+
+**Reversal action.** Move the check into a thin wrapper around the built SDK
+provider, or switch to the SDK's configurator when JSSDK ships one.
+
+**Alternatives.** Keying the cache on the delegate only (r1; a re-setup with
+a new list and the same delegate object would keep the old decision);
+returning a `{delegate, matcher}` pair from `getDelegate()` (r2 reading;
+breaks `releaseDelegate`'s identity check).
+
+### SF-D6.d — .NET: never subscribe the matching sources
+
+**Choice.** Matching is case-insensitive (SF-D4). The option removes matching
+names from what the helper passes to `AddSource` (`TracerSetup.cs:156-160`):
+the service name, each exact `AdditionalActivitySources` item the
+application added, and an application wildcard item identical to a pattern.
+Protected and kept, with one warning each: the sources the opt-in packages
+put in the helper's list (the SQL drivers, which the DB duration listener
+also keeps alive, so disabling them would still create propagation-only
+activities with their own span ids, Upstream facts ".NET DB listener"). The
+mechanism is an internal registry in the core (an `internal` singleton
+service, `ProtectedActivitySources`, that a package fills when it registers
+its sources), reachable from the opt-in assemblies through new
+`InternalsVisibleTo` entries for `StaffOps.OtelHelper.Sql`, `.Redis` and
+`.AWS`, as `Profiling` already has (`StaffOps.OtelHelper.csproj:15-18`).
+Warn-only, because the helper never adds them itself: the sources of the
+instrumentation packages the core registers (`TracerSetup.cs:24-26`; SFT7
+lists the exact names at 1.20.1) and the sources the opt-in packages
+subscribe inside an upstream `Add*Instrumentation` call (SqlClient, Redis,
+AWS). Case folding uses `OrdinalIgnoreCase` to match the SDK exactly, which
+also folds non-ASCII letters: a recorded exception to the contract's
+ASCII-only folding (contract design D1 row "ASCII case folding"). The
+case-only warning can fire only for names the helper itself passes to
+`AddSource`. A
+non-identical application wildcard item is kept and warned only when it and
+a pattern can match a common name (glob intersection, SF-D4). No sampler, no
+processor. With `*`, the .NET reach is the service-name source and the
+application's exact items; the rest is warned and kept (documented).
+
+**Justification.** An unsubscribed `ActivitySource` returns `null` from
+`StartActivity`: `Activity.Current` stays the caller's activity, so the
+`HttpClient` activity parents to it, which is SF3. The helper never
+subscribes to `Microsoft.Kiota.*` today, so the default trace is already
+right; the option protects against a broad `AdditionalActivitySources`
+entry and gives the four languages the same API. A sampler is unsafe:
+`Drop` with a root or remote parent yields `PropagationData`, an unrecorded
+activity with its own span id that becomes current (NETSDK:645-652); the
+`HttpClient` child then parents to it and, under `parentbased_*`, is itself
+not recorded. Protecting the opt-in sources is the .NET form of SF10.
+
+**Trade-offs.** Sources subscribed by a wildcard the helper cannot subtract,
+or by the application's own builder calls, stay subscribed; the helper warns
+for the first and documents the second. .NET matches case-insensitively
+where the others do not.
+
+**When it would be wrong.** If consumers commonly subscribe with broad
+wildcards (`Microsoft.*`) and still want Kiota out.
+
+**Reversal action.** Add a sampler filter for matching sources that returns
+`Drop` only when the parent is local (where the SDK yields `None`,
+NETSDK:651-652) and warns once when a matching source starts a root or
+remote-parent activity; document the caveat.
+
+**Alternatives.** Sampler or processor filter (above); expanding wildcards
+against the sources loaded at build time (sources created later are missed);
+letting opt-in sources be disabled (breaks SF3 for the SQL drivers).
+
+## SF-D7 — Traces only
+
+**Choice.** Meters and loggers are not filtered by the list.
+
+**Justification.** The problem is span-tree pollution; metrics and log
+records have no parent relationship to break. KGO and KPY create no meter
+and no OTel logger (grep for `otel.Meter`, `GetMeterProvider`, `otel/log`,
+`get_meter`, `_logs`: no match; SFT6/SFT7 check KTS and KNET). Instruments
+can already be dropped by name with `disabled_metrics`. The specification's
+meter and logger configurators exist (SPEC/../metrics/sdk.md:184-203) but are
+Development, like the tracer one. A parity case pins that a disabled scope's
+meter still exports.
+
+**Trade-offs.** A library whose metrics are unwanted needs its instrument
+names in `disabled_metrics`, not its scope name.
+
+**When it would be wrong.** If a consumer needs to drop a whole meter scope
+(many instrument names, changing between versions).
+
+**Reversal action.** Add `disabled_meters` (Go a `Drop` view on
+`inst.Scope.Name`, Python a view per meter name, Node.js the existing dropping
+wrapper keyed on scope, .NET do not `AddMeter`), with its own parity cases;
+revisit SF-D2's name at that point.
+
+**Alternatives.** One list for all three signals (owner question Q5).
+
+## SF-D8 — Parity: a new `scope_filter` kind
+
+**Choice.** A new fixture kind; no existing kind starts spans from a named
+tracer and reports parent links. Code key `disabled_tracers` (all four
+adapters map it; Go nil vs empty as for `disabled_metrics`).
+
+`input` (all optional):
+
+| Key | Values (default) | Meaning |
+|---|---|---|
+| `scope` | string (`parity.lib`) | the tracer name the "library" uses |
+| `obtain` | `before_setup` \| `after_setup` (`after_setup`) | when the library tracer is obtained |
+| `parent` | `local` \| `remote` \| `none` (`local`) | `local` = span `parity-parent` from tracer `parity.app`; `remote` = a sampled remote context with the fixed ids of the `logging` kind; `none` = empty context |
+| `explicit_context` | boolean (`false`) | the library span is started with the parent context passed explicitly while the current context is empty |
+| `subscribe` | boolean (`true`) | .NET adds `scope` to `AdditionalActivitySources` before applying the option (so `on_*` cases test the filter, not the absence of a subscription); the other drivers ignore it |
+| `library_meter` | boolean (`false`) | the library also adds 1 to counter `parity.lib.calls` from a meter named `scope` |
+
+Does, in order: obtain the library tracer if `before_setup`; set up; obtain
+it if `after_setup`; create the parent; start `parity-library` from the
+library tracer and make it current; **inject** `traceparent` into a carrier
+(inside the library context, before the child); start `parity-child` from
+`parity.app` under the library context and end it; end the library span
+(and the parent); flush; read finished spans through a test exporter (Go
+via `Unwrap()`, the other drivers through the seam their `sampler` driver
+uses; SFT3 records each seam).
+
+Snapshot fields:
+
+| Field | Value |
+|---|---|
+| `span_names` | sorted names of finished, recorded spans |
+| `child_parent` | `not_recorded` when `parity-child` is not recorded; else what its parent span id equals, tested in this order: the recorded `parity-library` span's id → `library`; `parity-parent`'s id → `parent`; the remote parent's id → `remote`; invalid/none → `root`; anything else → `other` |
+| `injected_parent` | the same test, in the same order, on the injected `traceparent`'s parent id (`root` when nothing was injected) |
+| `metric_names` | sorted instrument names collected from the library's meter (only with `library_meter`) |
+
+Fixed substrings for assertions (SF7, SF-D9): INFO `disabled tracers:`;
+star-only warning `disables every tracer`; protected warning `helper scope
+stays enabled`; .NET wildcard warning `not subtracted from wildcard source`;
+Python `OTEL_PYTHON_TRACER_CONFIGURATOR is not honored`. Each language's
+prefix (`otelhelper:`, `[OtelHelper]`) comes before the substring; cases
+match the substring only.
+
+Cases (status `xfail:SFT4`…`SFT7` per language until its task lands). Every
+`on_*` case has an `off_*` twin with the same input and no option:
+
+| Case | Code / input | Expect |
+|---|---|---|
+| `off_library_span_recorded` | — | `span_names` = child, library, parent; `child_parent` = `library`; `injected_parent` = `library` |
+| `on_exact_name` | `["parity.lib"]` | `span_names` = child, parent; `child_parent` = `injected_parent` = `parent` |
+| `on_glob_star` / `off_glob_star` | `["lib.*"]`, `scope: lib.parity` (cannot match `parity.app`) | no library span; `child_parent` = `parent` |
+| `on_glob_star_crosses_slash` / `off_…` | `["a*c"]`, `scope: a/b.c` | no library span |
+| `on_glob_question_mark` / `off_…` | `["parity.li?"]` | no library span |
+| `anchored_prefix_kept` | `["parity.li"]` | library span recorded |
+| `anchored_suffix_kept` | `["arity.lib"]` | library span recorded |
+| `case_mismatch` | `["Parity.Lib"]` | Go, Python, Node.js: library span recorded; .NET: no library span (case-insensitive, SF-D4) — expressed as two cases with `skip:dotnet-case-insensitive` / `skip:case-sensitive-languages` statuses, recorded in `parity/README.md` as accepted differences |
+| `on_tracer_obtained_before_setup` / `off_…` | `["parity.lib"]`, `obtain: before_setup` | no library span; `child_parent` = `parent` |
+| `on_remote_parent` / `off_…` | `["parity.lib"]`, `parent: remote` | `child_parent` = `injected_parent` = `remote` |
+| `on_no_parent` / `off_…` | `["parity.lib"]`, `parent: none` | `span_names` = child; `child_parent` = `root` |
+| `on_explicit_context` / `off_…` | `["parity.lib"]`, `explicit_context: true` | `child_parent` = `parent` |
+| `on_meter_unaffected` | `["parity.lib"]`, `library_meter: true` | `metric_names` contains `parity.lib.calls` |
+| `blank_items_ignored` | `["", "  ", "parity.lib"]` | no library span; no `error` |
+| `info_line` | `["parity.lib"]` | `helper_log` contains `disabled tracers:` |
+| `star_only` | `["*"]` | `span_names` = `[]`; `child_parent` = `not_recorded`; `injected_parent` = `root`; `warning_count` 1 for `disables every tracer` **and** 1 for `helper scope stays enabled` (`*` intersects `StaffOps.OtelHelper.*`); other warnings, such as .NET's instrumentation-package warnings, are allowed |
+| `helper_scope_protected` | `["StaffOps.OtelHelper.*"]`, `scope: StaffOps.OtelHelper.Parity` | library span recorded; `warning_count` 1 for `helper scope stays enabled` |
+| `python_tracer_configurator_warned` (kind `resolve`) | none; env `OTEL_PYTHON_TRACER_CONFIGURATOR=x` | Python: `warning_count` 1 for `OTEL_PYTHON_TRACER_CONFIGURATOR is not honored`; Go, Node.js, .NET `skip:python-only-variable` (accepted difference in `parity/README.md`) |
+| `traces_disabled_silent` (kind `resolve`) | `["parity.lib"]`, env `OTEL_HELPER_DISABLED_SIGNALS=traces` | no `error`; `helper_log` `not_contains` `disabled tracers:` |
+
+Case ids carry the `scope_filter.` prefix in the fixture.
+
+**Justification.** The fixture is the parity contract (ADR-008); the lab's
+three-part test maps onto `off_*`, `on_*` and `injected_parent`. Defaulting
+`subscribe` to `true` makes the .NET `on_*` cases fail without the
+implementation (finding H1). The evaluation order removes the ambiguity of a
+disabled library span sharing the parent's span id.
+
+Failure records (SF-D12) are not in the fixture: in the fixture's scopes no
+language has a record path (Python's A37 rule covers only contrib scopes,
+Node.js's only the http/undici/express/grpc instrumentation names, Go's
+records come from `exclog` and the failure APIs, .NET's sanitizer only from
+DB and AWS spans), so such a case would pass without any implementation;
+per-language unit tests on the real record paths cover them (SFT4–SFT6).
+
+**Trade-offs.** A span reader and a meter reader per driver, four validators
+to extend, and three accepted-difference statuses (letter case twice, the
+Python-only variable).
+
+**When it would be wrong.** If one language cannot read finished spans
+in-process without changing the helper's public API.
+
+**Reversal action.** Move the span assertions to per-language unit tests and
+keep only `resolve`-kind fixture cases (validation, INFO line, warnings).
+
+**Alternatives.** Extending `sampler` with a library span (mixes two
+contracts); `export` with span bodies from the fake receiver (the receiver
+records request metadata only, `parity/README.md`).
+
+## SF-D9 — Diagnostics
+
+**Choice.** One INFO line per setup when the list is non-empty and traces
+are on (`disabled tracers: <patterns>`), through each language's helper
+diagnostics channel (AGENTS.md "Helper diagnostics"); the warnings of SF7,
+evaluated **at setup** (protected-prefix and .NET wildcard checks use the
+glob intersection of SF-D4), once per setup (per diagnostics sink in .NET).
+The fixed substrings are those of SF-D8.
+
+**Justification.** A missing span is otherwise silent; the INFO line answers
+"why is this span not exported" from the service's own startup output.
+Setup-time checks fire even when the protected tracer is never obtained.
+Patterns come from code and are not secrets.
+
+**Trade-offs.** One more startup line; the intersection check is a small
+extra function per language.
+
+**When it would be wrong.** If startup output is size-constrained (no such
+consumer known).
+
+**Reversal action.** Drop the INFO line; keep the warnings.
+
+**Alternatives.** No line (silent hiding); a line per disabled tracer at first
+use (noisy, and the names come from libraries); first-resolution warnings
+only (r1; miss names never obtained).
+
+## SF-D10 — Rollout inside 0.3.0
+
+**Choice.** One change set per language on the work branch, Go and Python
+first, then Node.js, then .NET (ADR-004 order), each flipping its fixture
+statuses from `xfail:SFT<n>`; all four before the A66 final validation. The
+Go, Python and Node.js code tasks depend on semconv task SM14 (re-scoping
+the opt-ins to `StaffOps.OtelHelper.<Package>`), so protection (SF-D11)
+covers real scopes when it lands; the messaging and MongoDB packages adopt
+the same convention in their own specs.
+
+**Justification.** R11 puts all four in `0.3.0`; ADR-004 keeps the order and
+the `xfail` tracking. Before SM14 the protected prefix matches nothing.
+
+**Trade-offs.** The fixture carries `xfail` statuses for a period (length
+unmeasured); the code tasks cannot start before SM14.
+
+**When it would be wrong.** If the A66 soak starts before .NET lands, or SM14
+slips past the window.
+
+**Reversal action.** Land SFT4–SFT6 before SM14 with protection tested on a
+synthetic `StaffOps.OtelHelper.*` scope only, or ship the languages that are
+done and move the rest to the Deferred table with a promotion trigger (owner
+decision, since R11 says all four).
+
+**Alternatives.** One four-language change (a larger review).
+
+## SF-D11 — The helper's own scopes cannot be disabled
+
+**Choice.** A tracer whose name starts with `StaffOps.OtelHelper.` (the
+owner's convention, ADR-018 R9, applied by SM14; case-sensitive except in
+.NET, SF-D4) is never disabled, whatever the patterns; in .NET the sources
+the opt-in packages register are protected whatever their name (SF-D6.d).
+Each pattern that can match a protected name (glob intersection with
+`StaffOps.OtelHelper.*`) is warned at setup, naming the pattern. A `*`-only
+pattern therefore disables every tracer except the protected ones (and warns).
+The helper's default tracer name `otel-helper` (Upstream facts "Default
+tracer name") is **not** protected in r2: it is the scope of application
+spans created through the helper's convenience getter, so it is the
+application's telemetry (owner question Q7, recommendation: keep it
+unprotected).
+
+**Justification.** The helper's opt-in packages own span shapes the contract
+depends on (messaging consumer/producer spans, DB CLIENT spans for service
+graphs, ADR-014/016 error routes); a broad pattern (`StaffOps.*`, `*`) would
+otherwise remove them silently. The option exists to remove third-party
+noise; turning a helper package off is done by not enabling that package.
+
+**Trade-offs.** One rule that the glob grammar does not show; a consumer who
+wants a helper package's spans gone must remove the package (or use the
+Collector). Upstream instrumentations the core installs under their own
+scope names (otelhttp, otelgrpc, contrib HTTP/gRPC, undici, `System.Net.Http`)
+are **not** protected: listing them disables them in Go, Python and Node.js
+and is warned-and-kept in .NET (SF-D6.d); the docs say so.
+
+**When it would be wrong.** If a consumer has a real need to silence one
+helper package while keeping it installed (for example its spans duplicate an
+upstream's).
+
+**Reversal action.** Drop the protection (the setup warning becomes the INFO
+line only), or replace it with an explicit opt-out per package; record the
+change in CHANGELOG as a behavior change.
+
+**Alternatives.** Fail setup on such a pattern (too strict for `*` and
+`StaffOps.*`, which are valid for third-party scopes too); warn but disable
+(silent loss stays one log line away); protect the upstream instrumentation
+scopes the core installs and `otel-helper` too (owner question Q7).
+
+## SF-D12 — Instrumentation wrappers write no failure record for a disabled tracer
+
+**Choice.** The helper's instrumentation wrappers write no ADR-014 record
+for a span of a disabled tracer; the application's explicit failure APIs
+still do. Per language:
+
+- **Python:** `HelperTracerProvider.get_tracer` decides before the A37 wrap,
+  so the A37 detail tracer is never built for a disabled scope. The opt-in
+  wrappers that wrap the global from outside receive `_DisabledTracer`; after
+  SM14 their own scopes are protected, so they only meet it in unit tests.
+- **Node.js:** the disabled tracer adds each span it returns to a
+  module-level `WeakSet`; `detailTracer` / `applyExceptionDetail` return a
+  marked span unwrapped and write nothing
+  (`exception-detail.ts:118,283-288`). Needed because
+  `exceptionDetailTracerProvider` wraps the forwarder from outside
+  (`instrumentation.ts:569-573`), so listing `@opentelemetry/instrumentation-undici`
+  (or http, express, grpc) would otherwise write A37 records under the
+  parent's ids.
+- **Go:** the disabled span type lives in `go/internal/scopefilter`;
+  `internal/exclog` checks `scopefilter.IsDisabled(span)` and skips the record
+  (it cannot import the root package, `go/exclog.go:10`). Reachable only in
+  unit tests, or if SM14's re-scoping were reverted, because `exclog` wraps
+  only opt-in scopes, which SM14 protects.
+- **.NET:** no activity exists, so nothing to skip.
+- **Explicit failure APIs:** Go `WithSpan` / `RecordFailure`
+  (`go/failure.go:66-127,158-163`) and each language's equivalent keep
+  writing their record when handed a span of a disabled tracer; the record
+  carries the parent's trace and span ids (the disabled span's context).
+
+**Justification.** An instrumentation record exists to carry detail its span
+keeps out (ADR-014); with the span gone, the parent's own instrumentation
+(the HTTP client span, the application's span) already reports the failure.
+An explicit failure call is the application stating a failure: dropping it
+because some tracer was disabled would hide an application decision, which
+"failures must be loud" forbids.
+
+**Trade-offs.** A failure that only the disabled library saw leaves no record.
+Two small marker mechanisms (Go package, Node.js `WeakSet`).
+
+**When it would be wrong.** If a disabled library swallows errors the
+application never sees.
+
+**Reversal action.** Remove the marker checks so the wrappers write their
+record correlated to the parent span ids, and flip the unit tests' expected
+results in SFT4–SFT6.
+
+**Alternatives.** A parity case (vacuous, SF-D8); asking the forwarder
+`isDisabled(name)` in Node.js's `exceptionDetailTracerProvider` at
+`getTracer` time (the answer can change at re-setup, while the wrapped tracer
+is kept); suppressing explicit failure records too (hides application
+decisions).
+
+## Known limitations (reference)
+
+| Language | Limitation | Where documented |
+|---|---|---|
+| Go | Type assertion of the global to `*sdktrace.TracerProvider` fails while the option is set; use `otelhelper.SDKTracerProvider()` | Go README, HOW-TO |
+| Go | A library taking its tracer from an SDK parent span's `TracerProvider()` bypasses the filter (the helper's own transport does not) | Go README |
+| Go | Tracers obtained before the first `Setup` stay bound to the first `Setup`'s provider (pre-existing): they keep its list and export nothing after its `Shutdown` | Go README |
+| Python | Only the first setup's list ever applies (traces stay off after a re-setup) | Python README |
+| Python, Node.js | No effect when another provider owns the global (warned) | README per language |
+| .NET | Case-insensitive matching; non-identical wildcard `AdditionalActivitySources` items and the application's own `AddSource` calls are not subtracted; instrumentation-package and opt-in sources are kept (warned) | .NET README |
+| All | Traces only; meters and loggers unaffected; instrumentation wrappers write no failure record for a disabled tracer, explicit failure APIs still do | root README options table |
+| Go, Python, Node.js | After SM14, a pattern on an opt-in package's former upstream scope name has no effect on that package | root README options table, CHANGELOG migration note |
+| All | `StaffOps.OtelHelper.*` scopes are never disabled (warned); upstream instrumentation scopes and `otel-helper` are not protected | root README options table, per-language README |
+
+## Open questions (owner)
+
+Each with the r2 recommendation.
+
+- **Q1** Option name: `disabled_tracers` or `ignored_instrumentation_scopes`
+  (SF-D2). *Recommendation:* `disabled_tracers` (spec term, beside
+  `disabled_metrics`).
+- **Q2** An `OTEL_HELPER_DISABLED_TRACERS` variable now (SF-D3).
+  *Recommendation:* no; add on the first consumer request (additive).
+- **Q3** Empty default, or the Kiota names by default (SF-D5).
+  *Recommendation:* empty.
+- **Q4** .NET non-identical wildcard sources: warn only, or the
+  local-parent-only sampler filter of SF-D6.d's reversal.
+  *Recommendation:* warn only for 0.3.0.
+- **Q5** Traces only, or meters too (SF-D7). *Recommendation:* traces only.
+- **Q6** Go access to the SDK provider while wrapped (SF-D6.a). *r2
+  answered "ship `Unwrap()`" (recommended, owner to confirm); r3 refines it
+  after round 2: export `otelhelper.SDKTracerProvider()
+  (*sdktrace.TracerProvider, bool)` as the documented way, keep `Unwrap()` on
+  the wrapper for the interface assertion, forward `ForceFlush` —
+  recommended, owner to confirm.*
+- **Q7** Protection scope (SF-D11): only `StaffOps.OtelHelper.*` (plus the
+  .NET opt-in sources), or also the upstream instrumentation scopes the core
+  installs, and the helper's default tracer name `otel-helper`.
+  *Recommendation:* only `StaffOps.OtelHelper.*` and the .NET opt-in
+  sources. `otel-helper` stays unprotected because it names application
+  spans (an application that lists it means it); the `*`-only warning covers
+  accidents. Upstream scopes stay unprotected because the list would drift
+  with upstream renames.
+- **Q8** Warn when a pattern names an opt-in package's former upstream scope
+  name (pre-SM14) (requirements SF10). *Recommendation:* no warning; a
+  CHANGELOG migration note and a Known-limitations row instead, since a
+  per-language list of former names would drift.

@@ -1,0 +1,126 @@
+# Disabled tracers (instrumentation-scope filter) — tasks
+
+**Status**: r3 — not yet re-reviewed (2026-12-05). Spec:
+[requirements](requirements.md), [design](design.md). Contract task A65
+(owner ruling R11, [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md)):
+ships in `0.3.0`, all four languages, before the A66 final validation.
+Each code task follows the AGENTS.md change loop (Docker builds, ≥ 90%
+coverage, a `CHANGELOG.md` Unreleased entry in the same change); docs last.
+
+> *Corrected 2026-12-05 (review round 2, r3):* SFT3 drops the vacuous
+> failure-record case and adds the Python-only configurator case; SFT4–SFT6
+> gain the failure-record unit tests (marker in Go `internal/scopefilter`,
+> Node.js `WeakSet`), the explicit-failure-API tests and the former
+> upstream scope-name test; SFT4 drops the re-`Setup` warning, exports
+> `SDKTracerProvider()`, honors `WithNewRoot()` and must not regress the
+> remote-parent HTTP client span (separate contract task); SFT6 the
+> delegate-slot plumbing; SFT7 the internal registry and `InternalsVisibleTo`
+> entries.
+
+> *Corrected 2026-12-04 (review round 1, r2):* the Go, Python and Node.js
+> code tasks now depend on semconv task SM14 (scopes re-named to
+> `StaffOps.OtelHelper.<Package>`, [`../semconv-v1.45/tasks.md`](../semconv-v1.45/tasks.md));
+> SFT3 gains the span and meter readers, `subscribe` default and the
+> accepted letter-case differences; SFT4 gains `Unwrap()`, the
+> `redactingTracer` check and the re-setup warning; SFT5 the fresh
+> non-recording span and the wrapper order; SFT7 case-insensitive matching
+> and the protected opt-in sources; SFT9 the corrected lab shape.
+
+| Task | Description | Depends on | Requirement | Status |
+|---|---|---|---|---|
+| SFT1 | Adversarial review of the spec set (`spec-refuter` + `observability`/`dev`): re-check every upstream line in design "Upstream facts"; write the next revision with dated correction notes | — | all | ◐ round 1 done 2026-12-04 (r2), round 2 done 2026-12-05 (r3); dispositions below; re-review of r3 pending |
+| SFT2 | Owner decisions on design Q1–Q8 (Q6 answered as recommended, owner to confirm); fold the answers into the next revision | SFT1 | SF1, SF6, SF10 | ☐ |
+| SFT0 | Add the `SF` prefix to `tools/trace_matrix.py` `ID_PATTERN` and its tests, in the same change as the first code task (SFT3), with `tools/trace-allow.txt` entries for `SF` ids not yet cited, removed as tests cite them | SFT2 | SF9 | ☐ |
+| SFT3 | Parity (design SF-D8): `scope_filter` kind in `parity/README.md` and the four validators (Go, Python, Node.js, .NET); code key `disabled_tracers` in the four adapters (Go nil vs empty); span reader (Go via `SDKTracerProvider()`) and meter reader per driver, each seam recorded; `subscribe` default `true`; `child_parent` value `not_recorded`; the cases of SF-D8 with their `off_*` twins, statuses `xfail:SFT4` (Go), `xfail:SFT5` (Python), `xfail:SFT6` (Node.js), `xfail:SFT7` (.NET); the three accepted differences (letter case twice, `skip:python-only-variable`) recorded in `parity/README.md`; the `parity-case` skill | SFT0 | SF9 | ☐ |
+| SFT4 | Go (SF-D6.a, SF-D12): `WithDisabledTracers([]string)` / `Options.DisabledTracers`; D1 list-item rules; `scopeFilterProvider` (embedded types) with `Unwrap()` and `ForceFlush`, exported `SDKTracerProvider()`; `disabledTracer` honoring `WithNewRoot()`; `disabledSpan` in `go/internal/scopefilter` (its `TracerProvider()` returns the filter, `IsDisabled`); installed only for a non-empty list; `redactingTracer.Start` checks the matcher first and recognizes the disabled span, **without regressing** the remote-parent case owned by the separate contract task (coordinator, 2026-12-05); `exclog` skips disabled spans; protected prefix with setup-time glob-intersection warning (SF-D11); INFO line and warnings via the package `slog` logger; type-asserting tests moved to `SDKTracerProvider()`; tests: helper HTTP client span recorded under a disabled span through `NewHTTPTransport` with and without an SDK parent, otelhttp scope listed, tracer obtained before `Setup`, remote and no parent, `WithNewRoot()`, log bridge and exemplar span ids, `exclog` around a disabled tracer writes no record (off twin writes one), `WithSpan` / `RecordFailure` with a disabled tracer write a record with the parent's ids, a pattern on the former upstream SQL scope name leaves the re-scoped SQL spans recorded, empty list installs `*sdktrace.TracerProvider` unchanged | SFT3, SM14 | SF1–SF7, SF10 | ☐ |
+| SFT5 | Python (SF-D6.b, SF-D12): `disabled_tracers` field and validation; `HelperTracerProvider.get_tracer` returns `_DisabledTracer` (fresh `NonRecordingSpan(parent context)`, `ProxyTracer` positional arguments accepted, shared with semconv SV-D8 item 4) before the A37 wrap; own glob matcher and glob intersection (no `fnmatch`); protected prefix; test that SM14's re-scoping wrappers call the global with the re-scoped name (SV-D11 then filter); `OTEL_PYTHON_TRACER_CONFIGURATOR` warning (silent with traces off); INFO line and warnings on `staffops_otel_helper` loggers, the foreign-global warning names the option; tests on the lower SDK leg (1.42) and the latest: module-level `ProxyTracer` obtained before setup, `start_as_current_span` / `use_span` / `set_span_in_context` children, non-recording (remote) parent not patched by the DB / gRPC wrappers, `httpx` client span parent, log record ids, `httpx` / gRPC contrib scope listed writes no A37 record (off twin writes one), the explicit failure API with a disabled tracer writes a record with the parent's ids, former upstream SQL scope name has no effect | SFT3, SM14 | SF1–SF7, SF10 | ☐ |
+| SFT6 | Node.js (SF-D6.c, SF-D12): `disabledTracers` option and validation; `setMatcher()` beside `setDelegate()` in `forwardTo` (undo restores the matcher; `getDelegate()` unchanged for `releaseDelegate`; reset clears both); `{delegate, matcher}` state object as the `Derived` key; disabled tracer (`NOOP_TRACER` behavior) marking its spans in a `WeakSet` that `detailTracer` / `applyExceptionDetail` skip; protected prefix and glob intersection; diagnostics-sink lines, foreign-global warning; check that Kiota preview.114 creates no meter or OTel logger; tests incl. tracer obtained before setup, re-setup with another list and the same delegate, failed setup restores the previous matcher, undici/http client span parent, `@opentelemetry/instrumentation-undici` listed writes no A37 record (off twin writes one), the explicit failure API with a disabled tracer writes a record with the parent's ids, former upstream SQL scope name has no effect | SFT4, SFT5, SM14 | SF1–SF7, SF10 | ☐ |
+| SFT7 | .NET (SF-D6.d, SF-D12): `DisabledTracers` option (`List<string>?`) and validator; `OrdinalIgnoreCase` matcher and glob intersection (the ASCII-folding exception recorded in the contract D1 row by SFT10); filtered `AddSource` list (service name, exact and identical-wildcard application items); internal `ProtectedActivitySources` registry filled by the SQL package (`Npgsql`, `MySqlConnector`), `InternalsVisibleTo` for `.Sql`, `.Redis`, `.AWS`; warn-only for intersecting non-identical wildcard items, instrumentation-package sources (exact names at 1.20.1 listed), upstream-subscribed opt-in sources (SqlClient, Redis, AWS) and case-only matches of helper-added names; confirm the Kiota source names in code and that Kiota creates no meter; tests: `HttpClient` activity parent with a subscribed-then-disabled Kiota-named source, root and remote parents, pattern `Npgsql` keeps the source with no propagation-only activity in between | SFT6 | SF1–SF8, SF10 | ☐ |
+| SFT8 | Independent validation of SFT4–SFT7: `observability` agent (spec, SF3 parent semantics, no orphan in Tempo) and `dev` agent (reproduce, idioms) try to refute; then `code-review` on the diff | SFT7 | all | ☐ |
+| SFT9 | k8s01 validation (`dev-otel-libs`): the acceptance shape of requirements per language with real Kiota clients at the locked versions (Go's Kiota `http.Client` on `otelhelper.NewHTTPTransport`; .NET keeps the Kiota sources in `AdditionalActivitySources` in both runs): (1) option off, a Kiota-scope span exported, and in Go and Node.js the HTTP client span's parent is a Kiota span; (2) option on, none exported for a request with a body; (3) the HTTP client span's parent is the caller's active span and the server span is its child via `traceparent` (Python: regression check, holds with the option off); (4) optional log-record span id; observability reviewer scores per language; report in this spec | SFT8 | acceptance checklist | ☐ |
+| SFT10 | Contract bookkeeping: contract design D1 row "Disabled tracers" (option, grammar, .NET case rule and its ASCII-folding exception, no env var, the Python `OTEL_PYTHON_TRACER_CONFIGURATOR` warning, protected prefix, per-language limits); A65 status; root README "Known emitted-telemetry gaps" rows for the limitations of design "Known limitations"; CHANGELOG migration note on former upstream scope names | SFT9 | SF1–SF10 | ☐ |
+| SFT11 | Docs (last, inside the A50 pass): root README options table, `CONSUMING.md`, per-language README / HOW-TO (a Kiota example; Go `Unwrap()`) / TESTS, Node.js core package README, MkDocs library page and `docs/site/reference/`, `specs/README.md` reading-order entry | SFT10 | acceptance checklist | ☐ |
+
+Effort (dev review, 2026-12-04): about 11–12 developer-days for SFT3–SFT7;
+an estimate, not a measurement.
+
+## Review round 1 dispositions (2026-12-04)
+
+| Finding | Disposition | Where in r2 |
+|---|---|---|
+| H1 .NET `on_*` cases pass with no implementation | Applied: `subscribe` default `true`, `off_*` twin per `on_*` case | design SF-D8 |
+| H2 protection protects nothing today; test-3 justification wrong; `otel-helper` | Applied: sentence dropped, code tasks depend on SM14 (SF-D10), `otel-helper` folded into Q7 (recommend unprotected) | requirements correction 1, SF10; design SF-D10, SF-D11, Q7 |
+| H3 Go pre-`Setup` tracers bind once | Applied: limitation row, warning on re-`Setup` with another list, unit test | requirements SF7; design SF-D6.a, Known limitations; SFT4 |
+| M1 Go `redactingTracer` bypass | Applied: matcher checked first in `redactingTracer.Start`, test | design SF-D6.a; SFT4 |
+| M2 .NET subscription case-insensitive | Applied: .NET matches case-insensitively, case-only mismatch warned, parity accepted difference | requirements SF2, SF7; design SF-D4, SF-D6.d, SF-D8 |
+| M3 .NET broad wildcards only warned | Applied: warn only when glob intersection is non-empty; `*` reach documented | design SF-D4, SF-D6.d |
+| M4 blank items; Go variadic; "same shape" | Applied: blanks ignored (D1 rule), Go slice, .NET `List<string>?` like `HealthPaths`, claim fixed | requirements SF1, SF5; design SF-D2 |
+| M5 `OTEL_PYTHON_TRACER_CONFIGURATOR` and instrumentation-selection variables | Applied: upstream-facts row, Python warns once; selection variables listed in SF-D3 alternatives and out of scope (the helper honors neither today) | requirements SF6, Out of scope; design SF-D3 |
+| M6 failure records differ | Applied: no record from a disabled tracer, filter before wrappers, parity case | requirements SF4; design SF-D12, SF-D8 `on_error_no_record` |
+| M7 parity snapshot underspecified | Applied: evaluation order with `other`, injection point, anchoring, `/`, explicit context, meter, fixed substrings, `["*"]` pinned | design SF-D8, SF-D9 |
+| M8 lab test | Applied: Python regression note, off-run Kiota-parent check in Go/Node.js, .NET sources kept, Go transport, "child of", optional log check | requirements acceptance checklist; SFT9 |
+| LOW SF3 in .NET | Applied: `null`, `Activity.Current` unchanged | requirements SF3 |
+| LOW Node.js exemplar | Applied: Node.js excluded from the exemplar clause | requirements SF3 |
+| LOW traces-off behavior | Applied: accepted, silent; `resolve` case | requirements SF4; design SF-D8 |
+| LOW Python re-setup wording | Applied: traces stay off after re-setup | design SF-D6.b, Known limitations |
+| LOW static protected-prefix check | Applied: setup-time glob intersection | design SF-D9, SF-D11 |
+| LOW citation nits (CFG lines, `go.mod:11`, order, "a few days", Kiota .NET names) | Applied: CFG ranges split, `go.mod:11` added, SF-D10 before SF-D11, period unmeasured, .NET names marked unconfirmed | design header, facts table |
+| Node.js Kiota preview.114 checkable now | Applied: names verified in the locked tarballs | design KTS; requirements Context |
+| F-H1 Go parity harness type-asserts the global | Applied: `Unwrap()` and `ForceFlush` now (Q6, recommended, owner to confirm) | design SF-D6.a, Q6; SFT4 |
+| F-H2 .NET DB listener and opt-in sources | Applied: opt-in sources protected (kept, warned), declared to the core | requirements SF8, SF10; design SF-D6.d |
+| F-M1 `otel-helper` default scope | Applied: Q7 with recommendation | design SF-D11, Q7 |
+| F-M2 (= H1) | Applied with H1 | — |
+| F-M3 SM14 dependency | Applied | SF-D10; SFT4–SFT6 |
+| F-M4 Python `NoOpTracer` returns the parent object | Applied: fresh `NonRecordingSpan` helper tracer | design SF-D6.b; SFT5 |
+| F-M5 Go warning timing | Applied: setup-time check for all languages | design SF-D9 |
+| F-L1 .NET `DisabledMetrics` is a string | Applied: rationale fixed | design SF-D2 |
+| F-L2 Python prefix | Applied: assertions on the substring after the prefix | design SF-D8 |
+| F-L3 Node.js cache key | Applied | design SF-D6.c |
+| F-L4 Go set-once (= H3) | Applied with H3 | — |
+| X2 share the non-recording helper with SV-D8 | Applied | design SF-D6.b |
+| X3 Python order: re-scope then filter | Applied, with a test | design SF-D6.b; SFT5 |
+| Effort estimate | Recorded as an estimate | above |
+
+No finding was rejected.
+
+## Review round 2 dispositions (2026-12-05)
+
+| Finding | Disposition | Where in r3 |
+|---|---|---|
+| HIGH-1 "filter before every record-writing wrapper" false in Node.js and Go; parity case vacuous | Applied: SF4 / SF-D12 rewritten per language (Python decides before A37; Node.js `WeakSet` marker skipped by the A37 detail wrapper; Go `internal/scopefilter` marker checked by `exclog`; .NET no activity); parity case removed, replaced by unit tests on real record paths with off twins | requirements SF4; design SF-D12, SF-D8; SFT4–SFT6 |
+| MEDIUM-1 Go `WithSpan` / `RecordFailure` always write a record | Applied: SF4 scoped to instrumentation wrappers; explicit failure APIs keep writing a record correlated to the parent, unit test per language | requirements SF4; design SF-D12; SFT4–SFT6 |
+| MEDIUM-2 Go re-`Setup` warning undetectable; limitation row misleading | Applied: warning dropped (reason recorded), limitation reworded as pre-existing binding to the first provider | requirements SF7; design SF-D6.a, Known limitations |
+| MEDIUM-3 semconv hands over the former-upstream-name case | Applied: unit test in SFT4–SFT6, requirement in SF10, Known-limitations row, CHANGELOG note; the optional warning declined (Q8, list drift) | requirements SF10; design Known limitations, Q8 |
+| MEDIUM-4 .NET declaration mechanism missing | Applied: internal `ProtectedActivitySources` registry, `InternalsVisibleTo` for `.Sql`, `.Redis`, `.AWS` (Profiling precedent); upstream-subscribed opt-in sources warn-only; `Npgsql` test | requirements SF8; design SF-D6.d; SFT7 |
+| MEDIUM-5 Node.js matcher through the delegate slot | Applied: `setMatcher()` beside `setDelegate()`, undo and reset, `getDelegate()` unchanged, state object as cache key | design SF-D6.c; SFT6 |
+| MEDIUM-6 Go `Unwrap()` on an unexported type | Applied: exported `SDKTracerProvider()`, `Unwrap()` kept for the documented interface assertion; Q6 updated | design SF-D6.a, Q6 |
+| MEDIUM-7 implementability notes | Applied: embedded types (Go), positional arguments (Python), glob intersection (.NET, SF-D4); SF-D12 per HIGH-1 | design SF-D6.a, SF-D6.b |
+| LOW-1 `star_only` undefined child; protected warning | Applied: `not_recorded` value, both warning counts pinned | design SF-D8 |
+| LOW-2 Go `WithNewRoot()` | Applied: honored (empty context, as Node.js `root: true`), test | requirements SF3; design SF-D6.a; SFT4 |
+| LOW-3 .NET case-only warning reach; non-ASCII folding | Applied: reach stated, exception to ASCII-only folding recorded | requirements SF5; design SF-D6.d; SFT10 |
+| LOW-4 Python configurator warning | Applied: `resolve` case (other languages `skip:python-only-variable`), D1 row in SFT10, silent with traces off | requirements SF6; design SF-D8; SFT10 |
+| LOW-5 `setup.ts` path | Applied: full path cited | design |
+| LOW-6 Go remote-parent HTTP client span drop (existing bug) | Out of this spec, as instructed: a separate contract task (coordinator); SFT4 must not regress it and recognizes the disabled span in the same function | design SF-D6.a "Must not regress"; SFT4 |
+
+No finding was rejected.
+
+## Promotion triggers (deferred work)
+
+- **Environment variable** (design SF-D3 reversal): a consumer needs to
+  disable a scope per environment or without a release.
+- **Meters / loggers** (SF-D7 reversal): a consumer needs a whole meter scope
+  dropped.
+- **SDK configurators** (SF-D6 reversals): the Go, Node.js or .NET SDK ships a
+  tracer configurator, or Python makes its configurator public → switch that
+  language's mechanism, keep the behavior and the fixture.
+
+## Open review findings (2026-12-05, to apply in the next revision)
+
+Draft state: committed so the work is not lost; **not ready to implement**. Remove a
+line only with a disposition note.
+
+Round 3 on r3: no BLOCKING or HIGH left.
+
+- **M-A (.NET protection)**: the propagation-only activities come from `DbOperationDuration`, whose driver set depends on `AdditionalMeters` (`dotnet/StaffOps.OtelHelper/MetricsSetup.cs:361-363,393`; `Metrics/DbMetricViews.cs:27`), not on the registry. Protect `DbMetricViews.Drivers` whenever metrics setup leases them. Give the warn-only upstream names (SqlClient, Redis, AWS) a source: a second registry set filled by the packages, or core constants (then drop the `.Redis`/`.AWS` `InternalsVisibleTo`). Note the cross-package internal API against the `>=` package floor. SFT7 test: `Npgsql` listed by the app without the Sql package.
+- **M-B (.NET explicit failures)**: under a disabled source the activity is null, so `RecordFailure(e, activity)` falls back to `Activity.Current` and marks the parent ERROR (`Failures.cs:43-46`), unlike the other languages. Record it in SF4 and Known limitations with SFT7 tests, or change the fallback.
+- **LOW**: use `SDKTracerProvider()` in SF-D8 as in SFT3; cite contract task A67 by id and order SFT4 after it; give the .NET source warnings their own substring so `star_only` counts stay exact.

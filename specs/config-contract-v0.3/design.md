@@ -933,6 +933,62 @@ and `opentelemetry-instrumentation-logging`) `>=0.63b0,<0.67b0`. CI: py
 > `ef67962`, all four languages judged; K8a ran at 12 h (`k8a-20261204c`,
 > owner rulings 2026-12-03 later and 2026-12-04 in the soak design S-D5
 > notes). Rule (2) applies from that tag.
+>
+> *Correction to rule (2), 2026-12-04 (owner, [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md))
+> — not yet reviewed:* the 0.3.0 scope grows (ADR-018 R1–R14), so "rule (2)
+> applies from that tag" no longer holds: `soak/combined-20261202` is not
+> the shipped commit. The freeze is reopened for tasks A61–A65 and A51–A53
+> ([`tasks.md`](tasks.md), rows added or noted 2026-12-04), each with its
+> tests, specs and `parity/cases.json` cases. Package directory names for
+> the new opt-ins are fixed by their specs; the names below are working
+> names. Reopened paths:
+>
+> | Task | Paths |
+> |---|---|
+> | A61 MongoDB, all four | `go/ext/otelmongo/` (new module), `python/staffops_otel_helper/ext/mongo.py` and `python/pyproject.toml` (extra), `nodejs/packages/otel-helper-mongo/` (new), `dotnet/StaffOps.OtelHelper.Mongo/` (new) and the .NET core `dotnet/StaffOps.OtelHelper/` where the MongoDB rules need it (R1); core error-record surfaces where the spec needs them (`go/internal/exclog/`, Python `_failure.py`, Node.js `nodejs/packages/otel-helper/src/internal/`) |
+> | A62 Kafka, A63 RabbitMQ, all four | new Go modules under `go/ext/` (e.g. `otelkafka/`, `otelrabbitmq/`), new Python extras under `python/staffops_otel_helper/ext/` and `python/pyproject.toml`, new npm packages under `nodejs/packages/`, new .NET packages under `dotnet/StaffOps.OtelHelper.*/`; for .NET the OpenTelemetry core bump 1.20.1 → 1.21.x (R6): every `dotnet/StaffOps.OtelHelper*/*.csproj`, `dotnet/Directory.Build.*` and the demo lock files `dotnet/demo/*/packages.lock.json` |
+> | A64 semconv v1.45, A43 Go, Python DB-API, MySQL | `go/ext/otelsql/`, `go/ext/otelredis/`, `go/ext/otelaws/`, the Go core where it emits semconv keys (`go/*.go`, `go/internal/`); `python/staffops_otel_helper/` (core and `ext/sql.py`, `redis.py`, `aws.py`, the DB-API instrumentations) and `python/pyproject.toml`; `nodejs/packages/otel-helper/`, `-sql/`, `-redis/`, `-aws/`; `dotnet/StaffOps.OtelHelper/`, `.Sql/`, `.Redis/`, `.AWS/`; `parity/sql-query-summary.json`; a MySQL check on k8s01 under `testing/k8s/` (already outside rule (2)) |
+> | A65 scope-ignore option, all four | the core setup of each language: `go/` helper sources, `python/staffops_otel_helper/`, `nodejs/packages/otel-helper/`, `dotnet/StaffOps.OtelHelper/` |
+> | A51 gRPC 3xx line | the OTLP export paths of `go/`, `python/staffops_otel_helper/`, `nodejs/packages/otel-helper/`; `testing/fakeotlp` if the case needs it |
+> | A52 Redis, A53 AWS exception detail | `go/ext/otelredis/`, `python/staffops_otel_helper/ext/redis.py` and `aws.py`, `nodejs/packages/otel-helper-redis/`, `nodejs/packages/otel-helper-aws/` (and the core `internal/` record code they reuse) |
+> | Tests and parity, every task | `go/**/*_test.go`, `python/tests/`, `nodejs/packages/*/test/`, `dotnet/StaffOps.OtelHelper.Tests/`, `dotnet/StaffOps.OtelHelper.ParityDriver/`, `parity/cases.json` |
+> | Demo, only where a task's spec names a change | `go/demo/`, `python/demo/`, `nodejs/demo/`, `dotnet/demo/`, `testing/k8s/demo/` (a new demo tag for all four languages from `demo-tag.sh`) |
+>
+> **Final validation (task A66, R14):** one **full** combined four-language
+> re-soak on the final commit, run from the VPS (the 2026-12-04 deviation
+> from K-D15's laptop becomes the plan), in the order **K-cal → K8b +
+> K8b-x → K-shut + K3 + K5 → K8a**, then K11, after A61–A65 and A51–A53 are
+> done. K-cal is re-run in full (the demo tag changes). **K8a runs at 30 h
+> = 12 h warm-up + 18 h judged** (owner ruling K0e-1 restored; it answers
+> the fired 2026-11-25 reversal, R14 B1). **Memory (R14 B2):** node-worker
+> and every other container are judged with the normal S-D5 rules — no
+> report-only memory rows; a step in the last 60 min of the judged span
+> extends the window; V8 heap metrics are read if the demo can emit them
+> (AG12). The rules are recorded in the soak design S-D5 note "Owner ruling
+> 2026-12-04 (later, options round)". The K11 freeze diff and `soak.py`'s
+> `FREEZE_PATHS` check run against the new `soak/<run>` tag as in the
+> 2026-11-30 later correction; SR10 is re-judged on that run. Rule (2), as
+> corrected 2026-11-26 and 2026-11-27, then applies from that tag. Whether
+> the demo loads the MongoDB, Kafka or RabbitMQ packages (and so whether
+> the soak covers them) is decided in the A61–A63 specs; a package the demo
+> does not load is validated by its tests, its parity cases and its k8s01
+> check, not by the soak.
+> *Trade-offs:* the 2026-12-02 combined re-soak (12 h K8a, all four
+> languages PASS) no longer covers the shipped commit; the release moves
+> back by the feature work plus at least the 30 h K8a and the loaded
+> windows (duration `unmeasured`); the reopening is the widest since the
+> soak began (core code in all four languages, three new packages per
+> language, a .NET SDK minor bump); judging memory normally over 30 h can
+> fail on settling steps that the 12 h ruling made report-only, and the
+> extension rule can lengthen the run.
+> *When wrong:* one feature holds the release for every language; the
+> alpha ConfluentKafka instrumentation or the .NET 1.21.x bump breaks a
+> validated 0.3 behavior; the 30 h window fails for a cause inside one new
+> package. *Reversal action:* as ADR-018 — drop the late or failing package
+> from 0.3.0 (revert its paths, 0.4.0 under ADR-017 as first accepted) and
+> re-run only the soak cells its revert touches; if A64 is the cause, revert
+> it in every language and re-run the full A66 re-soak; or the owner rules
+> the item an accepted gap with its cause.
 
 **Choice**: one coordinated `0.3.0` for Go + Python, preceded by
 `0.3.0-rc.1` soaked in DEV/HML; no legacy-behavior flag; .NET stays on 0.2.x

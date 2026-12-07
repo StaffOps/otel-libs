@@ -5551,6 +5551,13 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **0.3.0 scope expansion, draft specs (2026-12-07, ADR-018).** The owner moved
+  MongoDB, Kafka, RabbitMQ, semconv v1.45, the `disabled_tracers` option and
+  A43/A51–A53 into `0.3.0`. Draft specs, reviewed but with open findings, no
+  code yet: `specs/mongodb-instrumentation/`,
+  `specs/messaging-instrumentation/`, `specs/semconv-v1.45/` and
+  `specs/scope-filter/`. The final validation is a full four-language re-soak
+  with a 30 h K8a.
 - **Test and demo hygiene (2026-12-05, owner rulings of 2026-12-04).**
   - The e2e runners (and the .NET Prometheus scrape) set
     `OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=DEV` instead of the

@@ -1,0 +1,1566 @@
+# Messaging instrumentation (Kafka, RabbitMQ) — design
+
+**Status**: r3 — not yet re-reviewed, 2026-12-05. Requirements:
+[requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Contract
+tasks A62 (Kafka) and A63 (RabbitMQ). Scope decision:
+[ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) (owner rulings
+R1–R14 of 2026-12-04), plus two later rulings of that day: the scope-name
+convention and helper-owned .NET spans. requirements.md "Owner rulings
+applied" lists the rulings this spec uses; this design does not reopen them.
+
+> *Corrected 2026-12-05 (r3).* Review round 2 (`observability`, at tags:
+> Confluent.Kafka v2.16.0, RabbitMQ.Client v7.3.0, amqp091-go v1.17.0,
+> kotel v1.7.1, dotnet/runtime v10.0.0) found 4 HIGH, 0 BLOCKING. Changes:
+> - MQ-D2, MQ-D3, MQ-D6: .NET Kafka builders subclass the Confluent builders
+>   (HIGH-1); MQ-D6 adds a .NET RabbitMQ channel → address registry
+>   (MEDIUM-1); MQ-D2/MQ-D3 record that raw publish paths give no span
+>   (MEDIUM-6).
+> - MQ-D24: .NET `Produce(…, handler)` activity lifecycle across threads
+>   (HIGH-2); Confluent.Kafka delivery-report modes (MEDIUM-3); Go deferred
+>   confirm on channel close (MEDIUM-2).
+> - MQ-D20: the native RabbitMQ injector is replaced by a no-output
+>   propagator, unconditionally, on helper-configured factories. The r2 spike
+>   is answered (HIGH-3).
+> - MQ-D19: A64 task SM2 owns the .NET 1.21 bump (HIGH-4, coordinator
+>   decision).
+> - MQ-D13: abandon-on-timeout marked (not verified); Python gauge uses a
+>   dedicated thread (MEDIUM-4).
+> - RMQN re-cited at tag v7.3.0 (MEDIUM-7); LOW items applied in MQ-D4,
+>   MQ-D11, MQ-D12, MQ-D21, MQ-D22.
+> tasks.md has the disposition per finding.
+>
+> *Corrected 2026-12-04 (r2).* Review round 1 (`spec-refuter`,
+> `observability`, task MX1) and the owner ruling that .NET spans are
+> helper-owned changed:
+> - MQ-D2: .NET rows rewritten.
+> - MQ-D5: no .NET poll filter.
+> - MQ-D6: RabbitMQ default templates, anonymous/temporary, server-address
+>   sources.
+> - MQ-D7: last-wins carriers, .NET baggage.
+> - MQ-D8: justification per backend.
+> - MQ-D10: no links after start.
+> - MQ-D11: AMQP lower-hyphen names, error unwrapping.
+> - MQ-D12: Go interception through `Acknowledger`.
+> - MQ-D13: helper-owned gauge name, abandon-on-timeout.
+> - MQ-D14: exemplar rule, Node.js gap.
+> - MQ-D15: key definition.
+> - MQ-D16: no upstream scopes.
+> - MQ-D17: .NET rows.
+> - MQ-D19: the 1.21 bump comes from A64, not the alpha.
+> - MQ-D20: replaced — r1's ".NET outbox with upstream suppressed" became
+>   ".NET upstream tracing off".
+> - MQ-D21: release gates, KRaft environment, deterministic error bytes.
+> - MQ-D22: ring, service names, Collector settings, capacity.
+> - New MQ-D23 (RabbitMQ clients) and MQ-D24 (send-span end points).
+>
+> Each changed decision carries its own dated note saying what r1 said.
+> tasks.md has the disposition per finding.
+
+Upstream facts were read on 2026-12-04 at the refs below: the research notes
+of that day, plus the review round's own reads where marked *review*. Line
+numbers belong to those refs. Anything not verified is marked **(not
+verified)** and has a task that verifies it before code depends on it. Task
+MX1-r2 re-cites the branch refs (KOTEL, JSC, RMQN) at release tags.
+
+Abbreviations:
+
+- **SC45** = `https://github.com/open-telemetry/semantic-conventions/tree/v1.45.0/docs/messaging`
+  (`kafka.md`, `rabbitmq.md`, `messaging-spans.md`, `messaging-metrics.md`).
+  **REG45** = `…/v1.45.0/docs/registry/attributes/messaging.md`. Every SC45
+  line cited here was checked on 2026-12-04.
+- **KOTEL** = `twmb/franz-go` `master` @ `8112c51a2c`, `plugin/kotel/` (tag
+  `plugin/kotel/v1.7.1`); **FRANZ** = the same commit, `pkg/kgo/`.
+- **PYC** = `open-telemetry/opentelemetry-python-contrib` tag `v0.67b0`,
+  `instrumentation/`; **CKPY** = `confluentinc/confluent-kafka-python` v2.16.2.
+- **JSC** = `open-telemetry/opentelemetry-js-contrib` `main` @
+  `4e854ee4b0`, `packages/`; **KJS** = `tulios/kafkajs` v2.2.4.
+- **NETK** = `open-telemetry/opentelemetry-dotnet-contrib` tag
+  `Instrumentation.ConfluentKafka-0.6.0-alpha.2`,
+  `src/OpenTelemetry.Instrumentation.ConfluentKafka/` (reference only: not
+  used, see MQ-D20).
+- **RMQN** = `rabbitmq/rabbitmq-dotnet-client` tag **v7.3.0** (`fc008a42fb`),
+  `projects/RabbitMQ.Client/` (reference only: native tracing is turned off,
+  see MQ-D20). *Re-cited 2026-12-05 (r3):* r1/r2 cited `main` @ `fc517c109b`;
+  every RMQN line below is now at the tag (review round 2, MEDIUM-7).
+- **CKNET** = `confluentinc/confluent-kafka-dotnet` tag v2.16.0,
+  `src/Confluent.Kafka/`; **DNR** = `dotnet/runtime` tag v10.0.0,
+  `src/libraries/System.Diagnostics.DiagnosticSource/src/System/Diagnostics/`.
+- **AMQPGO** = `rabbitmq/amqp091-go` HEAD `0a1ddb338f` (release v1.17.0).
+- **SGC** = `open-telemetry/opentelemetry-collector-contrib` v0.165.0,
+  `connector/servicegraphconnector/`; **TSG** = Tempo metrics-generator
+  `modules/generator/processor/servicegraphs/servicegraphs.go`.
+
+## Semantic conventions v1.45 for messaging (reference)
+
+Every messaging span and attribute is **Development**. Only `error.type`,
+`server.*` and `network.peer.*` are Stable (SC45/kafka.md:7, and the
+IMPORTANT box in rabbitmq.md).
+
+| Item | Rule | Source |
+|---|---|---|
+| Key renames in v1.45 | `messaging.system` → `messaging.system.name`; `messaging.kafka.*` → `kafka.*`; `messaging.rabbitmq.*` → `rabbitmq.*` | semconv `CHANGELOG.md` v1.45.0 (#4250, #4004); REG45:107-130 (deprecated rows) |
+| Operation types and kinds | `send` is PRODUCER when its context is the creation context, else CLIENT; `receive` CLIENT; `process` CONSUMER; `settle` CLIENT | SC45/messaging-spans.md:229-254; kafka.md:181,430,560,679 |
+| Span name | `{messaging.operation.name} {destination}`. The destination is the template, else the name when the destination is neither temporary nor anonymous, else `server.address:server.port`. It is omitted when no low-cardinality value exists | SC45/messaging-spans.md:197-227 |
+| Producer context | a custom creation context SHOULD NOT be modified; otherwise the Send span's context is injected. The Send span SHOULD link to the injected creation context | SC45/messaging-spans.md:263-282 |
+| Consumer context | links to the creation context are the default; no span for prefetched messages until they are forwarded | SC45/messaging-spans.md:298-326 |
+| Creation context as parent | only for single messages, and only MAY. It SHOULD be documented and MAY be configurable. It is NOT RECOMMENDED by default inside another span; if done inside a valid ambient context, the ambient context SHOULD be a link. The opt-in example: a child of the creation context, with two links | SC45/messaging-spans.md:334-363 |
+| Kafka process attributes | `messaging.consumer.group.name` (cond. required, if applicable), `messaging.destination.name` (topic), `messaging.destination.partition.id`, `kafka.offset`, `kafka.message.key` (string form, or omitted), `kafka.message.tombstone` (only when true), `messaging.client.id`, `kafka.cluster.id` (Recommended), `server.*` | SC45/kafka.md:541-640 (key :636, tombstone :617) |
+| Kafka `error.type` examples | `UNKNOWN_TOPIC_OR_PARTITION`, `KAFKA_STORAGE_ERROR`, `NOT_ENOUGH_REPLICAS` | SC45/kafka.md:191 |
+| RabbitMQ send destination | `{exchange}:{routing key}`, else the non-empty one, else `amq.default` | SC45/rabbitmq.md:95-99 |
+| RabbitMQ receive/process destination | `{exchange}:{routing key}:{queue}`, empty parts omitted, routing key omitted when equal to the queue | SC45/rabbitmq.md:218-223, 344-349 |
+| RabbitMQ keys | `rabbitmq.destination.routing_key` (if not empty), `rabbitmq.message.delivery_tag` (receive/process, when available), `messaging.message.id`, `messaging.message.conversation_id`, `messaging.destination.anonymous` / `.temporary` (cond. required when applicable) | SC45/rabbitmq.md:76-87, 205-210, 329-338 |
+| RabbitMQ `error.type` examples | `amqp:decode-error`, `amqp:resource-limit-exceeded`, `connection-forced` (lower-hyphen AMQP names) | SC45/rabbitmq.md:77 |
+| Settle span | `ack` / `nack` / `settle` CLIENT spans; v1.45 has no settlement attribute for the process span | SC45/rabbitmq.md:419-501; REG45:17-32 |
+| Metrics | `messaging.client.operation.duration` (histogram `s`, not for processing); `messaging.client.sent.messages` (counter); `messaging.client.consumed.messages` (counter, once per delivery); `messaging.process.duration` (histogram `s`, MUST for `process`, SHOULD equal the span duration); buckets `[0.005 … 10]` | SC45/messaging-metrics.md:51-66, 172-183, 266-280, 365-380 |
+| Metric destination | `messaging.destination.name` only if it is known to be low-cardinality; otherwise `messaging.destination.template` MAY be used | SC45/messaging-metrics.md note [4] (~:116) |
+| `error.type` | predictable, low cardinality, with a documented list | SC45/messaging-metrics.md notes (~:88-112) |
+| Migration | instrumentations on ≤ v1.24 keep their default and offer `OTEL_SEMCONV_STABILITY_OPT_IN=messaging[/dup]` | SC45/kafka.md:24-51 |
+
+## Upstream instrumentations (reference)
+
+*Note 2026-12-04 (r2):* none of these produces the helper's spans, in any
+language. The table explains why (MQ-D2, MQ-D20), and MQ-D17 guards against
+the ones a process might also load.
+
+| | Kafka | RabbitMQ |
+|---|---|---|
+| **Go** | franz-go `kotel`: semconv v1.18 keys; names `<topic> publish/receive/process` (KOTEL/tracer.go:11,226,245,299); a receive span per record at prefetch (:277-309); a process span only through `WithProcessSpan`, as a child of the receive span (:206-227); `LinkSpans()` = link only (:75-79); errors via `SetStatus(Error, err.Error())` + `RecordError` (:264-266 at tag `plugin/kotel/v1.7.1`; r2 cited :266-269 at `master`); non-semconv metrics (meter.go:113-216). The sarama contrib was removed in go-contrib 0.44.0 (2023); confluent-kafka-go needs cgo and has no official instrumentation | amqp091-go has **no** OTel code, go-contrib has no amqp module, and issue #43 is open (AMQPGO). `amqp.Table` = `map[string]any`; string and `[]byte` values are valid (AMQPGO/types.go:421-425) |
+| **Python** | contrib `confluent-kafka`: legacy v1.11 keys; a consumer span named `recv`; a `process` span left open until the next `poll()` (PYC/…confluent_kafka/__init__.py:379-430, utils.py:110-137); SDK defaults put the message on the span; no metrics | contrib `pika` / `aio-pika` 0.67b0: ~v1.11 keys; CONSUMER `receive` spans; the producer overwrites any stored context in the headers; `temp_destination=True` on every publish; the blocking `consume()` span ends before processing (PYC/…pika/utils.py:98-135, :176-177, :248-253); SDK defaults put message and stack on the span; no metrics |
+| **Node.js** | `@opentelemetry/instrumentation-kafkajs` 0.35.1: pre-v1.45 keys, no consumer group (JSC/instrumentation-kafkajs/src/semconv.ts:23-137); the `eachMessage` process span is a child of the producer, with no link (src/instrumentation.ts:402-461); the status carries the message (:775-806); four semconv metrics on old keys. kafkajs 2.2.4's last release was 2023-02-27 | `@opentelemetry/instrumentation-amqplib` 0.73.1 (0.71.0 on the core's `~0.300` line): old keys, plus `messaging.url` with user and vhost kept (src/utils.ts:68-69,130-210); the consume span ends at ack, not at handler end (src/amqplib.ts:154-191, 666-706); handler exceptions are not recorded (:463-465); a nack = ERROR with description (:672-687); parent **or** link (:404-416); no metrics |
+| **.NET** | Confluent.Kafka has no tracing. Contrib ConfluentKafka 0.6.0-alpha.2: v1.45 keys; `error.type` = `Error.Code.ToString()`; `Consume()` → CLIENT `poll` spans; `UseCreationContextAsParent`; key recorded; no `messaging.process.duration`; needs core 1.21.0 (NETK; r1 MQ-D2/MQ-D19). *Review round 1:* the send side does not set partition/offset after ack, and a fire-and-forget failure does not mark the span (spec H1) — **not used** (owner ruling 2026-12-04) | RabbitMQ.Client 7.3.0 has native `ActivitySource`s `RabbitMQ.Client.Publisher`, `.Subscriber`, `.Connection` (RMQN/Impl/RabbitMQActivitySource.cs:55-65): keys still `messaging.system` / `messaging.rabbitmq.*` (:26-35), `messaging.destination.anonymous` emitted (:29), destination in span names by default (ConnectionTracingOptions.cs:55); deliver = child of the publisher **and** a link; exception message and stack on the span; the deliver span cannot carry the queue (issue #2055, not re-checked at the tag: the native spans are unused, so nothing depends on it); no metrics. *Review round 1:* the publish side has no metric path (B2), and native baggage handling is questionable (H6) — native tracing **turned off** (owner ruling 2026-12-04) |
+
+No upstream covers MQ2–MQ18 in any language.
+
+## MQ-D1 — Release in `0.3.0` under ADR-017 and ADR-018 → [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md)
+
+**Choice.** The packages ship in `0.3.0` of each language line (ADR-018 R2).
+That is ADR-017's "next minor of its own language line": `0.3.0` is not yet
+final in any language (Python `0.3.0rc3`, `python/pyproject.toml:7`; Node.js
+and .NET are at release candidates).
+
+- **Go**: `ext/otelkafka` and `ext/otelrabbitmq` mirror the core version and
+  are first tagged with `go/v0.3.0` (ADR-017 owner ruling 3). Both require the
+  core module (MQ-D3), so the core tag comes first, as for `ext/otelsql`.
+- **Python**: `[kafka]` and `[rabbitmq]` are extras of the `0.3.0` wheel.
+- **Node.js and .NET**: the packages join their lockstep sets. Node.js grows
+  by two packages and .NET by two (on top of MongoDB's, ADR-018 R1). That
+  changes the exactly-N checks (`nodejs/ci/version.mjs`, `verify-sums`;
+  `.github/workflows/ci.yml:658-663, 853-858, 919`: "exactly the five
+  StaffOps.OtelHelper* packages").
+
+**Justification.** ADR-017 already decides how a new opt-in ships. ADR-018
+(R2) picks `0.3.0` and amends ADR-017 for this release.
+
+**Trade-offs.** `0.3.0` grows late in its cycle, and the final validation
+(R14) covers more code.
+
+**When it would be wrong.** The packages are not ready when the rest of
+`0.3.0` is. Then they move to the next minor per ADR-017, unchanged.
+
+**Reversal action.** Drop the packages from the `0.3.0` sets (counts, CI
+lists, extras), keep the code on the branch, and ship in `0.4.0`. Record it
+in CHANGELOG and here. After publication, ADR-017 lists the steps that
+cannot be undone (Go tags, npm names, GitHub Releases).
+
+## MQ-D2 — The helper owns the span shape in all four languages
+
+> *Corrected 2026-12-04 (r2, owner ruling on .NET).* r1 used the .NET
+> ConfluentKafka alpha contrib, built with `AsInstrumentedProducerBuilder` /
+> `AsInstrumentedConsumerBuilder` and `UseCreationContextAsParent=true`. It
+> also used the native RabbitMQ.Client 7.3 `Publisher` / `Subscriber`
+> sources. r1 normalized both with new rules in the .NET core sanitizer (key
+> renames, `deliver` → `process`, exception-detail removal, contrib `poll`
+> spans not exported) and kept upstream scopes. The owner then ruled .NET
+> helper-owned like the other three, so none of that remains. With no
+> sanitizer rules, review finding M7 (core scope growth) is moot.
+
+**Choice.** Per language and system (R3, R6, the .NET ruling):
+
+| | Client | Upstream | What the helper writes |
+|---|---|---|---|
+| Go Kafka | franz-go (`github.com/twmb/franz-go/pkg/kgo`) | none; own `kgo` hooks (`HookProduceRecordBuffered` / `HookProduceRecordUnbuffered`); no `kotel` dependency | send span from `Record.Context`, header carrier, process wrapper, outbox, links, failure, metrics |
+| Go RabbitMQ | amqp091-go ≥ v1.17.0 | none (none exists) | `Dial` / `DialConfig` wrappers (configured address, MQ-D6), `Publish` over `Channel.PublishWithContext` and `PublishWithDeferredConfirm` over `PublishWithDeferredConfirmWithContext` (AMQPGO/channel.go:1990,2060, *review* M3), `Consume` wrapper (queue per consumer tag, wrapped `Acknowledger`), process wrapper, settlement, gauge |
+| Python Kafka | confluent-kafka (a C extension: instances cannot be patched) | none; contrib not used | producer factory/proxy built from the producer configuration (MQ-D24: chains `on_delivery`), consumer proxy (group and bootstrap known), `process()` context manager / decorator |
+| Python RabbitMQ | pika (blocking and select connections) and aio-pika | none; contrib not used | own patches of `basic_publish` (pika) and `Exchange.publish` (aio-pika); an automatic process span around callbacks registered with `basic_consume` / `Queue.consume` (the queue is known from the call); `process()` for the blocking `consume()` generator and `queue.iterator()` |
+| Node.js Kafka | kafkajs 2.x | none; own `InstrumentationBase` patching the `Kafka` constructor (to capture `brokers`, *review* M2), `Kafka.prototype.producer` / `consumer` | send spans for `send()` / `sendBatch()`, an automatic process span for `eachMessage`, `withProcessSpan()` for `eachBatch` users, outbox, links, failure, metrics |
+| Node.js RabbitMQ | amqplib 2.x | none; own `InstrumentationBase` patching `connect`, `Channel.publish` / `sendToQueue` / `consume` / `nack` / `reject` / `nackAll`, `ConfirmChannel.publish` | the process span ends when the handler settles (not at ack); handler errors recorded; settlement interception; gauge |
+| .NET Kafka | Confluent.Kafka 2.x | none: the contrib is **not** referenced | builder **subclasses** `OtelHelperProducerBuilder<K,V>(ProducerConfig, KafkaOptions?)` and `OtelHelperConsumerBuilder<K,V>(ConsumerConfig, KafkaOptions?)`, whose `Build()` returns decorators. They subclass because `ProducerBuilder.Config` / `ConsumerBuilder.Config` are `internal protected` (CKNET/ProducerBuilder.cs:65, ConsumerBuilder.cs:32), so an extension method cannot read `bootstrap.servers`, `client.id`, `group.id` or `dotnet.producer.enable.delivery.reports`, and `IConsumer` exposes no group id. The contrib does the same (NETK/InstrumentedProducerBuilder.cs:13,44). r2 proposed `BuildWithOtelHelper` extensions (review round 2, HIGH-1). The producer decorator starts the send span, injects into a copy of the headers, and covers `ProduceAsync` (until the delivery result) and `Produce(…, handler)` (the handler wrapped: partition/offset after ack, ERROR on a failed report; *review* H1). `ProcessAsync(consumeResult, handler)` gives the process span. Metrics, outbox, links, record |
+| .NET RabbitMQ | RabbitMQ.Client ≥ 7.3.0 | none: the native sources are **not** subscribed, and their propagation is kept off (MQ-D20) | `IChannel` extensions `PublishAsync(...)` (send span, copied headers with the OTel propagator and `Baggage.Current`, publisher confirms when the channel tracks them; *review* B2/H6). A consumer decorator `OtelHelperAsyncConsumer(inner, queue)` gives the process span around `HandleBasicDeliverAsync`, plus the R8 attribute, metric and record. `NackAsync` / `RejectAsync` extensions, outbox, links, gauge |
+
+**Paths that give no span** (*added 2026-12-05, r3, review round 2
+MEDIUM-6*). Send spans are automatic only where the helper can hook the
+client:
+- Go Kafka: a `kgo.Client` built with `ClientOpts()`.
+- Python Kafka: a producer from `kafka_producer` / `instrument_producer`.
+- Python RabbitMQ and both Node.js packages: automatic once instrumented.
+
+Calls that bypass the helper give **no send span and no propagation**:
+- Go `Channel.PublishWithContext` called directly, instead of
+  `otelrabbitmq.Publish`;
+- a raw confluent-kafka `Producer`;
+- .NET `IChannel.BasicPublishAsync` called directly, instead of the
+  `PublishAsync` extension;
+- `ProduceAsync` on a producer built without the helper's builder.
+
+This is recorded in MQ19 and in each README.
+
+**Justification.** Every upstream emits an older key generation, a different
+process-span parent, error text on the span, and no metrics or non-semconv
+ones (reference table). Fixing them costs more than owning the span, and
+owning it is what R3 asks. The .NET ruling makes the shape, scope and
+failure path the same code design in the four languages: no alpha
+dependency, no sanitizer rules, and no exceptions in MQ2/MQ9/MQ16.
+
+**Trade-offs.** Eight helper-owned instrumentations to maintain. The .NET
+packages give up the contrib's future fixes. Apps that already wire
+RabbitMQ.Client tracing see it disappear when they adopt the helper
+(documented; MQ-D17 warns).
+
+**When it would be wrong.** An upstream reaches v1.45 keys with the R4 shape
+and ADR-014 errors, and it is cheaper to wrap than to own.
+
+**Reversal action.** For that package, replace the helper's span creation by
+a wrapper over the upstream. Keep the entry points and the parity cases, and
+record attribute changes in CHANGELOG.
+
+**Alternatives.**
+- Wrap and normalize every upstream (the SQL/Redis pattern): rejected. The
+  process-span boundary (Python blocking `consume()`, Node.js ack-ended
+  spans) cannot be fixed by attribute rules.
+- The .NET upstreams (r1): superseded by the owner ruling.
+
+## MQ-D3 — Package names, layout and entry points
+
+**Choice.**
+
+| Language | Kafka | RabbitMQ | Layout |
+|---|---|---|---|
+| Go | `go/ext/otelkafka` | `go/ext/otelrabbitmq` | Own `go.mod` (`go 1.26.0`, otel v1.47.0 line, as `go/ext/otelredis/go.mod`). `require` the core module with `replace => ../..`, for the D15 channel (`go/failure.go:66,129`) and `internal/exclog`, as `ext/otelsql` does |
+| Python | extra `kafka = ["confluent-kafka>=<floor>,<3"]`, `staffops_otel_helper/ext/kafka.py` | extra `rabbitmq = ["pika>=<floor>,<2"]`, `staffops_otel_helper/ext/rabbitmq.py`. aio-pika is supported when the application installs it; its range is checked at instrument time | Extras next to `aws`/`redis`/`sql` (`python/pyproject.toml:36-39`), **not in `all`**. Loggers `staffops_otel_helper.ext.kafka` / `.rabbitmq` |
+| Node.js | `nodejs/packages/otel-helper-kafka` → `@staffops/otel-helper-kafka` | `nodejs/packages/otel-helper-rabbitmq` → `@staffops/otel-helper-rabbitmq` | As `otel-helper-redis` (`package.json`: exact core peer, `@opentelemetry/instrumentation ~0.300.0`, c8 90 % gate) |
+| .NET | `dotnet/StaffOps.OtelHelper.Kafka` | `dotnet/StaffOps.OtelHelper.RabbitMQ` | As `StaffOps.OtelHelper.Redis` (`net10.0`, `ProjectReference` to the core). Package references: `Confluent.Kafka` / `RabbitMQ.Client` only |
+
+Entry points. These are indicative; the implementing task records the final
+names here.
+
+| Capability | Go | Python | Node.js | .NET |
+|---|---|---|---|---|
+| Enable | Kafka: `otelkafka.New(opts...)` → `ClientOpts()` (hooks) for `kgo.NewClient`, configured with `WithSeedBrokers`-equivalent bootstrap. RabbitMQ: `otelrabbitmq.Dial(url, opts...)` / `DialConfig`, or `New(WithServerAddress(host, port))` for an existing connection | `kafka_producer(conf)` / `instrument_producer(p, conf)`; `kafka_consumer(conf)` / `instrument_consumer(c, conf)`; `instrument_rabbitmq()` | `kafkaInstrumentation()` / `rabbitmqInstrumentation()` passed to `setup({instrumentations})` | `AddOtelHelperKafka()` / `AddOtelHelperRabbitMQ()` on `IServiceCollection`; Kafka: `new OtelHelperProducerBuilder<K,V>(config)` / `new OtelHelperConsumerBuilder<K,V>(config)`; RabbitMQ: the factory / `CreateChannelAsync` extensions and `PublishAsync` of MQ-D2 |
+| Send | automatic (hooks) / `Publish`, `PublishWithDeferredConfirm` (a raw `PublishWithContext` gives no span) | automatic (proxy / patch; a raw confluent-kafka producer gives no span) | automatic (patch) | decorator / `PublishAsync` extension (a raw `BasicPublishAsync` gives no span) |
+| Process | `Process(ctx, rec, fn, opts...)` / `Process(ctx, d, fn, opts...)` | `with process(msg, ...)` or `@processor` | automatic for `eachMessage` and `channel.consume`; `withProcessSpan(msg, fn, opts)` | `ProcessAsync(...)`; RabbitMQ consumer decorator |
+| Outbox | `StoreContext(ctx)`, `WithOutbox(ctx, stored)` | `store_context()`, `with outbox(stored):` | `storeContext()`, `withOutbox(stored, fn)` | `MessagingContext.Store()`, `using (Outbox.Begin(stored))` |
+| Send links | `WithSendLinks(ctx, links...)` | `with send_links(*links):` | `withSendLinks(links, fn)` | `using (SendLinks.Begin(links))` |
+| Settlement (RabbitMQ) | intercepted via the wrapped `Acknowledger` (MQ-D12); `Nack` / `Reject` helpers too | `nack(...)`, `reject(...)`; pika `basic_nack` / `basic_reject` and aio-pika `nack()` / `reject()` intercepted | `channel.nack` / `reject` / `nackAll` intercepted | `NackAsync` / `RejectAsync` extensions |
+| DLQ gauge | `RegisterQueueDepth(conn, queues, opts...)` | `register_queue_depth(params, queues, ...)` | `registerQueueDepth(connection, queues, opts)` | `AddOtelHelperRabbitMQQueueDepth(queues, ...)` |
+
+Python floors are the oldest client minor that the CI legs test. Task
+MX7/MX8 sets them; no number is invented here. The Python packages carry no
+contrib dependency, so they install and run on every CI leg, the lower leg
+included (`python/ci/lower.txt:3-12` pins the SDK at 1.42; the keys are local
+constants, MQ-D4).
+
+**Justification.** The names follow ADR-011 and the brief. `rabbitmq`, not
+`amqp`, because AMQP 1.0 is out of scope and the semconv system is
+`rabbitmq`. The extras stay out of `all`: today `all` means "every contrib
+instrumentation" and is installed on every CI leg (`ci.yml:266`); putting a
+native Kafka client into it changes what `all` installs for every user.
+
+**Trade-offs.** Two more extras to name. aio-pika users install aio-pika
+themselves. The Go modules depend on the core, so the core tag comes first.
+
+**When it would be wrong.** Users expect `[all]` to cover messaging, or a
+second Kafka client per language is needed (then a package per client).
+
+**Reversal action.** Add the extras to `all` (a minor), or split a package
+per client with the same API. Rename only with a deprecation re-export
+(ADR-011 pattern).
+
+**Alternatives.**
+- One `messaging` package per language covering both systems: rejected. A
+  Kafka user would install AMQP code, and the versions of two clients would
+  be coupled.
+- `otelamqp` for Go: rejected, for name parity with the other three.
+
+## MQ-D4 — Semconv v1.45 keys only, no legacy mode
+
+**Choice.** The packages emit v1.45 keys only (R10), with the schema URL
+`https://opentelemetry.io/schemas/1.45.0`. The `OTEL_SEMCONV_STABILITY_OPT_IN`
+values `messaging` and `messaging/dup` change nothing: no older key is ever
+emitted, in any mode. The keys are string constants local to each package,
+with a test that compares them against the v1.45 registry list. That avoids
+depending on a semconv library version: the Python lower leg pins
+`opentelemetry-semantic-conventions==0.63b0` (`python/ci/lower.txt`), and
+Go's otel v1.47.0 ships semconv only up to `v1.43.0` (`specs/semconv-v1.45/design.md:47`).
+
+Note (*added 2026-12-05, r3, LOW*): the variable is shared by every
+helper package. `messaging/dup` changes nothing here, but other packages can
+read it: AWS SQS/SNS spans follow A64's rule for their `messaging.*` keys
+(`specs/semconv-v1.45/`). The READMEs say that the value is ignored by the
+Kafka and RabbitMQ packages only.
+
+**Justification.** SC45/kafka.md:24-51 asks instrumentations that already
+emitted ≤ v1.24 keys to keep a default and offer the variable. These
+packages emitted nothing before, so they have no users to migrate.
+
+**Trade-offs.** Dashboards built for older upstream keys (`messaging.system`)
+see nothing from these packages.
+
+**When it would be wrong.** A consumer needs the older keys from these
+packages, or semconv v1.46+ renames the messaging keys again before they are
+stable.
+
+**Reversal action.** Add a `messaging/dup` mode that emits the v1.44 keys
+alongside (an additive minor). For a newer semconv, follow it in the four
+languages in one release, with a CHANGELOG migration note.
+
+**Alternatives.** v1.44 keys: rejected by R10.
+
+## MQ-D5 — Span set: send and process only
+
+> *Corrected 2026-12-04 (r2, .NET ruling).* r1 had the .NET core sanitizer
+> clear the `Recorded` flag of the ConfluentKafka contrib's `poll` spans,
+> with a fallback. That is moot: the contrib is not used.
+
+**Choice.** The helper creates:
+- a send span per publish/produce call;
+- a process span per message given to a process wrapper.
+
+It creates no create spans (single messages: SC45/messaging-spans.md:280-282),
+no receive spans for pull clients, and no settle spans.
+
+A kafkajs `sendBatch` / `send` with several messages is one send span, with
+`messaging.batch.message_count` when greater than one. Every message gets the
+same injected context. The parity cases use single messages.
+
+**Justification.** The lab processes one message at a time. Settle spans
+would double the span count per message, for a signal R8 asks to be an
+attribute.
+
+**Trade-offs.** The time between poll and process is invisible. A pull loop
+that does not use the process wrapper produces no consumer telemetry. A
+multi-message kafkajs send gives a batch span where the other languages give
+one span per call: a recorded difference (MQ19).
+
+**When it would be wrong.** Consumers need poll latency or settle failures
+from traces.
+
+**Reversal action.** Add receive (CLIENT) and settle spans behind an option,
+in the four languages.
+
+**Alternatives.**
+- Receive spans everywhere: rejected (no lab need, parity cost).
+- kotel-style per-record receive spans at prefetch: rejected by
+  SC45/messaging-spans.md:305-307.
+
+## MQ-D6 — Span names, destinations and server attributes
+
+> *Corrected 2026-12-04 (r2).*
+> 1. *r1 used the full semconv destination in RabbitMQ span names and
+>    metrics, with an optional template (then owner question Q3). Review
+>    observability H5 showed that the composite carries routing-key
+>    cardinality into names and metric series, against
+>    SC45/messaging-spans.md:209-217 and messaging-metrics.md:116. r2 makes a
+>    low-cardinality template the default (Q3: recommended, owner to confirm).*
+> 2. *r1 did not emit `messaging.destination.anonymous` / `temporary`, which
+>    are Conditionally Required (SC45/rabbitmq.md:79,81,329,331).*
+> 3. *r1 did not say where Go amqp091 and kafkajs get the configured address:
+>    the amqp091 URL is private (AMQPGO/connection.go:226), and the kafkajs
+>    brokers live in a closure (KJS/src/index.js:69-81) (review M2).*
+> 4. *The .NET queue-from-decorator and native-value rewrite paths are moot.*
+
+**Choice.**
+
+- **Operation names**: Kafka send `send` (the semconv example); RabbitMQ
+  send `publish` (the AMQP method); process is `process` for both.
+- **Kafka destination**: the topic. Span names are `send {topic}` and
+  `process {topic}`. Topics are treated as low-cardinality (no template by
+  default; the application can give one).
+- **RabbitMQ**:
+  - `messaging.destination.name` is the full semconv value (MQ5), on spans
+    only.
+  - Default template: send = the exchange (`amq.default` for the default
+    exchange); process = the queue.
+  - Span names and metrics use the template: `publish orders`,
+    `process orders.billing`. An application template replaces the default.
+- **Anonymous and temporary queues**:
+  - a server-named queue (`amq.gen-*`, or an empty name given at declare)
+    → `messaging.destination.anonymous=true`;
+  - an exclusive or auto-delete queue → `messaging.destination.temporary=true`,
+    when the helper knows it.
+
+  In both cases the queue part is dropped from the name and the template,
+  and the span name is plain `process` (SC45/messaging-spans.md:209-217:
+  omit the destination when no low-cardinality value exists). "When the
+  helper knows it" means one of:
+  - Go `otelrabbitmq.Consume(..., WithQueueFlags(...))`, or the declare
+    arguments passed through the helper;
+  - Python/Node.js from a `queue_declare` / `assertQueue` result seen by the
+    patch;
+  - .NET as a decorator argument.
+
+  Otherwise only the `amq.gen-` prefix is detected, which is a recorded
+  limitation.
+- **Queue known to the process wrapper**:
+  - Go: `otelrabbitmq.Consume(ch, queue, ...)` records the consumer tag →
+    queue map that `Process` reads (`amqp.Delivery` carries no queue). A
+    delivery from a raw `ch.Consume` gets no queue part.
+  - .NET: the decorator is constructed with its queue.
+  - Python/Node.js: taken from the consume call.
+- **`server.address` / `server.port`**: the **configured** broker address,
+  not the node that served the request (the MongoDB rule, MG-D2).
+  - Kafka: the first entry of the configured bootstrap list (host, port).
+  - RabbitMQ: the host and port of the configured connection, never the user,
+    password or vhost.
+  - `network.peer.*` is not set.
+
+  | Language | Source of the configured address |
+  |---|---|
+  | Go Kafka | the bootstrap list given to `otelkafka.New` |
+  | Go RabbitMQ | `otelrabbitmq.Dial` / `DialConfig` parse the URL; with an existing connection, `WithServerAddress`. Without either, no `server.*` |
+  | Python | the producer/consumer configuration (`bootstrap.servers`) and the pika `ConnectionParameters` / aio-pika URL seen by the patches |
+  | Node.js | the patched `Kafka` constructor (`brokers`) and amqplib `connect(url|options)` |
+  | .NET Kafka | the `ProducerConfig` / `ConsumerConfig` held by the helper builder subclass (HIGH-1) |
+  | .NET RabbitMQ | `IChannel` exposes no connection. A registry (`ConditionalWeakTable<IChannel, Address>`) is filled by the helper's `CreateChannelAsync` extension, on connections from a factory configured through `AddOtelHelperRabbitMQ` or the helper's factory extension (`HostName`, `Port`, or `Uri` host/port), or set explicitly with `WithServerAddress`. A channel not in the registry gets no `server.*`, as in Go (review round 2, MEDIUM-1) |
+
+  Tests cover a bootstrap/host name that differs from the broker's
+  advertised listener (MQ-D22).
+- **Not emitted**:
+  - `kafka.cluster.id`: it needs a metadata call in every client;
+  - `messaging.message.body.size` and `envelope.size`: opt-in in semconv.
+
+**Justification.** One name per operation in four languages (span metrics
+group by name). The configured address keeps a stable service-graph peer and
+bounded metric series. The template is semconv's mechanism for
+high-cardinality destinations.
+
+**Trade-offs.**
+- RabbitMQ span names no longer show the routing key; it stays on the span as
+  `rabbitmq.destination.routing_key` and inside `messaging.destination.name`.
+- Server-named queues give `process` with no destination.
+- `kafka.cluster.id` is not available.
+
+**When it would be wrong.** Consumers route on fixed routing keys and want
+them in span names, or a dashboard needs `kafka.cluster.id`.
+
+**Reversal action.** Make the full semconv destination the default name and
+metric destination (r1's choice), in the four languages, with a CHANGELOG
+note. Add `kafka.cluster.id` from client metadata where available.
+
+**Alternatives.**
+- Full composite by default (r1): rejected for cardinality (observability
+  H5).
+- Bare operation names: rejected (the lab's dashboards group by
+  destination).
+
+## MQ-D7 — Header propagation and carriers
+
+> *Corrected 2026-12-04 (r2).* r1 chose "first wins" for a repeated header
+> key. Review H2 / observability M1 showed that last-wins matches kotel and
+> the broker-append case. r2 uses last-wins in the four carriers and adds
+> parity case `kafka.duplicate_traceparent_last_wins`. The .NET row no
+> longer uses upstream carriers; baggage in .NET is now explicit (review H6).
+
+**Choice.** Inject and extract only with the global propagator: the helper's
+`OTEL_PROPAGATORS` resolution, W3C TraceContext + Baggage by default. Each
+client header type gets one carrier:
+
+| Client | Header type | Get (repeated key: last wins) | Set |
+|---|---|---|---|
+| franz-go | `[]kgo.RecordHeader` (key string, value `[]byte`) | last header with the key | remove every header with the key, append one (UTF-8) |
+| amqp091-go | `amqp.Table` | `string` or `[]byte` value (a table has one value per key) | `string`, into a **copy** of the caller's table |
+| confluent-kafka | `list[tuple[str, bytes \| str]]` or `dict` | last matching tuple | replaced in a new list passed to the C `produce()` |
+| pika / aio-pika | `BasicProperties.headers` / `Message.headers` (`dict`) | `str` or `bytes` | `str`, into a copy |
+| kafkajs | `IHeaders` (`Buffer \| string \| (Buffer \| string)[]`) | last value, a Buffer decoded as UTF-8 | replace the key's value |
+| amqplib | `options.headers` | string or Buffer | string, into a copy of the options object |
+| Confluent.Kafka (.NET) | `Headers` (`IHeader` list, byte values) | `GetLastBytes` | remove the key, add one, on a copied `Headers` |
+| RabbitMQ.Client (.NET) | `IDictionary<string, object?>` in `BasicProperties.Headers` | `byte[]` or `string` | `string`/`byte[]` into a copied dictionary |
+
+In .NET, inject uses `Propagators.DefaultTextMapPropagator` with
+`new PropagationContext(activity.Context, Baggage.Current)`. Because the
+helper injects into a copy, `DeliveryResult.Message` (and the `DeliveryReport`
+given to a handler) is the helper's copy, carrying the injected headers, not
+the instance the application passed. This is documented (*added 2026-12-05,
+r3, LOW*). Extract restores
+`Baggage.Current` for the handler's duration. Keys are case-sensitive in
+both protocols, and the propagators write lowercase keys. Header values other
+than the propagation keys are never read into telemetry.
+
+**Justification.** `OTEL_PROPAGATORS` must apply to message headers as it
+does to HTTP (contract D1 row on propagators). Copying caller-owned maps
+avoids leakage between messages when an application reuses one header map.
+Last-wins follows the newest writer.
+
+**Trade-offs.** A stale `traceparent` written after a newer one wins; the
+helper's own Set never leaves duplicates.
+
+**When it would be wrong.** Some intermediary prepends rather than appends.
+
+**Reversal action.** Switch Get to the first value in the four carriers,
+with a CHANGELOG note.
+
+**Alternatives.** Binary Kafka trace headers, or the W3C "Trace Context:
+AMQP" draft encodings: rejected (draft; no upstream emits them).
+
+## MQ-D8 — Process span: child of the creation context plus links (R4)
+
+> *Corrected 2026-12-04 (r2, observability H1, M2, M3).* r1 justified the
+> parent mode by saying that both Tempo and the Collector `servicegraph`
+> connector build producer → consumer edges from the parent relationship.
+> That is wrong for the Collector, which is the backend of k8s01's gateway:
+> since v0.160, the connector correlates a CONSUMER span **by its links**
+> when it has any (SGC CHANGELOG.md:2286, PR #48782; connector.go:301-375).
+> Only the Tempo metrics-generator is parent-only (TSG:261-300). r1 also
+> missed that extra/ambient links can create extra or expired edges, and the
+> edge-store TTLs.
+
+**Choice.**
+- Default: parent = creation context; links = the creation context, plus the
+  ambient span when it is valid and different (SC45/messaging-spans.md:346-349).
+- Link-only option (Go `WithLinkOnly()`, Python `link_only=True`, Node.js
+  `{ linkOnly: true }`, .NET `MessagingOptions.LinkOnly`; per call or per
+  instrumentation): parent = the ambient context or a root; link = the
+  creation context.
+- No valid creation context: parent = ambient or root, no creation link.
+
+Every package README documents this, as semconv asks
+(SC45/messaging-spans.md:337-341). In all four languages the helper starts
+the span with its links (`trace.WithLinks` / `links=` / `links:` /
+`ActivitySource.StartActivity(..., links)`).
+
+Service-graph behaviour, documented and asserted on k8s01 (MQ-D22):
+
+| Backend | How a messaging edge is formed | Effect of R4's parent + link | Effect of extra/ambient links |
+|---|---|---|---|
+| Collector `servicegraph` connector (gateway, contrib 0.165.0) | links first when the CONSUMER span has any; edge store TTL 2 s (SGC/factory.go:33) | edge from the linked PRODUCER (= the parent): one edge | an edge per linked span whose PRODUCER/CLIENT side is seen; unmatched links expire (SGC/connector.go:335-357, :454-456) |
+| Tempo metrics-generator | parent only; wait 10 s | edge from the parent | none |
+
+A consume delay longer than the store's wait (Collector 2 s TTL; Tempo
+10 s), or a send and process span split across a tail-sampling decision,
+loses the edge. This is documented, and MX15 measures it with a
+delayed-consume case.
+
+**Justification.**
+- Ruling R4.
+- Both backends draw the producer → consumer edge for the default shape:
+  the Collector through the creation link, Tempo through the parent.
+- The link keeps the semconv default relationship readable.
+
+**Trade-offs.**
+- This is not the semconv default: the opt-in shape is made the default.
+- Long consumer chains grow into one trace. Tempo's per-trace size limit is
+  a risk for long-lived chains (promotion trigger in tasks.md).
+- A redelivered message adds a second process span under the same producer
+  span.
+- Extra links add Collector edges.
+
+**When it would be wrong.** In most consumers, processing happens inside
+another span (HTTP push delivery), where semconv calls the parent mode NOT
+RECOMMENDED by default.
+
+**Reversal action.** Make link-only the default in the four languages (an
+option flip), with a CHANGELOG note. The parity cases swap which shape is
+the default.
+
+**Alternatives.**
+- Link-only by default (semconv): rejected by R4.
+- Parent only, no link: rejected by R4.
+
+## MQ-D9 — Outbox: send span under the stored context (R5)
+
+> *Corrected 2026-12-04 (r2, review M11; .NET ruling).* The diagnostics for an
+> invalid stored map are now written once per process per reason, with a
+> count. r1 said once per scope, which floods a relay. The .NET special case
+> (r1 MQ-D20) is gone: .NET follows the same steps.
+
+**Choice.**
+
+1. **Store**: the package's store function returns
+   `{traceparent, tracestate?, baggage?}` from the current context, using the
+   global propagator. The application saves it with the outbox row.
+2. **Relay**: the relay enters the outbox scope with the stored map and sends
+   as usual. Go's `WithOutbox(ctx, stored)` returns a context; Python and .NET
+   use a scope object; Node.js a callback. The scope records the span active
+   at entry as the relay link.
+3. **Send span inside the scope**:
+   - parent = the stored context;
+   - links = the relay span (when valid) plus the scope's send links
+     (MQ-D10);
+   - the injected context is the **send span's**, so consumers are children
+     of the send span, which is itself a child of the original business span;
+   - the stored baggage is injected as is.
+4. **Invalid stored map**: parent = the current context, and the relay link is
+   kept. One diagnostics line is written per process per reason (missing /
+   malformed `traceparent`), carrying the count since the last line for that
+   reason.
+
+This deviates from SC45/messaging-spans.md:271-279 ("a custom creation
+context SHOULD NOT be modified"; the Send span links to it). R5 makes the send
+span a child of the stored context and injects the send span. The package
+READMEs document the deviation.
+
+**Justification.** Ruling R5. The consumer stays in the business trace, and
+the relay's batch span stays reachable through the link.
+
+**Trade-offs.** The relay's work is a link away from the send span, not its
+parent.
+
+**When it would be wrong.** Consumers must be direct children of the original
+business span (semconv's custom-creation-context shape).
+
+**Reversal action.** Add an option `inject: stored` in the four languages: it
+injects the stored context unchanged and keeps the send span as a child of
+it, with a link to the stored context (the semconv shape). Flip the default,
+with a CHANGELOG note, if the owner rules so.
+
+**Alternatives.**
+- Semconv shape: kept as the reversal.
+- Relay span as parent: rejected by R5.
+
+## MQ-D10 — Extra links
+
+> *Corrected 2026-12-04 (r2, .NET ruling).* r1 added links after start
+> (`Activity.AddLink`) to the .NET contrib/native spans, invisible to the
+> sampler. That is moot: every span is started by the helper, with its links.
+
+**Choice.**
+- Process wrappers take links at the call; they are added at start, so the
+  sampler sees them.
+- Send spans take links from a send-links scope (Go context value, Python
+  `contextvars`, Node.js context key, .NET `AsyncLocal`), which the
+  automatic send path reads at span start. The outbox scope (MQ-D9) adds its
+  relay link the same way.
+- Invalid span contexts are dropped.
+- No generic "add a link to the current span" function is added: the OTel
+  APIs already have one.
+- Documented: each extra link can form an extra Collector service-graph edge
+  (MQ-D8).
+
+**Justification.** A context-carried scope works with automatic send paths
+(hooks, patches) that have no per-call options.
+
+**Trade-offs.** The scope semantics differ by language idiom.
+
+**When it would be wrong.** Applications need different links per message in
+one `sendBatch` call.
+
+**Reversal action.** Add per-message link options to the batch send APIs.
+
+**Alternatives.** Per-call options only: impossible for automatic send paths
+without wrapping every client method.
+
+## MQ-D11 — Failures: status, `error.type`, records (ADR-014, ADR-016, D15)
+
+> *Corrected 2026-12-04 (r2).*
+> 1. *AMQP names are now the lower-hyphen AMQP 0-9-1 constant names that
+>    semconv's examples use (SC45/rabbitmq.md:77), instead of r1's
+>    upper-snake (observability M5). The publisher-confirm nack is
+>    `broker-nack`, in the same style (r1: `broker_nack`).*
+> 2. *Error unwrapping is now specified: kafkajs wraps the protocol error in
+>    `.cause` (KJS/src/retry/index.js:50-55, src/errors.js:16-57), and franz-go
+>    wraps `kerr.Error` with `fmt.Errorf` (FRANZ/sink.go:1152-1153). r1
+>    marked both "(not verified)" (review M1).*
+> 3. *Q2 now cites both precedents (review M6).*
+> 4. *Item 5, the .NET native exception event, is moot.*
+
+**Choice.**
+
+1. **Status**: ERROR without description on failure, Unset otherwise, never
+   Ok. A cancellation by the caller → Unset, no `error.type`, no record. That
+   covers Go `context.Canceled`, Python `asyncio.CancelledError` /
+   `KeyboardInterrupt` / `SystemExit`, Node.js `AbortError`, and .NET
+   `OperationCanceledException` on the caller's token (contract design D15).
+   A timeout is a failure. RabbitMQ.Client surfaces its own
+   `ContinuationTimeout` as `OperationCanceledException` too (RMQN
+   release-notes `7.3.0.md:180`). The .NET helper therefore treats an
+   `OperationCanceledException` as cancellation **only** when the caller's
+   token has `IsCancellationRequested`; otherwise it is a timeout, a failure
+   with `error.type` = the exception type (*added 2026-12-05, r3, LOW*).
+2. **`error.type` on send failures**, one table for the four languages:
+   - **Kafka broker error** (protocol code ≥ 0): the Apache Kafka protocol
+     error name for the code (10 → `MESSAGE_TOO_LARGE`, 3 →
+     `UNKNOWN_TOPIC_OR_PARTITION`), the names SC45/kafka.md:191 uses. Per
+     client:
+     - franz-go: `errors.As(err, &kerr.Error)` → `.Message`. franz-go also
+       returns `kerr.MessageTooLarge` client-side for an oversize record
+       (FRANZ/sink.go:1798), which gives the same name.
+     - kafkajs: walk `.cause` to the `KafkaJSProtocolError`, then `.type`.
+     - confluent-kafka (`KafkaError.code()`) and Confluent.Kafka (`ErrorCode`)
+       map the numeric code through the table. librdkafka's own names differ
+       (`MSG_SIZE_TOO_LARGE`), and so do the .NET enum names (`MsgSizeTooLarge`).
+   - **librdkafka local errors** (negative codes; Python and .NET only): the
+     librdkafka name (`_MSG_TIMED_OUT`), identical in both.
+   - **AMQP channel or connection exception**: the AMQP 0-9-1 reply-code
+     name, lower-hyphen: 404 → `not-found`, 403 → `access-refused`, 406 →
+     `precondition-failed`, 405 → `resource-locked`, 320 →
+     `connection-forced`, 530 → `not-allowed`, 504 → `channel-error`, …
+   - **RabbitMQ publisher-confirm nack**: `broker-nack`. In .NET it is a
+     `PublishException` with `IsReturn == false`. In Go, amqp091 marks
+     pending confirmations as not acked when the channel closes
+     (AMQPGO/confirms.go:199-214, `setAck(false)`). So when `Done()` fires
+     with `!Acked()` and the channel is closed, `error.type` is the close
+     reason's AMQP name (e.g. `channel-error`, or `connection-forced`), not
+     `broker-nack` (*added 2026-12-05, r3, MEDIUM-2*).
+   - **Anything else**: the language's D15 default type name, else `_OTHER`.
+     This is recorded as language-specific (MQ19), as in MongoDB MG-D5.
+3. **`error.type` on process failures**: the D15 type of the handler's
+   exception or error, with the D15 overrides (Go `ErrorType() string`,
+   Python `__otel_error_type__`, Node.js `Symbol.for('otel.error_type')`,
+   .NET as D-NET17). The parity cases use an override to get one value.
+4. **Records**: a process failure writes one ERROR record per failed span,
+   sampled or not, written inside the wrapper while the process span is
+   current. It goes on the D15 channel:
+   - Go: the `otel-helper` slog channel via `go/failure.go`;
+   - Python: `staffops_otel_helper.failure`
+     (`_failure.record_failure`, `python/staffops_otel_helper/_failure.py:304`);
+   - Node.js: `recordFailure` (`nodejs/packages/otel-helper/src/internal/failure.ts:201`);
+   - .NET: category `StaffOps.OtelHelper.Failure` (D-NET17).
+
+   The record carries the MQ12 attributes. The logger scopes differ per
+   language (`go/failure.go:34`, `failure.ts:22`, `_failure.py:27,33`,
+   `FailureLog.cs:19`), so queries select the records by
+   `messaging.system.name` + `error.type`, not by scope (observability M4).
+
+   A send failure writes **no** record: the error is returned to the caller.
+   This follows the contract D15 amendment of 2026-11-19 for CLIENT spans
+   (contract design, A37 table), with a PRODUCER send treated like a client
+   call (owner question Q2).
+5. **Events**: the helper adds no `exception` event (ADR-016 decision 2).
+
+**Justification.** ADR-014/016 and D15 are the repository's failure rules.
+The Kafka protocol names are the ones semconv uses, and they are stable
+across clients. The lower-hyphen AMQP names are semconv's style.
+
+**Trade-offs.** A mapping table to keep in four languages. Client-side errors
+stay language-specific. A send failure's message is only in the application's
+own log.
+
+**When it would be wrong.** Send failures carry text with data in it that the
+caller does not log, or semconv picks other `error.type` values for messaging.
+
+**Reversal action.** Add a record for send failures in the four languages (an
+additive minor, the ADR-016 reversal pattern). Swap the table for semconv's
+when semconv publishes one.
+
+**Alternatives.**
+- Upstream values as they are: rejected for parity.
+- A record per send failure: owner question Q2.
+
+## MQ-D12 — RabbitMQ settlement rule (R8)
+
+> *Corrected 2026-12-04 (r2, review LOW).* r1 said Go `Delivery.Nack` cannot
+> be intercepted. That is wrong: `amqp.Delivery.Acknowledger` is an
+> interface (AMQPGO/delivery.go:29), so `otelrabbitmq.Consume` can wrap it.
+> The .NET row now says that the helper's extensions are the only path.
+
+**Choice.** The helper never settles on its own. When the application nacks
+or rejects inside an active process span:
+- the span gets `otelhelper.messaging.settlement` = `nack` | `reject`;
+- it gets `otelhelper.messaging.requeue` = the requeue flag;
+- its status is unchanged.
+
+The handler's own failure (MQ11) is the only thing that sets ERROR.
+
+Detection:
+- Go: `otelrabbitmq.Consume` replaces each delivery's `Acknowledger` with a
+  wrapper that records the settlement on the delivery's process span, then
+  calls the original. `Nack` / `Reject` helpers exist too.
+- Python: pika `basic_nack` / `basic_reject` and aio-pika
+  `IncomingMessage.nack` / `reject` are patched.
+- Node.js: amqplib `Channel.nack` / `reject` / `nackAll` are patched.
+- .NET: the `NackAsync` / `RejectAsync` extensions. `IChannel` is not
+  wrapped (it gained abstract members in 7.3, which makes a decorator
+  costly), so a raw `BasicNackAsync` is not seen. The README says so: a
+  recorded difference (MQ19).
+
+A nack after the span ended changes nothing. Multi-message settlement
+(*added 2026-12-05, r3, LOW*):
+- `multiple=true` (Go, pika, amqplib, .NET) puts the attribute on every
+  still-active process span on that channel whose delivery tag ≤ the given
+  tag.
+- amqplib `nackAll` puts it on every still-active process span on the
+  channel.
+
+In the sequential model (one message at a time) that is the current span
+only. Spans that already ended are not changed.
+
+Key names: v1.45 has no settlement attribute (REG45:17-32; settle spans are
+the semconv mechanism, SC45/rabbitmq.md:419-501). The helper uses its own
+`otelhelper.` namespace and never a namespace semconv owns (owner question
+Q6).
+
+**Justification.** Ruling R8. A deliberate dead-lettering is a business
+outcome, not a failure (ADR-016 decision 4).
+
+**Trade-offs.** A custom attribute that no backend knows. In .NET the
+attribute needs the helper's extensions.
+
+**When it would be wrong.** semconv adds a settlement attribute, or the owner
+wants settle spans instead.
+
+**Reversal action.** Rename to the semconv key (breaking, CHANGELOG), or emit
+settle CLIENT spans (the MQ-D5 reversal).
+
+**Alternatives.**
+- Settle spans: rejected by R8.
+- Mark every nack ERROR: rejected by R8.
+
+## MQ-D13 — Dead-letter queue depth gauge (R8)
+
+> *Corrected 2026-12-04 (r2).*
+> 1. *r1 reused the Collector `rabbitmqreceiver` name and keys
+>    (`rabbitmq.message.current`, `state=ready`) and claimed that one query
+>    would work with either source. That is false: the receiver's metric is a
+>    non-monotonic Sum, with queue and vhost as resource attributes and
+>    `state` as the data-point attribute (review M4). It also reused a name
+>    in a namespace the helper does not own (semconv `naming.md:193-198`,
+>    observability H4). r2 uses a helper-owned name (Q4: recommended, owner
+>    to confirm).*
+> 2. *Timeouts: amqp091-go `QueueDeclarePassive` takes no context
+>    (AMQPGO/channel.go:1200), and pika blocking calls have no per-call
+>    timeout. r2 states the abandon-and-close behaviour, and marks the 2 s
+>    default as a chosen value (review M5).*
+
+**Choice.** An opt-in function per language registers one observable gauge,
+`otelhelper.rabbitmq.queue.messages`, unit `{message}`, with one data point
+per named queue and the attributes `otelhelper.rabbitmq.queue.name` and
+`otelhelper.rabbitmq.vhost.name`. The value is the ready count. Mapping to
+the receiver: `rabbitmq.message.current{state="ready"}`, per the resource
+attributes `rabbitmq.queue.name` / `rabbitmq.vhost.name`. The README documents
+it, so a dashboard can union the two sources by relabelling.
+
+The callback runs `queue.declare(passive=true)` per queue, on a channel of
+its own, and reads `message_count`. That is ready messages only: a passive
+declare does not report unacknowledged messages. Client calls, method names
+**(not verified)** per client, task MX13:
+- Go `Channel.QueueDeclarePassive`;
+- pika `queue_declare(queue, passive=True)`;
+- amqplib `checkQueue`;
+- .NET `QueueDeclarePassiveAsync`.
+
+A missing queue closes the channel (AMQP 404 channel exception); the gauge
+reopens it on the next collection.
+
+- **Channel**:
+  - Go, Node.js and .NET open a dedicated channel on the application's
+    connection.
+  - Python opens a **dedicated pika connection** from the parameters the
+    application passes, owned by a **dedicated helper thread**. The metric
+    callback (on the SDK's reader thread) never touches the connection: it
+    posts a request to the thread and waits for the result with the timeout.
+    pika connections are not thread-safe (*corrected 2026-12-05, r3,
+    MEDIUM-4*: r2 had the callback use the connection directly).
+- **Timeout**: each collection is bounded, with a total default of 2 s.
+  The value was chosen, not measured, and is configurable. A call still
+  running at the deadline is abandoned:
+  - Go runs the declares in a goroutine. At the deadline it closes the whole
+    gauge channel, never reusing it, so that a late reply cannot be matched
+    to the next request; the next collection opens a new channel.
+  - Python's helper thread closes and reopens its connection.
+  - Node.js and .NET close the channel / cancel the token.
+
+  Abandon-on-timeout is **(not verified)** per client (Go: that closing a
+  channel with a pending `QueueDeclarePassive` returns an error to the waiter
+  and leaves the connection usable; pika: that the owner thread can close
+  while blocked). Task MX13 verifies it. The next collection reopens. Queues that are not read in time have no data
+  point.
+- **Diagnostics**: one line per queue and failure-kind change (missing queue,
+  access refused, timeout, connection lost), and one on recovery. The line
+  prints the queue name, never credentials.
+- **Never** consumes, acks, purges, or declares non-passively.
+
+**Justification.** Ruling R8. A passive declare is the only read that needs
+no management plugin and cannot change the queue. A helper-owned name avoids
+two incompatible metrics under one name.
+
+**Trade-offs.** Ready count only. One round trip per queue per collection.
+Dashboards that also use the receiver need a relabel.
+
+**When it would be wrong.** Applications need unacknowledged counts, or the
+platform runs the receiver everywhere (then the utility is redundant).
+
+**Reversal action.** Rename the metric (breaking, CHANGELOG), or deprecate
+the utility in favor of the receiver.
+
+**Alternatives.**
+- The receiver's name and keys (r1): rejected (M4/H4).
+- A background poller with a cached value: rejected (stale values, a thread
+  per language).
+- The management HTTP API: rejected (plugin, credentials).
+
+## MQ-D14 — Metrics recorded by the helper
+
+> *Corrected 2026-12-04 (r2).* r1 did not require metrics to be recorded in
+> the span's context. Exemplars would then name the parent, as in A43/A60
+> (observability H2/H3). It did not record the Node.js no-exemplar gap, and
+> it did not define where `messaging.client.operation.duration` ends per
+> client (observability M6; now MQ-D24). The .NET contrib-meter and
+> decorator-stopwatch text is moot.
+
+**Choice.** The four semconv metrics of MQ10 go on the helper's
+MeterProvider, under the meter scope of MQ-D16. Histogram buckets are
+`[0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10]`
+(SC45/messaging-metrics.md:57,371). Recording rules:
+- Metrics are recorded sampled or not. Tests run with `always_off` and the
+  traces exporter `none`, as MongoDB MG-D6.
+- Each measurement is taken **with its send or process span current** (the
+  context passed explicitly where the API takes one), so an exemplar names
+  that span.
+- Node.js metrics carry no exemplars today (`docs/site/library/overview.md:43,137`;
+  `nodejs/README.md:221`): a recorded difference (MQ19). The MX15 Node.js
+  exemplar cell is NA.
+
+Attributes:
+
+| Metric | Attributes |
+|---|---|
+| `messaging.client.operation.duration` (send) | `messaging.system.name`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.template` when one applies (MQ-D6), else `messaging.destination.name`; `server.address`, `server.port`; `error.type` on failure |
+| `messaging.client.sent.messages` | `messaging.system.name`, `messaging.operation.name`, the destination as above, `server.address`, `server.port`, `error.type` on failure |
+| `messaging.client.consumed.messages` | `messaging.system.name`, `messaging.operation.name` (`process`), the destination as above, `messaging.consumer.group.name` (Kafka, when set), `server.address`, `server.port` |
+| `messaging.process.duration` | as consumed, plus `error.type` on failure |
+
+Other rules:
+- RabbitMQ metrics therefore carry the template, never the composite
+  destination name.
+- `messaging.destination.partition.id` is left off (owner question Q5).
+- `consumed.messages` counts messages given to a process span; a polled
+  message that is never handed to the wrapper is not counted (documented).
+- The duration end points are in MQ-D24. Parity compares names, attribute
+  sets and counts, not durations.
+- `OTEL_HELPER_DISABLED_METRICS` can drop any of the four.
+
+**Justification.** No upstream records the four with v1.45 keys and mapped
+`error.type`. Gateway span metrics see sampled spans only. Exemplars must
+lead to the messaging span.
+
+**Trade-offs.** Four more series families per destination. No per-partition
+view. No Node.js exemplars.
+
+**When it would be wrong.** Consumers need per-partition throughput from the
+application.
+
+**Reversal action.** Add `messaging.destination.partition.id` behind an
+option, or stop recording a metric, with a CHANGELOG note.
+
+**Alternatives.** Span metrics only: rejected (sampling bias).
+
+## MQ-D15 — Kafka message key off by default (R7)
+
+> *Corrected 2026-12-04 (r2, review LOW).* r1's "256 characters" was
+> ambiguous: UTF-16 units in .NET, code points in Python. r2 defines it as
+> code points. r2 also adds a note on message and correlation ids. The .NET
+> contrib removal is moot.
+
+**Choice.**
+- The option is off by default: Go `WithMessageKey()`, Python
+  `record_message_key=True`, Node.js `{ recordMessageKey: true }`, .NET
+  `KafkaOptions.RecordMessageKey`. It applies to the instrumentation (send)
+  and to the process call.
+- When on: a key whose bytes decode as valid UTF-8 is recorded, cut to its
+  first 256 Unicode code points without splitting one.
+- A null key or a non-UTF-8 key → unset. Semconv: when there is no canonical
+  string form, omit the key (SC45/kafka.md:636).
+- Spans only, never metrics or records.
+
+Note: RabbitMQ `messaging.message.id` and
+`messaging.message.conversation_id` stay on spans by default (semconv
+Recommended). Message ids are usually generated identifiers, and correlation
+ids are request-scoped. Where an application puts business identifiers in
+them, R7's reasoning would apply (owner question Q10).
+
+**Justification.** Ruling R7: keys often carry business identifiers.
+
+**Trade-offs.** Debugging partitioning issues needs the option.
+
+**When it would be wrong.** Keys are known to be non-sensitive in most
+deployments.
+
+**Reversal action.** Flip the default in the four languages (CHANGELOG).
+
+**Alternatives.** Hashing the key: rejected (the hash of a small id space is
+reversible).
+
+## MQ-D16 — Instrumentation scope names (R9, owner ruling 2026-12-04)
+
+> *Amended 2026-12-04 (owner ruling, after r1 was written):* the convention is
+> `StaffOps.OtelHelper.<Package>` for every opt-in package. r1 proposed
+> `otel-helper.kafka` / `otel-helper.rabbitmq`; that choice is withdrawn.
+>
+> *Corrected 2026-12-04 (r2, .NET ruling):* the r1-amendment table of .NET
+> upstream scopes "that cannot be re-scoped" (`OpenTelemetry.Instrumentation.ConfluentKafka`,
+> `RabbitMQ.Client.Publisher` / `.Subscriber`) is moot: those spans are no
+> longer emitted (MQ-D20). The finding still holds as a fact: `Activity.Source`
+> is read-only, and re-emitting a span changes its id. It is why MQ17 keeps
+> the native sources off instead of trying to rename them.
+
+**Choice.**
+- Every messaging span and metric, in Go, Python, Node.js and .NET, uses the
+  scope `StaffOps.OtelHelper.Kafka` or `StaffOps.OtelHelper.RabbitMQ`.
+- The scope version is the package version, and the schema URL is the one in
+  MQ-D4. In .NET this is
+  `new ActivitySource(new ActivitySourceOptions(name) { Version, TelemetrySchemaUrl })`,
+  and the matching `Meter` options **(not verified)**: that the OTel .NET 1.21
+  exporter emits the schema URL. Task MX11 checks it.
+- In .NET the scope strings equal the NuGet package ids.
+- Queries for the lab: TraceQL `{ instrumentation.name =~ "StaffOps.OtelHelper.(Kafka|RabbitMQ)" }`
+  (docs, MX17).
+
+**Justification.** The owner convention and R9: one string per package, the
+same in every language, so the lab selects by scope.
+
+**Trade-offs.** In Go, Python and Node.js the scope string does not follow
+the language's package naming.
+
+**When it would be wrong.** A backend or policy requires package-path scope
+names.
+
+**Reversal action.** Rename in the four languages in one release (breaking,
+MQ16; CHANGELOG).
+
+**Alternatives.**
+- `otel-helper.*` (r1): superseded by the convention.
+- Per-language package paths: rejected by R9.
+
+## MQ-D17 — Guard against double instrumentation
+
+> *Corrected 2026-12-04 (r2, .NET ruling).* The r1 .NET rows assumed the
+> helper subscribed the upstream sources. They are rewritten: the helper
+> subscribes neither, and it warns when something else does.
+
+**Choice.** When an upstream instrumentation of the same client is active,
+the helper's automatic span paths for that client stay off, and one
+diagnostics line names the upstream. In Python and Go the upstream keeps
+working. Node.js keeps its fail-fast pattern for misuse in code.
+
+| Language | Detected | Action |
+|---|---|---|
+| Go Kafka | a `kotel` hook in the client's hooks: `client.OptValue(kgo.WithHooks)`, with the hook's type from package `github.com/twmb/franz-go/plugin/kotel`. **(not verified)** that `OptValue` returns the hooks; MX5 | the helper hooks do nothing for that client; one line |
+| Go RabbitMQ | none possible (no upstream exists) | — |
+| Python Kafka | contrib `ConfluentKafkaInstrumentor().is_instrumented_by_opentelemetry`, or a proxy from contrib passed in | `instrument_*` returns the object unwrapped; one line (`warn_foreign`, `_db_status.py:131`) |
+| Python RabbitMQ | contrib `PikaInstrumentor` / `AioPikaInstrumentor` active | `instrument_rabbitmq()` returns False for that client; one line |
+| Node.js | a raw `KafkaJsInstrumentation` / `AmqplibInstrumentation` in `setup({instrumentations})` → `setup()` throws (as `-redis`). A prototype already wrapped by another instrumentation (shimmer `__wrapped`) at patch time → not patched, one line | |
+| .NET Kafka | a producer or consumer built with the contrib's `AsInstrumented*Builder` passed to the helper (type name check); or the contrib source `OpenTelemetry.Instrumentation.ConfluentKafka` emitting activities (seen by a helper `ActivityListener` whose `Sample` returns `None`, so it causes no activity by itself; **(not verified)**, MX11) | not wrapped; one line |
+| .NET RabbitMQ | activities from `RabbitMQ.Client.Publisher` / `.Subscriber` (same listener technique: someone else subscribed them, e.g. `RabbitMQ.Client.OpenTelemetry`'s `AddRabbitMQInstrumentation`). The helper's guard listener makes `PublisherHasListeners` true, which is harmless: with `Sample=None` the source still creates no activity, and nothing is injected (MQ-D20) | one line, naming the double spans; the helper's spans stay. On helper-configured factories the native spans **cannot propagate** (no-output propagator, MQ-D20), so the trace stays correct; on other factories the native injector can overwrite `traceparent`: warned. The README says to remove the other subscription |
+| All | the helper's wrapper and automatic path on one message (e.g. Node.js `withProcessSpan` inside an automatic `eachMessage` span; Python `process()` inside an automatic callback span) | the inner call reuses the active helper process span for the same message (no second span) |
+
+Not detectable: eBPF zero-code instrumentation (OBI, Go auto-instrumentation)
+that injects at the socket level. The READMEs document it.
+
+**Justification.** Two injections overwrite `traceparent` and re-parent the
+consumer on the inner span. Repository precedent: `warn_foreign`, the
+`-redis` rejection.
+
+**Trade-offs.** In Python and Go the helper silently falls back to the
+upstream's shape, with one line only. In .NET the double spans are only
+warned about.
+
+**When it would be wrong.** Users rely on the helper to disable the upstream.
+
+**Reversal action.** Make the helper uninstrument the upstream where its API
+allows (Python `uninstrument()`), with a CHANGELOG note.
+
+**Alternatives.** Refuse to start (throw) everywhere: rejected (contract
+principle 8).
+
+## MQ-D18 — No secrets, no payload
+
+**Choice.** Never recorded:
+- payloads;
+- header values other than the propagation keys;
+- `messaging.url` or any URL;
+- userinfo, passwords, and SASL / TLS settings;
+- the AMQP vhost, except as `otelhelper.rabbitmq.vhost.name` on the MQ-D13
+  gauge;
+- broker error text on spans.
+
+`server.address` comes from parsed host fields, never from a URL string.
+Diagnostics lines print queue and topic names and error kinds, never
+configuration maps. Tests assert absence with secret sentinels in the URI,
+the SASL config, the headers and the payload (as `go/ext/otelredis/redis_test.go`
+does for values).
+
+**Justification.** AGENTS.md "Helper diagnostics". amqplib contrib's
+`messaging.url` masks only the password (`censorPassword`,
+JSC/instrumentation-amqplib/src/utils.ts:68-69) and keeps the user and the
+vhost.
+
+**Trade-offs.** No vhost on spans.
+
+**When it would be wrong.** A consumer needs the vhost on spans.
+
+**Reversal action.** Add the vhost to spans behind an option, under an
+`otelhelper.` key (v1.45 defines no vhost span attribute), with a CHANGELOG
+note.
+
+**Alternatives.** Masked URLs: rejected (masking rules drift).
+
+## MQ-D19 — .NET: the OTel core 1.21.x dependency
+
+> *Corrected 2026-12-04 (r2, .NET ruling).* r1 bumped the .NET core to 1.21
+> **for** the ConfluentKafka alpha. It owned the bump in task MX3 and
+> referenced the alpha exactly. With helper-owned .NET spans the alpha is
+> gone. Re-checked: the 1.21 line is still needed, for a different reason.
+> The semconv v1.45 migration ties the schema bump to it: core 1.20.1
+> declares semconv 1.44.0, and core 1.21.0 declares 1.45.0
+> (`src/OpenTelemetry/SemanticConventionsVersion.cs:8`, cited in
+> `specs/semconv-v1.45/design.md:46`). SV-D1 lands the schema literal
+> `1.45.0` together with the 1.21 bump, because a 1.45.0 helper on 1.20.1
+> triggers the C6 schema-merge conflict when an application calls
+> `AddService` (`specs/semconv-v1.45/design.md:54-69`). r1's bump list also
+> missed `OpenTelemetry.Exporter.InMemory` and the demo lock files (review
+> LOW). Both now belong to that task.
+
+> *Corrected 2026-12-05 (r3, review round 2 HIGH-4, coordinator decision).*
+> r2 said that A64/SV-D1 owns the bump, while semconv SV-D1 said that A62
+> (R6) owns it, which is circular. The coordinator decided that **A64 task
+> SM2 owns it**, with the full package list, `OpenTelemetry.Exporter.InMemory`
+> and the demo lock files. The coordinator aligns SV-D1 and ADR-018. Nothing
+> on the messaging side frames the bump as A62's or R6's.
+
+**Choice.** The messaging packages do not own the bump. A64 task **SM2**
+(`specs/semconv-v1.45/`) moves every .NET OpenTelemetry package,
+`OpenTelemetry.Exporter.InMemory` and the demo lock files to 1.21.x. The
+messaging packages depend on that change. The messaging
+packages declare schema `1.45.0` (MQ-D4), so they build only after that
+change. They reference no OpenTelemetry instrumentation package; only the
+core and `Confluent.Kafka` / `RabbitMQ.Client`. Task MX3 becomes "verify
+that A64's bump is in, and that the messaging packages build and test on
+it".
+
+**Justification.** A schema URL of 1.45.0 on a core that declares 1.44.0
+conflicts at resource merge (SV-D1). One owner for one dependency change.
+
+**Trade-offs.** The .NET messaging packages wait for A64.
+
+**When it would be wrong.** A64 slips while the messaging packages are ready.
+
+**Reversal action.** Ship the .NET messaging packages with schema `1.44.0`
+on core 1.20.1 and the v1.45 keys, with a recorded mixed state, until SM2
+lands. The bump itself stays with SM2.
+
+**Alternatives.** The bump for the alpha (r1): superseded.
+
+## MQ-D20 — .NET: upstream tracing off, helper-owned spans
+
+> *Replaced 2026-12-04 (r2, .NET ruling).* r1's MQ-D20 was ".NET outbox:
+> helper-owned send span". Inside an outbox scope, the helper started its own
+> PRODUCER activity and called the contrib/native send within
+> `SuppressInstrumentationScope`, because the upstream send spans take
+> `Activity.Current` as parent and expose no parent/link API (RMQN: the
+> `linkedContext` overload is internal, RabbitMQActivitySource.cs:288-304).
+> A spike was planned, with a two-span fallback. With every .NET span
+> helper-owned, outbox sends follow MQ-D9 like the other languages, so that
+> decision is withdrawn. What replaces it is how the upstreams are kept
+> silent.
+
+> *Corrected 2026-12-05 (r3, review round 2 HIGH-3).* r2 left the native
+> injection as a spike, with a conditional fix. Answered at v7.3.0: the native
+> publish path injects only when **it** has a send activity
+> (RMQN/Impl/Channel.BasicPublish.cs:169-183; header population :446-449;
+> injector :478-493). With no listener there is no activity and no
+> injection. But if anything else subscribes `RabbitMQ.Client.Publisher`, the
+> native injector writes its own `traceparent` over the helper's. r3 removes
+> the conditional and installs a no-output propagator unconditionally.
+
+**Choice.**
+- **Confluent.Kafka**: has no tracing of its own. The helper does not
+  reference the contrib, so there is nothing to turn off.
+- **RabbitMQ.Client 7.3**:
+  - The helper never calls `AddSource` for `RabbitMQ.Client.*`, so with no
+    other subscriber the native `ActivitySource`s create no activities.
+  - On every factory the helper configures (through `AddOtelHelperRabbitMQ`
+    or the helper's factory extension), it sets
+    `ConnectionTracingOptions.Propagator = DistributedContextPropagator.CreateNoOutputPropagator()`,
+    unconditionally (RMQN/ConnectionTracingOptions.cs:36-86; used by the
+    injector, RabbitMQActivitySource.cs:177-193). Native spans that another
+    component enables can then exist, but they never write headers.
+  - On a factory the helper did not configure, the guarantee does not hold.
+    MQ-D17 warns when native activities appear.
+
+**Justification.** The .NET ruling. It gives one code path, one scope and one
+failure rule.
+
+**Trade-offs.** Depends on a RabbitMQ.Client setting whose name can change in
+a minor. The helper's spans and any native spans an application re-enables
+would coexist (warned), without propagating. Applications must create their
+connections through a helper-configured factory for the guarantee.
+
+**When it would be wrong.** A RabbitMQ.Client release removes or ignores
+`ConnectionTracingOptions.Propagator`.
+
+**Reversal action.** Make the helper's publish path write its headers after
+the native injector runs (wrap the properties object at send), or require
+the application's factory through the helper. Record it here.
+
+**Alternatives.** Keep the native spans (r1): superseded by the owner ruling. Set the propagator only after a conflict is detected (r2): rejected, because detection is after the fact.
+
+## MQ-D21 — Parity fixture kinds and CI brokers
+
+> *Corrected 2026-12-04 (r2).*
+> 1. *Release gates: r1 said the release gates fail on `xfail:*` and
+>    `skip:<task>` in every language. That is wrong. Go and Python fail only
+>    on `skip:A…` (`parity/README.md:135-146`;
+>    `python/tests/test_parity.py:440-443`), Node.js only on `skip:B`, and
+>    only .NET on `xfail:*`, `skip:phase-c` and `skip:C<n>`. So `xfail:MX*`
+>    would pass silently at a Go/Python/Node.js `0.3.0` tag (review B1).*
+> 2. *The apache/kafka image needs the full KRaft environment set as soon as
+>    any `KAFKA_*` variable is set, plus a health command (review M10).*
+> 3. *The `MESSAGE_TOO_LARGE` record must be incompressible and sent without
+>    compression (observability M7).*
+> 4. *New cases: duplicate traceparent, anonymous queue, fire-and-forget
+>    failure.*
+
+**Choice.**
+
+- **Kinds** `kafka_message` and `amqp_message` in `parity/cases.json`. The
+  schema is added to all four validators (Go `go/parity_match_test.go`,
+  Python, Node.js, .NET); every validator rejects unknown kinds even when
+  the case is skipped (MongoDB MG-D8).
+  - Inputs: a scenario (`send_then_process`, `send_fire_and_forget`,
+    `outbox_relay`, `handler_failure`, `broker_failure`, `nack`,
+    `queue_depth`), options (link only, key opt-in, template, extra links
+    count, D15 override type), and `env`.
+  - Expected: a span list (name, kind, parent relation as a role —
+    `parent: send` / `stored` / `root` — links as roles, attributes, status,
+    `error.type`), the record (count, attributes, body present), and the
+    metrics (names, attribute sets, counts; durations not compared).
+- **Cases (Kafka)**: `kafka.send_span_shape`,
+  `kafka.process_child_and_link`, `kafka.process_link_only`,
+  `kafka.headers_traceparent_baggage`, `kafka.duplicate_traceparent_last_wins`,
+  `kafka.outbox_send_under_stored_context`, `kafka.outbox_invalid_map_diag`,
+  `kafka.extra_links`, `kafka.handler_failure_record`,
+  `kafka.broker_error_message_too_large`, `kafka.fire_and_forget_failure`,
+  `kafka.cancellation_not_error`, `kafka.message_key_opt_in`,
+  `kafka.metrics_unsampled`, `kafka.scope_and_schema`, `kafka.no_secrets`.
+- **Cases (RabbitMQ)**, listed explicitly (*corrected 2026-12-05, r3, LOW*:
+  r2 said "the same set", which wrongly implied a duplicate-traceparent, a
+  message-too-large and a fire-and-forget case for AMQP). The base set is
+  `amqp.send_span_shape`, `amqp.process_child_and_link`,
+  `amqp.process_link_only`, `amqp.headers_traceparent_baggage`,
+  `amqp.outbox_send_under_stored_context`, `amqp.outbox_invalid_map_diag`,
+  `amqp.extra_links`, `amqp.handler_failure_record`,
+  `amqp.cancellation_not_error`, `amqp.metrics_unsampled`,
+  `amqp.scope_and_schema` and `amqp.no_secrets`, plus:
+  - `amqp.nack_attribute_not_error`;
+  - `amqp.throw_then_nack_error`;
+  - `amqp.confirm_nack_broker_nack`: a queue with `x-max-length=0` and
+    `x-overflow=reject-publish`, with confirms on, so the broker nacks
+    deterministically (Python on a blocking channel, MQ-D24);
+  - `amqp.queue_depth_gauge`: a named queue, plus missing-queue diagnostics;
+  - `amqp.destination_template_default`;
+  - `amqp.anonymous_queue`.
+- **Deterministic broker error (Kafka)**: a topic created with
+  `max.message.bytes=1024`, and a record of 2 KiB of random (incompressible)
+  bytes, sent with `compression.type=none` / no codec. The client limit
+  (larger by default) passes it, and the broker answers code 10
+  `MESSAGE_TOO_LARGE`, which is not retriable. franz-go's client-side check
+  returns the same name if it fires (MQ-D11). MX4 verifies, per client, that
+  no other client-side check fires first.
+- **Runners**:
+  - Go runs the kinds inside each ext module. The core runner skips them by
+    kind, and the ext runners duplicate the matcher parts they need (MongoDB
+    MG-D8 pattern; shared work with MongoDB MT3).
+  - Python runs them on every leg.
+  - Node.js runs them in each package's tests.
+  - .NET runs them in the parity driver, with both packages referenced.
+- **Brokers in CI**: GitHub Actions service containers in the Go, Python,
+  Node.js and .NET jobs (`.github/workflows/ci.yml` already has `services:`
+  for Redis/PostgreSQL/MySQL at :38-40, :154-178, :242-244, :306-329).
+  - **Kafka**: `apache/kafka:<patch tag>`. Setting any `KAFKA_*` variable
+    replaces the image defaults (apache/kafka
+    `docker/examples` / `docs/getting-started/docker.md:123-126`, *review*),
+    so the full single-node KRaft set is given: `KAFKA_NODE_ID=1`,
+    `KAFKA_PROCESS_ROLES=broker,controller`,
+    `KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093`,
+    `KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://localhost:9092`,
+    `KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER`,
+    `KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT`,
+    `KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093`,
+    `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1`,
+    `KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1`,
+    `KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1`,
+    `KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0`,
+    `KAFKA_AUTO_CREATE_TOPICS_ENABLE=false`.
+    Health command:
+    `/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092`.
+    MX4 checks the set against the pinned tag's docs.
+  - **RabbitMQ**: `rabbitmq:<patch tag>-alpine`, health `rabbitmq-diagnostics -q ping`.
+  - Both are pinned to a patch tag at MX4; no number is invented here.
+  - Variables `KAFKA_TEST_BOOTSTRAP` and `RABBITMQ_TEST_URI`. Without them
+    the cases skip at runtime. `PARITY_REQUIRE_KAFKA` /
+    `PARITY_REQUIRE_RABBITMQ` (set in CI) turn a missing broker into a
+    failure.
+- **Release gate**: until a package lands, its cases are `xfail:MX<n>`. MX4
+  extends the Go (`TestParityNoTaskSkipsAtRelease`), Python
+  (`test_no_task_skips_at_release`) and Node.js release gates to also fail
+  on `xfail:MX*`, `skip:MX*` (and MongoDB's `MT*`), with a synthetic test
+  that proves each gate fails. At a `0.3.0` tag every messaging case is
+  `pass` in the four languages.
+- **Coverage**: ≥ 90 % per package, Go ext modules included (the Go ext
+  coverage gate is shared work with MongoDB, ADR-017 Consequences).
+
+**Justification.** ADR-008. A real broker is the only way to exercise header
+encoding, confirms and passive declares. Without the gate extension, an
+unfinished language would ship silently.
+
+**Trade-offs.** Two broker containers per language job (CI time unmeasured).
+Duplicated Go matcher code.
+
+**When it would be wrong.** CI time becomes a problem; then use one shared
+messaging job per language.
+
+**Reversal action.** Move the kinds to per-package integration tests, and
+record parity by review.
+
+**Alternatives.** In-process fakes: rejected (no wire-level header encoding,
+no confirms).
+
+## MQ-D22 — k8s01 validation
+
+> *Corrected 2026-12-04 (r2, observability H1, H3, H6, M2, M3, M7).* r1 had:
+> - no distinct producer and consumer `service.name`, so no service-graph
+>   edge can form;
+> - no cross-language interop check;
+> - no bootstrap name that differs from the advertised listener;
+> - no link-only probe and no per-backend edge assertion;
+> - no record of Collector and Tempo timing settings;
+> - no positive control for the absence checks;
+> - no capacity budget.
+
+**Choice.** Run in namespace `dev-otel-libs` on k8s01, outside the demo and
+the soak.
+
+- **Brokers**:
+  - Kafka: a single-node Kafka in KRaft mode (`apache/kafka` image, one
+    StatefulSet, no operator). It is reached through a Service DNS name that
+    differs from the pod's advertised listener, which tests MQ-D6.
+  - RabbitMQ: a single instance, official image.
+- **Probes**: one image per language, built under the repository's
+  development registry path. Each language deploys as **two services**,
+  `mq-<lang>-producer` and `mq-<lang>-consumer`, each with its own
+  `service.name`. Per system, a probe:
+  - sends and processes a message;
+  - runs an outbox relay from a stored map;
+  - fails a handler;
+  - forces the MQ-D21 broker error;
+  - nacks deliberately, and nacks after a throw;
+  - consumes in link-only mode;
+  - consumes after a delay longer than the Collector edge TTL;
+  - registers the gauge for a DLQ the probe fills, and for a missing queue.
+- **Cross-language ring per system**: Go → .NET → Python → Node.js → Go,
+  each hop a process span that sends to the next. This proves header interop
+  (string vs byte values, last-wins).
+- **Assertions**:
+  - Tempo: span names, kinds, parent = producer + link, outbox parent/link,
+    scope names, a ring of one trace.
+  - Service graph: per backend (gateway Collector connector; Tempo
+    metrics-generator, if enabled), an edge per producer/consumer pair. In
+    default and link-only mode, `traces_service_graph_request_total` goes up
+    by exactly 1 per message; extra links and delayed consumption report
+    their expired-edge delta.
+  - Span metrics: `status_code` per case. The dimensions the gateway
+    `span_metrics` connector emits for messaging are **(not verified)**;
+    they are recorded here.
+  - The four metrics: the MQ-D14 attributes, and exemplars whose trace id
+    resolves in Tempo to a span of the right kind and scope (Node.js NA).
+    This reuses the exemplar-storage pre-flight of earlier runs.
+  - Loki: one record per handler failure, correlated by `trace_id` and
+    selected by `messaging_system_name` + `error_type`. The absence checks
+    (deliberate nack, send failure) use a bounded window and a positive
+    control in the same window.
+  - Gauge values against `rabbitmqctl list_queues name messages_ready`.
+- **Recorded settings**: the Collector servicegraph store TTL (2 s,
+  SGC/factory.go:33), the Tempo metrics-generator wait (10 s), the batch
+  timeout (5 s), and the tail-sampling `decision_wait` (30 s) and cache
+  settings.
+- **Capacity**: k8s01 has a 110-pod limit per node and about 6 Gi free
+  (observability M7, measured by the reviewer). The brokers stay up for the
+  whole task. Probes run one language at a time (2 pods), plus the ring as a
+  final step. Each probe gets resource requests/limits. Teardown follows the
+  report.
+- **Scoring**: an observability reviewer scores each language and check
+  (standing rule). The report goes in this spec.
+
+**Justification.** Standing rule: validations run on k8s01, and the lab's
+backends are the same stack.
+
+**Trade-offs.** Two more stateful workloads. Probes in rotation lengthen the
+task.
+
+**When it would be wrong.** k8s01 is unavailable at validation time. Then
+run the same probes against compose brokers and record the gap.
+
+**Reversal action.** Run the same probes against compose brokers instead,
+with the Collector and Tempo in compose, and record which assertions
+(service graph, exemplars) could not be checked. Either way, remove the
+k8s01 brokers and probes after the report and keep the manifests under
+`testing/k8s/`.
+
+**Alternatives.** Strimzi: rejected (an operator for one test broker).
+
+## MQ-D23 — RabbitMQ clients
+
+> *Added 2026-12-04 (r2, review H5).* r1 presented the RabbitMQ clients as
+> part of ruling R6. ADR-018 R6 names Kafka clients only, so they are a
+> design decision here and an owner confirmation item (Q9).
+
+**Choice.**
+- Go: `github.com/rabbitmq/amqp091-go` ≥ v1.17.0.
+- Python: pika (blocking and select connections) and aio-pika.
+- Node.js: amqplib 2.x.
+- .NET: RabbitMQ.Client ≥ 7.3.0.
+
+**Justification.**
+- Each is the official RabbitMQ team client, or the de facto one, in its
+  ecosystem. amqp091-go is the maintained successor of streadway/amqp.
+- Python covers sync and asyncio services.
+- RabbitMQ.Client 7.2 and earlier are end-of-life. 7.3 is the floor because
+  its API (async `IChannel`) is what the helper's extensions target.
+
+**Trade-offs.**
+- Two Python clients to test.
+- kombu/Celery users are not covered.
+- 7.3 adds abstract `IChannel` members, which is why .NET uses extensions,
+  not a channel decorator (MQ-D12).
+
+**When it would be wrong.** The lab uses kombu, Celery or MassTransit, or a
+.NET 6.x client.
+
+**Reversal action.** Add a package or adapter for the other client. If a
+client is dropped before release, remove its patches and cases, and record
+it in CHANGELOG.
+
+**Alternatives.**
+- streadway/amqp: archived.
+- aiormq directly: lower-level than aio-pika.
+- RabbitMQ.Client 6.x: end-of-life.
+
+## MQ-D24 — Where a send span (and its duration) ends
+
+> *Added 2026-12-04 (r2, review M3, H3; observability M6).* r1 left this open
+> per client. confluent-kafka's per-message callback **replaces** the global
+> `on_delivery` (CKPY/src/confluent_kafka/src/Producer.c:304-308), so a helper
+> that only sets the per-message callback would drop the application's
+> global callback.
+
+**Choice.** The send span and `messaging.client.operation.duration` end at
+the same point, per client:
+
+| Client | Ends when |
+|---|---|
+| franz-go | the produce promise fires (`HookProduceRecordUnbuffered`: broker ack or failure; includes linger) |
+| confluent-kafka | the delivery report is served. The helper's per-message callback calls the application's per-message callback, or else the configuration's `on_delivery`, so the helper needs the producer configuration (`kafka_producer(conf)` / `instrument_producer(p, conf)`). Reports are served only inside `poll()` / `flush()`, so a span is open until the application polls (documented, test) |
+| kafkajs | the `send()` / `sendBatch()` promise settles |
+| Confluent.Kafka (.NET) | Delivery reports on (default): the `ProduceAsync` task completes, or the wrapped `Produce` delivery handler runs. Reports off (`dotnet.producer.enable.delivery.reports=false`, read from the builder subclass's config): `ProduceAsync` returns at enqueue with `Offset.Unset` (CKNET/Producer.cs:968-983), so the span ends at return, with no partition/offset. The decorator passes a null handler through and never substitutes one, because upstream throws `InvalidOperationException` for a non-null handler in that mode (:1028-1031). Background poll off (`dotnet.producer.enable.background.poll=false`): handlers run only in `Poll()`, so the span stays open until the application polls (as Python). *Added 2026-12-05 (r3, MEDIUM-3)* |
+| amqp091-go | `Publish`: `PublishWithContext` returns (frame written). `PublishWithDeferredConfirm`: the deferred confirmation resolves, watched by the helper through its `Done()` channel. Ack → Unset; nack → `broker-nack`; not acked because the channel closed → the close reason (MQ-D11; *r3, MEDIUM-2*) |
+| pika `BlockingConnection` | `basic_publish` returns; with `confirm_delivery()` the call raises on a nack, which is mapped to `broker-nack` |
+| pika `SelectConnection` | `basic_publish` returns. Confirms arrive later on a callback and are **not** mapped to the span (recorded difference, out of scope) |
+| aio-pika | `Exchange.publish` returns; with publisher confirms (the channel default) that includes the confirm |
+| amqplib | `Channel.publish` returns; `ConfirmChannel.publish` runs its callback (ack or nack) |
+| RabbitMQ.Client (.NET) | the `PublishAsync` extension's task completes; with publisher confirmation tracking on, that includes the confirm |
+
+**.NET `Produce(…, handler)` activity lifecycle** (*added 2026-12-05, r3,
+review round 2 HIGH-2*). `Activity.Stop()` sets `Activity.Current` to the
+stopped activity's previous value on the stopping thread (DNR/Activity.cs:845-865).
+Stopping the send activity on librdkafka's poll thread would leak the
+caller's activity into that thread, and the caller would keep the send
+activity current after `Produce` returns. So:
+1. On the caller: start the send activity, inject, and call
+   `Produce(…, wrappedHandler)`. Then restore `Activity.Current` to the value
+   it had before the call. A synchronous throw from `Produce` ends the span
+   there, as a failure.
+2. In the wrapped handler, on the delivery thread: save `Activity.Current`,
+   set the send activity current, set partition/offset or the failure, record
+   the metrics (so the exemplar names the send span), `Stop()`, then restore
+   the saved value, and only after that call the application's handler.
+
+Tests assert `Activity.Current` on both threads before and after.
+`ProduceAsync` needs none of this: the activity is stopped on the awaiting
+continuation, in the caller's flow.
+
+**Justification.** One rule ("until the client reports the outcome"), as
+close as each client allows. Chaining `on_delivery` keeps the application's
+callbacks working.
+
+**Trade-offs.**
+- Durations are not comparable across clients (linger, confirms), so parity
+  does not compare them.
+- Python Kafka spans depend on the application polling.
+- pika `SelectConnection` confirm nacks are not on spans.
+
+**When it would be wrong.** Users read `messaging.client.operation.duration`
+as broker latency in every language.
+
+**Reversal action.** End every send span at the call return (enqueue time),
+in the four languages, and record broker ack separately (CHANGELOG).
+
+**Alternatives.**
+- End at call return everywhere: rejected (failures reported later would
+  never mark the span).
+- The helper calls `poll(0)` itself: rejected (it changes the application's
+  threading).
+
+## Backend impact (reference)
+
+A service gains:
+- PRODUCER/CONSUMER spans in span metrics (labels per the gateway connector's
+  dimensions, **(not verified)**, MX15);
+- producer → consumer edges in the service graph (MQ-D8);
+- `messaging_client_operation_duration_seconds`,
+  `messaging_client_sent_messages_total`,
+  `messaging_client_consumed_messages_total`,
+  `messaging_process_duration_seconds` (Prometheus names as the exporter
+  translates them; the suffixes per language are **(not verified)**: the
+  `_total` suffix differs across exporters in this repository);
+- ERROR records for handler failures on the D15 channel;
+- optionally `otelhelper_rabbitmq_queue_messages`.
+
+Dashboards in `dashboards/demo/` show no messaging today; a panel set is a
+docs/demo follow-up (owner question Q1).
+
+## Open questions
+
+Only questions the 2026-12-04 rulings do not answer. Q3 and Q4 have a
+reviewer recommendation that r2 already applies, for the owner to confirm.
+
+- **Q1 Demo and soak.** R14's re-soak runs the existing demo workload. Do the
+  messaging packages get a demo leg (a Kafka or RabbitMQ hop in the demo, so
+  that the re-soak exercises them), or are they validated by the k8s01
+  probes (MQ-D22) only?
+- **Q2 Send-failure records.** MQ-D11 writes no record for a failed send.
+  The two precedents disagree:
+  - the HTTP/gRPC CLIENT-span rule (contract D15 amendment of 2026-11-19,
+    A37 table) writes no record, because the caller holds the error;
+  - the DB CLIENT spans of A36 and MongoDB MG5 **do** write one, because
+    server error text can carry data.
+
+  A produce or publish error rarely carries payload text. Keep "no record",
+  or write one per failed send?
+- **Q3 RabbitMQ names and metric destination — recommended, owner to
+  confirm.** Default template = the exchange (send) and the queue (process),
+  used in span names and metrics. The full composite stays only in the span
+  attribute `messaging.destination.name`. Anonymous/temporary queues are
+  flagged, with no destination in the name (MQ-D6; observability H5). The
+  alternative is r1's full composite in names and metrics.
+- **Q4 Gauge metric name — recommended, owner to confirm.**
+  `otelhelper.rabbitmq.queue.messages` `{message}` with
+  `otelhelper.rabbitmq.queue.name` / `.vhost.name`, mapped in the docs to the
+  receiver's `rabbitmq.message.current{state=ready}` (MQ-D13; observability
+  H4). The alternative is reusing the receiver's name: rejected, because the
+  type and attribute placement differ.
+- **Q5 Partition on metrics.** Leave `messaging.destination.partition.id`
+  off the metrics (MQ-D14), or keep it (semconv Recommended)?
+- **Q6 Helper attribute namespace.** `otelhelper.` for the settlement
+  attributes and the gauge (MQ-D12, MQ-D13), or a reverse-domain prefix that
+  matches the scope convention `StaffOps.OtelHelper.*`?
+- **Q7 Python extras.** `[rabbitmq]` pulls pika only (aio-pika is the
+  application's own dependency), and both extras stay out of `all` (MQ-D3).
+  Accept?
+- **Q8 kafkajs maintenance.** kafkajs has had no release since 2023-02-27,
+  and R6 picked it. Accept the promotion trigger in tasks.md, which moves
+  Node.js to `@confluentinc/kafka-javascript` and ports the helper's
+  instrumentation?
+- **Q9 RabbitMQ clients.** Confirm amqp091-go, pika + aio-pika, amqplib and
+  RabbitMQ.Client ≥ 7.3 (MQ-D23). ADR-018 R6 covers Kafka only.
+- **Q10 Message and correlation ids.** Keep `messaging.message.id` /
+  `messaging.message.conversation_id` on RabbitMQ spans by default (semconv
+  Recommended), or treat them like the Kafka key (opt-in, R7)?

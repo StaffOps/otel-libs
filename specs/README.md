@@ -29,11 +29,23 @@ Planning artefacts for `otel-libs`. Conventions and principles live in
    [design](demo-environment/design.md) · [tasks](demo-environment/tasks.md)
 5. [`repo-tooling/`](repo-tooling/) — **active**. Hooks, spec lint,
    traceability, local verify, skills.
-6. [`mongodb-instrumentation/`](mongodb-instrumentation/) — **draft r3.1**
-   (2026-11-30; review rounds 1, 2 and spot check done, no blocking or high finding left; ADR-017 accepted, design Q1–Q10 open). Task A47: opt-in MongoDB instrumentation
-   for Go, Python and Node.js (.NET parked); code after `0.3.0` final.
+6. [`mongodb-instrumentation/`](mongodb-instrumentation/) — **draft r4.1**
+   (2026-12-05; r3.1 reviewed 2026-11-30; review round 2 done, findings open in its tasks.md). Task A61 (was A47):
+   opt-in MongoDB instrumentation in all four languages, shipping in `0.3.0`
+   ([ADR-018](decisions/ADR-018-0.3.0-scope-expansion.md); *amended 2026-12-04: no longer .NET parked or code after `0.3.0` final*).
    [requirements](mongodb-instrumentation/requirements.md) ·
    [design](mongodb-instrumentation/design.md) · [tasks](mongodb-instrumentation/tasks.md)
+   [`messaging-instrumentation/`](messaging-instrumentation/) — **draft r3** (2026-12-05, review rounds 1–3 done, findings open in its tasks.md). Tasks A62/A63: opt-in
+   Kafka and RabbitMQ, helper-owned spans in all four languages.
+   [requirements](messaging-instrumentation/requirements.md) ·
+   [design](messaging-instrumentation/design.md) · [tasks](messaging-instrumentation/tasks.md)
+   [`semconv-v1.45/`](semconv-v1.45/) — **draft r2** (2026-12-05, review rounds 1–2 done, findings open in its tasks.md). Task A64: semconv v1.43 → v1.45 for SQL/Redis/AWS and core keys,
+   Go A43 fix, Python DB-API drivers, MySQL on `k8s01`.
+   [requirements](semconv-v1.45/requirements.md) ·
+   [design](semconv-v1.45/design.md) · [tasks](semconv-v1.45/tasks.md)
+   [`scope-filter/`](scope-filter/) — **draft r3** (2026-12-05, review rounds 1–3 done, findings open in its tasks.md). Task A65: `disabled_tracers` option (instrumentation scopes ignored, parent kept).
+   [requirements](scope-filter/requirements.md) ·
+   [design](scope-filter/design.md) · [tasks](scope-filter/tasks.md)
 7. [`decisions/`](decisions/) — decision records (index below).
 8. Shipped (historical, older user-story format; superseded wherever
    `config-contract-v0.3` differs — e.g. health paths D5, gRPC API ADR-005):
@@ -61,6 +73,7 @@ Planning artefacts for `otel-libs`. Conventions and principles live in
 | [015](decisions/ADR-015-dotnet-profiles-push-to-pyroscope.md) | .NET continuous profiles push directly to Pyroscope (second exception to "everything via Collector") | Accepted |
 | [016](decisions/ADR-016-application-span-failure-status.md) | Application spans: Error on a failure, Unset on success, never Ok — one rule in every language | Accepted |
 | [017](decisions/ADR-017-ship-new-opt-ins-in-the-next-minor.md) | A new opt-in package ships in the next minor of its own language line; Go `ext` modules keep their own tags | Accepted |
+| [018](decisions/ADR-018-0.3.0-scope-expansion.md) | Expand the 0.3.0 scope: MongoDB, Kafka, RabbitMQ, semconv v1.45, the scope-ignore option, A43 Go and A51–A53 ship in 0.3.0 in all four languages; full combined re-soak with K8a at 30 h (amends ADR-017 and design D10, 2026-12-04) | Accepted |
 
 ## Format
 
