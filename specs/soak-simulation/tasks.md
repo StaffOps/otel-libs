@@ -6,7 +6,7 @@ BLOCKED by two K0 reviews; r6 not yet reviewed — K0c). Phase S dropped
 (owner, 2026-11-19); Phase K on `k8s01` carries the D10 evidence. Spec: [requirements](requirements.md) ·
 [design](design.md). Feeds: config-contract-v0.3 D10 (rc soak) → `0.3.0` final.
 
-> **Note (2026-12-07)**: the soak recalibration for the demo's Kafka and RabbitMQ leg (owner) is specified in [`../messaging-instrumentation/`](../messaging-instrumentation/design.md) (design MQ-D25, task MX21) and lands before A66.
+> **Note (2026-12-07)**: the soak recalibration for the demo's Kafka and RabbitMQ leg (owner) is specified in [`../messaging-instrumentation/`](../messaging-instrumentation/design.md) (design MQ-D25, task MX21; MongoDB: MG-D10) and lands before A66, with the owner's rule on backing-service restarts (a finding in K8a if the hops recover in time, an invalid window in K-cal, K8b and K-shut) and an hourly K8a check per hop.
 
 ## Phase S — Docker Compose simulation (now)
 

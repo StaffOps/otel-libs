@@ -1,6 +1,6 @@
 # MongoDB instrumentation — design
 
-**Status**: r4.5 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
+**Status**: r4.6 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
 r4.5 records the last owner answers (Q3, Q6, Q9, Q14, Q19, Q20) and applies C1, the
 one finding of the confirmation of r4.4. r4.4 applied the
 review of r4.3 (one blocking, two high, all in MG-D7). r4.2
@@ -15,6 +15,9 @@ Requirements: [requirements.md](requirements.md). Tasks:
 `0.3.0` in the four languages (owner ruling R1 of 2026-12-04,
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md), the freeze
 reopened by the contract design D10 correction of 2026-12-04).
+
+> *Amended 2026-12-07 (r4.6; owner answer on MT11):* MG-D10 is new, the MongoDB
+> demo leg. It was "a demo leg or an owner-accepted gap" until then.
 
 > *Corrected 2026-12-07 (r4.5; confirmation of r4.4, finding C1; owner
 > answers of the same day). What changed:*
@@ -1625,6 +1628,69 @@ CHANGELOG note (breaking for scope-based queries).
 **Alternatives.** Per-language idiomatic names: rejected (not identical).
 .NET mirror activity: rejected by Q17. Records under the shared DB record
 channel scope: rejected by Q14.
+
+## MG-D10 — Demo leg: one upsert and one find per successful order
+
+> *Added 2026-12-07 (r4.6; owner answer on MT11, review J1).* Owner: MongoDB gets a
+> small demo leg too, in the same change as the messaging one. **Review findings
+> applied 2026-12-07, to confirm at MX18.**
+
+**Choice.**
+- **Backend** (`demo-<lang>-backend`, scenario `ok` only, inside
+  `demo.order.process` after the PostgreSQL work): one `updateOne` with upsert and
+  one `findOne` on the same `_id`, through the opt-in package. The id is the one
+  PostgreSQL gets (`ok-<seq mod 500>`), so a database holds at most 500 documents.
+- **Best effort**: both calls share one bound of **1 s** (`unmeasured`), set also as
+  the driver's server-selection timeout. On a failure the package writes its own
+  ERROR record (MG5) and the demo one WARN; the order still succeeds and
+  `demo.order.process` stays Unset. The api's deadline for the call is 5 s.
+- **Names**: database `demo_mongo_<lang>`, collection `orders`. The name must differ
+  from the PostgreSQL database `demo_<lang>`: the Collector names a database node by
+  `db.namespace` (MG-D2), and equal names would merge the two nodes.
+- **Server**: one pod `demo-mongo`, pinned by digest, `Deployment` with `Recreate`
+  and `emptyDir`; a single-member replica set whose member address is the Service
+  name; the initiation is idempotent and runs at every start, because a replaced pod
+  has an empty data directory; Ready only when the member is a writable primary. An
+  explicit WiredTiger cache of 0.25 GB, the smallest the server accepts; requests
+  and limits `unmeasured`. No credentials, as `demo-kafka`: it holds synthetic
+  orders, and a replica set with authentication also needs a key file. That the URI's
+  user and password reach no signal stays a package test (MT4–MT9b).
+- **`verify.py demo`** (MX20):
+  - `e.edge.db` passes today when **any** `database` edge leaves the backend
+    (`testing/k8s/verify.py:1614-1617`), so a MongoDB edge would hide a missing
+    PostgreSQL one. It must find both nodes, each by name: `demo_mongo_<lang>` and
+    the PostgreSQL node of that language, read from a run before the leg.
+  - `b.db_client` gets a `db_system_name="postgresql"` filter; a new cell
+    `b.mongo_client` does the same for `mongodb` (Node.js: n/a, no exemplars). Both
+    also check the system of the exemplar's span.
+  - the `ok` trace gains the spans `update orders` and `find orders` under
+    `demo.order.process`, with the scope of MG8.
+- **K8a** (MX21): per language, every judged hour has `update` > 0 and `find` > 0
+  MongoDB CLIENT spans, and both totals match the Redis sends of the same span
+  within the margins of messaging MQ-D25 item 7. A restart of `demo-mongo` follows
+  MQ-D25 item 6.
+
+Who owns what: the table "Shared work" of
+[messaging MQ-D25](../messaging-instrumentation/design.md). MT11 owns the backend
+code and the dashboards.
+
+**Justification.** Owner answer. The patched driver functions (Python, Node.js), the
+Go monitor and the .NET processor state are the parts that can leak over hours, and
+MT7's probe runs for minutes.
+
+**Trade-offs.** One more pod and one more client per backend. The leg covers only two
+single commands: no cursor batch, bulk, transaction, change stream or retry.
+
+**When it would be wrong.** The pod does not fit (the owner decides, MQ-D25 item 9),
+or the leg's own outages fail windows in which the packages are sound.
+
+**Reversal action.** Remove the two calls, the pod, the cells and the hourly check,
+and record the missing long-window evidence as an owner-accepted gap in
+`../soak-simulation/`.
+
+**Alternatives.** The probe of MT7 only: rejected by the owner. MongoDB in place of
+PostgreSQL: rejected (the `db_error` scenario and its checks depend on the trigger).
+A three-member replica set: rejected (two more pods; MT7 covers it).
 
 ## Backend impact (reference)
 

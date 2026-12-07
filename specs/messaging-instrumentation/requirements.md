@@ -1,6 +1,6 @@
 # Messaging instrumentation (Kafka, RabbitMQ) — requirements
 
-**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. r3 was reviewed on
+**Status**: r4.2 — reviewed, owner questions answered 2026-12-07 — ready for implementation. r3 was reviewed on
 2026-12-05 (round 3: 5 MEDIUM, 1 LOW); r4 applies it. r2 was reviewed on
 2026-12-05 (`observability`, round 2: 4 HIGH, 0 BLOCKING); r3 applies it. r1 was reviewed on
 2026-12-04 (`spec-refuter`, `observability`; task MX1); r2 applies the
@@ -12,6 +12,10 @@ amended by [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) (design
 MQ-D1). Contract tasks: A62 (Kafka), A63 (RabbitMQ) in
 [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md).
 
+> *Corrected 2026-12-07 (r4.2, review J1; owner answers).* MQ20 did not say who
+> declares the topology, could not tell the hops apart, allowed K8a to pass with a
+> dead hop, and left out the outbox and the nack.
+>
 > *Amended 2026-12-07 (r4.1, owner answers Q1–Q11).* MQ20 is new (the demo
 > leg, Q1), and "changes to the demo and the soak workload" leaves the
 > out-of-scope list. MQ5 and MQ10 cite Q10, MQ12 cites Q2. The other answers
@@ -502,8 +506,25 @@ Terms:
 ### MQ20 — Demo leg (owner, Q1, 2026-12-07)
 
 - In every language the demo SHALL send and process one Kafka and one RabbitMQ
-  message per successful order, through the opt-in packages (design MQ-D25).
-- `verify.py demo` SHALL check both hops in every language.
+  message per successful order, through the opt-in packages (design MQ-D25), with
+  destination names that differ per system.
+- The RabbitMQ message SHALL be sent through the outbox API, and the worker SHALL
+  nack every tenth one into a bounded dead-letter queue whose depth the gauge
+  reports (owner, 2026-12-07).
+- The applications SHALL declare the topology they use, at start and after a broker
+  lost it. WHEN a broker pod is replaced THEN both hops SHALL resume in the four
+  languages without an operator step.
+- WHEN a broker does not confirm a message in time THEN the order SHALL still
+  succeed, with one WARN record.
+- `verify.py demo` SHALL check both hops, the nack and the gauge in every language.
+- WHEN K8a is judged THEN every language and hop SHALL have sends and processes in
+  every judged hour, and matching totals (design MQ-D25 item 7).
+- WHEN a backing service restarts THEN in K8a it SHALL be a finding and the window
+  SHALL stay valid only if the hops recover within the stated time and the
+  application rules pass; in K-cal, K8b and K-shut the window SHALL be invalid
+  (owner, 2026-12-07).
+- The leg does not cover what design MQ-D25 item 10 lists (handler exceptions,
+  broker errors, link-only and extra links among them); the MX15 probes do.
 - The leg SHALL be deployed, checked and calibrated for the soak before A66
   starts, so that the 30 h K8a window runs with the packages loaded.
 
@@ -540,5 +561,5 @@ Terms:
   kafka-python, kombu/Celery, `@confluentinc/kafka-javascript`, MassTransit.
 - Broker-side metrics beyond MQ14 (Collector `kafkametrics`,
   `rabbitmqreceiver`, RabbitMQ Prometheus plugin): platform concern.
-- Demo checks of handler failures, nacks, outbox and link-only: the MX15 probes
-  cover them (design MQ-D25).
+- Demo checks of handler failures, broker errors and link-only: the MX15 probes
+  cover them (design MQ-D25 item 10).

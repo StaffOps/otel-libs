@@ -37,7 +37,7 @@
 > starts with a dated status note and keeps the 2026-11-16 note as written.
 > DE2, DE3a–DE3d, DE4 and DE5 are ✅; DE1 and DE8 stay ◐ with what is missing.
 
-> **Note (2026-12-07)**: the demo gets a small Kafka and RabbitMQ leg (owner); it is specified in [`../messaging-instrumentation/`](../messaging-instrumentation/design.md) (design MQ-D25, tasks MX18–MX20), not here.
+> **Note (2026-12-07)**: the demo gets a small Kafka and RabbitMQ leg (owner); it is specified in [`../messaging-instrumentation/`](../messaging-instrumentation/design.md) (design MQ-D25, tasks MX18–MX20), not here; its MongoDB part (owner, same day) in [`../mongodb-instrumentation/`](../mongodb-instrumentation/design.md) (MG-D10, MT11).
 
 Rollout order (ADR-004) applies to helper changes, not to this demo: the demo
 changes no helper; the gaps it finds go to the tasks that own them (A36, A37,

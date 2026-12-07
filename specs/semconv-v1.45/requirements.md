@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — requirements
 
-**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
+**Status**: r4.2 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
 r1 (2026-12-04), r2 (2026-12-05), r3 and r4 (2026-12-07) were reviewed; every finding's disposition is in
 [tasks.md](tasks.md) ("Review r1 dispositions", "Review round 2 dispositions", "Review of r3").
 Origin: task A64 of
@@ -31,6 +31,9 @@ contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md)
 >    beyond gRPC (M13), the Go v1.48 bump effects (H6), version-dependent
 >    Python pool names (M2), the Collector span-metrics dimensions (found in
 >    r2), and the Python driver-instrumentation rules (S-H5).
+
+> *Corrected 2026-12-07 (r4.2, upstream re-check J2; owner answer):* SV1 covered the
+> Go SDK's side effects but not those of the .NET 1.21 bump; SV10 missed B31–B33.
 
 > *Amended 2026-12-07 (r4.1, owner answers):* every question is answered
 > ([tasks.md](tasks.md), "Owner questions"). No requirement changed its meaning; SV2,
@@ -105,6 +108,10 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN the Go SDK moves to v1.48.0 THEN behavior changes it brings (the
   `otel/log/global` move, stdout exporter output, `TracerProvider.Shutdown`)
   SHALL be handled or recorded as breaking rows (design SV-D1).
+- WHEN the .NET core moves to 1.21.0 THEN the behavior changes it brings (design
+  SV-D1, ".NET effects") SHALL be handled or recorded as breaking rows. The helper
+  SHALL NOT change the propagator: the `traceparent` flags .NET now sends SHALL be
+  documented with the upgrade order, Go before .NET (owner, 2026-12-07).
 - WHEN A64 lands in Go THEN `otelhttp`, `otelgrpc`, `runtime` and `otelaws` SHALL
   be v0.73.0 and `otelslog` v0.21.1 in every Go module of the repository (owner,
   2026-12-07), and the CHANGELOG SHALL name the minimum versions consumers
@@ -257,10 +264,11 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
 - WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B30) under "Breaking — telemetry output changes" and the
+  change (design B1–B33) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
   prerequisites"; the `url.query` exposure for applications that call otelhttp
-  directly (B27) SHALL be the first Go line, marked as a security note.
+  directly (B27) SHALL be the first Go line, marked as a security note. The upgrade order of B31 SHALL be a prominent note
+  above the breaking list.
 
 ### SV11 — Instrumentation scope name per opt-in package (owner ruling 2026-12-04, R9)
 

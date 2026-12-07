@@ -1,6 +1,6 @@
 # Messaging instrumentation (Kafka, RabbitMQ) — design
 
-**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Requirements:
+**Status**: r4.2 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Contract
 tasks A62 (Kafka) and A63 (RabbitMQ). Scope decision:
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) (owner rulings
@@ -8,6 +8,11 @@ R1–R14 of 2026-12-04), plus two later rulings of that day: the scope-name
 convention and helper-owned .NET spans. requirements.md "Owner rulings
 applied" lists the rulings this spec uses; this design does not reopen them.
 
+> *Corrected 2026-12-07 (r4.2, review J1 of the demo leg, .NET re-check J2; owner
+> answers).* MQ-D25 is rewritten; its note says what was wrong. MQ-D24 cites
+> `Activity.cs` at v11.0.0, the version the .NET 1.21 bump brings. The last branch
+> references are at release tags; three AMQPGO lines were at a commit after v1.17.0.
+>
 > *Amended 2026-12-07 (r4.1, owner answers Q1–Q11).* MQ-D25 is new: the demo
 > leg (Q1), recorded without a completed review. Q2–Q11 confirm the choices
 > already made; the decisions they touch say so, and the options not taken are
@@ -80,7 +85,8 @@ Upstream facts were read on 2026-12-04 at the refs below: the research notes
 of that day, plus the review round's own reads where marked *review*. Line
 numbers belong to those refs. Anything not verified is marked **(not
 verified)** and has a task that verifies it before code depends on it. Task
-MX1-r2 re-cites the branch refs (KOTEL, JSC, RMQN) at release tags.
+MX1 re-cited the branch refs at release tags (RMQN 2026-12-05, the others
+2026-12-07).
 
 Abbreviations:
 
@@ -88,12 +94,15 @@ Abbreviations:
   (`kafka.md`, `rabbitmq.md`, `messaging-spans.md`, `messaging-metrics.md`).
   **REG45** = `…/v1.45.0/docs/registry/attributes/messaging.md`. Every SC45
   line cited here was checked on 2026-12-04.
-- **KOTEL** = `twmb/franz-go` `master` @ `8112c51a2c`, `plugin/kotel/` (tag
-  `plugin/kotel/v1.7.1`); **FRANZ** = the same commit, `pkg/kgo/`.
+- **KOTEL** = `twmb/franz-go` tag `plugin/kotel/v1.7.1`, `plugin/kotel/`; **FRANZ** =
+  tag `v1.22.4`, `pkg/kgo/`. *Re-cited 2026-12-07 (r4.2):* r1 read `master` @
+  `8112c51a2c`; the cited files are identical at the tags.
 - **PYC** = `open-telemetry/opentelemetry-python-contrib` tag `v0.67b0`,
   `instrumentation/`; **CKPY** = `confluentinc/confluent-kafka-python` v2.16.2.
-- **JSC** = `open-telemetry/opentelemetry-js-contrib` `main` @
-  `4e854ee4b0`, `packages/`; **KJS** = `tulios/kafkajs` v2.2.4.
+- **JSC** = `open-telemetry/opentelemetry-js-contrib` tags
+  `instrumentation-kafkajs-v0.35.1` and `instrumentation-amqplib-v0.73.1`,
+  `packages/` (*re-cited 2026-12-07, r4.2*: r1 read `main` @ `4e854ee4b0`; the cited
+  files are identical at the tags); **KJS** = `tulios/kafkajs` v2.2.4.
 - **NETK** = `open-telemetry/opentelemetry-dotnet-contrib` tag
   `Instrumentation.ConfluentKafka-0.6.0-alpha.2`,
   `src/OpenTelemetry.Instrumentation.ConfluentKafka/` (reference only: not
@@ -103,9 +112,11 @@ Abbreviations:
   see MQ-D20). *Re-cited 2026-12-05 (r3):* r1/r2 cited `main` @ `fc517c109b`;
   every RMQN line below is now at the tag (review round 2, MEDIUM-7).
 - **CKNET** = `confluentinc/confluent-kafka-dotnet` tag v2.16.0,
-  `src/Confluent.Kafka/`; **DNR** = `dotnet/runtime` tag v10.0.0,
+  `src/Confluent.Kafka/`; **DNR** = `dotnet/runtime` tag v11.0.0 (*2026-12-07,
+  r4.2*: was v10.0.0; OpenTelemetry 1.21 brings DiagnosticSource 11.0.0),
   `src/libraries/System.Diagnostics.DiagnosticSource/src/System/Diagnostics/`.
-- **AMQPGO** = `rabbitmq/amqp091-go` HEAD `0a1ddb338f` (release v1.17.0).
+- **AMQPGO** = `rabbitmq/amqp091-go` tag v1.17.0 (*2026-12-07, r4.2*: `0a1ddb338f`,
+  read for r1, is 40 commits after the tag).
 - **SGC** = `open-telemetry/opentelemetry-collector-contrib` v0.165.0,
   `connector/servicegraphconnector/`; **TSG** = Tempo metrics-generator
   `modules/generator/processor/servicegraphs/servicegraphs.go`.
@@ -144,7 +155,7 @@ the ones a process might also load.
 
 | | Kafka | RabbitMQ |
 |---|---|---|
-| **Go** | franz-go `kotel`: semconv v1.18 keys; names `<topic> publish/receive/process` (KOTEL/tracer.go:11,226,245,299); a receive span per record at prefetch (:277-309); a process span only through `WithProcessSpan`, as a child of the receive span (:206-227); `LinkSpans()` = link only (:75-79); errors via `SetStatus(Error, err.Error())` + `RecordError` (:264-266 at tag `plugin/kotel/v1.7.1`; r2 cited :266-269 at `master`); non-semconv metrics (meter.go:113-216). The sarama contrib was removed in go-contrib 0.44.0 (2023); confluent-kafka-go needs cgo and has no official instrumentation | amqp091-go has **no** OTel code, go-contrib has no amqp module, and issue #43 is open (AMQPGO). `amqp.Table` = `map[string]any`; string and `[]byte` values are valid (AMQPGO/types.go:421-425) |
+| **Go** | franz-go `kotel`: semconv v1.18 keys; names `<topic> publish/receive/process` (KOTEL/tracer.go:11,226,245,299); a receive span per record at prefetch (:277-309); a process span only through `WithProcessSpan`, as a child of the receive span (:206-227); `LinkSpans()` = link only (:75-79); errors via `SetStatus(Error, err.Error())` + `RecordError` (:264-266 at tag `plugin/kotel/v1.7.1`; r2 cited :266-269 at `master`); non-semconv metrics (meter.go:113-216). The sarama contrib was removed in go-contrib 0.44.0 (2023); confluent-kafka-go needs cgo and has no official instrumentation | amqp091-go has **no** OTel code, go-contrib has no amqp module, and issue #43 is open (AMQPGO). `amqp.Table` = `map[string]any`; string and `[]byte` values are valid (AMQPGO/types.go:414-418) |
 | **Python** | contrib `confluent-kafka`: legacy v1.11 keys; a consumer span named `recv`; a `process` span left open until the next `poll()` (PYC/…confluent_kafka/__init__.py:379-430, utils.py:110-137); SDK defaults put the message on the span; no metrics | contrib `pika` / `aio-pika` 0.67b0: ~v1.11 keys; CONSUMER `receive` spans; the producer overwrites any stored context in the headers; `temp_destination=True` on every publish; the blocking `consume()` span ends before processing (PYC/…pika/utils.py:98-135, :176-177, :248-253); SDK defaults put message and stack on the span; no metrics |
 | **Node.js** | `@opentelemetry/instrumentation-kafkajs` 0.35.1: pre-v1.45 keys, no consumer group (JSC/instrumentation-kafkajs/src/semconv.ts:23-137); the `eachMessage` process span is a child of the producer, with no link (src/instrumentation.ts:402-461); the status carries the message (:775-806); four semconv metrics on old keys. kafkajs 2.2.4's last release was 2023-02-27 | `@opentelemetry/instrumentation-amqplib` 0.73.1 (0.71.0 on the core's `~0.300` line): old keys, plus `messaging.url` with user and vhost kept (src/utils.ts:68-69,130-210); the consume span ends at ack, not at handler end (src/amqplib.ts:154-191, 666-706); handler exceptions are not recorded (:463-465); a nack = ERROR with description (:672-687); parent **or** link (:404-416); no metrics |
 | **.NET** | Confluent.Kafka has no tracing. Contrib ConfluentKafka 0.6.0-alpha.2: v1.45 keys; `error.type` = `Error.Code.ToString()`; `Consume()` → CLIENT `poll` spans; `UseCreationContextAsParent`; key recorded; no `messaging.process.duration`; needs core 1.21.0 (NETK; r1 MQ-D2/MQ-D19). *Review round 1:* the send side does not set partition/offset after ack, and a fire-and-forget failure does not mark the span (spec H1) — **not used** (owner ruling 2026-12-04) | RabbitMQ.Client 7.3.0 has native `ActivitySource`s `RabbitMQ.Client.Publisher`, `.Subscriber`, `.Connection` (RMQN/Impl/RabbitMQActivitySource.cs:55-65): keys still `messaging.system` / `messaging.rabbitmq.*` (:26-35), `messaging.destination.anonymous` emitted (:29), destination in span names by default (ConnectionTracingOptions.cs:55); deliver = child of the publisher **and** a link; exception message and stack on the span; the deliver span cannot carry the queue (issue #2055, not re-checked at the tag: the native spans are unused, so nothing depends on it); no metrics. *Review round 1:* the publish side has no metric path (B2), and native baggage handling is questionable (H6) — native tracing **turned off** (owner ruling 2026-12-04) |
@@ -199,7 +210,7 @@ cannot be undone (Go tags, npm names, GitHub Releases).
 | | Client | Upstream | What the helper writes |
 |---|---|---|---|
 | Go Kafka | franz-go (`github.com/twmb/franz-go/pkg/kgo`) | none; own `kgo` hooks (`HookProduceRecordBuffered` / `HookProduceRecordUnbuffered`); no `kotel` dependency | send span from `Record.Context`, header carrier, process wrapper, outbox, links, failure, metrics |
-| Go RabbitMQ | amqp091-go ≥ v1.17.0 | none (none exists) | `Dial` / `DialConfig` wrappers (configured address, MQ-D6), `Publish` over `Channel.PublishWithContext` and `PublishWithDeferredConfirm` over `PublishWithDeferredConfirmWithContext` (AMQPGO/channel.go:1990,2060, *review* M3), `Consume` wrapper (queue per consumer tag, wrapped `Acknowledger`), process wrapper, settlement, gauge |
+| Go RabbitMQ | amqp091-go ≥ v1.17.0 | none (none exists) | `Dial` / `DialConfig` wrappers (configured address, MQ-D6), `Publish` over `Channel.PublishWithContext` and `PublishWithDeferredConfirm` over `PublishWithDeferredConfirmWithContext` (AMQPGO/channel.go:1914,1984, *review* M3), `Consume` wrapper (queue per consumer tag, wrapped `Acknowledger`), process wrapper, settlement, gauge |
 | Python Kafka | confluent-kafka (a C extension: instances cannot be patched) | none; contrib not used | producer factory/proxy built from the producer configuration (MQ-D24: chains `on_delivery`), consumer proxy (group and bootstrap known), `process()` context manager / decorator |
 | Python RabbitMQ | pika (blocking and select connections) and aio-pika | none; contrib not used | own patches of `basic_publish` (pika) and `Exchange.publish` (aio-pika); an automatic process span around callbacks registered with `basic_consume` / `Queue.consume` (the queue is known from the call); `process()` for the blocking `consume()` generator and `queue.iterator()` |
 | Node.js Kafka | kafkajs 2.x | none; own `InstrumentationBase` patching the `Kafka` constructor (to capture `brokers`, *review* M2), `Kafka.prototype.producer` / `consumer` | send spans for `send()` / `sendBatch()`, an automatic process span for `eachMessage`, `withProcessSpan()` for `eachBatch` users, outbox, links, failure, metrics |
@@ -858,7 +869,7 @@ settle CLIENT spans (the MQ-D5 reversal).
 >    observability H4). r2 uses a helper-owned name (Q4: adopted by the
 >    owner, 2026-12-07).*
 > 2. *Timeouts: amqp091-go `QueueDeclarePassive` takes no context
->    (AMQPGO/channel.go:1200), and pika blocking calls have no per-call
+>    (AMQPGO/channel.go:1151), and pika blocking calls have no per-call
 >    timeout. r2 states the abandon-and-close behaviour, and marks the 2 s
 >    default as a chosen value (review M5).*
 
@@ -1548,7 +1559,7 @@ the same point, per client:
 
 **.NET `Produce(…, handler)` activity lifecycle** (*added 2026-12-05, r3,
 review round 2 HIGH-2*). `Activity.Stop()` sets `Activity.Current` to the
-stopped activity's previous value on the stopping thread (DNR/Activity.cs:845-865).
+stopped activity's previous value on the stopping thread (DNR/Activity.cs:848-868).
 Stopping the send activity on librdkafka's poll thread would leak the
 caller's activity into that thread, and the caller would keep the send
 activity current after `Produce` returns. So:
@@ -1568,7 +1579,7 @@ only if it is not null and not stopped. Confluent.Kafka starts its poll loop in
 the producer's constructor (CKNET/Producer.cs:106-133, called at :882), and
 the new task keeps the `Activity.Current` of the code that built the producer.
 That activity has normally stopped by the time a report arrives. The runtime
-refuses to make a stopped activity current (DNR/Activity.cs:1409-1418), so r3's
+refuses to make a stopped activity current (DNR/Activity.cs:1439-1448), so r3's
 restore did nothing and left the caller's activity, set by `Stop()`, on the
 poll thread. Clearing first also covers an activity that stops between the
 check and the assignment. Step 1 uses the same rule.
@@ -1656,61 +1667,207 @@ the .NET restore rule: build the producer under
 
 > *Added 2026-12-07 (r4.1; owner answer Q1).* The owner decided that the demo
 > gets a small Kafka and RabbitMQ leg, so that the 30 h K8a window exercises the
-> packages. The shape below is the author's and is recorded **without a
-> completed review**; MX18 starts by checking it against
-> [`../demo-environment/design.md`](../demo-environment/design.md).
+> packages.
+>
+> *Rewritten 2026-12-07 (r4.2; review J1: 1 BLOCKING, 5 HIGH, 4 MEDIUM; owner
+> answers of the same day).* **Review findings applied 2026-12-07, to confirm at
+> MX18.** What r4.1 got wrong:
+> - nothing created the topic, exchange, queue and binding, and a replaced broker
+>   pod lost them (J1-B1);
+> - both process spans had one name, so loss in one hop could cancel duplicates in
+>   the other (J1-H1), and K8a could pass with the leg dead (J1-H2);
+> - no client call, timeout or shutdown order was given (J1-H3), no restart rule
+>   (J1-H4), and half of the tools to change were missing (J1-H5);
+> - "only the success path" left out the outbox and the nack, which the owner
+>   wants (J1-M1); the capacity fallback rotated languages (J1-M2).
 
-**Choice.** No new application pod and no change to the existing Redis hop.
+**Choice.** No new application pod and no change to the existing Redis hop. The
+MongoDB leg ([MG-D10](../mongodb-instrumentation/design.md)) lands in the same
+change; "Shared work" below says which task owns what. Every time and size here
+is proposed and `unmeasured` unless it says otherwise.
 
-- **Producer**: the `demo-<lang>-api` service. Where it writes the Redis stream
-  message today (scenario `ok` only), it also sends one Kafka message and
-  publishes one RabbitMQ message, through the opt-in packages.
-- **Consumer**: the `demo-<lang>-worker` service processes both through the
-  packages' process wrappers, in the default child-plus-link mode.
-- **Destinations**, one set per language: topic, exchange and queue
-  `demo.<lang>.orders`.
-- **Gauge**: the worker registers the queue depth gauge (MQ-D13) for its own
-  RabbitMQ queue, because it is the part that keeps a channel (Python: a thread
-  and a connection) for the whole window.
-- **Brokers**: `demo-kafka` and `demo-rabbitmq` in `dev-otel-libs`, from the
-  MX15 manifests, pinned by digest, `emptyDir`, deployed and removed by
-  `demo.sh` with the other backing services. RabbitMQ credentials follow DE-D13.
-  Kafka has one plaintext listener inside the namespace and no credentials.
-  Requests and limits are `unmeasured` until MX18; the K-D2 pre-flight must fit
-  them, else the languages rotate (DE-D12).
-- **Only the success path.** Handler failures, nacks, outbox, link-only and
-  broker errors stay with the probes of MQ-D22.
-- **`verify.py demo`** gains one cell per system and language: the send span and
-  the process span (parent and link), their scope names, the four MQ-D14 metrics,
-  and an exemplar that resolves to the span (Node.js: n/a). The Redis picks must
-  keep selecting `messaging.system.name=redis`. The three hops share one
-  service-graph series (`api` → `worker`, `connection_type="messaging_system"`),
-  so today's threshold of 0.8 messages per `ok` order would pass with two hops
-  missing: it becomes three times as high, and each hop is proven in Tempo.
-- **Soak recalibration**: PRODUCER and CONSUMER spans are fixed span families
-  (soak K-D19), so the spans per `ok` request rise and no earlier K-cal value is
-  valid. MX21 updates the family names, the expected counts, the drain check
-  (Kafka lag and RabbitMQ ready messages, next to the Redis backlog), the watch
-  and roll lists, and `sr10-gaps.json`; A66's own K-cal then measures them.
+**1. Names.** One set per language, different per system, so that every span
+name, metric label and count belongs to one hop:
 
-**Justification.** Owner answer Q1. The probes run for minutes; a leaked
-goroutine, thread, channel or callback shows only in a long window. The api and
-the worker already have distinct `service.name` values and already form a
+| Object | Name |
+|---|---|
+| Kafka topic (1 partition), consumer group | `demo.<lang>.orders.kafka`, `demo-workers-<lang>` |
+| RabbitMQ exchange (direct) and queue, routing key | `demo.<lang>.orders.rabbitmq`, `order` |
+| Dead-letter exchange and queue | `demo.<lang>.orders.rabbitmq.dlq` |
+
+**2. Topology is declared by the applications.** Broker auto-creation is off.
+- The api and the worker each declare everything they use, at start, after each
+  reconnect, and after an unknown-topic or AMQP 404 error. "Already exists" is
+  success; arguments are identical in both.
+- Consumers start at `earliest`, commit (Kafka) or ack (RabbitMQ) after
+  processing, and commit once more on shutdown.
+- The api is ready only after its first declaration. The state is then latched:
+  a later broker outage does not make it unready.
+- One declaration loop per broker and process, with backoff. After an
+  unknown-topic or topic-id error the Kafka consumer is closed and built again,
+  because a client can hold the id of the deleted topic **(not verified** per
+  client, MX19).
+- **Test**: delete each broker pod once, under load. Both hops resume in the four
+  languages within the recovery time of item 6.
+
+**3. Calls per language.** Every publish waits for the broker's confirmation.
+
+| | Kafka send | Kafka process | RabbitMQ publish | RabbitMQ process |
+|---|---|---|---|---|
+| Go | franz-go `ProduceSync`, acks from all | `PollFetches` loop, `Process`, then `CommitRecords`; auto-commit off | `PublishWithDeferredConfirm`, then wait on the confirmation with the context | `Consume` wrapper, `Process`, `Ack` / `Nack` |
+| Python | `kafka_producer(conf)` `produce()`; a **dedicated poll thread** serves delivery reports and completes a future | consumer proxy in its own thread, `process()`, synchronous `commit`; auto-commit off | **aio-pika** `Exchange.publish` on a confirm channel | aio-pika `Queue.consume` callback, `ack` / `nack` |
+| Node.js | kafkajs `send`, `acks: -1` | `eachMessage`, then `commitOffsets`; `autoCommit: false`, `fromBeginning: true` | amqplib `ConfirmChannel.publish`, callback as a promise | `channel.consume`, `ack` / `nack` |
+| .NET | `OtelHelperProducerBuilder`, `ProduceAsync`, `Acks.All` | `OtelHelperConsumerBuilder`, `Consume` in its own task, `ProcessAsync`, `Commit`; auto-commit off | channel from `CreateOtelHelperChannelAsync` with confirmations and tracking on, `PublishAsync` | `OtelHelperAsyncConsumer`, `BasicAckAsync` / `NackAsync` |
+
+Names are those of MQ-D3, final when the package tasks fix them.
+
+**4. Send path in the api** (`ok` only, where the Redis message is written):
+- Kafka: a plain send.
+- RabbitMQ: through the **outbox**. `demo.order.accept` stores its context with
+  the package's store function. An INTERNAL span `demo.outbox.relay`, in the same
+  request, enters the outbox scope with the stored map and publishes. The send
+  span is a child of `demo.order.accept` and links to `demo.outbox.relay`
+  (MQ-D9). Without the second span the link and the parent would be the same span
+  and prove nothing. The store is a variable, not a table.
+- Both run at the same time under **one bound, 2 s**. On a failure or at the
+  bound: one WARN record in the demo's own scope, and the order is still answered
+  with 201. The gRPC deadline (5 s) and the Redis hop are unchanged.
+
+**5. Process path in the worker**:
+- Kafka: process, commit.
+- RabbitMQ: every tenth message is **nacked deliberately** without requeue, the
+  others are acked. The broker moves the nacked message to the dead-letter queue,
+  declared with `x-max-length=10` and no consumer. The process span of a nacked
+  message has the settlement attributes and status Unset (MQ-D12).
+- **Gauge**: the worker registers `otelhelper.rabbitmq.queue.messages` for the
+  dead-letter queue. It rises to 10 and stays there; 10 is reached after 100 `ok`
+  orders, about 12 min at the demo's default rate (7 of 10 requests, one every
+  5 s). A replaced broker starts again at 0.
+- **Shutdown order** in both apps: stop the server or the consumer (finishing the
+  current message and its commit), flush the producers, close the clients, flush
+  telemetry. The pod grace is 15 s. The workers already use 13 s of it (8 s drive
+  grace, 5 s telemetry flush), so the consumer stops **during** the drive grace
+  and flush plus close get 1.5 s together. The `ShutdownBudget` tests
+  (`testing/k8s/demo/test_demo_apps.py:475`, `go/demo/worker/worker_test.go:350`,
+  `dotnet/demo/Tests/WorkerTests.cs:257`) gain this term, and the api its own.
+
+**6. Broker restarts in the soak** (owner, 2026-12-07):
+
+| Window | A backing service restarts or its pod is replaced |
+|---|---|
+| K8a | A **finding**. The window stays valid when every hop of that service sends and processes again within **10 min** of the restart, and the application rules (S-D5, no application restart) pass. Otherwise it fails. |
+| K-cal, K8b, K-shut | The window is **invalid**. |
+
+The services are a separate list: `demo-postgres`, `demo-redis`, `demo-kafka`,
+`demo-rabbitmq`, `demo-mongo`. They are not added to `ROLL_LIST`
+(`testing/k8s/soakplatform.py:86-98`): each of its roles must match a Running
+pod, so `verify.py platform` would fail whenever the demo is not deployed. MX18
+measures the recovery; the 10 min are fixed before A66, never after a failure.
+
+**7. Hourly hop check in K8a.** `coverage()` sums span metrics per service
+(`testing/k8s/soakcount.py:1239-1252`), so a dead hop hides behind the others. A
+new check, per language and hop (`redis`, `kafka`, `rabbitmq`), by span name:
+- every judged hour has send > 0 and process > 0;
+- over the judged span, sends without error equal processes, within the messages
+  of 2 min at each end;
+- from a recorded restart of the hop's own service until its recovery (item 6),
+  the equality does not apply, because `emptyDir` loses messages and a redelivery
+  adds one; the hour still needs both counts above 0.
+
+A test holds one stalled hop next to two healthy ones and expects FAIL.
+
+**8. `verify.py demo`.** Per system and language:
+- the send span and the process span (parent and link; RabbitMQ: the outbox shape
+  of item 4), scope names, the four MQ-D14 metrics, an exemplar that resolves to
+  the span (Node.js: n/a);
+- a nacked process span with its settlement attributes and status Unset;
+- a **gauge cell**: 10 on the dead-letter queue when the broker and the run are
+  older than 15 min, else between 1 and 10;
+- the messaging edge. The three hops share one service-graph series (`api` →
+  `worker`, `connection_type="messaging_system"`), so the threshold of 0.8
+  messages per `ok` order becomes 2.4, and each hop is proven in Tempo. The Redis
+  picks select `messaging.system.name=redis`.
+
+**9. Brokers.** `demo-kafka` and `demo-rabbitmq` in `dev-otel-libs`, images as
+MX15, pinned by digest, as `Deployment`s with strategy `Recreate` and `emptyDir`,
+like the other backing services.
+- **Kafka**: KRaft, one plaintext listener inside the namespace, no credentials,
+  an explicit heap of 256–384 Mi (the image default is 1 G), short retention by
+  time and size.
+- **RabbitMQ**: user and password in a `rabbitmq.conf` from a Secret, mounted as a
+  file, mode 0440 (DE-D13). The image's `_PASS_FILE` variable is gone since 3.9.
+  Probes use no password; the apps read `DEMO_RABBITMQ_PASSWORD_FILE`.
+- **`demo.sh apply_backing`** returns early when PostgreSQL and Redis exist
+  (`:845-860`). It must require all five services, of one run, and otherwise report
+  partial state. `run_cpu`, `run_memory` and `run_pods` (`:134-136`) sum the five.
+- **Capacity**: the application budgets are measured again in MX19. When the five
+  services and the four languages do not fit the K-D2 pre-flight together, the work
+  **stops and the owner is asked**. Languages are never rotated for A66: a rotated
+  window is not the combined one that ADR-018 R14 asks for.
+
+**10. What the leg does not cover**: handler exceptions and their records, broker
+errors (`MESSAGE_TOO_LARGE`, a refused publish), link-only mode, extra links,
+delayed consumption, an outbox stored across processes, the Kafka key option,
+pika as a publisher or consumer, the cross-language ring, throughput. The MQ-D22
+probes and the package tests cover them, except throughput, which nothing does.
+
+**Shared work** with the MongoDB leg:
+
+| Task | Owns | Also for MongoDB |
+|---|---|---|
+| MX18 | `demo.sh`, manifests, pre-flight, credentials, the restart test | `demo-mongo` |
+| MX19 | messaging code in the four apis and workers; images, lock files and budgets of the whole change | builds the backends of MT11 |
+| [MT11](../mongodb-instrumentation/tasks.md) | MongoDB code in the four backends, its tests, the MongoDB dashboard panels | — |
+| MX20 | `verify.py`, `expected.json`, fixtures, the demo design's tables | `e.edge.db`, `b.db_client`, MongoDB cells |
+| MX21 | soak tools | the restart list, the hourly MongoDB check |
+
+**Tools to change.** MX20:
+- `verify.py` `match_ok_trace` and its "13 expected items" text (`:1560`),
+  `BACKING_PODS` (`:414`), `EXEMPLAR_CELLS`, `DEMO_CELLS`;
+- `demofixtures.py` `required_spans` (`:50`);
+- the tables "Expected trace" and "Scenario table" in
+  [`../demo-environment/design.md`](../demo-environment/design.md), dated.
+
+MX21:
+- `soakcount.py` `drain_check` (`:559-583`): one send/process pair per hop. The
+  comparison stays on spans, not on broker lag;
+- `cal.py` `saturated`, `k8b_rate`, `drain_summary`, `_drain`, `_drain_wait`: a
+  backlog per hop, and the rate cap from the slowest hop;
+- `soakcount.py` `coverage()` and the hourly check of item 7;
+- `soakextras.py` `norm_span_name` (`:1090`), which replaces only `demo:<lang>:`,
+  must also replace `demo.<lang>.`; `sr10-gaps.json`;
+- the restart rule (item 6) in `soakplatform.py` and `guard.py`;
+- the dry-run seed of `soak.py` (`:1215`), which lists two backing services.
+
+MX18: `demo.sh` `env_name_denied` (`:495`) also denies `DEMO_KAFKA_*`,
+`DEMO_RABBITMQ_*` and `DEMO_MONGO_*`.
+
+PRODUCER and CONSUMER spans are fixed span families (soak K-D19), so the spans
+per `ok` request rise and no earlier K-cal value is valid. `demo.outbox.relay` and
+the MongoDB CLIENT spans are not in a fixed family: report-only in K8b.
+
+**Justification.** Owner answers of 2026-12-07. The probes run for minutes; a
+leaked goroutine, thread, channel or callback shows only in a long window. The api
+and the worker already have distinct `service.name` values and already form a
 producer/consumer pair, so the leg costs two broker pods and no application pod.
+Declaring from the applications is what real services do, and it makes a replaced
+broker recoverable without an operator step.
 
-**Trade-offs.** Two more stateful pods on k8s01 during A66. Demo images of the
-four languages load the messaging packages, so a fault in one of them can fail
-the soak of everything else. At the demo's rate the leg says nothing about
-throughput.
+**Trade-offs.** Two more stateful pods on k8s01 during A66 (three with MongoDB).
+Demo images of the four languages load the packages, so a fault in one of them can
+fail the soak of everything else. An `ok` request can take up to 2 s longer during
+a broker outage. A broker outage loses messages, which the checks must allow for.
 
-**When it would be wrong.** The brokers do not fit next to the four languages, or
-a broker problem (not a package problem) invalidates a K8a window.
+**When it would be wrong.** The services do not fit next to the four languages, a
+broker problem fails K8a although the packages are sound, or the two 2 min margins
+hide a slow loss.
 
 **Reversal action.** Remove the leg: the two sends, the two consumers, the broker
-manifests, the `verify.py` cells and the MX21 values; validate the packages by
+manifests, the `verify.py` cells and the MX21 changes; validate the packages by
 the MQ-D22 probes only, and record the missing long-window evidence as an
 owner-accepted gap in `../soak-simulation/`. ADR-018's reversal action says which
-soak cells run again.
+soak cells run again. A smaller step: keep the hops and drop the outbox or the
+nack.
 
 **Alternatives.**
 - Probes only: rejected by the owner (Q1).
@@ -1718,6 +1875,12 @@ soak cells run again.
   on it, and Redis Streams stay a case the packages do not cover.
 - Separate producer and consumer services per language: rejected (eight more
   pods for the same spans).
+- Topology from an init Job or the broker image: rejected. A replaced pod would
+  stay empty until somebody runs it again.
+- Persistent volumes for the brokers: rejected. They hide the recovery path and
+  add state to clean up between runs.
+- Checking the drain by Kafka lag and queue depth: rejected. It needs broker
+  access from the checker, and the spans are what is being validated.
 
 ## Backend impact (reference)
 
@@ -1744,7 +1907,10 @@ decided by the owner; the others are the recommendation, adopted by the owner.
 
 - **Q1 Demo and soak** — *decided*: yes. The demo gets a small Kafka and
   RabbitMQ leg, so that the 30 h K8a window exercises the packages (MQ-D25,
-  tasks MX18–MX21).
+  tasks MX18–MX21). *Extended the same day (owner)*: the leg also exercises the
+  outbox API and a deliberate nack into a dead-letter queue; a broker restart is a
+  finding in K8a and invalidates K-cal, K8b and K-shut (MQ-D25 item 6); MongoDB
+  gets a leg in the same change.
 - **Q2 Send-failure records** — *decided*: a failed send marks the span only, no
   log record (MQ-D11).
 - **Q3 RabbitMQ names and metric destination** — *adopted*: the default template

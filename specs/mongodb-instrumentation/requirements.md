@@ -1,6 +1,6 @@
 # MongoDB instrumentation — requirements
 
-**Status**: r4.5 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
+**Status**: r4.6 — reviewed, owner questions answered 2026-12-07 — ready for implementation.
 r4.5 records the owner's answers and applies the one finding of the confirmation of
 r4.4 (C1, MG-D7's error table). r4.4 applied the review
 of r4.3: MG-D7's error rules, and MG4 gains one sentence; r4.3 applied the
@@ -32,6 +32,8 @@ Design: [design.md](design.md). Tasks: [tasks.md](tasks.md).
 > named; the out-of-scope list loses ".NET" and "demo and soak changes for
 > `0.3.0`" and gains semconv's `comment` context propagation and the
 > community .NET package.
+
+> *Amended 2026-12-07 (r4.6; owner answer on MT11):* MG9 is new: the demo leg.
 
 > *Amended 2026-12-07 (r4.5; owner answers Q3, Q6, Q9, Q14, Q19, Q20):* MG3
 > described a query-text option; the owner deferred it to after `0.3.0`, so the
@@ -290,6 +292,16 @@ check them.
   in every language (parity case `mongo.find_attributes` and the error
   cases).
 
+### MG9 — Demo leg (owner, 2026-12-07)
+
+- In every language the demo backend SHALL make one upsert and one find on MongoDB
+  per successful order, through the opt-in package; a failure or a timeout SHALL
+  NOT fail the order (design MG-D10).
+- `verify.py demo` SHALL find the PostgreSQL and the MongoDB node, each by name, and
+  SHALL judge their duration exemplars separately.
+- WHEN K8a is judged THEN every language SHALL have both MongoDB operations in every
+  judged hour.
+
 ## Acceptance checklist
 
 - [x] MG-D7 of r4.4 confirmed 2026-12-07, finding C1 applied in r4.5; ADR-017 accepted (2026-11-30) and ADR-018
@@ -299,8 +311,8 @@ check them.
 - [ ] k8s01 validation (`dev-otel-libs`, MongoDB deployed there) observed in
       Tempo, the Collector `servicegraph` connector's database node
       (`otelmongo_probe`), Loki and the metrics backend, scored by an observability reviewer (MT7).
-- [ ] Covered by the R14 combined four-language re-soak where the soak spec
-      places it (MT11).
+- [ ] Demo leg running in the four backends and checked hourly in the R14 combined
+      re-soak (MT11, messaging MX18–MX21).
 - [ ] Docs: root README matrix, `CONSUMING.md`, per-language README/HOW-TO,
       package README (scope names, upstream scopes), MkDocs pages,
       CHANGELOG.

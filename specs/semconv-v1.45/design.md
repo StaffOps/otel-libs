@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — design
 
-**Status**: r4.1 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Requirements:
+**Status**: r4.2 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Origin: A64,
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R9, R10, R12, R13.
 
@@ -12,6 +12,12 @@ repository tags of contrib v0.72.0 / v0.73.0), XSAM otelsql v0.44.0,
 go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
+
+> *Corrected 2026-12-07 (r4.2, upstream re-check J2; owner answer):* SV-D1 listed the
+> effects of the Go SDK bump and none for .NET. `OpenTelemetry.Api` 1.21.0 brings
+> `System.Diagnostics.DiagnosticSource` 11.0.0, whose new trace ids carry the W3C random
+> flag; Go otel up to v1.41.0 rejects the resulting header. ".NET effects" is new, with
+> B31–B33; B18 gains the DiagnosticSource floor.
 
 > *Amended 2026-12-07 (r4.1, owner answers; A67's final rule):* Q1–Q4, Q6, Q7 and
 > Q10–Q12 are answered, all as the spec recommended; the decisions they touch say so,
@@ -163,6 +169,43 @@ cited behavior identical at the latest releases (0.302.0, 0.81.1, 0.79.1,
    because equal URLs survive the merge; the foreign-schema test stays;
    `ResourceSetup.cs:28-31,61` and `SdkDiagnosticsForwarder.cs:223-226`
    comments updated (S-M1).
+
+   **.NET effects** of the 1.21 bump *(added 2026-12-07, r4.2)*:
+   - **`traceparent` flags (J2-H1, B31).** `OpenTelemetry.Api` 1.21.0 references
+     `System.Diagnostics.DiagnosticSource` 11.0.0 on net10.0 too. Its `Activity` sets
+     the W3C random flag on each new trace id and passes it to children (`Activity.cs`
+     at `v11.0.0` :1301-1303, :1501-1514), and the propagator writes it
+     (`TraceContextPropagator.cs` at `core-1.21.0` :200-206): a sampled span goes out as
+     `03`, an unsampled one as `02`. Go otel up to v1.41.0 drops the whole header when
+     the flags are above 2 (`propagation/trace_context.go:107` at v1.31.0 and v1.41.0),
+     so it loses `03`, the sampled traces, and accepts `02`; v1.42.0 accepts both. The
+     released Go helpers 0.2.0 and 0.2.1 pin otel v1.31.0. The receiving Go service would
+     start a new trace without an error. **Inferred from the sources**; SM2 proves it.
+     A newer Go service does not stop the problem: since v1.42.0 Go keeps the flag on
+     extraction and injection, and its SDK copies the parent's flags to the child
+     (`sdk/trace/tracer.go:126` at v1.48.0), so .NET → Go 0.3 → Go 0.2 splits at the
+     last hop. Go sets no random flag on its own new traces.
+     Owner, 2026-12-07: documented with the **upgrade order, Go before .NET**, where Go
+     means every Go service that a .NET trace can reach, directly or through another
+     service or a message. The helper does not change the propagator.
+   - **Package floor (J2-M1, B18).** An application that pins
+     `System.Diagnostics.DiagnosticSource` 10.x gets NU1605, also on net10.0.
+   - **Metric batches.** `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` is now read by the SDK:
+     inherited (principle 7), one README line, as in Go.
+   - **Start (B32).** The hosted providers start in `StartingAsync`, so before the
+     application's hosted services. SM2 re-runs the start-up order, diagnostics and
+     `/metrics` listener tests.
+   - **Flush and export timeouts (B32).** A shorter flush or export timeout now cancels
+     the OTLP request in flight. SM2 re-runs the shutdown, timeout and redirect tests
+     (ADR-013: the helper's own `HttpClient`).
+   - **Prometheus listener (B33).** It drops duplicate series and changes the `# UNIT`
+     lines. SM2 diffs a scrape before and after and runs the parity scrape cases.
+   - **Security.** `.Instrumentation.AspNetCore` passes 1.20.2, which fixes
+     GHSA-6xq4-gr25-qg2x: a security line in the CHANGELOG.
+   - **Tests likely to change**: `dotnet/demo/Tests/ApiFlowTests.cs:55`,
+     `FailureHelperTests.cs:763`, `SamplerPropagatorDebugTests.cs:589,816`. They expect
+     the flags `01`. They move to "sampled bit set", not to a fixed `03`: a trace id that
+     came from a parent without the flag still goes out as `01`.
 3. Go moves everything in one step (owner, Q13, 2026-12-07):
    `go.opentelemetry.io/otel` and the SDK modules v1.48.0 (needed for
    `semconv/v1.45.0`), `stdoutlog` v1.48.0 (now stable), the OTLP log exporters
@@ -218,13 +261,15 @@ v0.73.0 is built on it. The owner chose one Go generation over a mixed one
 the HTTP and runtime output changes of v0.73.0 (SV-D14, SV-D15).
 .NET apps pinning OpenTelemetry 1.20.x get NU1605 downgrade errors: CHANGELOG
 "requires OpenTelemetry ≥ 1.21" and the release skill's .NET SDK-bump
-checklist apply (S-M1).
+checklist apply (S-M1). While .NET services are on 1.21 and a Go service they reach
+is on otel ≤ v1.41.0, sampled traces split there (B31).
 
 **When it would be wrong.** otel v1.48.0 or contrib v0.73.0 breaks XSAM v0.44.0,
 redisotel v9.23.0 or a consumer's pinned version; a defect in `otelhttp`
 v0.73.0 (two days old on 2026-12-07); the .NET core 1.21 bump slips behind 0.3.0.
 
-**Reversal action.** Go contrib only: pin the failing module back to v0.72.0
+**Reversal action.** .NET flags only: clear the random flag in a helper propagator for one
+release (rejected by the owner for now). Go contrib only: pin the failing module back to v0.72.0
 (the modules are versioned separately; that a mix with otel v1.48.0 builds is
 **unverified**, SM2 checks it first) and undo its part: `otelgrpc` → SV-D3's
 reversal, `otelaws` → SV-D4's, `otelhttp` → SV-D14's, `runtime` → SV-D15's.
@@ -234,7 +279,9 @@ that literal instead of the package's `SchemaURL`. .NET: if core 1.21 slips,
 hold the .NET literal at `1.44.0` (the SDK's) as a recorded difference, never
 `1.45.0` on core 1.20.
 
-**Alternatives.** Keep 1.43.0 and migrate keys only: rejected (a resource
+**Alternatives.** A .NET propagator that masks the random flag: rejected by the owner
+(2026-12-07; it would depart from W3C Trace Context Level 2 and hide valid data).
+Keep 1.43.0 and migrate keys only: rejected (a resource
 claiming 1.43 while carrying 1.45 keys misleads schema-aware backends). Bump
 only `otelgrpc` and `otelaws`: rejected by the owner (Q13). Stay on v0.72.0 and
 normalize: the r2 design, rejected by the same ruling.
@@ -1162,7 +1209,7 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B15 | Go stdout exporter output representation (otel v1.48.0) | Go | per SM2 diff | per SM2 diff |
 | B16 | Go MySQL: no span for the skipped `ErrSkip` attempt; a prepare span only when it fails, named by the statement summary, with a duration point | Go | `sql.conn.exec` + `sql.conn.prepare` + `sql.stmt.exec` | `sql.stmt.exec` only |
 | B17 | Python system metrics renamed (`system.network.connection.count`, `process.unix.file_descriptor.count`, …) | Python | old names | v1.45 names |
-| B18 | .NET requires OpenTelemetry ≥ 1.21 (NU1605 for apps pinning 1.20.x); Go consumers move to otel v1.48.0, contrib v0.73.0, grpc v1.85.0 and, with `ext/otelaws`, aws-sdk-go-v2 v1.49.0 (SV-D1); Go floor 1.26.0 unchanged | .NET, Go | — | — |
+| B18 | .NET requires OpenTelemetry ≥ 1.21 (NU1605 for apps pinning 1.20.x) and `System.Diagnostics.DiagnosticSource` ≥ 11.0.0, also on net10.0 (NU1605 for apps pinning 10.x); Go consumers move to otel v1.48.0, contrib v0.73.0, grpc v1.85.0 and, with `ext/otelaws`, aws-sdk-go-v2 v1.49.0 (SV-D1); Go floor 1.26.0 unchanged | .NET, Go | — | — |
 | B19 | `http.server.request.duration` loses `server.address` and `server.port` | Go | `…{server_address="shop.example"}` | `service_name`, `http_route` |
 | B20 | `http.client.request.duration` loses `url.scheme` and gains `server.port` for default ports (80, 443); `server.address` / `server.port` (spans too) follow a `Host` the caller overrides; `error.type` = status code now wins over one in the client Labeler | Go | `…{url_scheme="https"}`; `…{server_port=""}` | `…{server_port="443"}` |
 | B21 | RPC duration buckets 14 → 41: no `le` 0.075, 0.75, 2.5, 7.5; about 2.6 times the series per RPC histogram (SV-D6) | Go | `…_bucket{le="0.75"}` | `…_bucket{le="0.8"}` |
@@ -1175,6 +1222,9 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B28 | `go.opentelemetry.io/otel/log/global` left the log API module for a deprecated module with one planned release: an application that imports it does not build until `go mod tidy` adds it | Go | `global.SetLoggerProvider` | `otel.SetLoggerProvider`, `otel.GetLoggerProvider` |
 | B29 | With the HTTP opt-in metrics on: a new metric `http.client.active_requests` (series per method, `server.address`, `server.port`) | Go | — | `OTEL_HELPER_DISABLED_METRICS=http.client.active_requests` removes it |
 | B30 | Responses sent with `io.Copy` (`ReadFrom`): `http.response.body.size` (span, and metric when on) now counts the copied bytes, and the status is the 200 sent with the first byte, where a later ignored `WriteHeader(500)` used to be recorded with its `error.type` | Go | sizes of 0 or too low | real sizes |
+| B31 | **Upgrade Go before .NET.** .NET sends `traceparent` flags `03` (sampled) or `02`; Go otel ≤ v1.41.0 (Go helper 0.2.x, any Go service pinned there) rejects `03` and starts a new trace, directly behind .NET or further down the same trace | .NET → Go | a trace that ends at the Go service | Go helper 0.3.0, or otel ≥ v1.42.0, in every Go service the trace reaches |
+| B32 | Providers start in `StartingAsync`; a short flush or export timeout cancels the OTLP request in flight | .NET | — | per SM2 |
+| B33 | `/metrics`: duplicate series dropped, `# UNIT` lines changed | .NET | per SM2 diff | per SM2 diff |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to
