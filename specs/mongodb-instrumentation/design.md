@@ -1,6 +1,8 @@
 # MongoDB instrumentation — design
 
-**Status**: draft **r4.3 — .NET part (MG-D7) to confirm** (2026-12-07). r4.2
+**Status**: draft **r4.4 — MG-D7 to confirm** (2026-12-07). r4.4 applies the
+review of r4.3 (one blocking, two high, all in MG-D7) and records the owner's
+answers of 2026-12-07. r4.2
 had a confirmation review (4 MEDIUM across three specs, nothing higher); r4.3
 applies the three that touch this one. r4.1
 (2026-12-05) was reviewed (round 2: 1 blocking, 1 high, 7 medium); r4.2
@@ -473,13 +475,16 @@ service) are in task MT9d (r4 cited "MT9", split into MT9a–MT9f on
   command** gives an event: one that failed in server selection or pool
   checkout has no command event and leaves none (recorded). In a bulk, a
   command after a failed one is a retry only when it has the same command
-  name and the same `txnNumber`; otherwise it is the next batch. Inside a
+  name and both commands carry the same `txnNumber` (two absent numbers are
+  **not** equal, r4.4); otherwise it is the next batch. The number is read from
+  the command document of the started event. Inside a
   transaction every command has the same `txnNumber`, so there a bulk's next
   write command always counts as the next batch (commit and abort are still
   recognized as retries). An attempt whose reply is `ok: 1` with a
   write-concern error is a succeeded command event and gives no attempt event
   (recorded). Sources: Go monitor `Failed`,
-  Python listener `failed`, .NET harvested command spans, Node.js command
+  Python listener `failed`, .NET harvested command spans plus the subscriber's
+  `txnNumber` (MG-D7), Node.js command
   events if MT6's spike works (else a recorded gap).
 - **Server** (SC45/db/database-spans.md:82-152): `server.address` = the
   configured address (seed endpoints sorted, comma-joined, at most five,
@@ -699,7 +704,8 @@ link: rejected where a link is possible (a link is navigable in Tempo).
   diagnostics line, documented (spec M9). Namespace before server
   selection: MG-D2 (from the bulk object, else a recorded gap).
 - **Node.js — patches on the driver, contrib not used (accepted, Q18; r4.2
-  adds points 3 and 4 and the `insertMany` flag).** The helper's own `InstrumentationBase` (official
+  adds points 3 and 4, accepted by the owner 2026-12-07, and the `insertMany`
+  flag, pending Q20).** The helper's own `InstrumentationBase` (official
   `@opentelemetry/instrumentation`) patches, with
   `InstrumentationNodeModuleFile`:
   1. `mongodb/lib/operations/execute_operation.js` `executeOperation(client,
@@ -1060,6 +1066,25 @@ CS = 3.14.1):
 > unordered bulk continues: CS/Core/Operations/BulkMixedWriteOperation.cs:339-355,405-408),
 > and did not say what starts the duration recorder for MongoDB.
 
+> *Corrected 2026-12-07 (r4.4; review of r4.3: M1 blocking, M2, M3 high; read
+> in CS):* r4.3 recognized a retry by the command span's
+> `db.mongodb.txn_number`. The driver passes that number only **inside a
+> transaction** and sets the tag **after** the activity has started
+> (CS/Core/WireProtocol/CommandUsingCommandMessageWireProtocol.cs:295,352-356,400;
+> CS/MongoTelemetry.cs:94,109-111); a retryable write's number is in the
+> command document. It kept all write errors in one bucket, so a retried later
+> batch erased an earlier batch's 11000. And it always put write errors first,
+> although the error the caller gets may be another one: a later batch's
+> exception that is not a bulk exception leaves the bulk at once
+> (CS/Core/Operations/BulkMixedWriteOperation.cs:262,280).
+> Found while checking: after a failed retry the driver does not always throw
+> the last attempt's error. Reads throw the **first**
+> (CS/Core/Operations/RetryableReadOperationExecutor.cs:58,63); writes keep the
+> earlier one when the retry wrote nothing
+> (CS/Core/Operations/RetryableWriteOperationExecutor.cs:273-274). And a
+> collection bulk keeps only the **last** write-concern error
+> (CS/Core/Operations/BulkWriteBatchResultCombiner.cs:108).
+
 **Choice.** `StaffOps.OtelHelper.Mongo` = `AddSource("MongoDB.Driver")` on the
 provider builder +
 processor rules (the core's sanitizing pipeline; `DbSpanRules.IsDbSource`
@@ -1074,8 +1099,12 @@ gains the source, `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:65-66`)
    are creation tags (CS/MongoTelemetry.cs:79-94,161-178), and a command is
    an **orphan** when `Activity.Parent` is not a `MongoDB.Driver` operation
    span.
-   - **Start step** (r4.3): classify, create the state, reset the parent
-     operation's command state (item 1) and take the subscriber's values. It
+   - **Start step** (r4.3; order fixed in r4.4): classify, create the state, take
+     the subscriber's values; then, for a command under an operation, in this
+     order: (1) decide whether it is a **retry** of the previous command or the
+     next one (item 1), (2) for a retry after a failed command, add the attempt
+     event **from the old command's error**, (3) open the new command's error
+     entry. It
      is one idempotent function, run by whichever comes first, the
      processor's `OnStart` or the duration listener's `ActivityStarted`
      (`DbOperationDuration.OnStarted`), and its result is stored on the
@@ -1086,7 +1115,9 @@ gains the source, `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:65-66`)
      `ActivityStopped` comes first, so the metric and the record read the
      same state.
    - **Subscriber's values**: one per-thread slot (command name, database,
-     cursor id, collection, request counts), cleared at **every**
+     cursor id, collection, request counts and, r4.4, `txnNumber` and whether the
+     command is in a transaction, i.e. has `autocommit`, all read from
+     `CommandStartedEvent.Command`), cleared at **every**
      `CommandStartedEvent` before it is filled, used only when the command
      name and database match the starting activity, and cleared on use.
 1. **Command spans not exported, except promoted orphans** (changed, r4.2):
@@ -1102,16 +1133,54 @@ gains the source, `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:65-66`)
      `network.peer.*`), `db.response.status_code`, the exception type /
      message / stack for the record, and the **cursor id** (the command
      span's `db.mongodb.cursor_id`, from the reply), which is set on the
-     operation span. The state has two parts (r4.3):
-     - **command error** (code, exception type / message / stack): reset at
-       each command start, so it is the last command's (spec M7);
-     - **write and write-concern errors** (item 5): kept across batches and
-       the result-cursor `getMore`s of a client bulk, cleared only when the
-       next command is a **retry of the same one** (MG-D2's rule).
-     A failed operation takes its code in the MG-D5 order: write error,
-     write-concern error, command error; a successful one ignores both. A failed command followed by its retry (MG-D2's
-     rule; the command span has `db.mongodb.txn_number`) adds an **attempt
-     event** to the operation span (MG-D2, owner Q16).
+     operation span.
+   - **Errors are kept per command** (r4.4). The state is a list with one entry
+     per command: name, `txnNumber`, in a transaction or not, its command error
+     (code, exception type / message / stack, error labels), its write errors and
+     its write-concern error. A **retry** replaces only the entry of the command
+     it retries; the entries of other batches are never touched.
+   - **What is a retry.** For the write commands `insert`, `update`, `delete` and
+     `bulkWrite`: the same command name as the previous write command, **both**
+     `txnNumber`s present and equal, outside a transaction, and that command ended
+     with an error: `ok: 0`, no reply at all (a network error), or `ok: 1` with a
+     write-concern error. Everything else is the next batch. Two absent numbers are
+     never equal, so they never clear write errors. For every other operation, a
+     command that follows a failed one is its retry (MG-D2); commit and abort are
+     recognized the same way, also in a transaction.
+     Consequences, recorded: a write command without a number that the driver
+     repeats after an overload error, and any repeat inside a transaction, count as
+     the next batch and give no attempt event.
+   - **The error of a retried command is the one the driver throws** (r4.4). For a
+     read (`find`, `aggregate` without `$out` / `$merge`, `count`, `distinct`,
+     `list*`, a read `runCommand`): the **first** failed attempt's. For a write: the
+     last attempt's, except that an attempt whose error has the label
+     `NoWritesPerformed` does not replace the earlier one. So an entry keeps the
+     replaced attempt's errors until the retry's outcome is known, and gets them
+     back in that case. Attempt events do not depend on this.
+   - **Which error describes a failed operation** (r4.4). Decided by what the
+     driver recorded on the **operation span** (CS/MongoTelemetry.cs:186-223), which
+     reflects the exception the caller gets:
+
+     | On the operation span | Exception raised | Code, type and message |
+     |---|---|---|
+     | `exception.type` of a bulk exception (`…Operations.MongoBulkWriteOperationException`, `ClientBulkWriteException`) or a write-concern one (`MongoWriteConcernException`, `MongoDuplicateKeyException`) | it carries the kept errors | the MG-D5 order over all entries: write error (first entry that has one, lowest index), write-concern error, command error; type and message from the span's tags, except when the command error is chosen (a client bulk's top-level cause, whose own message only says "See InnerException"): then they come from that command's entry |
+     | status Error, no `exception.*` tags | a server command error or a server timeout, which the driver leaves to the command span | the error of the **last command's entry** (by the rule above); earlier batches' write errors are ignored |
+     | any other `exception.type` (network, pool, client timeout, …) | that exception | `error.type` = that type, message from the tags, **no** `db.response.status_code`: a code of an earlier batch or attempt describes another error |
+
+     The write-concern error is the last entry's that has one for a collection
+     bulk, because the driver keeps only that one, and the first for a client bulk,
+     which keeps all (the collection case can differ from the other languages:
+     recorded). A successful operation ignores every entry. `commitTransaction`
+     keeps its own rule (item 2): the driver records nothing on its span.
+   - A failed command followed by its retry adds an **attempt event** to the
+     operation span (MG-D2, owner Q16).
+   - **A client without the settings extension** has no subscriber, so no
+     `txnNumber`, no reply and no error labels. It loses: attempt events between
+     the write commands of a bulk or a single insert, update or delete (a retry
+     looks like the next batch); every write-error and write-concern code
+     (`error.type` is then the exception type); and the `NoWritesPerformed` rule (the
+     last attempt's error is used). It cannot lose a write error to a wrong
+     retry decision, because it has none. Reads keep their attempt events.
    - **Orphan `getMore`** (caller-driven, spec B2) **and orphan `aggregate`**
      (a change-stream resume; no other sender was found in CS): promoted — the same activity is
      rewritten as an operation span: name `{op} {collection}`,
@@ -1149,8 +1218,8 @@ gains the source, `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:65-66`)
    per MG-D2; `server.address` / `server.port` = the configured address;
    `db.operation.summary` and `db.mongodb.*` removed, the harvested
    `db.mongodb.cursor_id` set on cursor-creating spans; status Ok → Unset; on
-   failure ERROR without description, `db.response.status_code` from the
-   harvested code (or the write-error code, item 5), `error.type` = that
+   failure ERROR without description, `db.response.status_code` = the code the
+   table of item 1 selects (none in its third row), `error.type` = that
    code, else the `exception.type` tag (= `GetType().FullName`, D-NET17),
    else `_OTHER`; `exception.message` / `exception.stacktrace` tags
    removed; cancellation (`System.OperationCanceledException` /
@@ -1196,8 +1265,8 @@ gains the source, `dotnet/StaffOps.OtelHelper/Tracing/DbSpanRules.cs:65-66`)
    takes the lowest index in the first reply that has write errors. It cannot
    map a batch index to the original request, so an unordered bulk with
    **different** codes in different batches may report another code than the
-   other languages (recorded). These errors live in the kept part of the
-   state (item 1). Without the extension there is no subscriber, hence no
+   other languages (recorded). These errors live in the entry of the command
+   whose reply carried them (item 1). Without the extension there is no subscriber, hence no
    write-error code and no failed status on a commit whose only error is a
    write-concern error (recorded).
 6. **Record, sampled or not** (changed, observability H4): the Mongo path
@@ -1243,8 +1312,21 @@ before server selection and spans the retries, as SC45 and MOT ask. The
 processor already rewrites DB spans (C14a); `IsDbSource`, `DbExceptionLog`
 and `DbOperationDuration` are reused (R1 allows the core changes).
 
+**Tests of the error rules** (r4.4; MT9a with synthetic activities and events,
+MT9b against the replica set): a retried `insert` batch (failpoint on the first
+attempt): one attempt event, no error; two same-name batches without numbers, the
+first with a write error: 11000 kept, no event; batch 1 with a duplicate key, batch
+2 retried and recovered, unordered: ERROR 11000; `[insert duplicate, update]`
+unordered inside a transaction, and outside one with a failpoint on the update:
+code, type and message describe **the same error**, the one the caller catches; a
+read whose two attempts fail with different codes: the first code; a write whose
+retry fails with `NoWritesPerformed`: the first attempt's error; a network error in
+batch 2 after a write error in batch 1: the network type and no code.
+
 **Trade-offs.** Two mechanisms are still open (operation ↔ client link,
-write-error code): MT9b spikes. The span scope differs from the other three
+write-error code): MT9b spikes. The error rules copy the driver's choice of which
+exception to throw; the tests compare with the exception the test catches, so a
+driver change fails CI. The span scope differs from the other three
 languages (owner Q17, documented). Promoted spans have no link and start at
 the command. Cursor id of a `getMore`, batch size and write-error code need
 the package's settings extension.
@@ -1394,14 +1476,14 @@ OpenTelemetry package, `AGENTS.md` principle 1).
 - **Go runner**: inside `go/ext/otelmongo` (the core runner skips the kind;
   a mongo kind in the core would make it require the driver, violating MG1).
   It reads `../../../parity/cases.json`, applies the shared `go` status, and
-  duplicates the core matcher parts it needs (or they move to a shared
-  non-test package).
+  takes the core matcher parts it needs from an internal non-test package (Q4,
+  adopted 2026-12-07).
 - **Validators**: the `mongo_command` schema goes into all four fixture
   validators (Go `go/parity_test.go:8-9`, `validateCase`
   `go/parity_match_test.go:91`; Python, Node.js, .NET).
-- **Python**: every leg that installs pymongo runs the cases (no SDK floor
-  without contrib); MT5 decides which legs install it; the others omit
-  `ext/mongo.py` from coverage (owner Q10).
+- **Python**: every leg installs pymongo, runs the cases (no SDK floor without
+  contrib) and counts `ext/mongo.py` in the coverage gate (Q10, adopted
+  2026-12-07; r4.3 left it to MT5).
 - **.NET**: runs the kind (`xfail:MT9c` until it passes; `dotnet/v0.3.0`
   needs it passing). The .NET job gets the same MongoDB step.
 - **Gate**: without the URI the cases skip at runtime; `PARITY_REQUIRE_MONGO`
@@ -1553,12 +1635,20 @@ for cursors and idle change streams. The demo dashboards'
 > Q9 `db.system` only; Q10 install pymongo on every leg; Q14 package scope;
 > Q19 `otelhelper.db.attempt_failed` (reusable by other database packages).
 
+> *Amended 2026-12-07 (r4.4; owner, relayed by the coordinator):* the Q18
+> extension is accepted. Minor questions follow the written recommendation; one
+> whose answer a library user would notice stays open. Adopted from the
+> recommendation under the owner's delegation, 2026-12-07: **Q4, Q10**. **Open: Q3,
+> Q6, Q9, Q14, Q19, Q20.**
+
 - **Q1** *Withdrawn 2026-12-04:* Go uses the stable `mongo.ErrorCodes`.
 - **Q2** *Decided 2026-12-04 (owner):* configured address everywhere; a
   failed Python, Node.js or .NET spike ships with the selected node as a
   recorded gap plus follow-up MT12 (MG-D2).
 - **Q3** Query-text opt-in with redaction and a 2 KiB cap — or none at all?
-- **Q4** A MongoDB step (single-member replica set) in each language's CI
+- **Q4** *Adopted from the recommendation under the owner's delegation,
+  2026-12-07: accepted, with the shared matcher in an internal non-test
+  package.* A MongoDB step (single-member replica set) in each language's CI
   job (four); a Go parity runner inside `ext/otelmongo` that duplicates
   core test helpers; the `mongo_command` schema in all four validators —
   accept?
@@ -1571,7 +1661,9 @@ for cursors and idle change streams. The demo dashboards'
 - **Q8** *No longer arises 2026-12-05:* no contrib `_span_dict` (Q18).
 - **Q9** Legacy keys: `db.system` only — or the full legacy set in dup mode
   as Python SQL does?
-- **Q10** Python coverage: omit `ext/mongo.py` on legs without pymongo, or
+- **Q10** *Adopted from the recommendation under the owner's delegation,
+  2026-12-07: pymongo is installed on every leg, so nothing is omitted.* Python
+  coverage: omit `ext/mongo.py` on legs without pymongo, or
   measure the 90 % gate on the latest leg only?
 - **Q11** *Decided 2026-12-04 (owner):* `StaffOps.OtelHelper.<Package>` for
   every opt-in package, four languages (MG-D9).
@@ -1593,7 +1685,8 @@ for cursors and idle change streams. The demo dashboards'
   contrib dropped, with bulk patch points and inner-span suppression,
   cleanup commands skipped, namespace before selection or a recorded gap,
   signature-agnostic wrappers, a runtime version gate and a patch-level CI
-  matrix (MG-D3).
+  matrix (MG-D3). *Extended 2026-12-07 (owner):* the extra Node.js patch points,
+  client `bulkWrite` and commit / abort, are accepted.
 - **Q20** (new 2026-12-07, B1) `db.operation.batch.size`: keep the semconv
   rule, with a span-less flag on the public `insert_many` / `insertMany` in
   Python and Node.js, and a recorded .NET gap (none on a bulk of inserts only

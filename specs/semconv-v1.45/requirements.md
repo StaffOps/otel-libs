@@ -1,8 +1,8 @@
 # Semantic conventions v1.45 migration — requirements
 
-**Status**: r3 — not yet re-reviewed (2026-12-07). r1 (2026-12-04) and r2
-(2026-12-05) were reviewed; every finding's disposition is in
-[tasks.md](tasks.md) ("Review r1 dispositions", "Review round 2 dispositions").
+**Status**: r4 — to confirm (2026-12-07). r1 (2026-12-04), r2 (2026-12-05) and r3
+(2026-12-07) were reviewed; every finding's disposition is in
+[tasks.md](tasks.md) ("Review r1 dispositions", "Review round 2 dispositions", "Review of r3").
 Independent re-review
 required before commit (`specs/README.md`). Origin: task A64 of
 [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/tasks.md),
@@ -32,6 +32,13 @@ contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md)
 >    beyond gRPC (M13), the Go v1.48 bump effects (H6), version-dependent
 >    Python pool names (M2), the Collector span-metrics dimensions (found in
 >    r2), and the Python driver-instrumentation rules (S-H5).
+
+> *Corrected 2026-12-07 (r4, review of r3; Q14 answered by the owner):* SV6 and
+> SV12 allowed a suppressed span to hide a failure (S1); SV7 did not require the
+> SQLAlchemy label set (S5); SV9's syntax error was not parameterized (S1); SV14
+> promised more than names-only redaction gives, covered spans the helper does not
+> create, and overrode the user's upstream variable (S2, S3, S6); SV10 missed
+> B27–B30.
 
 > *Corrected 2026-12-07 (r3, review round 2; Q13 ruled by the owner):*
 > 1. "Go contrib v0.73 bump" was out of scope as unreleased. It was released on
@@ -179,6 +186,13 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   attempt SHALL produce no duration point and no correlated record; for the
   MySQL driver with interpolation off it SHALL produce no span either; the
   fallback statement SHALL produce exactly one span and one point (design SV-D7).
+- WHEN the server rejects the fallback's PREPARE, or an explicit one, THEN the call
+  SHALL give one ERROR CLIENT span named by the statement summary, with the
+  server code, one duration point and one correlated record; the point and the
+  record also when unsampled.
+- WHEN a connect or a row fetch fails THEN the helper SHALL emit an ERROR CLIENT span
+  and one correlated record; WHEN a prepare, connect or fetch succeeds THEN it SHALL
+  emit no span for it.
 - WHEN the parent is remote and unsampled THEN each statement SHALL still give
   exactly one duration point.
 - WHEN the demo runs THEN `go/b.db_client` SHALL pass.
@@ -193,8 +207,9 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   span name, ADR-014 record, legacy-key rule).
 - WHEN a driver statement completes THEN exactly one
   `db.client.operation.duration` point SHALL be exported, in the driver span's
-  context, without `db.operation.name`, with `error.type` = driver code or
-  `_OTHER`, sampled or not; `db.client.response.returned_rows` SHALL NOT be
+  context, sampled or not, with the same label set as the SQLAlchemy path (legacy
+  keys by the opt-in rule, `db.response.status_code` and `error.type` on failure, no
+  `db.operation.name`); `db.client.response.returned_rows` SHALL NOT be
   exported (design SV-D8, Q7).
 - WHEN SQLAlchemy runs over an instrumented driver THEN one statement, a pool
   pre-ping included, SHALL produce one CLIENT span and one point (the SQLAlchemy
@@ -224,8 +239,10 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   carry an owner-ruled gap.
 - WHEN Python runs the probe THEN it SHALL cover raw PyMySQL and SQLAlchemy over
   PyMySQL with `pool_pre_ping=True`.
-- WHEN Go runs the probe THEN it SHALL run a parameterized statement without
-  `interpolateParams` (the `ErrSkip` path).
+- WHEN any language runs the probe THEN its syntax-error statement (1064) SHALL be
+  parameterized.
+- WHEN Go runs the probe THEN it SHALL run these statements without
+  `interpolateParams` (the `ErrSkip` path, the failed PREPARE included).
 
 ### SV10 — Parity, demo, soak inputs and migration notes
 
@@ -237,9 +254,10 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
 - WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B26) under "Breaking — telemetry output changes" and the
+  change (design B1–B30) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
-  prerequisites".
+  prerequisites"; the `url.query` exposure for applications that call otelhttp
+  directly (B27) SHALL be the first Go line, marked as a security note.
 
 ### SV11 — Instrumentation scope name per opt-in package (owner ruling 2026-12-04, R9)
 
@@ -273,7 +291,8 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN an upstream emits further DB CLIENT spans for the same call (per-attempt,
   row iteration, prepare, session reset, connect, pool pre-ping) THEN the helper
   SHALL suppress them, or the owner SHALL rule the gap; findings recorded in
-  design SV-D12 with evidence.
+  design SV-D12 with evidence. A suppressed span SHALL NOT hide a failure: the
+  error still gives a span and a record.
 - WHEN the helper records `db.client.operation.duration` THEN it SHALL record
   one point per API call.
 
@@ -289,9 +308,11 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 
 ### SV14 — Go HTTP telemetry on otelhttp v0.73.0 (owner ruling 2026-12-07)
 
-- WHEN a Go HTTP server span records `url.query` THEN no parameter value SHALL
-  reach the span, a sampler or a processor: every value is `REDACTED` (design
-  SV-D14, Q14); client `url.full` SHALL keep the ten-name redaction (A28, A30).
+- WHEN a server span from `NewHTTPHandler` records `url.query` THEN no parameter
+  value SHALL reach the span, a sampler or a processor: every value is `REDACTED`,
+  and a part whose name may hide one is `REDACTED` as a whole (design SV-D14 item 3;
+  Q14, owner, 2026-12-07). Spans of an application's own otelhttp handler are out
+  of reach and documented (B27). Client spans from `NewHTTPTransport`: `url.full` SHALL keep the ten-name redaction (A28, A30).
 - WHEN a request carries a `traceparent` THEN the Go server span SHALL be
   recorded as a child of it (the redaction SHALL NOT change the provider chosen).
 - WHEN a Go HTTP client request runs THEN the span SHALL be named `{method}`
@@ -300,10 +321,11 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN a Go HTTP server response is a 5xx THEN A40's `error.type` rules SHALL hold,
   and `error.type` SHALL agree with `http.response.status_code`, also when the
   body is sent with `io.Copy`.
-- WHEN `OTEL_HELPER_HTTP_OPT_IN_METRICS` (or the code option) is on THEN Go SHALL
-  record the body sizes as before the bump, and `http.client.active_requests`;
-  WHEN it is off THEN none of them, whatever `OTEL_GO_X_HTTP_METRICS_OPTIN` says;
-  WHEN a handler or transport was built too early for a code option THEN the
+- WHEN Go decides whether an opt-in HTTP metric is recorded THEN the order SHALL be:
+  code option > the user's `OTEL_GO_X_HTTP_METRICS_OPTIN` for the names it lists >
+  `OTEL_HELPER_HTTP_OPT_IN_METRICS` > off; on means the body sizes as before the
+  bump and `http.client.active_requests`.
+- WHEN a handler or transport was built too early for a code option THEN the
   helper SHALL warn once.
 
 ### SV15 — Removed Go migration switches are reported
@@ -328,9 +350,11 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - [ ] SV6 Go tests: capturing meter sees the DB span id (sampled and unsampled);
       SDK `trace_based` test (sampled exemplar = DB span; unsampled none); fake
       driver returning `ErrSkip`; real MySQL parameterized statement (one span,
-      one point); unsampled remote parent (one point per statement); XSAM-order guard; demo `go/b.db_client` pass; A43 closed.
+      one point); `SELEC ?` and a missing table with an argument, sampled and unsampled;
+      fetch and connect errors; unsampled remote parent (one point per statement); XSAM-order guard; demo `go/b.db_client` pass; A43 closed.
 - [ ] SV7 Python tests against real PyMySQL, mysqlclient, psycopg, psycopg2;
-      driver code on the point for sampled and unsampled failures;
+      driver code on the point for sampled and unsampled failures; label set equal
+      to SQLAlchemy's;
       `cursor_factory`, `AsyncConnection`; double-span with `pool_pre_ping` (sync
       and asyncio); instrumented by the application before and after the helper.
 - [ ] SV8 Node.js mysql2 histogram tests against real MySQL.
@@ -342,9 +366,11 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
       owner-ruled gaps.
 - [ ] SV13 Python system-metrics inventory and views; core key inventory.
 - [ ] SV14 Go tests: secrets sweep over a server span and a recording sampler (ten
-      names, `token`, a bare part, `;`); server span under a remote parent; A40,
+      names, `token`, a bare part, `c2VjcmV0LXRva2Vu=`, `a;secretvalue=1`); server span under a remote parent; A40,
       A56, A58 and A30 suites on v0.73.0; `io.Copy` then a late `WriteHeader(500)`;
-      parity `http.server_url_query_redacted` in four languages.
+      parity `http.server_url_query_redacted` in four languages; the opt-in order, a
+      listed subset and a second `Setup` included; `Content-Length: 3` with a longer
+      `io.Copy` source.
 - [ ] SV15 Go tests: one line per switch; `go.memory.used` attributes unchanged.
 - [ ] Independent `code-review` and a refuter per code task
       (`steering/harness-engineering.md`).

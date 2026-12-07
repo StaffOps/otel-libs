@@ -1,7 +1,8 @@
 # MongoDB instrumentation — requirements
 
-**Status**: draft **r4.3 — .NET part (MG-D7) to confirm** (2026-12-07; r4.3
-applies the confirmation review of r4.2, and MG5 gains a recorded .NET gap). r4.1
+**Status**: draft **r4.4 — MG-D7 to confirm** (2026-12-07; r4.4 applies the review
+of r4.3: MG-D7's error rules, and MG4 gains one sentence; r4.3 applied the
+confirmation review of r4.2). r4.1
 (2026-12-05) was reviewed (round 2); r4.2 disposes of every finding (table in
 [tasks.md](tasks.md)). r4.1 applied the two reviews of r4 and recorded the
 owner answers Q15–Q18 of 2026-12-04. r3 had review rounds 1 and 2 and a spot check
@@ -194,7 +195,8 @@ check them.
   code (for a write or bulk-write error the write error with the lowest
   request index, then a write-concern error, then the top-level cause; a code
   of `0` is not a server code) as a decimal string and `error.type` = that
-  string.
+  string. The code, the type and the message SHALL describe the error the caller
+  receives, never an error of an earlier batch or attempt that it does not carry.
 - WHEN a change stream resumes after a failed `getMore` THEN that `getMore`
   span SHALL be a failure, and the resume `aggregate` a new span.
 - WHEN the driver swallows an `abortTransaction` error, or a Go call returns
@@ -284,7 +286,7 @@ check them.
 
 ## Acceptance checklist
 
-- [ ] .NET part of r4.3 (MG-D7) confirmed (r4.2 reviewed 2026-12-07); ADR-017 accepted (2026-11-30) and ADR-018
+- [ ] MG-D7 of r4.4 confirmed (r4.2 and r4.3 reviewed 2026-12-07); ADR-017 accepted (2026-11-30) and ADR-018
       (2026-12-04); owner decisions on the open design questions.
 - [ ] Go, Python, Node.js and .NET packages implemented with tests (≥ 90%).
 - [ ] `mongo_command` parity cases passing in the four languages.

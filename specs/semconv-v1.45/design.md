@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — design
 
-**Status**: r3 — not yet re-reviewed (2026-12-07). Requirements:
+**Status**: r4 — to confirm (2026-12-07). Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Origin: A64,
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R9, R10, R12, R13.
 
@@ -12,6 +12,23 @@ repository tags of contrib v0.72.0 / v0.73.0), XSAM otelsql v0.44.0,
 go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
+
+> *Corrected 2026-12-07 (r4, review of r3; owner answer to Q14):*
+> 1. SV-D7 and SV-D12 omitted XSAM's prepare, rows and connect spans. Errors are
+>    recorded on those spans, so a parameterized MySQL statement the server
+>    rejects at PREPARE would have had no span, point or record (S1). They are
+>    now error-only spans (SV-D7 item 3c).
+> 2. SV-D14 item 3 claimed that no query secret can reach a span. A secret in the
+>    **name** part could (`c2VjcmV0LXRva2Vu=`, `a;secretvalue=1`): rule tightened,
+>    claim narrowed to values (S2). Q14 is decided.
+> 3. SV-D14 item 4 overrode a user's own `OTEL_GO_X_HTTP_METRICS_OPTIN` without a
+>    word (S3).
+> 4. SV-D14 item 2 marked the implicit 200 only after a successful copy; upstream
+>    marks it at the first `Write`, also when that write fails (S4).
+> 5. SV-D8 item 3 left `db.response.status_code` and the legacy keys off the dbapi
+>    point (S5).
+> 6. Breaks for applications that use otelhttp or the log API directly were
+>    missing: B27–B30 (S6).
 
 > *Corrected 2026-12-07 (r3, review round 2; owner ruling on Q13):*
 > 1. **Q13 decided (owner, 2026-12-07): all of Go contrib moves to v0.73.0**,
@@ -492,9 +509,34 @@ core tag, `ci.yml:89-108`; S-M3).
      Such a span is still exported (no status, no exception): for drivers other
      than MySQL, and for MySQL in the cases of a3, this is a recorded residual
      (SV-D12 Go row, Q10).
-   - c. `OmitConnPrepare: true`, so the fallback's internal prepare adds no
-     CLIENT span (SV-D12). Explicit `db.Prepare` calls then have no span either
-     (recorded).
+   - c. **Error-only spans for prepare, rows and connect (S1).** With arguments
+     and no interpolation the exec/query attempt is filtered (item a), and when
+     the server then rejects the PREPARE (1064, 1146, 1054) `database/sql` returns
+     that error at once (`sql.go` `execDC`, `queryDC`): `sql.conn.prepare` is the
+     only place the failure is visible. So `OmitConnPrepare`, `OmitRows` and
+     `OmitConnectorConnect` stay **false**, and the layer handles these three
+     methods. Its `Start` starts no SDK span: it returns the caller's context
+     unchanged and a pending span that keeps the start time and buffers the
+     attributes XSAM sets (`IsRecording` is true, so XSAM sets them whatever the
+     sampler would say).
+     - *No error*: `End` discards it. No span, no point.
+     - *First `RecordError`* (not `ErrSkip`): the layer starts the real CLIENT span
+       through `exclog`, under the caller's context, with the saved start time and
+       the buffered attributes, and forwards `RecordError` (type-only event and the
+       correlated record, sampled or not), the status ERROR, the code attributes
+       and `End`.
+
+     | Method | Span name on error | Duration point on error |
+     |---|---|---|
+     | `sql.conn.prepare` | the statement's summary name (the formatter computes it for this method too) | one, in the span's context, as a failed statement |
+     | `sql.rows` (a failed fetch) | `sql.rows`, as today | none: the statement already has its point (R5) |
+     | `sql.connector.connect` | `sql.connector.connect`, as today | none (R5) |
+
+     A successful explicit `db.Prepare` has no span (recorded). A failed fetch
+     gives a second span for the call, next to the successful query span
+     (recorded exception to SV12). `sql.conn.reset_session` stays omitted:
+     `database/sql` acts only on `ErrBadConn` from it, by taking another
+     connection, and never returns it to the caller as the statement's error.
 4. **Guards.** Tests: capturing meter provider asserting the recording
    context's span id equals the DB span id for sampled and unsampled parents;
    **an unsampled remote parent gives exactly one point per statement** (B1); an
@@ -503,15 +545,24 @@ core tag, `ci.yml:89-108`; S-M3).
    unmarked); a DSN table for the interpolation rule (`/` in the password, `=1`,
    repeated key); a forced wrong prediction (one point); real MySQL with a
    parameterized statement and no `interpolateParams` (one CLIENT span, one
-   point), and with interpolation on and an a3 case; a guard that fails if XSAM changes the order
+   point), and with interpolation on and an a3 case; **real MySQL, one argument,
+   no interpolation: `SELEC ?` (1064) and a `SELECT … WHERE id = ?` on a missing
+   table (1146), each sampled and unsampled: one point and one record with the
+   code, and one ERROR CLIENT span when sampled**; a successful prepare, fetch and
+   connect export nothing extra; a fetch error (fake driver) and a refused port
+   each give one ERROR span and one record, no point; a guard that fails if XSAM changes the order
    (span `End` before its deferred `recordMetric`, `conn.go:105-114`) or stops
    calling `RecordError` for unrecorded spans, or calls the formatter only for
    recording ones.
-5. **Test infrastructure (M5).** `go-tests` has no database today: it gains
-   `depends_on: sql-mysql` and `SQL_TEST_MYSQL` / `SQL_TEST_REQUIRE`, and its
-   command runs `ext/otelsql` (today it runs the core and `ext/otelredis`); the CI
-   Go job gains the same MySQL service. The tests need
-   `github.com/go-sql-driver/mysql`, MPL-2.0, test-only (Q11).
+5. **Test infrastructure (M5).** The real-MySQL tests live in their own module,
+   `go/ext/otelsql/mysqltest` (own `go.mod`, `replace` to the parent), because a
+   test requirement in `ext/otelsql/go.mod` would raise the
+   `github.com/go-sql-driver/mysql` version of every consumer that uses the driver
+   at an older one (minimum version selection; r3 put it there). `go-tests` has no
+   database today: it gains `depends_on: sql-mysql` and `SQL_TEST_MYSQL` /
+   `SQL_TEST_REQUIRE`, and its command runs `ext/otelsql` and this module (today it
+   runs the core and `ext/otelredis`); the CI Go job gains the same MySQL service
+   and the module. The driver is MPL-2.0, test-only (Q11).
 
 **Justification.** XSAM v0.44.0 records with the caller's context captured
 before the span exists (`conn.go:105`, `utils.go:75`) and ends the span first,
@@ -526,11 +577,14 @@ condition.
 work inside it is unmeasured) rather than XSAM's own measurement (Q5). The
 MySQL prediction duplicates a driver condition; a driver change could make it
 wrong (guarded by the real-MySQL test). The residual skip span for other drivers.
+An error-only span is sampled at the error, after the driver call: the driver
+cannot parent its own work to it.
 
 **When it would be wrong.** XSAM adds its own `SpanFilter` needs, stops creating
 statement spans, or releases PR 670.
 
-**Reversal action.** Remove the layer, the filter and the drop rule, set
+**Reversal action.** Remove the layer, the filter and the drop rule (the prepare,
+rows and connect spans come back on success too), set
 `DisableErrSkip` back to true, bump XSAM to the PR 670 release; tests stay.
 
 **Alternatives.** A driver wrapper below XSAM (every optional `database/sql`
@@ -590,8 +644,16 @@ Waiting for PR 670: rejected by R13.
    (`dbapi/__init__.py:830-848,887-910`). The meter wrapper's histogram forwards
    each point to the helper's one histogram (`_sql_metrics._histogram`, scope
    `StaffOps.OtelHelper.Sql`, schema 1.45.0, buckets `0.001 … 10`), without
-   `db.operation.name`, with `error.type` = the driver code, else `_OTHER`. It
-   returns a no-op instrument for `db.client.response.returned_rows` (Q7).
+   `db.operation.name`, and with **the label set the SQLAlchemy path writes to the
+   same histogram** (S5; `_sql_metrics.connection_attributes`, `_record`):
+   `db.system.name`, `db.namespace`, `server.address`, `server.port` (integer); the
+   legacy `db.system` and `db.name` by the database opt-in rule; on failure
+   `error.type` = the driver code, else `_OTHER`, and `db.response.status_code` = the
+   code when there is one. The wrapper builds them with that module's functions
+   instead of copying dbapi's attributes. A test runs the same statement on the
+   same server through raw PyMySQL / psycopg and through SQLAlchemy (explicit port
+   in the URL), successful and failing, in each opt-in mode, and compares the two
+   label sets. It returns a no-op instrument for `db.client.response.returned_rows` (Q7).
 
    *The code at record time.* dbapi records in a `finally` block, before the
    exception leaves the span's `with` block, so `record_exception` has not run
@@ -662,7 +724,8 @@ wrappers: rejected by R12.
 Secrets) in `dev-otel-libs` and one probe image per language as Jobs (the
 `smoke-jobs.sh` pattern). Each probe: `CREATE TABLE`, parameterized `INSERT` and
 `SELECT` (success; Go without `interpolateParams`, the `ErrSkip` path), a
-duplicate-key `INSERT` (1062), a syntax error (1064). Drivers: Go
+duplicate-key `INSERT` (1062), a **parameterized** statement with a syntax error
+(1064; in Go the PREPARE fails, S1). Drivers: Go
 `go-sql-driver/mysql` via `ext/otelsql`; Python raw PyMySQL, mysqlclient, and
 SQLAlchemy over PyMySQL with `pool_pre_ping=True`; Node.js `mysql2`; .NET
 MySqlConnector 2.6.x and 3.0.x. `verify.py mysql --run <id>` with
@@ -780,7 +843,7 @@ planned action, records evidence here, and the owner rules what remains.
 
 | Package | Finding | Evidence | Planned action |
 |---|---|---|---|
-| Go `ext/otelsql` | **Gap.** Spans at the driver-connection level, below `database/sql`'s `ErrBadConn` retry (a retry gives a second span); XSAM defaults emit `sql.rows`, `sql.conn.reset_session`, `sql.conn.prepare`, `sql.connector.connect`; the MySQL `ErrSkip` attempt span (SV-D7) | `sql.go:161`; A43 row (run `20261116t1812`: `sql.conn.query`, `sql.rows`, `reset_session`); `go-sql-driver/mysql` `connection.go:448-450,507-509` | `SpanOptions{OmitRows, OmitConnResetSession, OmitConnPrepare, OmitConnectorConnect: true}`; the SV-D7 `SpanFilter`; per-attempt spans, other drivers' skip spans and MySQL's rare skips with interpolation on (SV-D7 a3) stay gaps unless a `*sql.DB` wrapper is added (Q10) |
+| Go `ext/otelsql` | **Gap.** Spans at the driver-connection level, below `database/sql`'s `ErrBadConn` retry (a retry gives a second span); XSAM defaults emit `sql.rows`, `sql.conn.reset_session`, `sql.conn.prepare`, `sql.connector.connect`; the MySQL `ErrSkip` attempt span (SV-D7) | `sql.go:161`; A43 row (run `20261116t1812`: `sql.conn.query`, `sql.rows`, `reset_session`); `go-sql-driver/mysql` `connection.go:448-450,507-509` | `SpanOptions{OmitConnResetSession: true}` only; `sql.rows`, `sql.conn.prepare` and `sql.connector.connect` become error-only spans in the SV-D7 layer (3c), because their errors are recorded nowhere else; the SV-D7 `SpanFilter`; per-attempt spans, other drivers' skip spans and MySQL's rare skips with interpolation on (SV-D7 a3) stay gaps unless a `*sql.DB` wrapper is added (Q10) |
 | Python SQLAlchemy | one span per cursor execute expected; contrib may create connect spans | unmeasured | measure; suppress connect spans carrying `db.system.name` |
 | Python DB-API | one span per `execute`; under SQLAlchemy and for pre-ping suppressed (SV-D8 item 4) | unmeasured | measure in SM8 |
 | Python redis | contrib wraps `execute_command`, redis-py retries inside it | unmeasured | measure with a forced connection error |
@@ -793,7 +856,9 @@ planned action, records evidence here, and the owner rules what remains.
 **Justification.** Owner ruling; extra CLIENT spans with `db.system.name`
 inflate service-graph database edges and span metrics.
 
-**Trade-offs.** Hidden row-fetch and connect time.
+**Trade-offs.** Hidden row-fetch and connect time when they succeed. The rule for
+every language: suppressing a span must not lose a failure (SM15 tests a failing
+connect and fetch for each package before it suppresses anything).
 
 **When it would be wrong.** A consumer diagnoses pool problems from connect spans.
 
@@ -862,13 +927,20 @@ unless they start with `go/`.
    - *Transport errors*: unchanged (Go type name on span and metric).
    - *Server*: upstream still writes no `error.type`, so the A40 handler
      stays. Its status tracking mirrors upstream's `RespWriterWrapper`, which now
-     also sees `ReadFrom` (`io.Copy`): the helper adds a `ReadFrom` hook that
-     marks an implicit 200 **after** a copy of more than zero bytes (an empty
-     source leaves the status open, as upstream). Without it, a late
-     `WriteHeader(500)` would give `error.type=500` next to status 200. Flush
+     also sees `ReadFrom` (`io.Copy`) and marks the implicit 200 at the first
+     `Write`, also when that write returns `0, err` (`resp_writer_wrapper.go`
+     `Write`, `readFrom`). The helper's `ReadFrom` hook does the same (S4): if no
+     header was written, it copies the first 512 bytes through its own hooked
+     `Write` (`io.Copy` from an `io.LimitReader`, a destination without `ReadFrom`),
+     returns on an error or a shorter source, and only then calls the underlying
+     `ReadFrom`; with the header written it calls `ReadFrom` directly. An empty
+     source writes nothing and leaves the status open. Test: `Content-Length: 3`, a
+     longer source through `io.Copy` (the write fails), then `WriteHeader(500)`:
+     status 200 and no `error.type`, as upstream. Flush
      needs no change: httpsnoop v1.1.0 sends `FlushError` through the `Flush`
      hook. The "`ReadFrom` is not seen" texts change.
-3. **`url.query` on server spans: every value redacted.** v0.72.0 recorded no
+3. **`url.query` on server spans: every value redacted** (Q14, owner, 2026-12-07).
+   v0.72.0 recorded no
    query. v0.73.0 sets `url.query` at span start (`server.go`
    `RequestTraceAttrs`) and redacts five names only: `X-Amz-Signature`,
    `X-Amz-Credential`, `X-Amz-Security-Token`, `sig`, `X-Goog-Signature`. Five of
@@ -879,8 +951,14 @@ unless they start with `go/`.
    - `NewHTTPHandler` passes a new tracer-provider wrapper
      (`otelhttp.WithTracerProvider`). Its `Start` rebuilds the start options (as
      `ext/otelaws/aws.go` `errorSanitizingTracer.Start` does) with `url.query`
-     rewritten: split on `&` only, each `name=value` → `name=REDACTED`, a part
-     without `=` → `REDACTED`. Rewriting before the SDK's `Start` means samplers
+     rewritten: split on `&` only; each part becomes `name=REDACTED`, or
+     `REDACTED` as a whole (S2) when it has no `=`, when the value is empty or only
+     `=` characters (a bare or base64 token: `c2VjcmV0LXRva2Vu=`), or when the text
+     before the first `=` is not `[A-Za-z0-9._~%\[\]-]{1,64}` (so a `;` or `?`, as in
+     `a;secretvalue=1`, always hides the part). `flag=` therefore loses its name.
+     What this guarantees is that **no parameter value** reaches a span; a service
+     that uses a secret as a well-formed parameter *name* with a value still
+     exports that name. Rewriting before the SDK's `Start` means samplers
      and processors never see the raw text either; adding a second attribute
      would not give that.
    - **The provider is chosen before the headers are extracted.** At the
@@ -889,12 +967,21 @@ unless they start with `go/`.
      `trace/noop.go`): reusing `redactingProvider` as committed would drop the
      server span of every request with a `traceparent`, and taking the global
      provider there would ignore a local SDK parent with its own provider. So the
-     outer handler that A67 adds around otelhttp (`contextParentHandler` in
-     `go/parentprovider.go`, uncommitted work read on 2026-12-07) picks the
-     provider with A67's `parentProvider` from the incoming request context and
-     stores it under a private context key, which survives the extraction; the
-     wrapper's `Start` reads it. A67's span replacement is then not needed on the
-     server path; its tests stay green.
+     outer handler that A67 adds around otelhttp (`contextParentHandler`,
+     `go/parentprovider.go`) does the choice. *Checked 2026-12-07 against A67's
+     shape (implemented, under review, not committed):* today it changes the
+     request only when the context holds a valid span that is not an SDK span,
+     replacing it by `globalProviderSpan`, and its comment says that
+     `WithTracerProvider` cannot do this job because the tracer sees the context
+     after extraction. That holds for a tracer that decides by itself, so SM17
+     extends the handler: for **every** request it stores
+     `parentProvider(trace.SpanFromContext(r.Context()))` under a private context
+     key, which survives the extraction, and the wrapper's `Start` reads it (without
+     the key: the global provider). Its `MultipartForm` copy-back then runs for
+     every request; `globalProviderSpan` is no longer needed, since otelhttp does
+     not look at the parent's provider when `WithTracerProvider` is set; the comment
+     is rewritten. A67's tests (remote-only parent, local SDK parent of another
+     provider, a `traceparent` over an SDK parent) stay green unchanged.
    - It returns the SDK span itself, so `ReadOnlySpan` assertions hold.
    - **Client `url.full`** keeps `redactingSpan` and the ten names, because the
      upstream list is shorter. Upstream runs first and also treats `;` and `?`
@@ -904,18 +991,30 @@ unless they start with `go/`.
 4. **Opt-in metrics (A30).** The body sizes are now created only when
    `OTEL_GO_X_HTTP_METRICS_OPTIN` lists them **at construction**
    (`handler.go` `configure`, `transport.go` `applyConfig`, `internal/x/x.go`), so
-   `OTEL_HELPER_HTTP_OPT_IN_METRICS=true` alone would record nothing. The
-   helper switch stays the contract: when it is on, the helper adds
-   `http.server.request.body.size`, `http.server.response.body.size`,
-   `http.client.request.body.size` and the new `http.client.active_requests` to
-   that variable, once per process, keeping the user's entries. `Setup` does it
-   for the resolved option; `NewHTTPHandler` / `NewHTTPTransport` do it when no
-   `Setup` has run and `OTEL_HELPER_HTTP_OPT_IN_METRICS` is true (a package-level
-   client). The remaining case, `WithHTTPOptInMetrics(true)` in code after a
-   handler or transport was built, warns once: those record no opt-in metrics.
-   When the switch is off, the view (`go/metrics.go` `httpOptInMetricsView`) still
-   drops them, even if the user sets the upstream variable. The INFO line
-   "has no `http.server.active_requests` instrument" stays true.
+   `OTEL_HELPER_HTTP_OPT_IN_METRICS=true` alone would record nothing.
+
+   **Order (S3), per metric name**: the code option (`WithHTTPOptInMetrics`, on or
+   off, for all names) > the user's `OTEL_GO_X_HTTP_METRICS_OPTIN`, for the names it
+   lists > `OTEL_HELPER_HTTP_OPT_IN_METRICS`, for all names > off. So a user who
+   lists only `http.server.request.body.size` gets that metric with the helper
+   switch unset or `false`. *(r3 dropped it: the view ignored the variable.)*
+   - The helper reads the user's value **once, before its first write**, and keeps
+     it, so a second `Setup` does not take its own additions for the user's.
+   - When the helper switch turns metrics on, it adds
+     `http.server.request.body.size`, `http.server.response.body.size`,
+     `http.client.request.body.size` and the new `http.client.active_requests` to the
+     variable, once per process, keeping the user's entries. `Setup` does it for
+     the resolved option; `NewHTTPHandler` / `NewHTTPTransport` do it when no `Setup`
+     has run and `OTEL_HELPER_HTTP_OPT_IN_METRICS` is true (a package-level client).
+   - The view (`go/metrics.go` `httpOptInMetricsView`) drops the names the order
+     leaves off, instead of all or none.
+   - `WithHTTPOptInMetrics(true)` in code after the helper built a handler or
+     transport warns once: those record only the names the variable already listed.
+   - **Applications that call otelhttp directly** (documented): upstream reads the
+     variable each time a handler or transport is constructed. One built before
+     `Setup` sees only what the user set; the helper cannot see that and does not
+     warn. Build it after `Setup`, or set the variable in the environment.
+   The INFO line "has no `http.server.active_requests` instrument" stays true.
 5. **Metric attributes: follow upstream, add nothing back.**
    `http.server.request.duration` loses `server.address` / `server.port` (no
    `WithServerName`); `http.client.request.duration` loses `url.scheme` and
@@ -931,7 +1030,7 @@ the metric labels from the demo):
 | Item | Go v0.73.0 + helper | Python | Node.js | .NET |
 |---|---|---|---|---|
 | Client span name | `{method}` | same | same (an extension method stays raw) | same |
-| Server `url.query` | names; every value `REDACTED` | ten names redacted, other values kept | as Python | every value `Redacted` (upstream text) |
+| Server `url.query` | names; every value `REDACTED` (a part that may hide a secret in its name: `REDACTED` as a whole) | ten names redacted, other values kept | as Python | every value `Redacted` (upstream text) |
 | Client `url.full` | ten names; `;` also separates for five of them | ten names | ten names | `?*` |
 | Server duration `server.address` / `.port` | none (new: now equal) | none | none | none |
 | Server and client duration `network.protocol.name` | `http` (Go only) | none | none | none |
@@ -944,12 +1043,13 @@ helper's copies would only drift. `server.address` on a server metric is Opt-In
 in semconv because the client controls `Host`; `url.scheme` on client metrics is
 Opt-In and `server.port` Required (`docs/http/http-metrics.md` v1.45.0:88-89,
 581-587): the new set is the conformant one. Redacting every server query value
-is the only rule under which no inbound query secret can reach a span; .NET
-already does it (owner decision O3), and `url.query` stays present, as semconv
+is the only rule under which no parameter value can reach a span, whatever the
+parameter is called; .NET already does it (owner decision O3), the owner chose it
+for Go (Q14), and `url.query` stays present, as semconv
 requires when a query was received (`http-spans.md:545`).
 
 **Trade-offs.** Go `url.query` shows which parameters came, not their values, and
-differs from Python and Node.js (Q14). The helper writes a process environment
+differs from Python and Node.js (accepted by the owner, Q14). The helper writes a process environment
 variable (precedent: Python `_semconv.py:94`); child processes inherit it, and in
 a cgo program `setenv` can race with C code reading the environment, so it
 happens once, at start-up. The variable is experimental upstream and may be
@@ -965,9 +1065,9 @@ in the wrapper instead, one line; or drop the attribute there. Whole item: pin
 option from git, and remove the server wrapper and the environment write.
 
 **Alternatives.** Rely on upstream's five names: rejected (leaks five contract
-names). The ten names, as Python and Node.js: Q14's other option; rejected as
-the default because it would start exporting unlisted inbound secrets from
-services that export none today. A span processor rewriting `url.query`:
+names). The ten names, as Python and Node.js: rejected by the owner (Q14); it
+would start exporting unlisted inbound secrets from services that export none
+today. A span processor rewriting `url.query`:
 rejected (samplers see the raw value first). Ask users to set
 `OTEL_GO_X_HTTP_METRICS_OPTIN` too: rejected (breaks the A30 switch). Record the
 body sizes in the helper: rejected (principle 7).
@@ -1038,25 +1138,31 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B11 | Node.js mysql2 duration histogram | Node.js | — | new series |
 | B12 | Demo apps write `messaging.system.name` | demo | `span.messaging.system` | `span.messaging.system.name` |
 | B13 | Opt-in scope names `StaffOps.OtelHelper.Sql` / `.Redis` / `.AWS`; Python helper meter renamed | Go, Python, Node.js; .NET per Q9 | `otel_scope_name="github.com/XSAM/otelsql"` etc. | `otel_scope_name="StaffOps.OtelHelper.Sql"` |
-| B14 | Fewer DB CLIENT spans per call (row, connect, prepare, reset, skip, pre-ping) | per SM15 | span counts per `db.system.name` drop | one per call |
+| B14 | Fewer DB CLIENT spans per call (row, connect, prepare, reset, skip, pre-ping); Go keeps the row, connect and prepare spans when they fail | per SM15 | span counts per `db.system.name` drop | one per call |
 | B15 | Go stdout exporter output representation (otel v1.48.0) | Go | per SM2 diff | per SM2 diff |
-| B16 | Go MySQL: no span for the skipped `ErrSkip` attempt; no prepare span | Go | `sql.conn.exec` + `sql.conn.prepare` + `sql.stmt.exec` | `sql.stmt.exec` only |
+| B16 | Go MySQL: no span for the skipped `ErrSkip` attempt; a prepare span only when it fails, named by the statement summary, with a duration point | Go | `sql.conn.exec` + `sql.conn.prepare` + `sql.stmt.exec` | `sql.stmt.exec` only |
 | B17 | Python system metrics renamed (`system.network.connection.count`, `process.unix.file_descriptor.count`, …) | Python | old names | v1.45 names |
 | B18 | .NET requires OpenTelemetry ≥ 1.21 (NU1605 for apps pinning 1.20.x); Go consumers move to otel v1.48.0, contrib v0.73.0, grpc v1.85.0 and, with `ext/otelaws`, aws-sdk-go-v2 v1.49.0 (SV-D1); Go floor 1.26.0 unchanged | .NET, Go | — | — |
 | B19 | `http.server.request.duration` loses `server.address` and `server.port` | Go | `…{server_address="shop.example"}` | `service_name`, `http_route` |
 | B20 | `http.client.request.duration` loses `url.scheme` and gains `server.port` for default ports (80, 443); `server.address` / `server.port` (spans too) follow a `Host` the caller overrides; `error.type` = status code now wins over one in the client Labeler | Go | `…{url_scheme="https"}`; `…{server_port=""}` | `…{server_port="443"}` |
 | B21 | RPC duration buckets 14 → 41: no `le` 0.075, 0.75, 2.5, 7.5; about 2.6 times the series per RPC histogram (SV-D6) | Go | `…_bucket{le="0.75"}` | `…_bucket{le="0.8"}` |
-| B22 | HTTP server spans gain `url.query`, parameter names only: every value is `REDACTED` (SV-D14) | Go | — | `{span.url.query=~".*page=.*"}` |
+| B22 | Server spans from `NewHTTPHandler` gain `url.query`, parameter names only: every value is `REDACTED` (SV-D14). Spans of an application's own otelhttp handler: B27 | Go | — | `{span.url.query=~".*page=.*"}` |
 | B23 | AWS spans gain `aws.sns.topic.arn` (SNS publish) and `db.operation.name` (DynamoDB) | Go | — | new keys |
 | B24 | `error.type` of a single-error `errors.Join` is the inner error's type | Go | `error.type="*errors.joinError"` | the inner type |
 | B25 | `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS` removed: no `process.runtime.go.*` / `runtime.uptime` (off by default since v0.72.0) | Go | `process_runtime_go_goroutines` | `go_goroutine_count` |
 | B26 | `/metrics` scope labels: `otel_scope_version` 0.73.0 and `otel_scope_schema_url` 1.45.0 on the contrib scopes; the runtime scope gains a schema URL, so series restart | Go | matchers on those labels | new values |
+| B27 | **Applications that call `otelhttp` directly, not through the helper. Possible secret exposure**: their server spans gain `url.query` with only five parameter names redacted (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `sig`, `X-Goog-Signature`); any other value (`access_token`, `token`, `code`) is exported. Also: `otelhttp.Transport` no longer exists (compile error), and their client spans are renamed | Go | `*otelhttp.Transport`; `{name="HTTP GET"}` | `http.RoundTripper`; `{name="GET"}`; use `NewHTTPHandler`, or remove `url.query` in the Collector |
+| B28 | `go.opentelemetry.io/otel/log/global` left the log API module for a deprecated module with one planned release: an application that imports it does not build until `go mod tidy` adds it | Go | `global.SetLoggerProvider` | `otel.SetLoggerProvider`, `otel.GetLoggerProvider` |
+| B29 | With the HTTP opt-in metrics on: a new metric `http.client.active_requests` (series per method, `server.address`, `server.port`) | Go | — | `OTEL_HELPER_DISABLED_METRICS=http.client.active_requests` removes it |
+| B30 | Responses sent with `io.Copy` (`ReadFrom`): `http.response.body.size` (span, and metric when on) now counts the copied bytes, and the status is the 200 sent with the first byte, where a later ignored `WriteHeader(500)` used to be recorded with its `error.type` | Go | sizes of 0 or too low | real sizes |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to
 users of a 0.3 release candidate. B4's and B25's second halves matter to 0.2.0
 users who planned to migrate with `rpc/dup` or the runtime variable:
 `CHANGELOG.md:225-226` and `go/README.md:447` advise exactly that and must change.
+B27's `url.query` line is the **first** Go line of the breaking section, marked as
+a security note: the helper cannot redact a span it does not create.
 
 ## Parity cases (reference)
 
