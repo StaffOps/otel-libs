@@ -1791,7 +1791,7 @@ A test holds one stalled hop next to two healthy ones and expects FAIL.
 **9. Brokers.** `demo-kafka` and `demo-rabbitmq` in `dev-otel-libs`, images as
 MX15, pinned by digest, as `Deployment`s with strategy `Recreate` and `emptyDir`,
 like the other backing services.
-- **Kafka**: KRaft, one plaintext listener inside the namespace, no credentials,
+- **Kafka**: KRaft, one plaintext listener inside the namespace, no credentials (accepted by the owner 2026-12-07),
   an explicit heap of 256–384 Mi (the image default is 1 G), short retention by
   time and size.
 - **RabbitMQ**: user and password in a `rabbitmq.conf` from a Secret, mounted as a

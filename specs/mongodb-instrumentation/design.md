@@ -1652,7 +1652,7 @@ channel scope: rejected by Q14.
   name; the initiation is idempotent and runs at every start, because a replaced pod
   has an empty data directory; Ready only when the member is a writable primary. An
   explicit WiredTiger cache of 0.25 GB, the smallest the server accepts; requests
-  and limits `unmeasured`. No credentials, as `demo-kafka`: it holds synthetic
+  and limits `unmeasured`. No credentials (accepted by the owner 2026-12-07), as `demo-kafka`: it holds synthetic
   orders, and a replica set with authentication also needs a key file. That the URI's
   user and password reach no signal stays a package test (MT4–MT9b).
 - **`verify.py demo`** (MX20):
