@@ -5552,6 +5552,40 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **Go `ext/otelsql`: one span and one duration point per statement, and the exemplar opens the statement (2026-12-08, A43, SM7).**
+  - **BREAKING:**
+    - The helper records `db.client.operation.duration` itself, in the
+      statement's span, under the scope `StaffOps.OtelHelper.Sql` (schema URL
+      1.45.0). Labels, unit and buckets are unchanged; series restart where the
+      scope is a label.
+    - `sql.conn.prepare`, `sql.rows` and `sql.connector.connect` spans exist only
+      when they fail; `sql.conn.reset_session` is gone. A failed prepare is named
+      like its statement.
+    - **Error ratios can rise:** a rejected prepare now has a failed point. With
+      go-sql-driver/mysql and no `interpolateParams`, every rejected statement
+      with arguments was missing from the metric.
+    - MySQL: no span for the attempt the driver skips. The driver receives the
+      caller's context in connect and prepare (every driver) and, with MySQL, in
+      `ExecContext` / `QueryContext`: spans of a dialer or a pgx `ConnectTracer`
+      are children of the caller's span.
+    - A driver panic in connect, prepare or a statement is a failed span and
+      record (and point, except for connect), and its text is no longer on the
+      span. A wrapped `driver.ErrSkip`, or one from a prepared statement, is a
+      failure.
+    - Go 1.27 with pgx or go-sql-driver/mysql: a value `Scan` cannot convert is
+      no longer reported as a `sql.rows` failure, and the row's value no longer
+      reaches a log record.
+  - **Known gaps:** one span and point per attempt when `database/sql` retries a
+    bad connection; the skipped attempt's span with drivers other than MySQL;
+    errors from `Rows.NextResultSet`; a panic while rows are read; on Go 1.27,
+    conversion errors of other drivers that convert columns themselves are still
+    reported.
+  - **Fixed:** a failed connection of a driver without `driver.DriverContext`
+    (modernc.org/sqlite) had no span and no record; a failed SQLite row fetch had
+    two records; a `MeterProvider` that could not create the duration histogram
+    made the first query panic.
+  - **Internal:** new test-only module `go/ext/otelsql/mysqltest` (MySQL,
+    PostgreSQL, SQLite), never released.
 - **Node.js: semantic conventions v1.45 (2026-12-08, SM2 Node.js part, SM5).**
   - No dependency range changes; the minimum versions stay.
   - Traces started by Node.js do not carry the W3C random-trace-id flag, so

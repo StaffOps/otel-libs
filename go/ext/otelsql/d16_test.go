@@ -344,12 +344,10 @@ func TestErrorAttributeGetters(t *testing.T) {
 			if tt.code == "" && ok || tt.code != "" && v.AsString() != tt.code {
 				t.Errorf("span db.response.status_code = %q (%v), want %q", v.AsString(), ok, tt.code)
 			}
-			metric := instrumentErrorAttributes(tt.err)
-			if tt.code == "" && len(metric) != 0 {
-				t.Errorf("metric attributes = %v, want none", metric)
-			}
-			if tt.code != "" && (len(metric) != 1 || metric[0].Value.AsString() != tt.code || metric[0].Key != "db.response.status_code") {
-				t.Errorf("metric attributes = %v, want db.response.status_code=%s", metric, tt.code)
+			// The point gets the same attributes (SV-D7), through the notice.
+			notice := errorNotice(tt.err)
+			if notice[0].Key != noticeKey || notice[0].Value.AsString() == noticeSkip || attribute.NewSet(notice[1:]...) != span {
+				t.Errorf("notice = %v, want a failure with the span's attributes %v", notice, span.ToSlice())
 			}
 		})
 	}
@@ -358,15 +356,15 @@ func TestErrorAttributeGetters(t *testing.T) {
 	}
 }
 
-func TestErrSkipGettersReturnNothing(t *testing.T) {
-	for _, err := range []error{driver.ErrSkip, fmt.Errorf("w: %w", driver.ErrSkip)} {
-		if a := spanErrorAttributes(err); a != nil {
-			t.Errorf("span attributes for %v = %v, want none", err, a)
-		}
-		// The metric getter marks ErrSkip so the meter wrapper drops that point (R5).
-		if a := instrumentErrorAttributes(err); len(a) != 1 || a[0] != errSkipMarker {
-			t.Errorf("metric attributes for %v = %v, want the skip marker", err, a)
-		}
+// driver.ErrSkip is a skip only as database/sql reads it, by identity: it
+// returns a wrapped one to the application, so that one is a failure.
+func TestErrSkipIsASkipOnlyByIdentity(t *testing.T) {
+	if a := errorNotice(driver.ErrSkip); len(a) != 1 || a[0] != noticeKey.String(noticeSkip) || recordsError(driver.ErrSkip) {
+		t.Errorf("notice of driver.ErrSkip = %v, want the skip notice alone and no recorded error", a)
+	}
+	wrapped := fmt.Errorf("w: %w", driver.ErrSkip)
+	if a := errorNotice(wrapped); len(a) != 2 || a[0].Value.AsString() != "*fmt.wrapError: w: "+driver.ErrSkip.Error() || a[1].Value.AsString() != "_OTHER" || !recordsError(wrapped) {
+		t.Errorf("notice of a wrapped driver.ErrSkip = %v, want a failure", a)
 	}
 }
 
@@ -424,7 +422,7 @@ func execSpan(t *testing.T, exp *tracetest.InMemoryExporter) tracetest.SpanStub 
 	t.Helper()
 	// The exec span is the query span (design D16, A57: named by its summary
 	// or the pool's fallback, never "sql.conn.exec"): it carries db.query.text,
-	// and no other span of these tests does but sql.conn.prepare.
+	// and no other span of these tests does (a failed prepare would).
 	for _, s := range exp.GetSpans() {
 		set := attribute.NewSet(s.Attributes...)
 		if _, ok := set.Value("db.query.text"); ok && !strings.HasPrefix(s.Name, "sql.") {
@@ -545,8 +543,8 @@ func TestOpenErrSkipLeavesSpanUnsetAndMetricClean(t *testing.T) {
 		t.Fatalf("db.client.operation.duration points = %d, want 1: %v", len(points), points)
 	}
 	for _, p := range points {
-		if p.HasValue(errSkipMarker.Key) {
-			t.Error("the internal skip marker reached the metric")
+		if p.HasValue(noticeKey) {
+			t.Error("the internal notice reached the metric")
 		}
 		for _, k := range []attribute.Key{"error.type", "db.response.status_code"} {
 			if v, ok := p.Value(k); ok {

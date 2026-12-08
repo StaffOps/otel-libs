@@ -590,7 +590,7 @@ defer closeDB() // instead of db.Close(): unregisters the pool-metrics callback,
 |--------|---------------------|
 | `ext/otelaws` | AWS SDK v2 calls (S3, SQS, DynamoDB, …): spans `<Service>.<Operation>`, CLIENT except SQS/SNS send and publish (PRODUCER) and SQS receive (CONSUMER), with the legacy `rpc.system=aws-api`, `rpc.service`, `rpc.method=<Operation>` (`OTEL_SEMCONV_STABILITY_OPT_IN=rpc`: `rpc.system.name`, `rpc.method=<Service>/<Operation>`; `rpc/dup`: both), `server.address`/`server.port` of the request, `messaging.system.name` `aws.sqs` / `aws.sns` plus the older `messaging.system` `aws_sqs` / `aws.sns` (dropped when `OTEL_SEMCONV_STABILITY_OPT_IN` contains `messaging` without `messaging/dup`), `aws.sns.topic.arn` on SNS publish (it holds the AWS account id), `messaging.operation.name` = the AWS operation (`Publish`, `SendMessage`), DynamoDB `db.operation.name` and `db.system.name=aws.dynamodb` plus the legacy `db.system=dynamodb` (same opt-in rule as `ext/otelsql`) |
 | `ext/otelredis` | go-redis commands: spans named by the uppercased command (`SET`, `CLUSTER INFO`; a pipeline `SET GET`; the dial span `connect`) with `db.system.name=redis`, `db.operation.name` as go-redis provides it (`set`), no command values (`db.statement`) and no connection string; `db.client.connections.*` pool metrics (Prometheus `db_client_connections_usage`, `_max`, `_idle_max`, `_idle_min`, `_waits_total`, `_timeouts_total`, `_hits_total`, `_misses_total`, …) |
-| `ext/otelsql` | `database/sql` queries and `db.sql.*` pool metrics. `db.system.name` from the driver: `pgx`, `pgx/v5`, `postgres` → `postgresql`; `sqlite`, `sqlite3` → `sqlite`; `mysql`; `sqlserver`, `mssql` → `microsoft.sql_server`; else `other_sql`. The legacy `db.system` key is emitted too until 1.0, unless `OTEL_SEMCONV_STABILITY_OPT_IN` contains `database` without `database/dup`. `db.namespace` (and legacy `db.name` with the legacy keys) = the database name, see below. Failed operations carry `db.response.status_code` / `error.type`, see below. A pool-metrics registration failure is returned by `Open` (the DB is closed) |
+| `ext/otelsql` | `database/sql`: one CLIENT span and one `db.client.operation.duration` point per statement, the exemplar on that span, and `db.sql.*` pool metrics, see below. `db.system.name` from the driver: `pgx`, `pgx/v5`, `postgres` → `postgresql`; `sqlite`, `sqlite3` → `sqlite`; `mysql`; `sqlserver`, `mssql` → `microsoft.sql_server`; else `other_sql`. The legacy `db.system` key is emitted too until 1.0, unless `OTEL_SEMCONV_STABILITY_OPT_IN` contains `database` without `database/dup`. `db.namespace` (and legacy `db.name` with the legacy keys) = the database name, see below. Failed operations carry `db.response.status_code` / `error.type`, see below. A pool-metrics registration failure is returned by `Open` (the DB is closed) |
 
 #### `ext/otelsql`: `db.namespace` and error attributes (design D16, A38, A44)
 
@@ -656,19 +656,15 @@ A failed operation (status ERROR, no description, as before):
 
 | Driver error | Span | `db.client.operation.duration` |
 |--------------|------|------------|
-| PostgreSQL SQLSTATE (`SQLState()` method: pgx `*pgconn.PgError`, lib/pq `*pq.Error`), accepted as `^[0-9A-Z]{5}$` with at least one digit (`EPIPE` is rejected, and so is an application-defined code of letters only, `RAISE ... USING ERRCODE = 'ABCDE'`: `_OTHER`) | `db.response.status_code` = `error.type` = `23505` | `db.response.status_code=23505`; `error.type` = the Go type name (XSAM's, see the root README gaps) |
-| MySQL server error (`Number` field of a struct named `MySQLError`, go-sql-driver `*mysql.MySQLError`, read by reflection), 1–65535 outside the client range 2000–2999 | `1062` on both | `db.response.status_code=1062`; `error.type` = the Go type name |
-| none of these (connection refused, a client error such as MySQL 2003, SQLite, other databases) | `error.type=_OTHER`, no `db.response.status_code` | `error.type` = the Go type name |
-| `driver.ErrSkip` (go-sql-driver returns it for every statement with arguments when `interpolateParams=false`) | Unset, no attribute, no exception event | no `error.type` (counted as a success) |
+| PostgreSQL SQLSTATE (`SQLState()` method: pgx `*pgconn.PgError`, lib/pq `*pq.Error`), accepted as `^[0-9A-Z]{5}$` with at least one digit (`EPIPE` is rejected, and so is an application-defined code of letters only, `RAISE ... USING ERRCODE = 'ABCDE'`: `_OTHER`) | `db.response.status_code` = `error.type` = `23505` | the same |
+| MySQL server error (`Number` field of a struct named `MySQLError`, go-sql-driver `*mysql.MySQLError`, read by reflection), 1–65535 outside the client range 2000–2999 | `1062` on both | the same |
+| none of these (connection refused, a client error such as MySQL 2003, SQLite, other databases) | `error.type=_OTHER`, no `db.response.status_code` | the same; no point for a failed connection |
+| `driver.ErrSkip` from `ExecContext` / `QueryContext`: not a failure, see below | none with driver `mysql`; else Unset, no attribute, no exception event | none |
 
 The code is searched along the error's `Unwrap` chain (`%w`, `errors.Join`);
 message text never reaches an attribute. Only errors are recorded (PostgreSQL
-warnings and notices are not). The values are written only where none is set:
-XSAM writes neither attribute itself and the helper installs no XSAM
-attributes getter. Exception: XSAM can call the getter twice for one
-`sql.rows` span (from `Next` and from `Close`): the second error's attributes
-overwrite the same keys, so a code-less second error leaves the first
-`db.response.status_code` next to `error.type=_OTHER`.
+warnings and notices are not). A `sql.rows` span can fail in `Next` and again
+in `Close`: the first failure decides its attributes.
 
 **Exception detail goes to a correlated log** ([ADR-014](https://github.com/StaffOps/otel-libs/blob/main/specs/decisions/ADR-014-exception-detail-in-correlated-logs.md), task A36).
 A failed operation's `exception` event keeps only `exception.type` (the
@@ -690,8 +686,8 @@ the error has one, `db.response.status_code` and `error.type` (the same
 values as the span, computed for an unsampled span too), so database records
 can be selected apart from application failure records. A `sql.rows` span
 whose `Next` and `Close` both fail with different errors gives two records;
-the same error recorded twice on one span (pgx returns it from `Rows.Err` and
-`Close`) gives one. A cancellation (`context.Canceled`, a gRPC `Canceled`
+the same failure reported twice on one span (pgx and modernc.org/sqlite return
+it from `Next` and from `Close`) gives one. A cancellation (`context.Canceled`, a gRPC `Canceled`
 status) keeps its type-only event and writes no record, as `WithSpan`. A
 failed query inside your own `WithSpan` gives two records: the database
 span's and the `WithSpan` span's, each in its own span context. The record
@@ -709,18 +705,60 @@ your module graph; the binary links only what is used. Without
 JSON fallback at INFO, so a program that uses `ext/otelsql` without `Setup`
 sees one stdout line per failed operation.
 
-`driver.ErrSkip`, the full story: database/sql retries a skipped
-`ExecContext`/`QueryContext` as prepare + `stmt.exec`/`stmt.query`. The
-skipped attempt is still a near-zero `sql.conn.exec` / `sql.conn.query` span
-and one `db.client.operation.duration` measurement, now Unset and counted as
-a success (before: span ERROR with an exception event; measurement
-`error.type=database/sql/driver.ErrSkip`). With go-sql-driver/mysql and
-`interpolateParams=false`, every statement with arguments adds one such span
-and point: error ratios drop and latency percentiles shift down. Set
-`interpolateParams=true` (one round trip, no prepare; go-sql-driver refuses
-it with some multibyte connection charsets such as BIG5, CP932, GB2312, GBK
-and SJIS), or filter `db_operation_name` / the span name in queries and
-dashboards.
+**One span and one point per statement**
+([specs/semconv-v1.45](https://github.com/StaffOps/otel-libs/blob/main/specs/semconv-v1.45/design.md)
+SV-D7, contract task A43). The helper records `db.client.operation.duration`
+itself, under the scope `StaffOps.OtelHelper.Sql` (schema URL 1.45.0), when the
+statement's span ends and in that span's context: the exemplar of a sampled
+statement is its own span; an unsampled one has a point and no exemplar. The
+value is the span's duration, the buckets are 0.001 … 10 s. XSAM's own points
+are not exported.
+
+- `sql.conn.prepare`, `sql.rows` and `sql.connector.connect` have a span only
+  when they fail, because `database/sql` returns such an error without another
+  call to the driver. A failed prepare is named like its statement and counts as
+  a failed statement; the other two have no point.
+- `sql.conn.reset_session` has no span: `database/sql` acts on its error by
+  taking another connection and never returns it.
+- `sql.conn.begin_tx`, `sql.tx.commit` and `sql.tx.rollback` have spans and no
+  points. `Ping` has neither; a connection it cannot open has the failed span.
+- A panic of the driver in connect, prepare or a statement is a failure there
+  (status ERROR, `error.type=_OTHER`, one record with the panic text) and goes on
+  with the same value. Before, the span was Unset with the panic text on it, and
+  a statement's point was a success.
+- A value that `Scan` cannot convert is **not** a database failure (owner ruling,
+  2026-12-08): no span, no record, and your code gets the error. On Go 1.27
+  pgx and go-sql-driver/mysql convert the columns themselves
+  (`driver.RowsColumnScanner`) and XSAM reports those errors; the helper ignores
+  them, because both drivers read the whole row before. The errors of **another**
+  driver that converts itself, or of a driver that wraps one of these two, are
+  reported on `sql.rows`, with the error's text (which can quote the value) in
+  the record: one of them may be a lost connection, and the error does not tell.
+- Not seen: an error from `Rows.NextResultSet` (XSAM does not record it), a panic
+  while rows are read, and a call `database/sql` ends without the driver (context
+  already done, no free connection).
+
+**The span in the driver's context.** A span that may not exist cannot be given
+to the driver, so connect and prepare (every driver) and `ExecContext` /
+`QueryContext` with driver `mysql` run in the caller's context. Spans started
+from that context (a pgx `ConnectTracer`, a custom dialer) and a driver that logs
+with it use the caller's span: when a connect fails, the dialer's spans are
+siblings of the ERROR `sql.connector.connect` span, not children. A span
+processor that acts on the goroutine while a span runs (profile labels) sees
+nothing for these spans. Prepared statements, and `ExecContext` / `QueryContext`
+with other drivers, run in their own span.
+
+`driver.ErrSkip`: go-sql-driver/mysql returns it for a statement with arguments
+when `interpolateParams` is off, or when it cannot interpolate the statement;
+`database/sql` then prepares and runs it. With driver `mysql` the skipped call
+has no span and no point, so the statement has one of each: the helper starts
+the span of `ExecContext` / `QueryContext` when the driver has answered, with
+the time the call began. With any other driver that skips, the skipped call has no point but
+its span stays, Unset. Only `driver.ErrSkip` itself is a skip: a wrapped one, or
+one from a prepared statement, reaches the application and is a failure.
+
+When `database/sql` repeats a call after `driver.ErrBadConn`, each attempt has
+its own span, point and record.
 
 ([design D14](https://github.com/StaffOps/otel-libs/blob/main/specs/config-contract-v0.3/design.md#d14--go-ext-modules-api-a10-validation),
 [D16](https://github.com/StaffOps/otel-libs/blob/main/specs/config-contract-v0.3/design.md#d16--protocol-span-error-attributes-r12-tasks-a38-a40-a44-a46-a43-upstream))

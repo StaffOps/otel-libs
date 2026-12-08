@@ -153,7 +153,8 @@ func TestSummaryCacheConcurrent(t *testing.T) {
 func TestQuerySpanNamesFormatterAndGetter(t *testing.T) {
 	q := querySpanNames{system: "postgresql", fallback: "demo_go"}
 	ctx := context.Background()
-	for _, m := range []otelsql.Method{otelsql.MethodConnExec, otelsql.MethodConnQuery, otelsql.MethodStmtExec, otelsql.MethodStmtQuery} {
+	for _, m := range []otelsql.Method{otelsql.MethodConnExec, otelsql.MethodConnQuery, otelsql.MethodStmtExec, otelsql.MethodStmtQuery,
+		otelsql.MethodConnPrepare} {
 		if got := q.spanName(ctx, m, "SELECT * FROM orders"); got != "SELECT orders" {
 			t.Errorf("%s name = %q", m, got)
 		}
@@ -167,7 +168,7 @@ func TestQuerySpanNamesFormatterAndGetter(t *testing.T) {
 			t.Errorf("%s attributes without a summary = %v", m, got)
 		}
 	}
-	for _, m := range []otelsql.Method{otelsql.MethodConnPrepare, otelsql.MethodRows, otelsql.MethodConnectorConnect, otelsql.MethodTxCommit} {
+	for _, m := range []otelsql.Method{otelsql.MethodRows, otelsql.MethodConnectorConnect, otelsql.MethodTxCommit} {
 		if got := q.spanName(ctx, m, "SELECT * FROM orders"); got != string(m) {
 			t.Errorf("%s name = %q, want XSAM's", m, got)
 		}
@@ -178,8 +179,8 @@ func TestQuerySpanNamesFormatterAndGetter(t *testing.T) {
 }
 
 // TestOpenNamesQuerySpansBySummary runs real statements (SQLite): the query
-// spans carry db.query.summary and are named by it; the rows span keeps its
-// XSAM name; a text without a summary (VALUES) is named db.system.name
+// spans carry db.query.summary and are named by it, and no other span is
+// emitted for them (SV-D7); a text without a summary (VALUES) is named db.system.name
 // (SQLite: its db.namespace is never a name target).
 func TestOpenNamesQuerySpansBySummary(t *testing.T) {
 	exp, _ := installProviders(t)
@@ -226,10 +227,7 @@ func TestOpenNamesQuerySpansBySummary(t *testing.T) {
 	if !strings.Contains(joined, ",sqlite,") {
 		t.Errorf("no span named sqlite for VALUES (spans %v)", names)
 	}
-	if strings.Contains(joined, ",sql.conn.exec,") || strings.Contains(joined, ",sql.conn.query,") {
-		t.Errorf("a query span kept its XSAM name (spans %v)", names)
-	}
-	if !strings.Contains(joined, ",sql.rows,") {
-		t.Errorf("sql.rows renamed (spans %v)", names)
+	if strings.Contains(joined, "sql.") || len(names) != 6 {
+		t.Errorf("spans = %v, want one per statement and no XSAM name", names)
 	}
 }

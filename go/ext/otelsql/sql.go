@@ -19,16 +19,24 @@
 // error.type: the PostgreSQL SQLSTATE or the MySQL server error number, or
 // error.type=_OTHER without one (design D16).
 //
-// A span that runs a query text (sql.conn.exec, sql.conn.query,
-// sql.stmt.exec, sql.stmt.query in XSAM's terms) carries db.query.summary —
-// the operations and tables of the text in order, as written, at most 255
-// characters, e.g. "INSERT orders" or "SELECT orders customers" — and is
-// named by it (semantic conventions v1.45). Without a summary (an empty or
-// unrecognized text) it is named after db.namespace (not for SQLite), else
-// db.system.name.
-// The text is never used for db.operation.name or db.collection.name. The
-// other spans keep XSAM's names (sql.connector.connect, sql.conn.prepare,
-// sql.rows, sql.conn.reset_session, ...). See design D16, task A57.
+// A statement has one span, which carries db.query.summary — the operations
+// and tables of the text in order, as written, at most 255 characters, e.g.
+// "INSERT orders" or "SELECT orders customers" — and is named by it (semantic
+// conventions v1.45). Without a summary (an empty or unrecognized text) it is
+// named after db.namespace (not for SQLite), else db.system.name.
+// The text is never used for db.operation.name or db.collection.name. See
+// design D16, task A57.
+//
+// Preparing a statement, opening a connection and fetching rows have a span
+// only when they fail: a failed prepare is named like its statement, the
+// others sql.connector.connect and sql.rows. Transactions have
+// sql.conn.begin_tx, sql.tx.commit and sql.tx.rollback. When database/sql
+// repeats a call on another connection (driver.ErrBadConn), each attempt has
+// its own span and point (specs/semconv-v1.45 SV-D7, SV-D12).
+//
+// Each statement adds one point to db.client.operation.duration (scope
+// StaffOps.OtelHelper.Sql) in the context of its span, so an exemplar opens
+// the statement's span (task A43). The value is the span's duration.
 //
 // A failed operation's exception event keeps only exception.type; the
 // error's text and a stack trace go to one ERROR log record in the span's
@@ -110,11 +118,17 @@ func WithDBNamespace(name string) Option {
 // A failed operation's span gets db.response.status_code and error.type set
 // to the PostgreSQL SQLSTATE or the MySQL server error number, else
 // error.type=_OTHER; the duration metric gets the same db.response.status_code
-// and error.type (owner ruling R6, 2026-12-01). driver.ErrSkip is not a
-// failure: the span stays Unset and the skipped call records no point.
-// The duration metric has one point per statement (sql.conn.query,
-// sql.conn.exec, sql.stmt.query, sql.stmt.exec; owner ruling R5) and no
-// db.operation.name (R1; opname.go).
+// and error.type (owner ruling R6, 2026-12-01).
+// The duration metric has one point per statement, a failed prepare included
+// (owner ruling R5), and no db.operation.name (R1).
+// A driver that answers driver.ErrSkip makes database/sql prepare the
+// statement and run it; that is not a failure. The skipped call has no point
+// and, with driver "mysql", no span; with another driver its span stays, Unset.
+//
+// A panic of the driver in connect, prepare or a statement is a failure like
+// an error there; the panic goes on with the same value. A panic while rows
+// are read is not seen. A value that Scan cannot convert is not a failure of
+// the database (scan.go).
 //
 // That span's exception event carries only exception.type (the D15 rule:
 // the first ErrorType() method in the chain, else semconv.ErrorType); the
@@ -147,29 +161,32 @@ func Open(driverName, dataSourceName string, opts ...Option) (db *sql.DB, closeD
 	}
 	names := querySpanNames{system: system, fallback: querySpanName(map[string]string{"db.system.name": system, "db.namespace": ns})}
 	attrs := otelsql.WithAttributes(kv...)
-	db, err = otelsql.Open(driverName, dataSourceName, attrs,
-		// RecordError → a type-only exception event + one correlated ERROR
-		// record (ADR-014, A36). Wraps the global provider as XSAM would read
-		// it, so a pool opened before Setup still follows the helper's.
-		otelsql.WithTracerProvider(exclog.TracerProvider(otel.GetTracerProvider(),
-			// The record names its database and error code (A36 review), sampled or not.
-			exclog.WithRecordAttributes(semconv.DBSystemNameKey.String(system)),
-			exclog.WithErrorAttributes(spanErrorAttributes))),
+	// The global providers as XSAM would read them, wrapped: a pool opened
+	// before Setup still follows the helper's.
+	mp := otel.GetMeterProvider()
+	withMeters := otelsql.WithMeterProvider(noDurationMeterProvider{mp: mp})
+	db, err = openWrapped(driverName, dataSourceName, attrs,
+		otelsql.WithTracerProvider(dbTracerProvider{
+			// RecordError → a type-only exception event + one correlated ERROR
+			// record (ADR-014, A36).
+			TracerProvider: exclog.TracerProvider(otel.GetTracerProvider(),
+				// The record names its database and error code (A36 review), sampled or not.
+				exclog.WithRecordAttributes(semconv.DBSystemNameKey.String(system)),
+				exclog.WithErrorAttributes(spanErrorAttributes)),
+			system:   system,
+			duration: newOperationDuration(mp, kv),
+		}),
 		// Query spans: the semconv name and db.query.summary (design D16, A57).
-		otelsql.WithSpanNameFormatter(names.spanName),
+		otelsql.WithSpanNameFormatter(func(ctx context.Context, method otelsql.Method, query string) string {
+			return encodeSpanName(method, names.spanName(ctx, method, query))
+		}),
 		otelsql.WithAttributesGetter(names.attributes),
-		otelsql.WithSpanOptions(otelsql.SpanOptions{DisableErrSkip: true}),
-		otelsql.WithDisableSkipErrMeasurement(true),
-		otelsql.WithSpanErrorAttributesGetter(spanErrorAttributes),
-		otelsql.WithInstrumentErrorAttributesGetter(instrumentErrorAttributes),
-		// No db.operation.name on the duration metric (owner ruling R1, 2026-12-01):
-		// the global provider as XSAM would read it, wrapped (opname.go).
-		otelsql.WithMeterProvider(noOperationNameMeterProvider{mp: otel.GetMeterProvider()}),
+		withMeters,
 	)
 	if err != nil {
 		return nil, nil, err
 	}
-	reg, err := otelsql.RegisterDBStatsMetrics(db, attrs)
+	reg, err := otelsql.RegisterDBStatsMetrics(db, attrs, withMeters)
 	if err != nil {
 		_ = db.Close()
 		return nil, nil, fmt.Errorf("otelsql: register db.sql pool metrics for driver %q: %w", driverName, err)
@@ -177,12 +194,52 @@ func Open(driverName, dataSourceName string, opts ...Option) (db *sql.DB, closeD
 	return db, func() error { return errors.Join(reg.Unregister(), db.Close()) }, nil
 }
 
+// openWrapped is otelsql.Open with the span and error options of the driver,
+// except that a driver without driver.DriverContext (modernc.org/sqlite,
+// lib/pq) gets a connector too: XSAM reports a failed connection only for a
+// connector.
+func openWrapped(driverName, dataSourceName string, opts ...otelsql.Option) (*sql.DB, error) {
+	// As XSAM does: sql.Open is the only way to the registered driver.
+	plain, err := sql.Open(driverName, dataSourceName)
+	if err != nil {
+		return nil, err
+	}
+	d := plain.Driver()
+	if err := plain.Close(); err != nil {
+		return nil, err
+	}
+	var connector driver.Connector = dsnConnector{driver: d, dsn: dataSourceName}
+	if dc, ok := d.(driver.DriverContext); ok {
+		if connector, err = dc.OpenConnector(dataSourceName); err != nil {
+			return nil, err
+		}
+	}
+	opts = append(opts,
+		// The errors of prepare, rows and connect are recorded nowhere else, so
+		// their spans are not omitted here: the span layer drops the successful
+		// ones. database/sql acts on a ResetSession error itself (it takes
+		// another connection) and never returns it.
+		otelsql.WithSpanOptions(otelsql.SpanOptions{OmitConnResetSession: true, RecordError: recordsError}),
+		otelsql.WithSpanErrorAttributesGetter(errorGetter(d)))
+	return otelsql.OpenDB(connector, opts...), nil
+}
+
+// dsnConnector opens connections as database/sql does for a driver without
+// driver.DriverContext.
+type dsnConnector struct {
+	driver driver.Driver
+	dsn    string
+}
+
+func (c dsnConnector) Connect(context.Context) (driver.Conn, error) { return c.driver.Open(c.dsn) }
+func (c dsnConnector) Driver() driver.Driver                        { return c.driver }
+
 // querySpanNames names the query spans of one pool (design D16, amendment
-// of 2026-12-01, task A57): the spans of the four methods that run a query
-// text get db.query.summary (querySummary) and that summary as their name,
-// else the pool's fallback name (querySpanName: db.namespace, else
-// db.system.name). The other spans (connect, prepare, begin_tx, commit,
-// rollback, rows, ping, reset_session) keep XSAM's method names.
+// of 2026-12-01, task A57): the spans of the methods that have a query text
+// get db.query.summary (querySummary) and that summary as their name, else
+// the pool's fallback name (querySpanName: db.namespace, else
+// db.system.name). The other spans (connect, begin_tx, commit, rollback,
+// rows) keep XSAM's method names.
 type querySpanNames struct {
 	system   string
 	fallback string
@@ -190,15 +247,16 @@ type querySpanNames struct {
 
 func isQueryMethod(m otelsql.Method) bool {
 	switch m {
-	case otelsql.MethodConnExec, otelsql.MethodConnQuery, otelsql.MethodStmtExec, otelsql.MethodStmtQuery:
+	case otelsql.MethodConnExec, otelsql.MethodConnQuery, otelsql.MethodStmtExec, otelsql.MethodStmtQuery,
+		otelsql.MethodConnPrepare:
 		return true
 	}
 	return false
 }
 
-// spanName is the XSAM span name formatter. XSAM calls it for every query
-// span, sampled or not (utils.go:133, before IsRecording); the summary cache
-// (summaries) keeps a repeated text to one parse.
+// spanName is the span name of a method. XSAM calls its formatter for every
+// span, sampled or not; the summary cache (summaries) keeps a repeated text to
+// one parse.
 func (q querySpanNames) spanName(_ context.Context, method otelsql.Method, query string) string {
 	if !isQueryMethod(method) {
 		return string(method)
@@ -209,8 +267,8 @@ func (q querySpanNames) spanName(_ context.Context, method otelsql.Method, query
 	return q.fallback
 }
 
-// attributes is the XSAM span attributes getter (called only for a recording
-// span): db.query.summary on a query span that has one.
+// attributes is the XSAM span attributes getter: db.query.summary on a query
+// span that has one.
 func (q querySpanNames) attributes(_ context.Context, method otelsql.Method, query string, _ []driver.NamedValue) []attribute.KeyValue {
 	if !isQueryMethod(method) {
 		return nil
@@ -221,39 +279,20 @@ func (q querySpanNames) attributes(_ context.Context, method otelsql.Method, que
 	return nil
 }
 
-// spanErrorAttributes is the XSAM span error getter. XSAM calls it for every
-// non-nil error while the span records, before SetStatus. XSAM itself writes
-// neither attribute and the helper's attributes getter writes only
-// db.query.summary, so on a statement span they are absent when it runs (design D16 "only if absent").
-// The sql.rows span is the exception: XSAM can call the getter twice for it,
-// from Next (rows.go:173) and from Close (rows.go:149, XSAM v0.44.0). The
-// second error's attributes overwrite the same keys, so a code-less second
-// error leaves the first db.response.status_code next to error.type=_OTHER.
-func spanErrorAttributes(err error) []attribute.KeyValue {
-	if errors.Is(err, driver.ErrSkip) {
-		return nil // not a failure; XSAM calls the getter regardless of DisableErrSkip
-	}
+// spanErrorAttributes are the D16 error attributes of err, for the span, its
+// record and its point: the accepted code as db.response.status_code and
+// error.type, else error.type=_OTHER. An error whose own methods panic counts
+// as one without a code.
+func spanErrorAttributes(err error) (attrs []attribute.KeyValue) {
+	defer func() {
+		if recover() != nil {
+			attrs = []attribute.KeyValue{semconv.ErrorTypeOther}
+		}
+	}()
 	if code, ok := responseStatusCode(err); ok {
 		return []attribute.KeyValue{semconv.DBResponseStatusCode(code), semconv.ErrorTypeKey.String(code)}
 	}
 	return []attribute.KeyValue{semconv.ErrorTypeOther}
-}
-
-// instrumentErrorAttributes is the XSAM metric error getter: the accepted
-// code as db.response.status_code. XSAM appends its own error.type (the Go
-// type name) after this output; the helper's meter wrapper replaces it with
-// the code, else _OTHER (owner ruling R6, opname.go). driver.ErrSkip gets the
-// internal skip marker: database/sql retries the statement through
-// prepare + stmt, which records the statement's point, so the wrapper drops
-// the skipped one (one point per statement, R5).
-func instrumentErrorAttributes(err error) []attribute.KeyValue {
-	if errors.Is(err, driver.ErrSkip) {
-		return []attribute.KeyValue{errSkipMarker}
-	}
-	if code, ok := responseStatusCode(err); ok {
-		return []attribute.KeyValue{semconv.DBResponseStatusCode(code)}
-	}
-	return nil
 }
 
 // trimChars is the contract trim set (design D1 "Trimmed character set"): not
@@ -288,6 +327,9 @@ func legacyKeysEnabled() bool {
 	}
 	return dup || !stable
 }
+
+// systemMySQL is the db.system.name of driver "mysql" (go-sql-driver/mysql).
+var systemMySQL = semconv.DBSystemNameMySQL.Value.AsString()
 
 // systemName is the db.system.name value systemAttributes uses for driverName.
 func systemName(driverName string) string {

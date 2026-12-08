@@ -57,7 +57,7 @@ CI green.
 
 Each `ext/*` module has its own `go.mod` and tests (no network: in-memory
 SQLite and a fake `database/sql` driver, `miniredis`, an SQS client on a stub
-HTTP transport):
+HTTP transport). `ext/otelsql/mysqltest` is the exception, below:
 
 ```bash
 docker run --rm -v "$(pwd)/go:/src:ro" -w /src golang:1.26 sh -c '
@@ -65,6 +65,20 @@ docker run --rm -v "$(pwd)/go:/src:ro" -w /src golang:1.26 sh -c '
     (cd "$d" && go vet ./... && go test -race ./...) || exit 1
   done'
 ```
+
+`ext/otelsql/mysqltest` tests `ext/otelsql` against real MySQL, PostgreSQL and
+SQLite. It is a module of its own, never released, so that the drivers stay out
+of `ext/otelsql/go.mod` (go-sql-driver/mysql is MPL-2.0 and approved for tests
+only). The `go-tests` service runs it, with the databases it starts; stop them
+afterwards:
+
+```bash
+docker compose -f testing/docker-compose.yml run --rm go-tests
+docker compose -f testing/docker-compose.yml stop fakeotlp-go redis-test sql-mysql sql-postgres
+```
+
+`SQL_TEST_MYSQL` and `SQL_TEST_POSTGRES` name the servers; without one its tests
+are skipped, or fail with `SQL_TEST_REQUIRE=1`.
 
 ## Examples (build + vet)
 
@@ -127,6 +141,8 @@ docker compose -f testing/docker-compose.yml --profile e2e stop collector
 | `parity_test.go`, `parity_match_test.go` | Parity fixture runner and its expectation matcher. D16 (2026-11-18, A46): the `http_server` input `response_status`, the snapshot fields `server_span_error_type` / `client_span_error_type` (`paritySpanErrorType`) and the bufconn handler's FailedPrecondition and Internal methods; the four cases `http.server_5xx_error_type`, `grpc.client_failed_precondition_error_type`, `grpc.server_internal_error_type`, `grpc.server_not_found_no_error_type` pass. Review round (2026-11-18): the negative cases `http.server_4xx_no_error_type` and `grpc.server_ok_no_error_type` pass; a non-string `error.type` is reported as `<non-string:T>` (`errorTypeValue`); `response_status` is checked as written (`c.raw` decoded with `UseNumber`, `TestParityResponseStatusLiteral`: integer literals 200–599 only, `500.0` and `5e2` rejected); unset, the handler writes no explicit status, as before |
 | `ext/otelsql/sql_test.go` | `db.system.name` mapping, legacy `db.system` and `OTEL_SEMCONV_STABILITY_OPT_IN`, `closeDB` unregistering pool metrics |
 | `ext/otelsql/d16_test.go` | D16 / R12 (A38, A44): DSN parse table (PostgreSQL URL and keyword, quoted and escaped values, MySQL with `/` in the password, SQL Server URL / ADO / ODBC, SQLite, garbage), `WithDBNamespace` > DSN > `PGDATABASE` (pgx, pgx/v5, postgres, postgresql; not mysql), the unknown-namespace stderr line (driver only, no DSN) and none for sqlite/sqlite3, legacy `db.name` and `OTEL_SEMCONV_STABILITY_OPT_IN=database`; error getter table (pgx-shaped, wrapped, application SQLSTATE, `EPIPE` and other rejected shapes, MySQL 1062 / value / wrapped / joined, 2003 / 2013 / 2000–2999 bounds, nil pointer, plain error); a fake driver: 23505 / 1062 / code-less on span and `db.client.operation.duration`, no message text in attributes, `driver.ErrSkip` → Unset span and no `error.type` / status code on span and metric; a real SQLite failure through `Open` (`_OTHER`, no namespace); fix round 1: `TestNamespaceNeverLeaksSecrets` (URL userinfo with `/`, `?`, `#`, an empty `dbname=`, MySQL without `/dbname`, ADO/ODBC braces and quotes: no fragment of the secret or the host), pgx `database=` aliases, `service=` skipping `PGDATABASE`, invalid names rejected, the line once per driver name, `FuzzNamespacePassword` (seeds run in every `go test`; `go test -fuzz FuzzNamespacePassword` to explore); fix round 2: `@` in the URL query or fragment (`?password=p@ss/…`, `#frag@x/…`, SQL Server `&password=a@b?database=…`), a base64 `password=abc123==`, MySQL `u:a/b`; round 3: MySQL `/orders`, an empty `?dbname=` / `?database=`, the `%2F` socket host (with and without a password) |
+| `ext/otelsql/spans_test.go`, `ext/otelsql/opname_test.go` | specs/semconv-v1.45 SV-D7, SV-D12 (A43). A table of calls on a scripted driver, sampled and under an unsampled remote parent: spans, points by `error.type`, records, and the span each point is recorded in; `driver.ErrSkip` (driver `mysql`, another driver, wrapped, from a statement, errors the driver returns before it would skip), failed prepare, fetch and connect (also for a driver without `DriverContext`), `ErrBadConn`, cancellation; the exemplar is the statement's span; unit, buckets, labels and scope of the instrument; the span in the driver's context for connect, exec, prepare and stmt; a late span covers its call; driver panics, and where they are seen; the driver's error values unchanged; 20,000 calls with a flat heap; concurrent use; the order of XSAM's calls (`TestXSAMContract`: a failure there means the layer needs a review for a new XSAM) |
+| `ext/otelsql/mysqltest/` | Real databases: for each call of an application the histogram's count, the spans and the records (MySQL with and without `interpolateParams`, PostgreSQL, SQLite; sampled and not); MySQL errors that come before the skip; the drivers' error types and results; the exemplar in an OTLP request; `scan_test.go`: a value `Scan` cannot convert gives no failed span and no record, on every Go version; `scan_go1.27_test.go` (Go 1.27 only): after such an error a server error, a lost connection, a deadline and a cancellation are still reported, a statement that fails inside a Scanner too, and every `ScanColumn` error of an unknown driver; 20,000 calls with traces disabled, `OTEL_SDK_DISABLED=true`, unsampled, and the application's no-op providers |
 | `ext/otelsql/corequery_test.go`, `ext/check-core.sh` | The core this module requires redacts `url.query` (`NewHTTPHandler`); the script runs the module's tests without the `replace`, against the required core version. Run it before pushing a `go/ext/<module>/v*` tag |
 | `ext/otelredis/redis_test.go` | Spans without command values, `db.system.name=redis`, pool metrics |
 | `ext/otelaws/aws_test.go`, `ext/otelaws/messaging_test.go` | AWS SDK v2 middleware spans (semconv v1.45); `messaging.system.name` / `messaging.system` per `OTEL_SEMCONV_STABILITY_OPT_IN`, a messaging span recognized by either key and spelling, `aws.sns.topic.arn`, DynamoDB `db.operation.name` |

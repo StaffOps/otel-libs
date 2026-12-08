@@ -900,19 +900,29 @@ after `db.namespace` (not for SQLite), else `db.system.name`. Only the first
 65 536 characters of a statement are read, and a `'…'` string (or a MySQL
 `"…"` string) with a backslash ends what is read, in every dialect (fail
 closed: whether the backslash escapes the quote depends on server settings). Summaries of statements up to
-4 KiB are cached (512 entries), so a repeated statement is parsed once. Before A57 they were
-`sql.conn.exec` / `sql.conn.query`; the other XSAM spans keep their names
-(`sql.conn.prepare`, `sql.rows`, `sql.connector.connect`,
-`sql.conn.reset_session`, `sql.conn.begin_tx`, `sql.tx.commit`). The
-duration metric has one point per statement (owner rulings of 2026-12-01): only
-`sql.conn.query`, `sql.conn.exec`, `sql.stmt.query` and `sql.stmt.exec` are
-measured — connect, ping, prepare, reset_session, begin_tx, commit, rollback and
-rows are spans only — and the point has no `db.operation.name` (the method stays
-the span name). A call the driver answers with `driver.ErrSkip` records no
-point; database/sql's prepared retry records the statement's. So row-iteration
-errors (`sql.rows`) and commit / rollback failures are on their spans only,
-not on the metric, and a point covers the statement until its rows are
-returned, not their reading.
+4 KiB are cached (512 entries), so a repeated statement is parsed once.
+
+Each statement has **one span** and **one point** of
+`db.client.operation.duration`, sampled or not (specs/semconv-v1.45 SV-D7). The
+point is recorded in the statement's span, so an exemplar in Grafana opens the
+query, not the request around it; exemplars are exported over OTLP, not on
+`/metrics`. The value is the span's duration: until the rows are returned, not
+their reading. The metric has no `db.operation.name`.
+
+Other database work shows up like this:
+
+| What | Span | Point |
+|------|------|-------|
+| `db.Prepare`, or a prepare `database/sql` makes itself | only when it fails, named like the statement | only when it fails |
+| Opening a connection | only when it fails: `sql.connector.connect` | no |
+| Reading rows | only when it fails: `sql.rows`, next to the query's span. A value `Scan` cannot convert is not a failure (exception: Go 1.27 with a driver other than pgx and go-sql-driver/mysql that converts columns itself) | no (the statement has its own) |
+| Transactions | `sql.conn.begin_tx`, `sql.tx.commit`, `sql.tx.rollback` | no |
+| `db.Ping` on an open connection, resetting a pooled connection | no | no |
+| A call `database/sql` ends itself: the context is already done, or no connection became free in time | no | no; see the `db.sql.connection.wait*` metrics |
+
+When a connection turns out to be bad, `database/sql` repeats the call on
+another one; every attempt that reached the driver has its own span, point and,
+if it failed, record.
 
 SQL spans and metrics carry `db.namespace` (design D16): the
 `WithDBNamespace` name, else the database parsed from a PostgreSQL URL or
@@ -945,10 +955,10 @@ the logs (Grafana: Tempo → Loki). Example stdout line (shortened):
 {"time":"…","level":"ERROR","msg":"ERROR: duplicate key value violates unique constraint \"u\" (SQLSTATE 23505)","logger":"otel-helper","trace_id":"4bf9…","span_id":"00f0…","exception.type":"*pgconn.PgError","exception.message":"…","exception.stacktrace":"goroutine 1 [running]:\ngithub.com/XSAM/otelsql.recordSpanError(…)…","db.system.name":"postgresql","db.response.status_code":"23505","error.type":"23505"}
 ```
 
-`driver.ErrSkip` (go-sql-driver, `interpolateParams=false`) no longer marks
-the span ERROR or the measurement failed; the skipped attempt still records a
-near-zero span and point before the prepare + `stmt.exec` retry, which
-lowers error ratios and latency percentiles. Prefer `interpolateParams=true`.
+go-sql-driver/mysql without `interpolateParams=true` answers a statement with
+arguments with `driver.ErrSkip`, and `database/sql` prepares and runs it. You
+see that as one statement: one span, one point.
+`interpolateParams=true` still saves the round trip.
 Names that look like credentials or hosts are never used, the line is
 written once per driver name, and `service=` DSNs skip `PGDATABASE`. Full rules: the
 [README](README.md#extotelsql-dbnamespace-and-error-attributes-design-d16-a38-a44).

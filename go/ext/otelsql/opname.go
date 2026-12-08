@@ -2,100 +2,85 @@ package otelsql
 
 import (
 	"context"
+	"slices"
+	"time"
 
-	"github.com/XSAM/otelsql"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/embedded"
+	"go.opentelemetry.io/otel/metric/noop"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/semconv/v1.45.0/dbconv"
 )
 
-// operationDurationName is the semconv database duration instrument XSAM
-// records (dbconv.ClientOperationDuration).
+// operationDurationName is the semconv database duration instrument.
 const operationDurationName = "db.client.operation.duration"
 
-// errSkipMarker marks an XSAM measurement of a call that returned
-// driver.ErrSkip (instrumentErrorAttributes); the wrapper drops it and the
-// key never reaches an exporter.
-var errSkipMarker = attribute.Bool("otelhelper.internal.errskip", true)
+// scopeName is the instrumentation scope of the instruments this package owns
+// (specs/semconv-v1.45 SV-D11).
+const scopeName = "StaffOps.OtelHelper.Sql"
 
-// statementMethods are the XSAM methods that run one statement: the only ones
-// kept on the duration metric (owner ruling R5 of 2026-12-01), so it has one
-// point per statement, as Python, Node.js and .NET.
-var statementMethods = map[string]bool{
-	string(otelsql.MethodConnQuery): true, string(otelsql.MethodConnExec): true,
-	string(otelsql.MethodStmtQuery): true, string(otelsql.MethodStmtExec): true,
+// operationDuration is the helper's db.client.operation.duration histogram of
+// one pool. The span layer records one point per statement in the context of
+// its span (spans.go). Its attributes are the pool's (owner rulings R1, R5 and
+// R6 of 2026-12-01): no db.operation.name; on a failure
+// db.response.status_code when the server sent a code, and error.type = that
+// code, else _OTHER, as on the span.
+type operationDuration struct {
+	hist    metric.Float64Histogram
+	base    []attribute.KeyValue
+	success []metric.RecordOption // base as a set, built once
 }
 
-// noOperationNameMeterProvider is the MeterProvider handed to XSAM (contract
-// design D16 amendment "SQL duration metric in Go and Node.js", owner rulings
-// R1, R5, R6 of 2026-12-01). XSAM v0.44.0 appends db.operation.name = its
-// method name (sql.conn.query, sql.rows, ...) and error.type = the Go error
-// type name after every getter (utils.go:70-72), so no option changes them.
-// The db.client.operation.duration histogram of its meters records each
-// measurement again, same context (the exemplar):
-//   - only for the statement methods (statementMethods); connect, ping,
-//     prepare, reset_session, begin_tx, commit, rollback and rows record nothing;
-//   - without db.operation.name (R1);
-//   - with error.type = db.response.status_code (the SQLSTATE or MySQL error
-//     number the helper's getter adds), else _OTHER (R6, the D16 span rule).
-//
-// Every other instrument and attribute is passed through. A view could not do
-// it: one stream per matching view would bring the instrument back when
-// OTEL_HELPER_DISABLED_METRICS drops it.
-type noOperationNameMeterProvider struct {
+func newOperationDuration(mp metric.MeterProvider, base []attribute.KeyValue) *operationDuration {
+	d, err := dbconv.NewClientOperationDuration(
+		mp.Meter(scopeName, metric.WithSchemaURL(semconv.SchemaURL)),
+		metric.WithExplicitBucketBoundaries(0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10))
+	base = slices.Clone(base) // NewSet sorts its argument
+	var hist metric.Float64Histogram = noop.Float64Histogram{}
+	if err != nil {
+		diagLogger.Error("otelhelper: "+operationDurationName+" is not recorded: the instrument could not be created", "error", err)
+	} else if h := d.Inst(); h != nil {
+		hist = h
+	}
+	return &operationDuration{
+		hist: hist, base: base,
+		success: []metric.RecordOption{metric.WithAttributeSet(attribute.NewSet(base...))},
+	}
+}
+
+// record adds the point of one statement; failure is nil for a success.
+func (d *operationDuration) record(ctx context.Context, elapsed time.Duration, failure []attribute.KeyValue) {
+	opts := d.success
+	if failure != nil {
+		kvs := append(d.base[:len(d.base):len(d.base)], failure...)
+		opts = []metric.RecordOption{metric.WithAttributeSet(attribute.NewSet(kvs...))}
+	}
+	d.hist.Record(ctx, elapsed.Seconds(), opts...)
+}
+
+// noDurationMeterProvider is the MeterProvider handed to XSAM. XSAM records
+// its own db.client.operation.duration for every method it wraps, in the
+// caller's context; the helper's histogram replaces it, so its meters return
+// a no-op one. Every other instrument is passed through.
+type noDurationMeterProvider struct {
 	embedded.MeterProvider
 	mp metric.MeterProvider
 }
 
-func (p noOperationNameMeterProvider) Meter(name string, opts ...metric.MeterOption) metric.Meter {
-	return noOperationNameMeter{Meter: p.mp.Meter(name, opts...)}
+func (p noDurationMeterProvider) Meter(name string, opts ...metric.MeterOption) metric.Meter {
+	return noDurationMeter{Meter: p.mp.Meter(name, opts...)}
 }
 
-// noOperationNameMeter wraps only Float64Histogram; the embedded Meter
+// noDurationMeter replaces only the duration histogram; the embedded Meter
 // provides every other method unchanged.
-type noOperationNameMeter struct {
+type noDurationMeter struct {
 	metric.Meter
 }
 
-func (m noOperationNameMeter) Float64Histogram(name string, opts ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
-	h, err := m.Meter.Float64Histogram(name, opts...)
-	if err != nil || name != operationDurationName {
-		return h, err
+func (m noDurationMeter) Float64Histogram(name string, opts ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
+	if name == operationDurationName {
+		return noop.Float64Histogram{}, nil
 	}
-	return noOperationNameHistogram{Float64Histogram: h}, nil
-}
-
-type noOperationNameHistogram struct {
-	metric.Float64Histogram
-}
-
-func (h noOperationNameHistogram) Record(ctx context.Context, value float64, opts ...metric.RecordOption) {
-	set := metric.NewRecordConfig(opts).Attributes()
-	method, ok := set.Value(semconv.DBOperationNameKey)
-	if !ok {
-		// Not XSAM's measurement shape: passed through.
-		h.Float64Histogram.Record(ctx, value, opts...)
-		return
-	}
-	if !statementMethods[method.AsString()] || set.HasValue(errSkipMarker.Key) {
-		return
-	}
-	code, hasCode := set.Value(semconv.DBResponseStatusCodeKey)
-	kvs := make([]attribute.KeyValue, 0, set.Len())
-	for iter := set.Iter(); iter.Next(); {
-		kv := iter.Attribute()
-		switch kv.Key {
-		case semconv.DBOperationNameKey:
-			continue
-		case semconv.ErrorTypeKey:
-			if hasCode {
-				kv = semconv.ErrorTypeKey.String(code.AsString())
-			} else {
-				kv = semconv.ErrorTypeOther
-			}
-		}
-		kvs = append(kvs, kv)
-	}
-	h.Float64Histogram.Record(ctx, value, metric.WithAttributeSet(attribute.NewSet(kvs...)))
+	return m.Meter.Float64Histogram(name, opts...)
 }

@@ -2,12 +2,15 @@ package otelsql
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -68,9 +71,8 @@ func TestDurationMetricHasNoOperationName(t *testing.T) {
 	}
 }
 
-// The wrapper keeps the measurement's context: the exemplar is the span the
-// measurement was taken in (A43 unchanged).
-func TestDurationMetricKeepsExemplarContext(t *testing.T) {
+// Task A43: the exemplar is the statement's own span, not its parent.
+func TestDurationExemplarIsTheStatementSpan(t *testing.T) {
 	exp, reader := installProviders(t)
 	db, closeDB, err := Open("sqlite", ":memory:")
 	if err != nil {
@@ -83,176 +85,100 @@ func TestDurationMetricKeepsExemplarContext(t *testing.T) {
 	}
 	parent.End()
 
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(context.Background(), &rm); err != nil {
-		t.Fatal(err)
-	}
-	spanIDs := map[string]bool{}
-	for _, s := range exp.GetSpans() {
-		spanIDs[s.SpanContext.SpanID().String()] = true
-	}
+	statement := execSpan(t, exp)
 	found := 0
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			h, isHist := m.Data.(metricdata.Histogram[float64])
-			if !isHist || m.Name != operationDurationName {
-				continue
+	for _, dp := range durationData(t, reader) {
+		for _, ex := range dp.Exemplars {
+			found++
+			if got, want := hex.EncodeToString(ex.SpanID), statement.SpanContext.SpanID().String(); got != want {
+				t.Errorf("exemplar span = %s, want the statement span %s (the parent is %s)", got, want, parent.SpanContext().SpanID())
 			}
-			for _, dp := range h.DataPoints {
-				for _, ex := range dp.Exemplars {
-					found++
-					if got := string(ex.TraceID); len(got) == 0 {
-						t.Error("exemplar without trace id")
-					}
-					var sid [8]byte
-					copy(sid[:], ex.SpanID)
-					if !spanIDs[spanIDString(sid)] {
-						t.Errorf("exemplar span %x is not a recorded span", ex.SpanID)
-					}
-				}
+			if got, want := hex.EncodeToString(ex.TraceID), statement.SpanContext.TraceID().String(); got != want {
+				t.Errorf("exemplar trace = %s, want %s", got, want)
 			}
 		}
 	}
-	if found == 0 {
-		t.Error("no exemplar on db.client.operation.duration")
+	if found != 1 {
+		t.Errorf("%d exemplars on db.client.operation.duration, want 1", found)
 	}
 }
 
-func spanIDString(b [8]byte) string {
-	const hex = "0123456789abcdef"
-	out := make([]byte, 16)
-	for i, c := range b {
-		out[2*i], out[2*i+1] = hex[c>>4], hex[c&0x0f]
-	}
-	return string(out)
-}
-
-// A meter of the wrapped provider passes every other instrument, and a
-// measurement without db.operation.name, through unchanged.
-func TestNoOperationNameMeterPassThrough(t *testing.T) {
+// The meters XSAM gets drop its duration histogram and pass every other
+// instrument through unchanged.
+func TestNoDurationMeterPassThrough(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
-	meter := noOperationNameMeterProvider{mp: mp}.Meter("github.com/XSAM/otelsql")
+	meter := noDurationMeterProvider{mp: mp}.Meter("github.com/XSAM/otelsql")
 	ctx := context.Background()
 
 	other, err := meter.Float64Histogram("other.duration")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, wrapped := other.(noOperationNameHistogram); wrapped {
-		t.Error("another histogram is wrapped")
-	}
 	other.Record(ctx, 1, metric.WithAttributes(semconv.DBOperationName("kept")))
-
 	counter, err := meter.Int64Counter("db.sql.calls")
 	if err != nil {
 		t.Fatal(err)
 	}
 	counter.Add(ctx, 1, metric.WithAttributes(semconv.DBOperationName("kept")))
-
 	duration, err := meter.Float64Histogram(operationDurationName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	duration.Record(ctx, 0.5, metric.WithAttributes(semconv.DBSystemNameSQLite))
-	duration.Record(ctx, 0.25, metric.WithAttributes(semconv.DBSystemNameSQLite, semconv.DBOperationName("sql.rows")))
-	duration.Record(ctx, 0.125)
+	duration.Record(ctx, 0.5, metric.WithAttributes(semconv.DBOperationName("sql.conn.query")))
 
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &rm); err != nil {
 		t.Fatal(err)
 	}
-	byName := map[string][]attribute.Set{}
+	got := map[string]attribute.Set{}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			switch d := m.Data.(type) {
 			case metricdata.Histogram[float64]:
-				for _, dp := range d.DataPoints {
-					byName[m.Name] = append(byName[m.Name], dp.Attributes)
-				}
+				got[m.Name] = d.DataPoints[0].Attributes
 			case metricdata.Sum[int64]:
-				for _, dp := range d.DataPoints {
-					byName[m.Name] = append(byName[m.Name], dp.Attributes)
-				}
+				got[m.Name] = d.DataPoints[0].Attributes
 			}
 		}
 	}
+	if len(got) != 2 {
+		t.Errorf("metrics = %v, want other.duration and db.sql.calls only", got)
+	}
 	for _, name := range []string{"other.duration", "db.sql.calls"} {
-		if len(byName[name]) != 1 || !byName[name][0].HasValue(semconv.DBOperationNameKey) {
-			t.Errorf("%s points = %v, want one with db.operation.name", name, byName[name])
-		}
-	}
-	// sql.rows is not a statement method (dropped, R5); the measurement without
-	// a method passes through, as does the empty set.
-	if got := len(byName[operationDurationName]); got != 2 {
-		t.Fatalf("duration series = %d, want 2: %v", got, byName[operationDurationName])
-	}
-	for _, s := range byName[operationDurationName] {
-		if s.HasValue(semconv.DBOperationNameKey) {
-			t.Errorf("duration series keeps db.operation.name: %v", s.ToSlice())
+		if set := got[name]; !set.HasValue(semconv.DBOperationNameKey) {
+			t.Errorf("%s = %v, want it unchanged", name, set.ToSlice())
 		}
 	}
 }
 
-type failingHistMeter struct{ metric.Meter }
+// failingHistProvider's meters cannot create a histogram.
+type failingHistProvider struct{ noop.MeterProvider }
+
+func (failingHistProvider) Meter(string, ...metric.MeterOption) metric.Meter {
+	return failingHistMeter{}
+}
+
+type failingHistMeter struct{ noop.Meter }
 
 func (failingHistMeter) Float64Histogram(string, ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
 	return nil, errors.New("boom")
 }
 
-// An instrument error is returned as is, never wrapped.
-func TestNoOperationNameMeterReturnsErrors(t *testing.T) {
-	m := noOperationNameMeter{Meter: failingHistMeter{}}
-	h, err := m.Float64Histogram(operationDurationName)
-	if err == nil || h != nil {
-		t.Errorf("got %v, %v; want nil, error", h, err)
+// A duration instrument that cannot be created is reported and the database
+// calls go on. (Before, XSAM kept a nil instrument and the first call
+// panicked.)
+func TestDurationInstrumentErrorIsReported(t *testing.T) {
+	prev := otel.GetMeterProvider()
+	otel.SetMeterProvider(failingHistProvider{})
+	t.Cleanup(func() { otel.SetMeterProvider(prev) })
+	buf := captureDiag(t)
+	db := openFake(t, WithDBNamespace("orders"))
+	if out := buf.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, operationDurationName) || !strings.Contains(out, "boom") {
+		t.Errorf("diagnostics = %q, want one line with the instrument and the error", out)
 	}
-}
-
-// Owner rulings R5 and R6 (2026-12-01): only statement methods are measured,
-// and error.type is the response status code, else _OTHER.
-func TestStatementMethodsOnlyAndCodeAsErrorType(t *testing.T) {
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
-	duration, err := noOperationNameMeterProvider{mp: mp}.Meter("github.com/XSAM/otelsql").Float64Histogram(operationDurationName)
-	if err != nil {
+	if _, err := db.ExecContext(context.Background(), "ok"); err != nil {
 		t.Fatal(err)
-	}
-	ctx := context.Background()
-	sys := semconv.DBSystemNameSQLite
-	for _, m := range []string{"sql.connector.connect", "sql.conn.ping", "sql.conn.prepare", "sql.conn.begin_tx",
-		"sql.conn.reset_session", "sql.tx.commit", "sql.tx.rollback", "sql.rows"} {
-		duration.Record(ctx, 1, metric.WithAttributes(sys, semconv.DBOperationName(m)))
-	}
-	duration.Record(ctx, 1, metric.WithAttributes(sys, semconv.DBOperationName("sql.conn.exec"), errSkipMarker))
-	for _, m := range []string{"sql.conn.query", "sql.conn.exec", "sql.stmt.query", "sql.stmt.exec"} {
-		duration.Record(ctx, 1, metric.WithAttributes(sys, semconv.DBOperationName(m)))
-	}
-	duration.Record(ctx, 1, metric.WithAttributes(sys, semconv.DBOperationName("sql.conn.exec"),
-		semconv.DBResponseStatusCode("23505"), semconv.ErrorTypeKey.String("*pgconn.PgError")))
-	duration.Record(ctx, 1, metric.WithAttributes(sys, semconv.DBOperationName("sql.conn.query"),
-		semconv.ErrorTypeKey.String("*errors.errorString")))
-
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(ctx, &rm); err != nil {
-		t.Fatal(err)
-	}
-	counts := map[string]uint64{}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			for _, dp := range m.Data.(metricdata.Histogram[float64]).DataPoints {
-				et, _ := dp.Attributes.Value(semconv.ErrorTypeKey)
-				counts[et.AsString()] += dp.Count
-				if dp.Attributes.HasValue(semconv.DBOperationNameKey) || dp.Attributes.HasValue(errSkipMarker.Key) {
-					t.Errorf("point keeps an internal or operation key: %v", dp.Attributes.ToSlice())
-				}
-			}
-		}
-	}
-	want := map[string]uint64{"": 4, "23505": 1, "_OTHER": 1}
-	if len(counts) != len(want) || counts[""] != 4 || counts["23505"] != 1 || counts["_OTHER"] != 1 {
-		t.Errorf("counts by error.type = %v, want %v", counts, want)
 	}
 }

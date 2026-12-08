@@ -82,7 +82,7 @@ step_go() { "${compose[@]}" run --rm go-tests; }
 step_go_ext() {
   # Same module list as the CI go-test job (ext + demo build/vet/test, custom-signals example build/vet).
   "${compose[@]}" run --rm go-tests sh -ec '
-    for d in ext/otelaws ext/otelredis ext/otelsql demo; do
+    for d in ext/otelaws ext/otelredis ext/otelsql ext/otelsql/mysqltest demo; do
       echo "== $d"; (cd "$d" && go build ./... && go vet ./... && go test -count=1 ./...)
     done
     for d in example/go-custom-signals ../testing/e2e/go-smoke; do

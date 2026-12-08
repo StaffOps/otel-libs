@@ -538,8 +538,11 @@ task C3, 1.15.x → 1.20.x):
   replace and fetches the required core tag. Order, every Go release:
   1. tag and push `go/vX.Y.Z[-rc.N]` (the core) first;
   2. in a commit, set `require github.com/staffops/otel-libs/go vX.Y.Z[-rc.N]`
-     in `go/ext/otelsql/go.mod` (keep the replace) and in `go/demo/go.mod`,
-     `go mod tidy` in both;
+     in `go/ext/otelsql/go.mod` (keep the replace), in `go/demo/go.mod` and in
+     `go/ext/otelsql/mysqltest/go.mod`, `go mod tidy` in all three
+     (`mysqltest` is test-only: never tag it). When pgx or go-sql-driver/mysql
+     is raised there, re-read `ScanColumn` of both drivers: `ext/otelsql/scan.go`
+     ignores its errors because it only converts in memory;
   3. on that commit run the check below. **Do not create the ext tag if it
      fails**: the module would export inbound query values through the older
      core (specs/semconv-v1.45, B27). The Go proxy serves a tag as soon as it
