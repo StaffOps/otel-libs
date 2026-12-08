@@ -222,7 +222,7 @@ test('SV5 pg: db.client.operation.duration is in seconds with the v1.45 boundari
   }
 });
 
-test('pg: a failed query is an ERROR span with no bound value; error.type (SQLSTATE) on the metric of the callback form', pgOpts, async () => {
+test('pg: a failed query is an ERROR span with no bound value; error.type and db.response.status_code (SQLSTATE) on the metric', pgOpts, async () => {
   const pool = new pg.Pool({ connectionString: PG_URL });
   const client = new pg.Client({ connectionString: PG_URL });
   await client.connect();
@@ -239,9 +239,9 @@ test('pg: a failed query is an ERROR span with no bound value; error.type (SQLST
   for (const span of failed) assert.equal(span.status.code, 2 /* ERROR */);
   assertNoSecrets(exporter.getFinishedSpans(), PG_URL, ['bound-secret-2', 'bound-secret-8']);
   const counts = (await scrape()).split('\n').filter((l) => l.startsWith('db_client_operation_duration_seconds_count{'));
-  assert.equal(counts.filter((l) => l.includes('error_type="42P01"')).length, 1, counts.join('\n'));
-  // instrumentation-pg 0.77: the promise form records the failure without error.type (D-JS14).
-  assert.equal(counts.filter((l) => !l.includes('error_type=')).length, 1, counts.join('\n'));
+  // One series for both forms: the helper's points (instrumentation-pg had no error.type for the promise form).
+  assert.equal(counts.length, 1, counts.join('\n'));
+  assert.match(counts[0], /db_response_status_code="42P01".*error_type="42P01".*\} 2$/);
 });
 
 test('mysql2: callback, promise and prepared statements; the statement as written, never formatted with its values', mysqlOpts, async () => {
@@ -274,8 +274,10 @@ test('mysql2: callback, promise and prepared statements; the statement as writte
   }
   assert.equal(spans[4].status.code, 2 /* ERROR */);
   assertNoSecrets(spans, MYSQL_URL, ['bound-secret-3', 'bound-secret-4', 'bound-secret-5', 'bound-secret-6', 'bound-secret-7']);
-  // instrumentation-mysql2 0.70 records no metrics (design D-JS14).
-  assert.doesNotMatch(await scrape(), /db_system_name="mysql"/);
+  // The duration is the helper's (duration.test.cjs); there is no pool metric.
+  const text = await scrape();
+  assert.match(text, /^db_client_operation_duration_seconds_count\{[^}]*db_system_name="mysql"/m);
+  assert.doesNotMatch(text, /^db_client_connection/m);
 });
 
 test('R1 (A25): ERROR spans keep the code and drop the database error text (pg invalid input, mysql2 duplicate key and parse error)', { skip: pgOpts.skip || mysqlOpts.skip }, async () => {

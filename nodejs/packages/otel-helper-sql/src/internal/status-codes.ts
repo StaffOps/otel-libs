@@ -22,6 +22,9 @@
  * fail a seam test in `test/sql.test.cjs` on a bump that changes them.
  */
 import { reportOnce } from '@staffops/otel-helper/internal/contrib';
+import { SpanStatusCode } from '@opentelemetry/api';
+import { takeCall } from './calls';
+import { mysql2RowValue, withoutText, type RowValue } from './row-values';
 
 /** A SQLSTATE: five of `0-9A-Z`; {@link sqlState} also requires one digit. */
 const SQLSTATE = /^[0-9A-Z]{5}$/;
@@ -113,7 +116,8 @@ export function pgExceptionType(exception: unknown): string | undefined {
 }
 
 type EndSpan = (...args: unknown[]) => unknown;
-type PatchCallbackQuery = (this: unknown, endSpan: EndSpan) => unknown;
+type Callback = (this: unknown, ...args: unknown[]) => unknown;
+type PatchCallbackQuery = (this: unknown, endSpan: EndSpan) => (callback: Callback) => Callback;
 
 /** The once-per-process key of the missing-seam warning. */
 export const MISSING_SEAM_KEY = '@staffops/otel-helper-sql:mysql2-patch-callback-query';
@@ -123,7 +127,11 @@ export const MISSING_SEAM_KEY = '@staffops/otel-helper-sql:mysql2-patch-callback
  * method that wraps the query callback with `endSpan`) so the error passed to
  * `endSpan` is held while it runs: upstream's `endSpan` calls
  * `span.setStatus(ERROR)` and `span.end()` synchronously, and the core reads
- * the slot there. Returns whether the seam was found; when it is not, nothing
+ * the slot there. A row value that could not be converted ends the span without
+ * an error (`row-values.ts`); the application's callback still gets it. A pool
+ * query's span, which upstream also ends on the first OK packet, is ended here,
+ * after the last result.
+ * Returns whether the seam was found; when it is not, nothing
  * changes (failed mysql2 spans keep `error.type=_OTHER`) and one WARN line is
  * written once per process (principle 8).
  */
@@ -140,16 +148,36 @@ export function holdMysql2Errors(instance: object): boolean {
   const patch = original as PatchCallbackQuery;
   target._patchCallbackQuery = function patchCallbackQuery(this: unknown, endSpan: EndSpan): unknown {
     if (typeof endSpan !== 'function') return patch.call(this, endSpan);
+    const call = takeCall();
+    if (call !== undefined) call.callbackOnly = true;
+    let row: RowValue | undefined;
     const holding: EndSpan = (...args: unknown[]) => {
+      const error = row === 'converted' ? undefined : row === 'incomplete' ? withoutText(Object(args[0]) as object) : args[0];
       const previous = held;
-      held = args[0] === undefined || args[0] === null ? undefined : { error: args[0] };
+      held = error === undefined || error === null ? undefined : { error };
+      if (call !== undefined) call.settling = true;
       try {
-        return endSpan(...args);
+        const result = endSpan(error, args[1]);
+        if (call?.deferred === true) {
+          // Upstream's endSpan runs once, and it ran on the first OK packet.
+          call.deferred = false;
+          if (held !== undefined) call.span.setStatus({ code: SpanStatusCode.ERROR, message: String((error as { readonly message?: unknown }).message) });
+          call.span.end();
+        }
+        return result;
       } finally {
+        if (call !== undefined) call.settling = false;
         held = previous;
       }
     };
-    return patch.call(this, holding);
+    const wrap = patch.call(this, holding);
+    return (callback: Callback): Callback => {
+      const patched = wrap(callback);
+      return function onResult(this: unknown, ...args: unknown[]): unknown {
+        row = mysql2RowValue(this, args[0]);
+        return patched.apply(this, args);
+      };
+    };
   };
   return true;
 }

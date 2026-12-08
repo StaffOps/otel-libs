@@ -351,6 +351,15 @@ D-JS2) or the `@opentelemetry/api` peer range:
   when the method changes; remove the patch when upstream passes the trailers.
 - **pg pool metric name (SM5):** `RENAMED_SCOPES` in `metrics-endpoint.ts` names
   the pg scope; it must follow a scope rename (SM14).
+- **SQL durations and row values (SM9, every instrumentation-pg,
+  instrumentation-mysql2, pg or mysql2 bump):** instrumentation-pg still has
+  `_getClientQueryPatch` and starts query spans as `pg.query*`;
+  instrumentation-mysql2 still creates no duration histogram, starts spans
+  through `startSpan` and installs `query` and `execute` through `_wrap`; mysql2
+  still sets `_rowError` (`_localStreamError` before 3.25.0), with the row parser
+  as a method named `row` in `lib/commands/query.js` and the packet readers in
+  `lib/packets/`. Run `row-values.test.cjs` with the newest pg and mysql2: from
+  mysql2 3.25.0 its "out of step" test must change, the waiting query then works.
 - **Known changes of the next generation** (measured 2026-12-08 with SDK 3.1.2,
   experimental 0.302.0): the express handler span is `request handler`, without
   the route, and pg writes `error.type` on the duration of failed promise queries.

@@ -769,9 +769,8 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
     set by someone else is copied into a missing `error.type`); message text
     never reaches either attribute.
 
-  pg's `db.client.operation.duration` keeps upstream's own `error.type` (the
-  driver's `code`, so also `ECONNREFUSED`), and only for the callback form
-  (`pool.query(…, cb)`), not for a rejected `client.query()` promise.
+  `db.client.operation.duration` has the same two values in every form of both
+  drivers, unless a span processor of yours sets them on the span.
 - **Exception detail in a correlated log (task A36, ADR-014).** No message or
   stack trace stays on a failed span: pg's `exception` event keeps only
   `exception.type` (the name in instrumentation-pg's sanitized text;
@@ -797,6 +796,12 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
   yours. The text can quote statement values or row data: treat the log
   pipeline as sensitive. Redis and AWS keep their exception events (tasks
   A52, A53).
+- A **Unix socket** is its path in `server.address`, without `server.port`, on
+  spans and points (as Python): mysql2 `socketPath`
+  (`/var/run/mysqld/mysqld.sock`; upstream writes `localhost` and 3306), pg
+  `<host>/.s.PGSQL.<port>` when `host` is a directory (upstream writes the
+  directory and the port). The `pg-pool.connect` span of a pool built from a
+  connection string keeps what upstream reads from that string.
 - Spans carry `db.system.name` (+ legacy `db.system` and `db.statement` = `db.query.text`, until 1.0 and unless `OTEL_SEMCONV_STABILITY_OPT_IN` holds `database` without `database/dup`; A30), `db.namespace`,
   `server.address`, `server.port` and `db.query.text` **as written**
   (placeholders kept, never the bound values; a literal you inline is kept).
@@ -814,13 +819,24 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
   `'…'` string (or a MySQL `"…"` string) with a backslash ends what is read,
   in every dialect (whether the backslash escapes the quote depends on server
   settings). Before A57: `pg.query:<FIRST WORD> <database>` and the mysql2
-  first word. The helper never derives `db.operation.name`, and removes the
-  first word instrumentation-pg copies into `db.client.operation.duration`
-  (owner ruling of 2026-12-01): the metric keeps `db.system.name`,
-  `db.namespace`, `server.address`, `server.port`, `error.type` and the legacy
-  `db.system`. Redis keeps its command as `db.operation.name`.
-- Metrics: pg `db.client.operation.duration` and the pool instruments
-  `db.client.connection.count` (`state` `used`/`idle`),
+  first word. The helper never derives `db.operation.name`
+  (owner ruling of 2026-12-01): `db.client.operation.duration` has `db.system.name`,
+  `db.namespace`, `server.address`, `server.port`, the legacy `db.system` and, on
+  a failure, `error.type` and `db.response.status_code`. Redis keeps its command as `db.operation.name`.
+- Metrics: `db.client.operation.duration` of both drivers, recorded by the helper
+  (scope `StaffOps.OtelHelper.Sql`): one point when a query span ends, in that
+  span's context (Node.js exports no exemplars yet, so nothing shows it today).
+  instrumentation-mysql2 has no metric; instrumentation-pg's is off, because it
+  counts a rejected promise query as a success and has no
+  `db.response.status_code`. The points do not depend on the spans:
+
+  | Mode | Points |
+  |---|---|
+  | Unsampled, `OTEL_TRACES_EXPORTER=none`, or the application's own no-op TracerProvider | one per query |
+  | `OTEL_METRICS_EXPORTER=none`, or a disabled-metrics pattern such as `db.client.*` | none |
+  | `OTEL_SDK_DISABLED=true` | none (the drivers are not instrumented) |
+
+- Pool metrics, pg only: `db.client.connection.count` (`state` `used`/`idle`),
   `db.client.connection.limit` (the pool maximum; instrumentation-pg still
   calls it `db.client.connection.max`, the name before semconv v1.45, and a
   disabled-metrics pattern on either name drops it), `db.client.connection.pending_requests`,
@@ -828,10 +844,58 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
   built from a **`connectionString`** is named
   `unknown_host:unknown_port/unknown_database`, so two such pools merge into
   one series: pass `host`/`port`/`database` options if you run several
-  pools. mysql2 records no metric.
-- mysql2 `connection.query(sql, values)` **without a callback** (the
-  event-emitter form with values) produces a span that is never ended:
-  use the promise API or a callback.
+  pools.
+- **Event forms: prefer a callback or a promise.**
+  - mysql2 without a callback (`.stream()` included): instrumentation-mysql2 ends
+    the span, and so the point is recorded, at the **first row** (of several
+    statements, at the first one that answers): the duration is the time to it,
+    and a failure after it is exported as a success. The span never ends, with
+    no point, when the query returns no row or is called with values
+    (`connection.query(sql, values)`).
+  - pg `client.query(new pg.Query(...))`, `pg-cursor` and `pg-query-stream`: the
+    span never ends, with no point.
+  - A mysql2 `execute()` that throws before sending (an `undefined` parameter)
+    leaves its span open in every form.
+- A pool that cannot connect sends no query: no query span and no point (pg
+  has `pg-pool.connect` and `pg.connect` spans).
+- **Row values that cannot be converted** are not a database failure (owner
+  ruling of 2026-12-08): the span is Unset, the point a success, there is no
+  record, and your callback or promise gets the error.
+  - **pg**: an error thrown by a type parser (`types.setTypeParser`, the `types` of
+    a client or a query). Checked with pg 8.0.3 to 8.23.1. When the server or the
+    connection fails after it in the same call, pg still gives you the
+    parser's error; the span is ERROR (`_OTHER`) and the record has the error's type
+    and no text. pg (in 8.11.6 and newer, not in 8.10.0) writes a new stack on the error of a promise
+    query: for a frozen error, or a thrown value that is no object, that fails,
+    you get pg's own `TypeError`, and the query is a failure. A config object with
+    a `callback` can be used again and shared: after each `query()` it holds your
+    function, not a wrapper. `disable()` and
+    `shutdown()` leave three methods of pg's `Query.prototype` patched; they then
+    only pass the calls on. With pg's native client, or a pg whose internals the helper does
+    not know, the query is a failure as before and one WARN line says so.
+  - **mysql2** (2.2.0 or newer; older versions do not catch the error): an error
+    thrown by `typeCast`, or a JSON column the driver cannot parse, in a callback,
+    promise, `execute` or pool query (the driver calls `typeCast` for `execute` only
+    in later 3.x versions). A row packet the driver cannot read is a
+    failure, also when the error passes through `typeCast` (`field.string()`,
+    `next()`). When nothing shows that the conversion failed (an error object made
+    in advance, a thrown string, the driver's error in the `cause` chain or
+    appended to the stack, a `cause` without a readable stack), the span is ERROR (`_OTHER`) and the record has no text.
+    **Limit:** if your `typeCast` catches the driver's error and throws another one
+    without it (`catch { throw new Error('...') }`), nothing is left to tell an
+    unreadable packet from a rejected value, and the query is exported as a
+    success. Pass the driver's error as `cause`, or do not catch it.
+  - **mysql2 before 3.25.0 does not read the rest of the response.** With no query
+    waiting it then closes the connection, and the next query fails. A
+    query that is already waiting reads the leftover packets and fails. Later
+    statements of the same text ran in every test against MySQL 8.4, but the
+    driver does not report their result, so their failure is not seen.
+    3.25.0 and newer read the whole response, report a later failure and keep the
+    connection.
+  - **Not covered (accepted gap):** the mysql2 event form. A rejected value is an
+    ERROR span (`_OTHER`) and a record with the message of your error: do not put
+    the value in it.
+  - Cost: about 20 ns per value for pg (a wrapper around each type parser).
 - Installing the package also installs `@types/pg` and `@types/pg-pool`
   (runtime dependencies of `@opentelemetry/instrumentation-pg`).
 

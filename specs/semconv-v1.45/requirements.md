@@ -268,13 +268,20 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `psycopg.AsyncConnection` THEN its cursor type SHALL keep working and its
   statements SHALL be instrumented.
 
-### SV8 — Node.js mysql2 duration histogram
+### SV8 — Node.js SQL duration histogram (mysql2; pg since 2026-12-08)
 
 - WHEN `@staffops/otel-helper-sql` instruments mysql2 and a query span ends THEN
   the helper SHALL record `db.client.operation.duration` (unit `s`, buckets
   `0.001 … 10`, `db.system.name=mysql`, `db.namespace`, `server.address`,
   `server.port`, on failure `error.type` and `db.response.status_code`, no
   `db.operation.name`) in that span's context.
+- *(Owner, 2026-12-08, design SV-D10 R1)* WHEN a pg query span ends THEN the helper SHALL
+  record the same metric with `db.system.name=postgresql`, with the two failure labels in the
+  callback, promise and pool forms, and instrumentation-pg's own duration SHALL NOT be
+  exported; its pool metrics SHALL be.
+- *(Owner, 2026-12-08, design SV-D10 R2)* WHEN a pg type parser or a mysql2 `typeCast` function rejects a
+  row value THEN the span SHALL be Unset, the point a success, no record written, and the
+  application SHALL get its error; a protocol, server or connection error SHALL stay a failure.
 
 ### SV9 — MySQL validated on k8s01 in four languages (R12)
 
@@ -300,7 +307,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
 - WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B60) under "Breaking — telemetry output changes" and the
+  change (design B1–B65) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
   prerequisites"; the `url.query` exposure for applications that call otelhttp
   directly (B27) SHALL be the first Go line, marked as a security note. The upgrade order of B31 SHALL be a prominent note
@@ -409,7 +416,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
       to SQLAlchemy's;
       `cursor_factory`, `AsyncConnection`; double-span with `pool_pre_ping` (sync
       and asyncio); instrumented by the application before and after the helper.
-- [ ] SV8 Node.js mysql2 histogram tests against real MySQL.
+- [ ] SV8 Node.js mysql2 and pg histogram tests against real MySQL and PostgreSQL; row values against malformed rows, later failures and lost connections; pg versions checked.
 - [ ] SV9 probe report per language with the observability reviewer's score.
 - [ ] SV10 demo, demo unit tests, `verify.py`, fixtures, soak files, CHANGELOG.
 - [ ] SV11 scope-name tests per package and language (spans and metrics);

@@ -69,7 +69,6 @@ DR13 pending DE12 docs (A50 docs pass; code and CI part applied 2026-11-27)
 # (Requirement column); it deletes its line when its tests cite the id (added by SM0, 2026-12-07).
 SV6 pending SM7 (Go SQL duration in the DB span context)
 SV7 pending SM8 (Python DB-API drivers)
-SV8 pending SM9 (Node.js mysql2 histogram)
 SV9 pending SM11 (MySQL probe on k8s01; testing/k8s is not a citation path)
 SV10 pending SM10, SM13 (demo, soak inputs, CHANGELOG; the parity release gates are done by SM1)
 SV11 pending SM14 (scope names)

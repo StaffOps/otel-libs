@@ -43,9 +43,11 @@ import { ENV_SEMCONV_OPT_IN } from './internal/semconv';
 import { originalSpan, ownSpan } from './internal/spans';
 
 /** @internal */
-export { ENV_SEMCONV_OPT_IN, optInMode, type OptInMode } from './internal/semconv';
+export { ENV_SEMCONV_OPT_IN, optInMode, SCHEMA_URL, type OptInMode } from './internal/semconv';
 /** @internal */
-export { isRecording } from './internal/spans';
+export { errorTypeOf } from './internal/failure';
+/** @internal */
+export { facade, isRecording } from './internal/spans';
 /** @internal */
 export const ATTR_DB_SYSTEM_NAME = 'db.system.name';
 /** @internal */
@@ -68,7 +70,6 @@ export const LEGACY_DB_SYSTEM: Readonly<Record<string, string>> = Object.freeze(
 });
 
 const ATTR_DB_QUERY_TEXT = 'db.query.text';
-const ATTR_DB_OPERATION_NAME = 'db.operation.name';
 const ATTR_DB_STATEMENT = 'db.statement';
 
 // The contract trim set (design D1 "Trimmed character set") and ASCII-only
@@ -464,45 +465,30 @@ export interface DbMeterOptions {
   readonly legacyKeys: boolean;
   /** False once a newer bind replaced this one: its instruments then record nothing. */
   readonly current: () => boolean;
-  /**
-   * Instrument names whose measurements lose `db.operation.name` (owner ruling
-   * R1 of 2026-12-01: no derived operation name on the SQL
-   * `db.client.operation.duration`; instrumentation-pg copies the first word of
-   * the text). Unset: kept (Redis: its command name is not derived from a text).
-   */
-  readonly withoutOperationName?: readonly string[] | undefined;
 }
 
 type Recorder = (value: number, attributes?: Attributes, context?: Context) => void;
 
-/** `attributes` without `db.operation.name` (the same object when it has none). */
-function withoutOperationName(attributes: Attributes | undefined): Attributes | undefined {
-  if (attributes === undefined || !(ATTR_DB_OPERATION_NAME in attributes)) return attributes;
-  return Object.fromEntries(Object.entries(attributes).filter(([key]) => key !== ATTR_DB_OPERATION_NAME));
-}
-
-function guarded(record: Recorder, opts: DbMeterOptions, dropOperationName: boolean): Recorder {
+function guarded(record: Recorder, opts: DbMeterOptions): Recorder {
   return (value, attributes, context) => {
     if (!opts.current()) return;
-    const kept = dropOperationName ? withoutOperationName(attributes) : attributes;
-    record(value, opts.legacyKeys ? withLegacyKey(kept) : kept, context);
+    record(value, opts.legacyKeys ? withLegacyKey(attributes) : attributes, context);
   };
 }
 
 function dbMeter(meter: Meter, opts: DbMeterOptions): Meter {
-  const sync = <I extends object>(instrument: I, method: 'add' | 'record', name: string): I => {
+  const sync = <I extends object>(instrument: I, method: 'add' | 'record'): I => {
     const original = (instrument as Record<string, Recorder | undefined>)[method];
     if (original === undefined) return instrument;
-    const dropOperationName = opts.withoutOperationName?.includes(name) === true;
-    return forwarding(instrument, { [method]: guarded(original.bind(instrument), opts, dropOperationName) } as Partial<I>);
+    return forwarding(instrument, { [method]: guarded(original.bind(instrument), opts) } as Partial<I>);
   };
   // Observable instruments report through callbacks the instrumentation
   // registers itself: passed through (none of the wrapped contribs uses them).
   return forwarding(meter, {
-    createCounter: (n, o) => sync(meter.createCounter(n, o), 'add', n),
-    createUpDownCounter: (n, o) => sync(meter.createUpDownCounter(RENAMED_METRICS.get(n) ?? n, o), 'add', n),
-    createHistogram: (n, o) => sync(meter.createHistogram(n, o), 'record', n),
-    createGauge: (n, o) => sync(meter.createGauge(n, o), 'record', n),
+    createCounter: (n, o) => sync(meter.createCounter(n, o), 'add'),
+    createUpDownCounter: (n, o) => sync(meter.createUpDownCounter(RENAMED_METRICS.get(n) ?? n, o), 'add'),
+    createHistogram: (n, o) => sync(meter.createHistogram(n, o), 'record'),
+    createGauge: (n, o) => sync(meter.createGauge(n, o), 'record'),
   });
 }
 

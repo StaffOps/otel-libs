@@ -34,13 +34,25 @@ const pg = require('pg'); // after setup()
   the span's context (logger `otel-helper`: OTLP, else a stdout JSON line
   with `trace_id` / `span_id`) carries the message, `db.system.name`,
   `db.response.status_code`, `error.type`, and for mysql2 the stack
-  (ADR-014, task A36; pg hands the span no error object, so no stack). pg's
-  `db.client.operation.duration` keeps upstream's `error.type` (callback
-  form only). mysql2 codes are read through a private method of
+  (ADR-014, task A36; pg hands the span no error object, so no stack).
+  mysql2 codes are read through a private method of
   instrumentation-mysql2; without it, `_OTHER` and one WARN line.
-- pg also records `db.client.operation.duration` and pool metrics
-  (`db.client.connection.count`, `.limit`, `.pending_requests`; `.limit` was
-  `.max` before semconv v1.45); mysql2 records none.
+- Metrics: `db.client.operation.duration` (seconds), one point per query span
+  that ends, sampled or not, recorded by the helper for both drivers (scope
+  `StaffOps.OtelHelper.Sql`; instrumentation-pg's own is off). A failure has
+  `error.type` and, with a code of the server, `db.response.status_code`, in
+  every form, with the values of the span unless a span processor of yours sets
+  them. Pool metrics (`db.client.connection.count`, `.limit`,
+  `.pending_requests`; `.limit` was `.max` before semconv v1.45) for pg only.
+  The event forms of both drivers can leave the span open, without a point
+  (HOW-TO).
+- A Unix socket is its path in `server.address` (pg `<dir>/.s.PGSQL.<port>`),
+  without `server.port`.
+- A row value that a pg type parser or a mysql2 `typeCast` function (mysql2 2.2.0
+  or newer) rejects is not a database failure: the span is Unset, the point a
+  success, and there is no record; the application gets its error. Not covered:
+  the mysql2 event form and pg's native client, which give an ERROR span and a
+  record whose message may quote the value.
 - One `sqlInstrumentation()` per process and per `setup()`; create it
   before loading the libraries (before or after requiring
   `@staffops/otel-helper`: its first call builds the core instrumentations

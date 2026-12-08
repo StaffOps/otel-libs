@@ -43,7 +43,7 @@ export function originalSpan(span: Span): Span {
  * a method that returns `span` returns the facade, so a chained call does not
  * leave it. `instanceof` and properties read through it as on the original.
  */
-function facade(span: Span): Span {
+export function facade(span: Span): Span {
   const own = Object.create(null) as object;
   const proxy: Span = new Proxy(own, {
     get(target, prop) {

@@ -5622,6 +5622,49 @@ Unsupported instrumentation versions, task A10 (P18):
   - **Fixed:** trailing metadata that a unary or client-streaming gRPC handler
     passes to its callback reaches the client; the upstream instrumentation
     drops it. `0.3.0-rc.1` and `0.3.0-rc.2` are affected.
+- **Node.js: SQL query durations, row values and socket addresses (2026-12-08, SM9).**
+  - **Added:** `@staffops/otel-helper-sql` records `db.client.operation.duration`
+    for mysql2, and now also for pg in place of instrumentation-pg: one point per
+    query span that ends, sampled or not, under the scope
+    `StaffOps.OtelHelper.Sql`. A failure has `error.type` and, with a code of the
+    server, `db.response.status_code`. mysql2 still has no pool metrics; pg's are
+    unchanged.
+  - **BREAKING:**
+    - **pg error ratios rise to their real value (B62).** A rejected promise query
+      was counted as a success, and a `query()` that throws had no point.
+      `error.type` is the SQLSTATE or `_OTHER` (was the driver's code, for example
+      `ECONNREFUSED`). The scope changes from `@opentelemetry/instrumentation-pg`,
+      so series restart where the scope is a label. Labels of successful queries,
+      unit and buckets are unchanged.
+    - New mysql2 series (B11): queries on this metric without a `db_system_name`
+      filter now include MySQL.
+    - A row value that a pg type parser (B63) or a mysql2 `typeCast` function (B61,
+      mysql2 2.2.0 or newer) rejects is no longer a database failure: Unset span,
+      successful point, no failure record. The application still gets its error. A
+      row the driver cannot read, and a server or connection failure after the
+      rejected value that the driver reports, stay failures.
+    - A Unix socket is its path in `server.address`, without `server.port`, on
+      spans and points (B64). It was `localhost:3306` for mysql2, and the directory
+      and the port for pg.
+    - mysql2 pool and cluster queries with several statements end with the last
+      result (B65): a later statement's failure was exported as a success.
+  - **Known gaps:**
+    - mysql2 event form: the span ends at the first row, and never when there is no
+      row or with values; no span end, no point. A rejected row value is still an
+      ERROR span with a record.
+    - pg event form (`pg.Query`, cursors, streams): the span never ends, so there is
+      no point.
+    - pg's native client keeps reporting rejected row values as failures (one
+      warning).
+    - mysql2 before 3.25.0 does not read the response after a rejected value: the
+      connection closes or the waiting query fails, and a later statement's failure
+      is not seen.
+    - A mysql2 `typeCast` function that catches the driver's error for a row it
+      cannot read, and throws another one without it as `cause`, makes that query a
+      success.
+    - pg 8.11.6 and newer (not 8.10.0): a type parser that throws a frozen error, or
+      a value that is no object, in a promise query gives pg's own `TypeError`, and
+      the query is a failure.
 - **Python: raw database drivers (2026-12-08, SM8).**
   - **Added:** `[sql]` instruments PyMySQL, mysqlclient, psycopg2 and psycopg 3
     (sync and async). `instrument_sql()` and the default `SQL` path of

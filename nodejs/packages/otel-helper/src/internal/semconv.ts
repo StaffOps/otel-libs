@@ -7,6 +7,14 @@
  */
 import { asciiLower, trimWS } from './env';
 
+/**
+ * The semantic-conventions schema the helper's resource and the instruments it owns declare: the semconv
+ * version the helper targets, the same literal in every language (contract
+ * design D1 row "telemetry.sdk.* and the resource schema URL", 2026-10-29).
+ * Bumping it is a contract change.
+ */
+export const SCHEMA_URL = 'https://opentelemetry.io/schemas/1.45.0';
+
 export const ENV_SEMCONV_OPT_IN = 'OTEL_SEMCONV_STABILITY_OPT_IN';
 
 /**

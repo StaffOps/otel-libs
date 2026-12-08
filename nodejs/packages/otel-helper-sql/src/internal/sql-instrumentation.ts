@@ -13,7 +13,10 @@ import type * as Mysql2 from '@opentelemetry/instrumentation-mysql2';
 import type * as Pg from '@opentelemetry/instrumentation-pg';
 import { contribRegistry } from '@staffops/otel-helper/internal/contrib';
 import { legacyKeysMode } from '@staffops/otel-helper/internal/db';
+import { watchMysql2Connections } from './address';
+import { ownDuration } from './duration';
 import { instrumentationLoadError, LIBRARIES, type Library } from './libraries';
+import { watchPgRows } from './pg-rows';
 import { dbMeterProvider, dbTracerProvider } from './providers';
 import { holdMysql2Errors } from './status-codes';
 
@@ -62,7 +65,10 @@ function build(library: Library): Instrumentation {
   if (library === 'pg') {
     const { PgInstrumentation } = loaded as typeof Pg;
     // Bound values (`db.postgresql.values`) are never recorded; nothing is added to the SQL text.
-    return new PgInstrumentation({ enhancedDatabaseReporting: false, addSqlCommenterCommentToQueries: false });
+    const instrumentation = new PgInstrumentation({ enhancedDatabaseReporting: false, addSqlCommenterCommentToQueries: false });
+    watchPgRows(instrumentation);
+    ownDuration(library, instrumentation, VERSION);
+    return instrumentation;
   }
   const { MySQL2Instrumentation } = loaded as typeof Mysql2;
   // Upstream formats the bound values into `db.query.text` unless masking is
@@ -72,6 +78,8 @@ function build(library: Library): Instrumentation {
   // The server error number of a failed callback or promise query (D16, A44):
   // held for the span's setStatus through upstream's private _patchCallbackQuery.
   holdMysql2Errors(instrumentation);
+  watchMysql2Connections(instrumentation);
+  ownDuration(library, instrumentation, VERSION);
   return instrumentation;
 }
 
@@ -88,13 +96,10 @@ export const registry = contribRegistry<Library>({
   packages: { pg: ['pg'], mysql2: ['mysql2'] },
   build,
   patchedFiles: PATCHED_FILES,
-  tracerProvider: (library, provider) => dbTracerProvider(provider, { legacyKeys: legacyKeysMode(), querySpans: library, statusCodes: library }),
+  tracerProvider: (library, provider) => dbTracerProvider(provider, { legacyKeys: legacyKeysMode(), querySpans: library, statusCodes: library, duration: library }),
   // Always a new bind (core): instrumentation-pg re-creates its instruments
   // and moves the pool max onto them; the older instruments go quiet.
-  // No db.operation.name on the duration metric (owner ruling R1, 2026-12-01;
-  // instrumentation-pg copies the first word of the text).
-  meterProvider: (_library, provider, current) =>
-    dbMeterProvider(provider, { legacyKeys: legacyKeysMode(), current, withoutOperationName: ['db.client.operation.duration'] }),
+  meterProvider: (_library, provider, current) => dbMeterProvider(provider, { legacyKeys: legacyKeysMode(), current }),
 });
 
 /** Test seam: the contrib instrumentations of a result (never part of the API). */

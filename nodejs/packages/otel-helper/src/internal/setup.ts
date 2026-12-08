@@ -35,6 +35,7 @@ import { closeListener, createPrometheusReader, dropPredicate, droppingExporter,
 import type { OtlpEndpoint } from './otlp';
 import type { Signal } from './otlp-settings';
 import { ATTR_SERVICE_NAME, TELEMETRY_SDK_KEYS, resolvePlan, validateOptions, type Plan, type Resolved, type SetupOptions } from './resolve';
+import { SCHEMA_URL } from './semconv';
 import { getState, setDiagnosticSink, type HelperState } from './state';
 import { buildPropagator, buildSampler, DebugMarkerProcessor, GrpcServerStatusProcessor, HealthCheckSampler } from './tracing';
 
@@ -239,15 +240,6 @@ function tryEnableInstrumentations(
     return false;
   }
 }
-
-/**
- * The semantic-conventions schema the helper's resource declares: the semconv
- * version the helper targets, the same literal in every language (contract
- * design D1 row "telemetry.sdk.* and the resource schema URL", 2026-10-29).
- * Bumping it is a contract change.
- */
-export const SCHEMA_URL = 'https://opentelemetry.io/schemas/1.45.0';
-
 
 /**
  * The resolved attributes with the SDK's `telemetry.sdk.*` on top: env and

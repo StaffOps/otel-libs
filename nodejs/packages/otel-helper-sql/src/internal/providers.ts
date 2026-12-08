@@ -18,11 +18,15 @@
  * error), and the ADR-014 exception records (task A36: pg's event keeps the
  * type from its sanitized text, the record's body is the status message —
  * instrumentation-pg hands the span no error object, so no stack trace;
- * mysql2's record is the held error's message, type and stack).
+ * mysql2's record is the held error's message, type and stack), and
+ * the duration points (`duration.ts`, specs/semconv-v1.45 SV8).
  */
 import { context as apiContext, trace as apiTrace, type Attributes, type Context, type Span, type SpanOptions, type Tracer, type TracerProvider } from '@opentelemetry/api';
 import { reportOnce } from '@staffops/otel-helper/internal/contrib';
 import { ATTR_DB_SYSTEM_NAME, dbTracerProvider as coreDbTracerProvider, isRecording } from '@staffops/otel-helper/internal/db';
+import { forwarding } from './forwarding';
+import { durationTracerProvider, isQuerySpan } from './duration';
+import type { Library } from './libraries';
 import { mysql2PendingError, mysql2PendingStatusCode, pgExceptionType, pgStatusCode } from './status-codes';
 import { querySpanName, querySummary } from './summary';
 
@@ -51,7 +55,7 @@ function queryName(requested: string, attributes: Attributes | undefined): { rea
 export function querySpanTracerProvider(provider: TracerProvider, spans: QuerySpans): TracerProvider {
   const wrapTracer = (tracer: Tracer): Tracer => {
     const startSpan = (name: string, options?: SpanOptions, context?: Context): Span => {
-      if (spans === 'pg' && !name.startsWith('pg.query')) return tracer.startSpan(name, options, context);
+      if (!isQuerySpan(spans, name)) return tracer.startSpan(name, options, context);
       let named: ReturnType<typeof queryName>;
       let start: SpanOptions | undefined;
       try {
@@ -83,17 +87,6 @@ export function querySpanTracerProvider(provider: TracerProvider, spans: QuerySp
 function namingFailed(err: unknown): void {
   reportOnce('a57:span-name', '@staffops/otel-helper-sql: a SQL query span could not be named from its statement; it keeps the instrumentation\'s name', {
     reason: err instanceof Error ? err.name : typeof err,
-  });
-}
-
-/** Forwards every member of `target` not in `own`, methods bound to `target` (as the core wrappers do). */
-function forwarding<T extends object>(target: T, own: Partial<T>): T {
-  return new Proxy(target, {
-    get(t, prop) {
-      if (Object.prototype.hasOwnProperty.call(own, prop)) return own[prop as keyof T];
-      const value: unknown = Reflect.get(t, prop, t);
-      return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(t) : value;
-    },
   });
 }
 
@@ -143,12 +136,14 @@ export interface DbTracerOptions {
    * (`error.type=_OTHER`).
    */
   readonly statusCodes?: 'pg' | 'mysql2' | undefined;
+  /** Record `db.client.operation.duration` when a query span of this instrumentation ends (`duration.ts`). */
+  readonly duration?: Library | undefined;
 }
 
 /** A TracerProvider whose tracers apply {@link DbTracerOptions} and drop ERROR descriptions (core `internal/db`). */
 export function dbTracerProvider(provider: TracerProvider, opts: DbTracerOptions): TracerProvider {
   const inner = opts.querySpans === undefined ? provider : querySpanTracerProvider(provider, opts.querySpans);
-  return coreDbTracerProvider(inner, {
+  const spans = coreDbTracerProvider(inner, {
     legacyKeys: opts.legacyKeys,
     // The legacy db.statement next to db.query.text in the legacy-keys mode (A30, ruling Q5, 2026-11-06).
     legacyStatement: true,
@@ -161,4 +156,5 @@ export function dbTracerProvider(provider: TracerProvider, opts: DbTracerOptions
     exceptionType: opts.statusCodes === 'pg' ? pgExceptionType : undefined,
     pendingError: opts.statusCodes === 'mysql2' ? mysql2PendingError : undefined,
   });
+  return opts.duration === undefined ? spans : durationTracerProvider(spans, opts.duration);
 }

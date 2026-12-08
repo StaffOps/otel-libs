@@ -1147,6 +1147,75 @@ a probe gives R12 evidence without changing it (as MongoDB MT7).
 
 ## SV-D10 — Node.js records the mysql2 duration itself
 
+> *Corrected 2026-12-08 (r11, measured in SM9 against MySQL 8.4.11 and PostgreSQL 17.11 with mysql2 3.24.6,
+> pg 8.23.1, instrumentation-mysql2 0.70.0 and instrumentation-pg 0.77.0; the text below is the reviewed one):*
+> 1. **Place.** Not the naming wrapper of `providers.ts`: it sits under the core's and can see one no-op span
+>    shared by every call. The point is recorded by the outermost wrapper (`duration.ts`), on an object of
+>    the call; nothing is written to the span, and no label is read from it.
+> 2. **"The pg rules" and SV8 differ on failures.** instrumentation-pg 0.77 records in the **caller's** context,
+>    without `db.response.status_code`, with `error.type` in the callback form only (a failed promise query is
+>    a successful point) and with the raw driver code (`ECONNREFUSED`). mysql2 follows SV8 and the contract set
+>    (A55); on a success the two label sets are equal. pg is unchanged.
+> 3. **Exemplars.** `@opentelemetry/sdk-metrics` 3.0 exports none; the span context of the point is tested with a
+>    fake meter.
+> 4. **Scope.** `StaffOps.OtelHelper.Sql`, schema URL 1.45.0, from the start (SV-D11), so SM14 does not restart the series.
+> 5. **Upstream.** `~0.70.0` holds one release; 0.72.1 has the same code, without metrics. A duration histogram that a
+>    later release creates is muted, and the test that upstream creates none fails at that bump.
+> 6. **No span end, no point** (upstream, documented): the event form ends its span at the first row, and never when
+>    there is no row or with values; nor does an `execute()` that throws before sending. A failure after the
+>    first row of the event form is a success on the span and the point.
+> 7. **Row values** (owner ruling for all languages, 2026-12-08). mysql2 hands a `typeCast` error to the query's
+>    callback; it was an ERROR span and a record with the value. It is no failure in the callback, promise,
+>    `execute` and pool forms (the rule: r11.1). The event form is an accepted gap (owner, 2026-12-08).
+
+> *Owner, 2026-12-08, two rulings that extend this decision to pg:*
+> - **R1.** The helper records pg's `db.client.operation.duration` itself, with the mysql2 mechanism, and mutes
+>   upstream's: one point per ended query span, sampled or not, in the span's context, with `error.type` and
+>   `db.response.status_code` on every failure (B62). This replaces "pg is unchanged" in r11 item 2.
+> - **R2.** The row-value rule also covers pg type parsers that throw (B63). A patch of pg's row parsing is
+>   allowed behind a version or shape gate: an unknown pg keeps today's behaviour, with one warning. The mysql2
+>   event form stays a documented gap: `_patchQuery` is not patched.
+
+> *Corrected 2026-12-08 (r11.1, independent review of SM9 and the two rulings; every finding reproduced):*
+> 1. **A packet the driver cannot read was a success (H1).** mysql2 marks every exception of its row parser. A conversion
+>    now needs evidence: a `SyntaxError` (`JSON.parse`), or, with `typeCast`, an error whose frames are in the row
+>    parser and not in a packet reader. Without it the call is a failure, and when the text may be a value the
+>    record has the type and the frames only, with Python's body.
+> 2. **The mark moved.** 2.2.0 to 3.24.6: `_localStreamError` (L1; before 2.2.0 the driver does not catch the
+>    error). From 3.25.0: `_rowError`, with the whole response read. Found by running 3.26.1. A version with
+>    neither gives a failure without text and one warning.
+> 3. **The connection (L2).** Before 3.25.0 it is closed only when no command waits; a waiting one reads leftover
+>    packets. An error on such a connection is never a conversion.
+> 4. **Later statements (L3).** Before 3.25.0 nothing tells whether a rejected value stopped them: in six runs on MySQL
+>    8.4.11 (fast, slow and large results; a command waiting or not) all of them had run. Documented, not a failure.
+> 5. **Pool and cluster queries (M1).** Upstream ended the span at the first OK packet, so a later statement's failure was
+>    a success. A query with a callback now ends with it, through `_patchCallbackQuery`, no new patch (B65).
+> 6. **Unix sockets (M3).** The path and no port, as Python, on the spans and points of both drivers (B64). Upstream's mysql2
+>    attributes do not show the socket: `InstrumentationBase._wrap` is overridden to know the connection while
+>    upstream's `query` or `execute` runs. `_patchQuery` is untouched and the event form keeps its gaps.
+> 7. **pg (R2).** pg reports a type parser's error even when the server or the connection failed after it. Only what a
+>    parser threw counts, and only when `ReadyForQuery` ended the query; otherwise a failure without text. The seams:
+>    three methods of `Client.Query.prototype` and instrumentation-pg's `_getClientQueryPatch`. The gate is a
+>    behaviour check on a query that is never sent, not a version list: it passes on 14 versions, 8.0.3 to 8.23.1.
+>    The native client is not covered.
+
+> *Corrected 2026-12-08 (r11.2, re-review of SM9; every finding reproduced or confirmed in the source):*
+> 1. mysql2's own query timeout is made in the same file as the row parser (N1): with `typeCast` its record lost its
+>    text and a version was wrongly called unmarked. The evidence is a frame of the `row` method, not of the file
+>    (frames read on seven versions, 2.2.0 to 3.26.1).
+> 2. A packet reader's error anywhere in the `cause` chain (16 levels, cycles read once) is no conversion, also under a
+>    `SyntaxError`; nor is a stack that holds those of two errors (N2, N3). **Limit, accepted (coordinator):** a
+>    `typeCast` that replaces the reader's error and keeps no trace of it gives a success; the
+>    application's `typeCast` is never wrapped.
+> 3. pg: a verdict belongs to one query and is read once (N4). A `Query.prototype` that cannot be patched gives
+>    the warning, not an exception in the query (N5). *Corrected 2026-12-08 (last pass, P1 and P2, reproduced):*
+>    instrumentation-pg writes its wrapper into the application's config object (`{ text, callback }`), and the helper
+>    put that one back, so a reused or shared object ended another query's span. The application's function is
+>    now restored around upstream's whole `query`, and a span that ended takes no exception or status. A `cause`
+>    that is no `SyntaxError` and whose frames cannot be read is no evidence of a conversion.
+> 4. pg (8.11.6 and newer, not 8.10.0) calls `Error.captureStackTrace` on the error of a promise query: a frozen error or a value that is no
+>    object becomes pg's `TypeError`, a failure (N6). The three methods stay patched after `disable()`.
+
 **Choice.** `@staffops/otel-helper-sql` records `db.client.operation.duration`
 when a mysql2 query span ends, in its context, in the wrapper naming mysql2
 spans (`providers.ts:45`), with the pg rules (SV8). mysql2 pool metrics stay a
@@ -1551,7 +1620,7 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B8 | Python SQLAlchemy pool metric follows the installed contrib (*r7*: every engine, and the attributes): `db.client.connections.usage` {`pool.name`, `state`} < 0.67b0, `db.client.connection.count` {`db.client.connection.pool.name`, `db.client.connection.state`} ≥ 0.67b0; a disabled-metrics pattern on either name drops it | Python | `db_client_connections_usage_connections{state="used"}` | `db_client_connection_count{db_client_connection_state="used"}` |
 | B9 | Go SQL exemplars name the DB CLIENT span; value = span duration; *(r9, measured)* the metric moves to the scope `StaffOps.OtelHelper.Sql` (schema URL 1.45.0), so its series restart where the scope is a label | Go | `db_client_operation_duration_seconds_count{otel_scope_name="github.com/XSAM/otelsql"}` | `…{otel_scope_name="StaffOps.OtelHelper.Sql"}`; exemplar opens the query |
 | B10 | Python raw driver statements produce CLIENT spans and points; drivers the app instrumented itself are left alone (warned) | Python | — | `db_system_name="mysql"` series |
-| B11 | Node.js mysql2 duration histogram | Node.js | — | new series |
+| B11 | Node.js mysql2 duration histogram (*r11, measured*: scope `StaffOps.OtelHelper.Sql`; `error.type` and `db.response.status_code` on a failure) | Node.js | — | new series: `db_client_operation_duration_seconds_count{db_system_name="mysql"}`. Queries without a `db_system_name` filter now include MySQL |
 | B12 | Demo apps write `messaging.system.name` | demo | `span.messaging.system` | `span.messaging.system.name` |
 | B13 | Opt-in scope names `StaffOps.OtelHelper.Sql` / `.Redis` / `.AWS`; Python helper meter renamed | Go, Python, Node.js; .NET per Q9 | `otel_scope_name="github.com/XSAM/otelsql"` etc. | `otel_scope_name="StaffOps.OtelHelper.Sql"` |
 | B14 | Fewer DB CLIENT spans per call (row, connect, prepare, reset, skip, pre-ping); Go keeps the row, connect and prepare spans when they fail. *(r9, measured, Go)* one `QueryRow` with an argument: MySQL 5 → 1, PostgreSQL 3 → 1, SQLite 2 → 1 spans | per SM15 | span counts per `db.system.name` drop | one per call |
@@ -1601,6 +1670,11 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B58 | *(r10)* PyMySQL and mysqlclient connections and cursors are proxies, psycopg2 connections and psycopg / psycopg2 cursors subclasses: `isinstance` holds, `type(x) is ...` does not. `setup_telemetry()` and `instrument_sql()` import every installed driver of SV-D8. `instrument_sql()` without SQLAlchemy returns `True` when a driver is installed (raised `ImportError`) | Python | `type(conn) is psycopg2.extensions.connection` | `isinstance(conn, ...)`; `instrument_sql(engine=...)` leaves the drivers alone |
 | B59 | *(r10.1, owner ruling 2026-12-08)* SQLAlchemy over PyMySQL, mysqlclient, `psycopg_async`, aiomysql, asyncmy or asyncpg (*r10.2:* the last three; no other driver): a row value the driver's converter rejects gives an Unset span, a successful point and no record (were ERROR, `error.type=_OTHER` and a record with the row's value in its text); in an `executemany` it stays a failure, and its record has no exception text. An exception that is not the driver's has no code: `SystemExit(1)` during a MySQL statement is `_OTHER` (was `error.type="1"`) | Python | `{error_type="_OTHER"}` counted them | log the conversion error where it is raised |
 | B60 | *(r10.2)* SQLAlchemy over PostgreSQL with no host in the URL (`?host=`, a `creator`): the `db.client.operation.duration` point of a **failed** statement has `server.address` and `server.port`, as a successful one (had neither), so those series restart. A connection the driver has already closed (psycopg 3, a statement interrupted while the server does not answer) has no address | Python | `{error_type!="",server_address=""}` | `{error_type!="",server_address="db"}` |
+| B61 | *(r11, owner ruling 2026-12-08; r11.1)* mysql2 2.2.0 or newer, callback, promise, `execute` and pool queries: a row value a `typeCast` function rejects, or a JSON column the driver cannot parse, gives an Unset span, a successful point and no record (were ERROR, `error.type=_OTHER` and a record with the error's text). Not the event form. *(r11.2)* Limit: a `typeCast` that replaces the driver's error for an unreadable packet, without a `cause`, is a success too | Node.js | `{span.db.system.name="mysql" && span.error.type="_OTHER"}` counted them | log the conversion error where it is caught |
+| B62 | *(r11.1, owner ruling 2026-12-08)* pg `db.client.operation.duration` is the helper's: scope `@opentelemetry/instrumentation-pg` → `StaffOps.OtelHelper.Sql` (schema URL 1.45.0), so its series restart where the scope is a label. A failure has `db.response.status_code`, and `error.type` is the SQLSTATE or `_OTHER` (was the driver's `code`, `ECONNREFUSED` included). A rejected promise query is a failure (was a success) and a `query()` that throws has a point (had none): **error ratios rise to their real value** | Node.js | `db_client_operation_duration_seconds_count{otel_scope_name="@opentelemetry/instrumentation-pg"}`; `{error_type="ECONNREFUSED"}` | `…{otel_scope_name="StaffOps.OtelHelper.Sql",db_system_name="postgresql"}`; `{error_type="_OTHER"}` |
+| B63 | *(r11.1, owner ruling 2026-12-08)* pg: a row value a type parser rejects gives an Unset span without an event, a successful point and no record (were ERROR, `_OTHER` and a record with the error's text). When the server or the connection fails after it: ERROR, `_OTHER`, a record without the text. Not the native client | Node.js | `{span.db.system.name="postgresql" && span.error.type="_OTHER"}` counted them | log the conversion error where it is caught |
+| B64 | *(r11.1)* Unix sockets: `server.address` is the path of the socket and `server.port` is absent, on spans (pg connect spans too) and points. Was `localhost` and 3306 (mysql2), the directory and the port (pg) | Node.js | `{server_address="localhost",server_port="3306"}`; `{server_address="/var/run/postgresql"}` | `{server_address="/var/run/mysqld/mysqld.sock"}`; `{server_address="/var/run/postgresql/.s.PGSQL.5432"}` |
+| B65 | *(r11.1)* mysql2 pool and cluster `query` with a callback or promise and several statements: the span ends with the last result (was the first OK packet), so it is longer, and a later statement's failure is ERROR with its code and record (was a success) | Node.js | — | `{span.error.type="1064"}` |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to
