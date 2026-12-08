@@ -155,6 +155,7 @@ class TestConfigureInstrumentations:
         _fake_module(monkeypatch, "otel_helper_test_fake_instr", cls)
         monkeypatch.setattr(instrumentation, "_INSTRUMENTORS",
                             (("otel_helper_test_fake_instr", cls.__name__, flag),))
+        monkeypatch.setattr("staffops_otel_helper._dbapi.DRIVERS", ())  # SM8: the flag path's other instrumentors
 
     def test_refused_instrumentor_warned_during_setup(self, monkeypatch, caplog, fresh):
         self._only(monkeypatch, fresh([UNSUPPORTED]), "SQL")

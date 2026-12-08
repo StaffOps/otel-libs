@@ -7,6 +7,7 @@ import importlib
 import os
 import logging
 import logging.config
+import sys
 
 import pytest
 import opentelemetry.trace as _trace_mod
@@ -83,6 +84,13 @@ def _shutdown_stray_prometheus_readers():
         reader.shutdown()
 
 
+def _uninstrument_drivers():
+    """instrument_sql() turns the installed database drivers on (SM8): never left on for the next test."""
+    module = sys.modules.get("staffops_otel_helper._dbapi")
+    for driver in module.DRIVERS if module is not None else ():
+        driver.uninstrument()
+
+
 _STDLIB_LAST_RESORT = logging.lastResort
 _STDLIB_CONFIG_FNS = (logging.basicConfig, logging.config.dictConfig, logging.config.fileConfig)
 _OTEL_HANDLERS = tuple(h for h in (_SDK_HANDLER, _ContribLoggingHandler) if h is not None)
@@ -115,6 +123,7 @@ def isolate_otel_state():
     _diag._reset()
     _sdk_log_mask._reset_captured()
     reset_telemetry()
+    _uninstrument_drivers()
     _shutdown_stray_prometheus_readers()
     _reset_otel_globals()
     _clean_logging_handlers()

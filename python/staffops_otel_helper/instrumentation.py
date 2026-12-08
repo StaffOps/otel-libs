@@ -137,6 +137,7 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
     health = health_url_pattern(paths)
 
     implicit: list[str] = []
+    drivers = options.has_instrumentation("SQL")
     for module_name, class_name, flag in _INSTRUMENTORS:
         if flag is not None and not options.has_instrumentation(flag):
             continue
@@ -175,6 +176,8 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
                     if class_name in _DB_EXT and not _db_status.is_wrapped(instrumentor):
                         kind, log = _DB_EXT[class_name]
                         _db_status.warn_foreign(log, kind)
+                    elif class_name == "SQLAlchemyInstrumentor":
+                        drivers = False  # instrument_sql() ran: it did the drivers, or was given one engine
                     continue
                 if class_name in _DB_EXT:
                     _db_status.clear_wrapped(instrumentor)
@@ -205,6 +208,13 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
         else:
             _grpc_status.unbind_sync_client(instrumentor)  # refused (A46): contrib's own wrapper_fn again
             warn_if_unsupported(instrumentor)
+    if drivers:  # the raw DB-API drivers of the SQL flag (specs/semconv-v1.45 SV7)
+        from staffops_otel_helper.ext.sql import _instrument_drivers
+
+        before = len(instrumented)
+        _instrument_drivers(instrumented)
+        if len(instrumented) > before and "SQL" not in implicit:
+            implicit.append("SQL")
     _warn_implicit_extras(implicit)
     return instrumented
 

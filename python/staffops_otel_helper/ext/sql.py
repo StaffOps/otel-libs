@@ -1,4 +1,4 @@
-"""Opt-in SQLAlchemy instrumentation extension."""
+"""Opt-in SQL instrumentation extension: SQLAlchemy and the raw DB-API drivers."""
 
 from __future__ import annotations
 
@@ -97,14 +97,43 @@ def _attach_engine(engine) -> bool:
         return False
 
 
+def _instrument_drivers(instrumented: list | None = None) -> bool:
+    """The installed raw drivers (:mod:`_dbapi`); True when the helper instruments at least one.
+
+    ``instrumented`` gets the drivers this call turned on. Never raises. Silent
+    only when contrib's dbapi package is not installed (an older set of packages).
+    """
+    try:
+        from staffops_otel_helper import _dbapi
+
+        _dbapi.instrument_drivers(instrumented)
+        return _dbapi.any_active()
+    except Exception as e:  # noqa: BLE001 - SQLAlchemy stays instrumented
+        missing = isinstance(e, ModuleNotFoundError) and e.name == "opentelemetry.instrumentation.dbapi"
+        if not missing:
+            warn_once_per_process(
+                _log, f"sql:drivers:{type(e).__name__}",
+                "[OtelHelper] the raw database drivers are not instrumented (%s); SQLAlchemy is not affected.",
+                type(e).__name__)
+        return False
+
+
 def instrument_sql(engine=None) -> bool:
-    """Enable SQLAlchemy tracing instrumentation.
+    """Enable tracing and ``db.client.operation.duration`` for SQLAlchemy and the raw DB-API drivers.
+
+    The drivers are PyMySQL, mysqlclient, psycopg2 and psycopg 3 (sync and
+    async), each when it is installed (specs/semconv-v1.45 SV7): one CLIENT
+    span and one point per ``execute`` / ``executemany`` / ``callproc`` on
+    connections made by ``<driver>.connect()`` after this call. A statement
+    SQLAlchemy runs has SQLAlchemy's span only. A driver the application
+    instrumented itself is left alone, with a warning.
 
     Args:
         engine: Optional SQLAlchemy engine instance. If provided, instruments
-                only that engine; otherwise instruments all engines globally.
+                only that engine and no driver; otherwise all engines and drivers.
 
-    Returns True when the instrumentor is active. False (with a warning on the
+    Returns True when the SQLAlchemy instrumentor is active, or, without
+    SQLAlchemy installed, when a driver is instrumented. False (with a warning on the
     ``staffops_otel_helper`` logger) when it refuses the installed SQLAlchemy version —
     contrib 0.63b0-0.66b3 support ``< 2.1.0``, 0.67b0 and newer ``< 2.2.0`` (P18).
 
@@ -129,12 +158,17 @@ def instrument_sql(engine=None) -> bool:
     try:
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
     except ImportError as e:
+        if engine is None and isinstance(e, ModuleNotFoundError) and (e.name or "").split(".")[0] == "sqlalchemy" \
+                and _instrument_drivers():
+            return True  # an application without SQLAlchemy
         hint = _missing_hint(e, "sql", "SQL", library="sqlalchemy",
                             module="opentelemetry.instrumentation.sqlalchemy")
         raise ImportError(hint) from e
 
     instrumentor = SQLAlchemyInstrumentor()
     if instrumentor.is_instrumented_by_opentelemetry:
+        if engine is None:
+            _instrument_drivers()
         if not getattr(instrumentor, _WRAPPED_MARK, False):
             warn_foreign(_log, "sql")
             return True
@@ -145,6 +179,7 @@ def instrument_sql(engine=None) -> bool:
         instrumentor.instrument(engine=engine, **kwargs)
     else:
         instrumentor.instrument(**kwargs)
+        _instrument_drivers()
     if instrumentor.is_instrumented_by_opentelemetry:
         mark_wrapped(instrumentor)
     warn_if_unsupported(instrumentor)

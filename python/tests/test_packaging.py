@@ -33,3 +33,14 @@ def test_no_opentelemetry_internal_imports():
                 if parts[0] == "opentelemetry" and "_internal" in parts:
                     offenders.append(f"{path.relative_to(_PKG_DIR)}:{node.lineno} {module}")
     assert offenders == []
+
+
+def test_no_database_driver_in_the_package_metadata():
+    """Owner, Q11, 2026-12-07 (specs/semconv-v1.45): GPL / LGPL drivers are test-only, in no extra (``[dev]`` too)."""
+    import re
+    from importlib.metadata import requires
+
+    required = {re.sub(r"[-_.]+", "-", re.match(r"[A-Za-z0-9_.-]+", r).group()).lower()
+                for r in requires("staffops-otel-helper")}
+    assert "opentelemetry-instrumentation-psycopg2" in required and "pytest" in required, "every extra is read"
+    assert not required & {"mysqlclient", "psycopg", "psycopg2", "psycopg2-binary", "psycopg-binary", "psycopg-pool"}

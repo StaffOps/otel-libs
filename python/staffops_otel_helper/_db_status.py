@@ -92,7 +92,9 @@ from staffops_otel_helper._failure import (
     emit_exception_record,
     error_type,
     is_cancellation,
+    row_value_attributes,
 )
+from staffops_otel_helper._row_values import ANSWERED, rejected_row_value
 from staffops_otel_helper._spans import is_recording, own_span
 from staffops_otel_helper._sql_summary import query_span_name, query_summary
 
@@ -301,14 +303,40 @@ def sql_error_code(exc: BaseException | None, system: Any) -> str | None:
     else:
         return None
     for candidate in (exc, _safe_getattr(exc, "__cause__")):
-        # An OSError (ConnectionResetError 104 under aiomysql's 2013) carries an errno, never a code.
-        if isinstance(candidate, BaseException) and not isinstance(candidate, OSError):
+        # An OSError (ConnectionResetError 104 under aiomysql's 2013) carries an errno, never a code, and a
+        # builtin exception is no driver's (SystemExit(1), KeyError(1146)).
+        if isinstance(candidate, BaseException) and not isinstance(candidate, OSError) \
+                and type(candidate).__module__ != "builtins":
             try:
                 code = read(candidate)
             except Exception:  # noqa: BLE001 - a shape this helper does not know: no code
                 code = None
             if code is not None:
                 return code
+    return None
+
+
+def _is_driver_error(exc: Any, error: Any = None) -> bool:
+    """``exc`` is of the PEP 249 ``Error`` class ``error``; without one, of a class that descends from such a class."""
+    if isinstance(error, type):
+        return isinstance(exc, error)
+    return any(cls.__name__ == "Error" or cls.__name__.endswith("MySQLError") for cls in type(exc).__mro__)
+
+
+def driver_error_code(exc: BaseException | None, system: Any, error: Any = None) -> str | None:
+    """:func:`sql_error_code` for an exception that may be the application's.
+
+    A SQLSTATE is checked by its attribute and its shape. MySQL's code is
+    ``args[0]``, which any exception can have, so it is read only from a driver
+    error: the exception or its ``__cause__`` (a ``handle_error`` listener of
+    the application may replace the driver's exception). ``error``: the driver's
+    ``Error`` class, when known.
+    """
+    if system not in _MYSQL_SYSTEMS:
+        return sql_error_code(exc, system)
+    for candidate in (exc, _safe_getattr(exc, "__cause__")):
+        if isinstance(candidate, BaseException) and _is_driver_error(candidate, error):
+            return sql_error_code(candidate, system)
     return None
 
 
@@ -330,7 +358,7 @@ def _set_sql_error_type(span: Span, exception: BaseException | None, known: tupl
     if preset is not None:  # set upstream: error.type SHOULD match it (semconv)
         span.set_attribute("error.type", str(preset))
         return
-    code = known[0] if known is not None else sql_error_code(
+    code = known[0] if known is not None else driver_error_code(
         exception, attributes.get("db.system.name", attributes.get("db.system")))
     if code is not None:
         span.set_attribute("db.response.status_code", code)
@@ -383,13 +411,14 @@ def semconv_system(name: str) -> str:
     return _SEMCONV_SYSTEMS.get(name, name)
 
 
-def _record_db_attributes(span: Span, exception: BaseException | None, system: Any) -> dict:
+def _record_db_attributes(span: Span, exception: BaseException | None, system: Any,
+                          known: tuple | None = None) -> dict:
     """``db.system.name``, ``db.response.status_code`` and ``error.type`` for the record.
 
     A recording span gives its own values (``db.system.name``, else the legacy
     ``db.system``; the codes set by :func:`_set_sql_error_type`). An unsampled
     span has none: the dialect name the listener saw and the code read from
-    the exception (:func:`sql_error_code`, else ``_OTHER``).
+    the exception (``known``, else :func:`sql_error_code`; none: ``_OTHER``).
     """
     attributes = getattr(span, "attributes", None) if span.is_recording() else None
     if attributes:
@@ -404,7 +433,7 @@ def _record_db_attributes(span: Span, exception: BaseException | None, system: A
     out = {}
     if isinstance(system, str) and system:
         out["db.system.name"] = semconv_system(system)
-    code = sql_error_code(exception, system)
+    code = known[0] if known is not None else driver_error_code(exception, system)
     if code is not None:
         out["db.response.status_code"] = code
     out["error.type"] = code or "_OTHER"
@@ -412,7 +441,7 @@ def _record_db_attributes(span: Span, exception: BaseException | None, system: A
 
 
 def _emit_sql_record(span: Span, exception: BaseException | None, description: str | None,
-                     system: Any = None) -> None:
+                     system: Any = None, known: tuple | None = None) -> None:
     """The correlated ERROR record of a failed SQL span (ADR-014, task A36), in the span's context.
 
     With the captured exception: its ``str()`` as body, ``exception.type``
@@ -424,12 +453,14 @@ def _emit_sql_record(span: Span, exception: BaseException | None, description: s
     ``_RECORD_KEYS`` (:func:`_record_db_attributes`).
     """
     if exception is not None:
-        message, attributes = db_exception_attributes(exception, error_type(exception))
+        # A row value that stopped the call (_row_values): the type and the frames, none of the text.
+        build = row_value_attributes if rejected_row_value(exception) else db_exception_attributes
+        message, attributes = build(exception, error_type(exception))
     elif description:
         message, attributes = description, {"exception.message": description}
     else:
         return
-    attributes.update(_record_db_attributes(span, exception, system))
+    attributes.update(_record_db_attributes(span, exception, system, known))
     emit_exception_record(span, message, attributes)
 
 
@@ -463,9 +494,11 @@ def _name_query_span(span: Span) -> None:
     text = attributes.get("db.query.text")
     if text is None:
         text = attributes.get("db.statement")
-    if not isinstance(text, str):
-        return
     summary = attributes.get("db.query.summary")
+    if not isinstance(text, str):
+        if summary and isinstance(summary, str):  # a raw driver call whose text is not written (_dbapi)
+            span.update_name(summary)
+        return
     if not isinstance(summary, str) or not summary:
         system = attributes.get("db.system.name") or attributes.get("db.system")
         summary = query_summary(text, system)
@@ -547,9 +580,11 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
             return
         written[0] = True
         try:
-            _emit_sql_record(span, captured[0], failed[1], system[0])
-        except Exception:  # noqa: BLE001 - never raise into the instrumented call
-            _log.debug("sql exception record not written", exc_info=False)
+            _emit_sql_record(span, captured[0], failed[1], system[0], known[0])
+        except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+            warn_once_per_process(
+                _log, "sql:record",
+                "[OtelHelper] the log record of a failed database call was not written (%s).", type(e).__name__)
         finally:
             captured[0] = None
 
@@ -566,24 +601,31 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
         """
         if system[0] is None and dialect is not None:
             system[0] = dialect
+        if code is not None and known[0] is None and not ended[0]:
+            known[0] = code
         if system_only or not isinstance(exception, BaseException) or is_cancellation(exception):
             return
         if ended[0] and not _in_context_chain(exception, end_exc[0]):
             return
         if captured[0] is None:
             captured[0] = exception
-        if code is not None and captured[0] is exception:
+        if code is not None and known[0] is None and captured[0] is exception:
             known[0] = code
         failed[0] = True
         if ended[0]:
             write_record()  # the listener ran after contrib ended the span
 
-    def capture_active(status: Status | StatusCode, description: str | None) -> None:
+    def reported(status: Status | StatusCode, description: str | None) -> BaseException | None:
         # contrib sqlalchemy: Status(ERROR, str(exc)) from handle_error, inside SQLAlchemy's except.
         text = status.description if isinstance(status, Status) else description
         active = sys.exc_info()[1]
-        if active is not None and text is not None and str(active) == text:
-            captured[0] = active
+        return active if active is not None and text is not None and str(active) == text else None
+
+    def answered(status: Status | StatusCode, description: str | None) -> bool:
+        try:
+            return not failed[0] and rejected_row_value(reported(status, description)) == ANSWERED
+        except Exception:  # noqa: BLE001 - str() of a foreign exception may raise: a failure
+            return False
 
     def set_error_type(exception: BaseException | None, text: str) -> None:
         code = redis_reply_code(exception, text)
@@ -606,6 +648,8 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
                 _log.debug("redis error.type not set", exc_info=False)
         elif not redis and ended[0]:
             pass  # a status set after end() (contrib on a later fetch failure): not this span's failure
+        elif not redis and answered(status, description):
+            return  # contrib sqlalchemy reports a rejected row value as a failed statement: it is none
         elif not redis:
             failed[0] = True
             text = status.description if isinstance(status, Status) else description
@@ -613,7 +657,7 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
                 failed[1] = text
             if captured[0] is None:
                 try:
-                    capture_active(status, description)
+                    captured[0] = reported(status, description)
                 except Exception:  # noqa: BLE001 - str() of a foreign exception may raise
                     _log.debug("sql exception not captured", exc_info=False)
         original_status(Status(StatusCode.ERROR))
@@ -631,8 +675,10 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
     def end_sql(*args: Any, **kwargs: Any) -> None:
         try:
             _set_sql_error_type(span, captured[0], known[0])
-        except Exception:  # noqa: BLE001 - never raise into the instrumented call
-            _log.debug("sql error.type not set", exc_info=False)
+        except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+            warn_once_per_process(
+                _log, "sql:error-type",
+                "[OtelHelper] a failed database span has no error.type (%s).", type(e).__name__)
         if ended[0]:  # a second end() (contrib on a later fetch failure): the SDK ignores it
             original_end(*args, **kwargs)
             return
@@ -806,12 +852,23 @@ def _sql_handle_error(context: Any) -> None:
             return
         from staffops_otel_helper import _sql_metrics
 
-        # One sql_error_code call per failure, shared by the span (A44) and the duration metric (A54).
-        code = (sql_error_code(context.original_exception, _sql_metrics.vendor(dialect)),)
+        # An executemany stops at the value (a cursor class may implement it, so the driver's own is not
+        # always in the traceback). This listener runs before contrib's: the armed span then keeps its ERROR.
+        if rejected_row_value(context.original_exception) == ANSWERED \
+                and not getattr(execution_context, "executemany", False):
+            _sql_metrics.answered(context)
+            return
+        # One code per failure, shared by the span (A44) and the duration metric (A54).
+        module = getattr(context.dialect, "loaded_dbapi", None) or getattr(context.dialect, "dbapi", None)  # 2.0, 1.4
+        code = (driver_error_code(context.original_exception, _sql_metrics.vendor(dialect),
+                                  getattr(module, "Error", None)),)
         arm(context.original_exception, dialect, code=code)
         _sql_metrics.handle_error(context, code[0])
-    except Exception:  # noqa: BLE001 - a listener must not change the failing call
-        _log.debug("sql handle_error listener failed", exc_info=False)
+    except Exception as e:  # noqa: BLE001 - a listener must not change the failing call
+        warn_once_per_process(
+            _log, "sql:handle-error",
+            "[OtelHelper] a failed SQLAlchemy statement was not fully reported (%s): its log record or its "
+            "db.client.operation.duration point may be missing.", type(e).__name__)
 
 
 _LISTENER_INSTALLED = [False]

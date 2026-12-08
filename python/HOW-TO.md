@@ -756,7 +756,7 @@ debug mode cannot rescue a trace an upstream caller did not sample.
 
 ## 9. Extension modules (`staffops_otel_helper.ext`)
 
-SQLAlchemy, Redis and botocore instrumentation are extras, not part of core:
+SQL (SQLAlchemy and raw drivers), Redis and botocore instrumentation are extras, not part of core:
 
 ```bash
 # The wheel, not the PyPI name (not registered there; see CONSUMING.md)
@@ -771,7 +771,7 @@ from staffops_otel_helper.ext.aws import instrument_aws
 from staffops_otel_helper.ext.redis import instrument_redis
 from staffops_otel_helper.ext.sql import instrument_sql
 
-instrument_sql()        # all engines; or instrument_sql(engine=my_engine)
+instrument_sql()        # all engines and installed drivers; or one engine: instrument_sql(engine=my_engine)
 instrument_redis()
 instrument_aws()        # boto3 / botocore
 
@@ -780,7 +780,7 @@ setup_telemetry()
 
 | Function | Instruments | Returns |
 |---|---|---|
-| `staffops_otel_helper.ext.sql.instrument_sql(engine=None)` | SQLAlchemy | `True` active, `False` refused |
+| `staffops_otel_helper.ext.sql.instrument_sql(engine=None)` | SQLAlchemy; without `engine` also PyMySQL, mysqlclient, psycopg2, psycopg 3 | `True` active, `False` SQLAlchemy refused; without SQLAlchemy installed, `True` when a driver is instrumented |
 | `staffops_otel_helper.ext.redis.instrument_redis()` | redis-py | same |
 | `staffops_otel_helper.ext.aws.instrument_aws()` | botocore (S3, SQS, DynamoDB, …) | same |
 
@@ -795,7 +795,8 @@ setup_telemetry()
 - An `ImportError` from these functions says to install the staffops-otel-helper wheel
   with the `[<extra>]` extra;
   if the extra is already installed, the missing package is the library itself
-  (`sqlalchemy`, `redis`, `botocore`).
+  (`sqlalchemy`, `redis`, `botocore`). `instrument_sql()` raises none when a
+  supported driver is installed.
 - **Redis and AWS values (A30):** Redis command spans carry
   `db.operation.name` (the command, `SET`; none on pipeline spans), as Go and
   Node.js. botocore SQS and SNS spans carry `messaging.system.name`
@@ -865,7 +866,8 @@ setup_telemetry()
   measured: connects, and a fetch that fails after its statement ended. An
   `error.type` your code sets on the span is not copied to the metric.
   `server.port` comes from the URL when it has a host (a URL without a port
-  gives none), else from PostgreSQL's driver info. A cancelled statement
+  gives none), else from PostgreSQL's driver info (failed statements too, unless the driver has
+  already closed the connection). A cancelled statement
   (`asyncio.CancelledError`, a client timeout) counts as `error.type=_OTHER`
   with the partial duration, as its span. A `handle_error` listener of yours
   on the `Engine` class, registered before `instrument_sql()`, that raises
@@ -907,7 +909,7 @@ setup_telemetry()
   | `db.system.name` / `db.system` | Code read | Accepted |
   |---|---|---|
   | `postgresql` | `pgcode` (psycopg2), then `sqlstate` (psycopg 3, asyncpg), then `diag.sqlstate`; on the exception, then on its `__cause__` (asyncpg through SQLAlchemy) | a SQLSTATE: `^[0-9A-Z]{5}$` with at least one digit (`23505`, `42P01`, an application `P0001`; a socket code such as `EPIPE` is rejected) |
-  | `mysql`, `mariadb` | `args[0]` (pymysql, mysqlclient), exception then `__cause__` | an `int` 1–65535 outside the client range 2000–2999 (`1062`; `2003` connection refused and `2013` server lost are client errors) |
+  | `mysql`, `mariadb` | `args[0]` of a driver error (pymysql, mysqlclient), the exception or its `__cause__`; never of another exception | an `int` 1–65535 outside the client range 2000–2999 (`1062`; `2003` connection refused and `2013` server lost are client errors) |
   | anything else (`sqlite`, `mssql`, ...) | — | — |
 
   Without an accepted code the span gets `error.type=_OTHER` and no
@@ -947,11 +949,116 @@ setup_telemetry()
   `db.query.text`, so with `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` set the summary
   comes from the cut text.
 
+### Raw database drivers
+
+An application that uses a driver without SQLAlchemy needs nothing but
+`instrument_sql()` (or the default `SQL` path of `setup_telemetry()`), before its
+first connection:
+
+```python
+from staffops_otel_helper import setup_telemetry
+from staffops_otel_helper.ext.sql import instrument_sql
+
+instrument_sql()
+setup_telemetry()
+
+import psycopg
+
+with psycopg.connect("host=db dbname=shop user=app") as conn:
+    conn.execute("SELECT id FROM orders WHERE id = %s", (42,))   # one span, one point
+```
+
+Names, attributes, error codes, the failure record and the metric are the ones
+described above for SQLAlchemy; the table of drivers and versions is in the
+README. What is particular to drivers:
+
+- **One span per API call** (`execute`, `executemany`, `callproc`), also when
+  your cursor class retries or calls itself. psycopg2's `execute_values` and
+  `execute_batch` call `execute` once per page: one span per page.
+- **Text.** A statement given as `str` is written to the span as it is, values
+  included, so pass values as parameters. **Do not execute the `str` of
+  `mogrify()`** (PyMySQL, mysqlclient, `psycopg.ClientCursor`) **or of a composed
+  statement's `as_string()`**: the values are in it and nothing tells it from a
+  statement you wrote. Execute the composed object itself: its `sql.Literal` parts
+  are written as `?`. A `bytes` statement (psycopg2's `mogrify`, `execute_values`
+  and `execute_batch`) has `db.query.summary` and no text. `callproc` has
+  `db.stored_procedure.name` and the name `CALL <procedure>`.
+- **A converter that rejects a row value** is not a database failure. PyMySQL
+  and mysqlclient convert rows inside `execute`; when one of those converters
+  raises, the exception reaches your code, the span stays Unset, the point is a
+  successful one and no record is written. The value is in your exception: if
+  nothing catches it, the failure record of the server span or of your `traced`
+  span writes its message, as for any exception.
+  When the value stopped the call before its work was done, the call is a failure
+  (ERROR, `_OTHER`) and its record has the exception's type and frames, none of its
+  text: an `executemany`, or an `execute` that was still reading the results of an
+  earlier statement. The same holds through SQLAlchemy over these two and over
+  `psycopg_async`, aiomysql, asyncmy and asyncpg, which also convert inside
+  `execute`. With any other driver a value rejected inside `execute` is a failed
+  statement, and the text of its exception is in the record.
+- **A parameter the driver cannot convert** is a failure (ERROR, `_OTHER`, one
+  record): the call did not run. The text of the exception goes to the log record,
+  so an encoder or dumper of yours that quotes the value in its error writes the
+  value to your logs.
+- **A cancelled or interrupted call** (`asyncio` cancellation,
+  `KeyboardInterrupt`) is ERROR with `error.type=_OTHER` and has no record, as
+  through SQLAlchemy.
+- **Under SQLAlchemy** the driver adds nothing: no second span, none for
+  `pool_pre_ping` and none for the queries of a new connection, with the sync and
+  the asyncio engine. Statements on `engine.raw_connection()`, and those of an
+  engine SQLAlchemy's instrumentation does not trace (created before
+  `instrument_sql()`), have the driver's span. So do queries SQLAlchemy sends on a
+  raw cursor of a connection you hold: with MySQL,
+  `execution_options(isolation_level=...)` gives two spans and two points (`SET`,
+  `COMMIT`; none for `AUTOCOMMIT`, and none for the reset when the connection goes
+  back), and `get_isolation_level()` gives one with every driver. The
+  `isolation_level` of `create_engine()` gives none. Statements of your own pool
+  `reset`, `checkin` and `connect` listeners are not traced. An `Engine`
+  `do_execute` listener of yours, registered before the helper, that runs the
+  statement itself and returns `True` gives two spans.
+- **Your objects.** `isinstance`, `cursor_factory`, `connection_factory`, row
+  factories, named cursors and context managers work as without the helper.
+  PyMySQL and mysqlclient connections and cursors are proxies, psycopg2
+  connections and all psycopg cursors are subclasses, so `type(x) is ...` is
+  false for them. psycopg connections are psycopg's own.
+- **Address.** The configured host and port; a Unix socket is its path
+  (PostgreSQL `<dir>/.s.PGSQL.<port>`) without a port. mysqlclient: from the
+  arguments of `connect()`, so nothing when they come from `read_default_file`.
+  Unlike a SQLAlchemy URL without a port, the driver knows the default port and
+  writes it.
+
+Not traced, as in the upstream instrumentations: a failed `connect()` (no span, no
+record), `commit` / `rollback`, `COPY`, psycopg's `stream()`, connections made by
+`pymysql.Connection(...)` or by a `connect` you imported with `from ... import
+connect` before the helper ran, cursors you build from their class
+(`psycopg.ClientCursor(conn)`, `RealDictCursor(conn)`), and cursors of a
+`cursor_factory` you assign to a psycopg connection after `connect()`. PyMySQL and
+mysqlclient cursors are proxies around your cursor, so `cursor.connection.cursor()`
+and a method of your own cursor class that calls `self.execute` are not traced
+either (with psycopg and psycopg2 the latter is). A `cursor_factory` or `connection_factory`
+that is a function and not a class works and is not traced (one warning). In
+psycopg's pipeline mode, and on psycopg2 `async_=1` connections, the server
+answers after `execute` returned: the span shows the send, and a later error is
+not on it. `psycopg_pool` with `check=ConnectionPool.check_connection` runs an empty
+statement per checkout: one span and one point each, named after the database.
+
+A driver your code instrumented first (its contrib instrumentor,
+`opentelemetry-instrument`, or `dbapi.wrap_connect`) is left as it is, with one
+warning on `staffops_otel_helper.ext.sql`; it then has a second span under
+SQLAlchemy. After the helper, `instrument()` of that instrumentor does nothing and
+`uninstrument()` removes the helper's. A failure inside the instrumentation never
+reaches your call; a warning names the driver, what is lost and the exception's
+type, once per process for each.
+
+To turn the drivers off, instrument one engine (`instrument_sql(engine=...)`), or
+call `PyMySQLInstrumentor().uninstrument()` (`MySQLClientInstrumentor`,
+`Psycopg2Instrumentor`, `PsycopgInstrumentor`) after the setup.
+
 ### Deprecated: `OTEL_HELPER_EXTRA_INSTRUMENTATION`
 
 Still effective in 0.3 and removed in 1.0. It turns extension instrumentors on
-from a comma list (`SQL`, `REDIS`, `AWS`; default `SQL`, so SQLAlchemy is
-instrumented globally when the `[sql]` extra and SQLAlchemy are installed).
+from a comma list (`SQL`, `REDIS`, `AWS`; default `SQL`, so SQLAlchemy and the
+raw drivers are instrumented when the `[sql]` extra and the library are installed).
 Setting it — even to an empty value, which turns the `SQL` default off — logs a
 deprecation warning, and so does the implicit `SQL` default when it instruments
 something. Migrate to the explicit `ext` calls above; setup then finds the

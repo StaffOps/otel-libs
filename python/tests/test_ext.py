@@ -59,6 +59,7 @@ class TestLibraryNotInstalled:
             return real_import(name, *args, **kwargs)
 
         monkeypatch.delitem(sys.modules, "opentelemetry.instrumentation.sqlalchemy", raising=False)
+        monkeypatch.setattr("staffops_otel_helper._dbapi.DRIVERS", ())  # and no database driver (SM8)
         monkeypatch.setattr(builtins, "__import__", fake_import)
         with pytest.raises(ImportError) as exc:
             instrument_sql()
@@ -158,6 +159,7 @@ class TestImportFailureNotMisreported:
             return real_import(name, *args, **kwargs)
 
         monkeypatch.delitem(sys.modules, module, raising=False)
+        monkeypatch.setattr("staffops_otel_helper._dbapi.DRIVERS", ())  # and no database driver (SM8)
         monkeypatch.setattr(builtins, "__import__", fake_import)
         with pytest.raises(ImportError, match=f"library '{library}' is not"):
             entry()

@@ -35,18 +35,28 @@ TLS, path, compression, timeout, headers — never payloads). Without it,
 `PARITY_REQUIRE_FAKEOTLP=1` makes those cases fail instead of skipping, so
 always use the compose service rather than a bare `docker run`.
 
-Stop the receiver afterwards:
+The service also starts Redis, PostgreSQL and MySQL (throwaway credentials, no
+volume) and installs the database drivers of `python/ci/test-drivers.txt`.
+mysqlclient is compiled, so the first minute is `apt-get` and `pip`. The drivers
+are test-only: mysqlclient is GPL and psycopg / psycopg2 are LGPL, so they are in
+no extra, `[dev]` included (`test_packaging.py` checks it).
+
+Stop the services afterwards:
 
 ```bash
-docker compose -f testing/docker-compose.yml stop fakeotlp-py
+docker compose -f testing/docker-compose.yml stop fakeotlp-py redis-test sql-postgres sql-mysql
 ```
+
+Outside the service, `tests/test_sm8_dbapi.py` needs `SQL_TEST_POSTGRES` and
+`SQL_TEST_MYSQL` and skips without them; with `SQL_TEST_REQUIRE=1` (compose, CI)
+a missing database or driver fails.
 
 ### Run a subset
 
 ```bash
 docker compose -f testing/docker-compose.yml run --rm python-tests sh -ec '
   cp -r /src/python /work && cd /work
-  pip install -q -e ".[dev,all]"
+  pip install -q -e ".[dev,all]"   # the driver tests also need -r ci/test-drivers.txt and its packages
   python -m pytest tests/test_shims.py -k timeout -q'
 ```
 
@@ -62,7 +72,7 @@ PY_VERSION=3.11 PY_DEPS=latest docker compose -f testing/docker-compose.yml run 
 
 | File | Pins |
 |---|---|
-| `python/ci/lower.txt` | the oldest declared versions: OpenTelemetry 1.42.0, contrib 0.63b0, `protobuf` 5.26.0, `prometheus-client` 0.20.0, SQLAlchemy 2.0.31, version-dependent `grpcio` floors |
+| `python/ci/lower.txt` | the oldest declared versions: OpenTelemetry 1.42.0, contrib 0.63b0, `protobuf` 5.26.0, `prometheus-client` 0.20.0, SQLAlchemy 2.0.31, version-dependent `grpcio` floors, and the oldest tested drivers (PyMySQL 1.0.2, mysqlclient 2.1.1, psycopg2 2.9.9 / 2.9.10, psycopg 3.1.18 / 3.2.2, aiomysql 0.2.0, asyncmy 0.2.9 / 0.2.13, asyncpg 0.29.0 / 0.30.0) |
 | `python/ci/latest.txt` | nothing: the newest versions allowed by the caps in `pyproject.toml` (`<1.47`, `<0.68b0`) |
 
 CI runs Python 3.10, 3.11 and 3.13 against both files. Raising a cap is a pull
@@ -123,7 +133,9 @@ The custom-signals example runs against the same Collector; see
 | `test_a45_failure.py` | A45 failure rule (R11, D15): `traced` (context manager, sync and `async def` decorators), `record_failure`, `start_root_span`; ERROR without description, `error.type` and override, no event; one record with the span ids and the three attributes; cancellation (incl. gRPC `CANCELLED` and exception groups) and timeouts; one record per span (3 nested spans with built-in and dataclass exceptions); one `traced` object shared by 2 asyncio tasks and 2 threads; failure logger level vs the diagnostics level, `propagate=False`; unsampled and non-current spans; non-`str` name, forbidden kwargs, generator functions, awaitable results; routing through the stdout fallback, `dictConfig` with and without an exporter, before setup; `exception.stacktrace` without the helper frames (with block, sync and async decorators, the propagating traceback unchanged, a traceback of helper frames only kept, module-name match) |
 | `test_d16_error_type.py` | D16 / R12 protocol span error attributes (A44, A46). SQL: the `sql_error_code` table on fake driver exceptions (psycopg2 `pgcode` and `diag.sqlstate`, psycopg 3 `sqlstate` and `diag`, asyncpg through `__cause__`, an application code `P0001`, pymysql 1062 / 1064 and the client range 2003 / 2013, range edges, `OSError` candidates (aiomysql 2013 from `ConnectionResetError(104)`, `OSError(32)`, a bare `ConnectionRefusedError`), `EPIPE` and other bad shapes, a raising property, other systems); the end hook (both system keys, the description guard on `sys.exc_info()`, `record_exception` on `connect`, values already on the span kept (a preset `db.response.status_code` becomes `error.type`), Unset/OK untouched, never raises); real SQLite in a subprocess (`_OTHER`, no `db.response.status_code`, no description, a value set on the open span kept, the failed `connect` span, the file-path `db.namespace`/`db.name` and span-name residual). gRPC: the name table (16 names, 0 / 17 / bool / str → `_OTHER`), the end hook on spans (code 0 or none on ERROR → `_OTHER`, preset kept), the sync-client `wrapper_fn` bind / unbind, its warning on another contrib layout, the unbind after `reset_telemetry()` and after a refused or raising `instrument()`, and a seam test on contrib's `wrapper_fn` source; an in-process grpcio server through `setup_telemetry()`: sync unary (client FAILED_PRECONDITION / ALREADY_EXISTS / NOT_FOUND with the SERVER span Unset, INTERNAL on both, OK, a handler-set value kept), `.future()`, `with_call`, unary-stream, stream-unary, one bidi call, aio client + aio server, and the documented SERVER `UNKNOWN` gap (a raising handler) |
 | `test_sm4_semconv145.py` | semantic conventions v1.45 (specs/semconv-v1.45 SV1–SV5, SM2, SM4). The opt-in table of .NET and Go for `rpc` and `messaging` (spacing, case, `/dup`). gRPC on real sync and aio servers: the keys in the three modes; `rpc.status_code` against the code the client received, in the four streaming shapes (raise, `set_code` + raise, OK aborts, `abort_with_status`, a response that does not serialize), and the record equal to the span; abandoned and cancelled streams, a closed channel, a call made inside an `except` block; the failure records in every mode, sampled and not, and no detail lost. botocore against the fake endpoint: `messaging.system.name` with and without `messaging.system`. SQLAlchemy: one pool name on both contrib generations, disabled by either name. `/metrics` label order. The logs modules of 1.46: no deprecated import by the helper, every exporter logger masked, no endpoint path in an SDK line. No-op tracing (traces disabled, `NoOpTracerProvider`, `OTEL_SDK_DISABLED`): 1100 gRPC, SQL, Redis and AWS calls succeed and `trace.INVALID_SPAN` is unchanged; a failure inside the helper's gRPC wrappers does not fail the call |
-| `test_packaging.py` | `py.typed` shipped, no `opentelemetry.*._internal` imports |
+| `test_sm8_dbapi.py` (helpers: `sm8_support.py`) | raw drivers on real PostgreSQL and MySQL (specs/semconv-v1.45 SV7, SV-D8, SM8): PyMySQL, mysqlclient, psycopg2, psycopg sync and async. One span and one point per API call and cursor kind, sampled and not; failures with the server's code and one record whose stack shows the application; labels equal to SQLAlchemy's in each opt-in mode; no literal, merged or row value in a span; rejected row values, raw and through SQLAlchemy (also `psycopg_async`, aiomysql, asyncmy and asyncpg), the calls they stop, and the exception chain of another failure; the codes of failed connects; which exceptions have a code; cancellation; SQLAlchemy on top (pre-ping, first connect, streaming, `raw_connection()`, an engine nobody traces, a raising listener, the isolation level, StaticPool and the checkout count, asyncio with `gather`); types, factories, row factories, named cursors; both instrumentation orders and uninstrument; `setup_telemetry()` / `shutdown_telemetry()`; 5,000 calls per driver with traces off, a no-op provider, `OTEL_SDK_DISABLED`, unsampled and an unsampled parent, with failures, checking shared span objects and live objects |
+| `test_sm8_dbapi_unit.py` | the same module without a database: every contained failure (the call runs once, its result or exception comes back unchanged, one warning with the type only), the keys of the warnings, interrupts, which exceptions have a code, the functions that mark a rejected row value (`_row_values.py`), socket addresses, missing and unsupported drivers, contrib version skew, another tool's wrapper, no SQLAlchemy, no dbapi package |
+| `test_packaging.py` | `py.typed` shipped, no `opentelemetry.*._internal` imports, no database driver in the package metadata |
 | `test_import_compat.py` | the deprecated `otel_helper` import (ADR-011): one `DeprecationWarning`, same objects and submodules as `staffops_otel_helper` |
 | `test_parity.py` | the shared fixture. D16 (2026-11-18, A46): `parity_driver.py` answers `input.response_status` from the FastAPI handler, adds FailedPrecondition and Internal to the grpc.aio Echo service and reports `server_span_error_type` / `client_span_error_type`; the four cases `http.server_5xx_error_type`, `grpc.client_failed_precondition_error_type`, `grpc.server_internal_error_type`, `grpc.server_not_found_no_error_type` pass (opentelemetry-sdk 1.45.2, instrumentation-grpc 0.66b2, `ci/latest.txt`, python:3.13-slim). Review round (2026-11-18): the negative cases `http.server_4xx_no_error_type` and `grpc.server_ok_no_error_type` pass; a non-string `error.type` is reported as `<non-string:T>`; `TestHarness.test_response_status_is_an_integer_literal_200_to_599`; without `response_status` the handler is the previous one (returns `"ok"`) |
 

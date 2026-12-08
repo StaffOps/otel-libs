@@ -436,11 +436,14 @@ def _summarize(text: str, system: Any) -> str:
 _summarize_cached = lru_cache(maxsize=512)(_summarize)
 
 
-def query_summary(text: Any, system: Any) -> str:
-    """The helper's ``db.query.summary`` of a SQL text ("" when it finds none); ``system`` is ``db.system.name``."""
+def query_summary(text: Any, system: Any, cache: bool = True) -> str:
+    """The helper's ``db.query.summary`` of a SQL text ("" when it finds none); ``system`` is ``db.system.name``.
+
+    ``cache=False`` for a text that holds values: it is not kept in memory.
+    """
     if not isinstance(text, str):
         return ""
-    if len(text) > _CACHE_MAX_CHARS or not isinstance(system, (str, type(None))):
+    if not cache or len(text) > _CACHE_MAX_CHARS or not isinstance(system, (str, type(None))):
         return _summarize(text, system)
     return _summarize_cached(text, system)
 

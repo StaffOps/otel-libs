@@ -52,6 +52,7 @@ from typing import Any
 from opentelemetry import metrics, trace
 
 from staffops_otel_helper._db_status import _ARM, semconv_system
+from staffops_otel_helper._diag import warn_once_per_process
 from staffops_otel_helper._semconv import legacy_db_keys_enabled
 
 _log = logging.getLogger("staffops_otel_helper._sql_metrics")
@@ -117,21 +118,37 @@ def connection_attributes(conn: Any, cursor: Any) -> dict:
     """
     dialect = getattr(getattr(conn, "dialect", None), "name", None)
     system = vendor(dialect)
+    url = getattr(getattr(conn, "engine", None), "url", None)
+    host, port, namespace = getattr(url, "host", None), getattr(url, "port", None), getattr(url, "database", None)
+    if not host and system == "postgresql":
+        try:
+            info = getattr(getattr(cursor, "connection", None), "info", None)
+            if info:
+                dbname, address = getattr(info, "dbname", None), postgres_address(info)
+                namespace, (host, port) = dbname or namespace, address
+        except Exception:  # noqa: BLE001 - psycopg 3 raises for a closed connection: the URL's values, no address
+            pass
+    return server_attributes(system, namespace, host, port)
+
+
+def postgres_address(info: Any) -> tuple[Any, Any]:
+    """Host and port of a psycopg 2 / 3 ``connection.info``; a Unix socket is ``<dir>/.s.PGSQL.<port>``, no port."""
+    host, port = getattr(info, "host", None), getattr(info, "port", None)
+    if isinstance(host, str) and host.startswith("/"):
+        return (os.path.join(host, f".s.PGSQL.{port}") if port else None), None
+    return host, port
+
+
+def server_attributes(system: str, namespace: Any, host: Any, port: Any) -> dict:
+    """The metric's labels of one connection (no error keys), for SQLAlchemy and the raw drivers.
+
+    ``system`` is contrib's vendor name (:func:`vendor`); the legacy
+    ``db.system`` / ``db.name`` follow the database opt-in.
+    """
     legacy = _legacy_keys()
     out: dict = {"db.system.name": semconv_system(system)}
     if legacy:
         out["db.system"] = system
-    url = getattr(getattr(conn, "engine", None), "url", None)
-    host, port, namespace = getattr(url, "host", None), getattr(url, "port", None), getattr(url, "database", None)
-    if not host and system == "postgresql":
-        info = getattr(getattr(cursor, "connection", None), "info", None)
-        if info:
-            namespace = getattr(info, "dbname", None) or namespace
-            info_host, info_port = getattr(info, "host", None), getattr(info, "port", None)
-            if isinstance(info_host, str) and info_host.startswith("/"):
-                host, port = (os.path.join(info_host, f".s.PGSQL.{info_port}") if info_port else None), None
-            else:
-                host, port = info_host, info_port
     if system != "sqlite" and isinstance(namespace, str) and namespace:
         out["db.namespace"] = namespace
         if legacy:
@@ -179,12 +196,23 @@ def _record(context: Any, conn: Any, cursor: Any, failed: bool, code: str | None
         return
     setattr(context, _DONE, span)
     duration = max(time.perf_counter() - start, 0.0)
-    attributes = _cached_attributes(conn, cursor)
+    record(_cached_attributes(conn, cursor), duration, span, failed, code)
+
+
+def record(attributes: dict, duration: float, span: Any, failed: bool, code: str | None) -> None:
+    """One point in the context of ``span``, with the error keys of a failed call."""
     if failed:  # the span's rule (_db_status._set_sql_error_type): the accepted code, else _OTHER
+        attributes = {**attributes, "error.type": code or "_OTHER"}
         if code is not None:
             attributes["db.response.status_code"] = code
-        attributes["error.type"] = code or "_OTHER"
     _histogram().record(duration, attributes, context=trace.set_span_in_context(span))
+
+
+def _lost(error: Exception) -> None:
+    warn_once_per_process(
+        _log, "sql:duration",
+        "[OtelHelper] db.client.operation.duration was not recorded for a SQLAlchemy statement (%s).",
+        type(error).__name__)
 
 
 def before_cursor_execute(conn: Any, cursor: Any, statement: Any, parameters: Any, context: Any,
@@ -193,8 +221,8 @@ def before_cursor_execute(conn: Any, cursor: Any, statement: Any, parameters: An
     try:
         if context is not None:
             setattr(context, _START, time.perf_counter())
-    except Exception:  # noqa: BLE001 - a listener must not change the call
-        _log.debug("sql duration start not recorded", exc_info=False)
+    except Exception as e:  # noqa: BLE001 - a listener must not change the call
+        _lost(e)
 
 
 def after_cursor_execute(conn: Any, cursor: Any, statement: Any, parameters: Any, context: Any,
@@ -202,8 +230,14 @@ def after_cursor_execute(conn: Any, cursor: Any, statement: Any, parameters: Any
     """A successful statement (SQLAlchemy ``after_cursor_execute``)."""
     try:
         _record(context, conn, cursor, False, None)
-    except Exception:  # noqa: BLE001 - a listener must not change the call
-        _log.debug("sql duration not recorded", exc_info=False)
+    except Exception as e:  # noqa: BLE001 - a listener must not change the call
+        _lost(e)
+
+
+def answered(exception_context: Any) -> None:
+    """A statement the server answered whose row value the driver's converters rejected (:mod:`_row_values`)."""
+    context = exception_context.execution_context  # it has the cursor, the exception context has none
+    after_cursor_execute(exception_context.connection, getattr(context, "cursor", None), None, None, context, False)
 
 
 def handle_error(exception_context: Any, code: str | None) -> None:
@@ -216,7 +250,8 @@ def handle_error(exception_context: Any, code: str | None) -> None:
         execution_context = getattr(exception_context, "execution_context", None)
         if execution_context is None:
             return
+        # The cursor gives the address when the URL has no host; the exception context has none.
         _record(execution_context, getattr(exception_context, "connection", None),
-                getattr(exception_context, "cursor", None), True, code)
-    except Exception:  # noqa: BLE001 - a listener must not change the call
-        _log.debug("sql duration not recorded", exc_info=False)
+                getattr(execution_context, "cursor", None), True, code)
+    except Exception as e:  # noqa: BLE001 - a listener must not change the call
+        _lost(e)

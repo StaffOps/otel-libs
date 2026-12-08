@@ -457,10 +457,15 @@ opentelemetry-api==1.46.1 \
     #   opentelemetry-exporter-prometheus
     #   opentelemetry-instrumentation
     #   opentelemetry-instrumentation-asgi
+    #   opentelemetry-instrumentation-dbapi
     #   opentelemetry-instrumentation-fastapi
     #   opentelemetry-instrumentation-grpc
     #   opentelemetry-instrumentation-httpx
     #   opentelemetry-instrumentation-logging
+    #   opentelemetry-instrumentation-mysqlclient
+    #   opentelemetry-instrumentation-psycopg
+    #   opentelemetry-instrumentation-psycopg2
+    #   opentelemetry-instrumentation-pymysql
     #   opentelemetry-instrumentation-redis
     #   opentelemetry-instrumentation-requests
     #   opentelemetry-instrumentation-sqlalchemy
@@ -501,10 +506,15 @@ opentelemetry-instrumentation==0.67b1 \
     --hash=sha256:8c4fc7146f5ff0642c2e58a7e284762f79fcb4fe09c5e436e5f062f90ea7520c
     # via
     #   opentelemetry-instrumentation-asgi
+    #   opentelemetry-instrumentation-dbapi
     #   opentelemetry-instrumentation-fastapi
     #   opentelemetry-instrumentation-grpc
     #   opentelemetry-instrumentation-httpx
     #   opentelemetry-instrumentation-logging
+    #   opentelemetry-instrumentation-mysqlclient
+    #   opentelemetry-instrumentation-psycopg
+    #   opentelemetry-instrumentation-psycopg2
+    #   opentelemetry-instrumentation-pymysql
     #   opentelemetry-instrumentation-redis
     #   opentelemetry-instrumentation-requests
     #   opentelemetry-instrumentation-sqlalchemy
@@ -513,6 +523,15 @@ opentelemetry-instrumentation-asgi==0.67b1 \
     --hash=sha256:0e3454a7c3a7e689826031965446b21c5110cd701b6f85250e8af140283732cc \
     --hash=sha256:a33815f6d10777e62c409a35c2a3d342ae3c59cabe372394bb166fa0d02f1060
     # via opentelemetry-instrumentation-fastapi
+opentelemetry-instrumentation-dbapi==0.67b1 \
+    --hash=sha256:3b1d7a1903d41be4b19f9db9ade62a5fdfc54515f8358826606bfda22280f497 \
+    --hash=sha256:4c0a73d96108811eed6a2c5c1a126c1f612ca9c16263a7718fb9a2fb4a62cdf4
+    # via
+    #   opentelemetry-instrumentation-mysqlclient
+    #   opentelemetry-instrumentation-psycopg
+    #   opentelemetry-instrumentation-psycopg2
+    #   opentelemetry-instrumentation-pymysql
+    #   staffops-otel-helper
 opentelemetry-instrumentation-fastapi==0.67b1 \
     --hash=sha256:b1db989507f9d4b404ba7dfd1204a2e8cd29a31bda90a05cc3195ecafa7c27c2 \
     --hash=sha256:c19b8b1dd79b1d7d3223913a742d606e1f703985e52a910f4245531e00a03a73
@@ -528,6 +547,22 @@ opentelemetry-instrumentation-httpx==0.67b1 \
 opentelemetry-instrumentation-logging==0.67b1 \
     --hash=sha256:b63b78614fe52a186065bba4c8f4d00c10b3e7f4661dc60cd24271dca590661b \
     --hash=sha256:ddd17c2e7cfbfca5d20ce0489ea11d522d3de98ac1836bf378ac9cbe33021b29
+    # via staffops-otel-helper
+opentelemetry-instrumentation-mysqlclient==0.67b1 \
+    --hash=sha256:41f971b0c86916c5ea80e73e31105bdde05e0ba98c3ca26b4ad6277f95ec131d \
+    --hash=sha256:882266061ab11161e368717618c8d8f2a448c329c71b200dc210f509306de051
+    # via staffops-otel-helper
+opentelemetry-instrumentation-psycopg==0.67b1 \
+    --hash=sha256:382ba6d05a78a8d3fc566059c1fc23f8c3316db40daae9057c881d06e9a1509f \
+    --hash=sha256:5af0215708ac8a9e1b9bd5e609f204b5d1702de3e5277494af9e2b1025bda163
+    # via staffops-otel-helper
+opentelemetry-instrumentation-psycopg2==0.67b1 \
+    --hash=sha256:1ce28024b1802b0154503726123447661cacf16c169198310f96d0b9fb48991f \
+    --hash=sha256:53e03bf061b2577e301d974c51039baae2c03ad0acbafe402350d1853b3dc6d8
+    # via staffops-otel-helper
+opentelemetry-instrumentation-pymysql==0.67b1 \
+    --hash=sha256:30954a544ad3f161dab366319c5f3f2ec981f3b875aa3b3c2157e5dcac77d9a7 \
+    --hash=sha256:7f0fc3e0ff330e5605b2beb1d2334e543ea562251b80139a74c0ad6ef5259620
     # via staffops-otel-helper
 opentelemetry-instrumentation-redis==0.67b1 \
     --hash=sha256:ca96bf3d3640180729e5f25077e66d012b43d5ca86eb025391dae2fe607a4fbc \
@@ -567,6 +602,7 @@ opentelemetry-semantic-conventions==0.67b1 \
     # via
     #   opentelemetry-instrumentation
     #   opentelemetry-instrumentation-asgi
+    #   opentelemetry-instrumentation-dbapi
     #   opentelemetry-instrumentation-fastapi
     #   opentelemetry-instrumentation-grpc
     #   opentelemetry-instrumentation-httpx
@@ -1083,6 +1119,7 @@ wrapt==2.5.2 \
     --hash=sha256:fabc60720d1e4a36bbe8aaf1c32024f04c6674991313f5acaca5eeadb564c600
     # via
     #   opentelemetry-instrumentation
+    #   opentelemetry-instrumentation-dbapi
     #   opentelemetry-instrumentation-grpc
     #   opentelemetry-instrumentation-httpx
     #   opentelemetry-instrumentation-redis

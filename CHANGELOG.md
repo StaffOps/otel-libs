@@ -5622,6 +5622,50 @@ Unsupported instrumentation versions, task A10 (P18):
   - **Fixed:** trailing metadata that a unary or client-streaming gRPC handler
     passes to its callback reaches the client; the upstream instrumentation
     drops it. `0.3.0-rc.1` and `0.3.0-rc.2` are affected.
+- **Python: raw database drivers (2026-12-08, SM8).**
+  - **Added:** `[sql]` instruments PyMySQL, mysqlclient, psycopg2 and psycopg 3
+    (sync and async). `instrument_sql()` and the default `SQL` path of
+    `setup_telemetry()` turn on each one that is installed. One `execute`,
+    `executemany` or `callproc` gives one CLIENT span and one
+    `db.client.operation.duration` point, sampled or not, with the labels, error
+    codes and correlated failure record of a SQLAlchemy statement. A statement
+    SQLAlchemy runs keeps SQLAlchemy's span only, `pool_pre_ping` and asyncio
+    included. The extra installs no driver. What is not traced: HOW-TO section 9.
+  - **BREAKING:**
+    - Raw driver statements now produce spans and points (B10), also on
+      `engine.raw_connection()` and on engines created before the
+      instrumentation. With MySQL, `execution_options(isolation_level=...)` gives
+      two driver spans, `SET` and `COMMIT` (B57). A driver your code instrumented
+      first is left alone, with a warning.
+    - PyMySQL and mysqlclient connections and cursors are proxies; psycopg2
+      connections and psycopg / psycopg2 cursors are subclasses: use
+      `isinstance`, not `type(x) is`. Setup imports the installed drivers.
+      `instrument_sql()` without SQLAlchemy returns `True` when a driver is
+      installed (it raised `ImportError`). `instrument_sql(engine=...)` leaves
+      the drivers alone (B58).
+    - SQLAlchemy over PyMySQL, mysqlclient, `psycopg_async`, aiomysql, asyncmy or
+      asyncpg: a row value the driver's converter rejects is no longer a failed
+      statement (Unset span, successful point, no record). In an `executemany` it
+      stays a failure, and its record has no exception text. An exception that is
+      not the driver's has no MySQL error code: `SystemExit(1)` during a MySQL
+      statement is `_OTHER`, not `1` (B59).
+    - SQLAlchemy over PostgreSQL with no host in the URL (`?host=`, a `creator`):
+      the duration point of a failed statement now has `server.address` and
+      `server.port`, as a successful one, so those series restart. A connection
+      the driver has already closed has no address (B60).
+  - **Security:**
+    - A row value that a converter of those drivers rejects no longer reaches the
+      database failure record, neither as its message nor in the exception chain
+      of another database failure. If your code does not catch the exception, the
+      failure record of the server span or of your `traced` span still writes its
+      message.
+    - On raw driver spans, `sql.Literal` parts of a composed statement are written
+      as `?`, and a `bytes` statement (psycopg2's `mogrify`, `execute_values`,
+      `execute_batch`) has a summary and no text.
+    - **A statement passed as `str` is written as it is.** That includes the `str`
+      returned by `mogrify()` of PyMySQL, mysqlclient and `psycopg.ClientCursor`
+      and by `as_string()` of a composed statement, with its values: pass
+      parameters, or execute the composed object itself.
 - **Python: semantic conventions v1.45, OpenTelemetry 1.46 (2026-12-07, SM2 Python part, SM4).**
   - **Upgrade Go services that receive traces from Python.** Every supported
     Python SDK (1.42 and newer, so also the helper 0.2.0) starts traces with the

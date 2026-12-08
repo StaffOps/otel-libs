@@ -46,8 +46,8 @@ pip install ./staffops_otel_helper-<version>-py3-none-any.whl
 > `otel-helper` first.
 
 FastAPI, HTTPX, requests, gRPC (sync and `grpc.aio`), system metrics and the
-`logging` bridge are part of the core install. SQLAlchemy, Redis and botocore
-live in extras: `[sql]`, `[redis]`, `[aws]` or `[all]`, requested on the wheel
+`logging` bridge are part of the core install. SQL (SQLAlchemy and the drivers
+PyMySQL, mysqlclient, psycopg2, psycopg 3), Redis and botocore live in extras: `[sql]`, `[redis]`, `[aws]` or `[all]`, requested on the wheel
 (`pip install "staffops-otel-helper[sql] @ file://$(pwd)/staffops_otel_helper-<version>-py3-none-any.whl"`).
 
 ## Quick start
@@ -221,9 +221,9 @@ message text never reaches these attributes.
 
 | Span | Attributes | Value |
 |---|---|---|
-| Failed SQLAlchemy span (`[sql]` extra), PostgreSQL | `db.response.status_code`, `error.type` | the SQLSTATE (`23505`) from `pgcode` / `sqlstate` / `diag.sqlstate`, on the exception or its `__cause__`; only `^[0-9A-Z]{5}$` with a digit |
-| Failed SQLAlchemy span, MySQL / MariaDB | `db.response.status_code`, `error.type` | the server error number (`1062`) from `args[0]`; 1–65535 outside the client range 2000–2999 |
-| Failed SQLAlchemy span, no accepted code (connection refused, a client error, an `OSError` errno, SQLite, another database) | `error.type` | `_OTHER`; an upstream `db.response.status_code` without `error.type` gives `error.type` = that value |
+| Failed SQLAlchemy or driver span (`[sql]` extra), PostgreSQL | `db.response.status_code`, `error.type` | the SQLSTATE (`23505`) from `pgcode` / `sqlstate` / `diag.sqlstate`, on the exception or its `__cause__`; only `^[0-9A-Z]{5}$` with a digit |
+| Failed SQLAlchemy or driver span, MySQL / MariaDB | `db.response.status_code`, `error.type` | the server error number (`1062`) from `args[0]`; 1–65535 outside the client range 2000–2999 |
+| Failed SQLAlchemy or driver span, no accepted code (connection refused, a client error, an `OSError` errno, SQLite, another database) | `error.type` | `_OTHER`; an upstream `db.response.status_code` without `error.type` gives `error.type` = that value |
 | gRPC CLIENT span, status ERROR | `error.type` | the code name (`FAILED_PRECONDITION`); `_OTHER` for a code above 16 or a sync-channel failure that is not an `RpcError` |
 | gRPC SERVER span, status ERROR (contrib: `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` only) | `error.type` | the code name |
 
@@ -244,6 +244,29 @@ span's event keeps only `exception.type`, and one ERROR record on the
 `staffops_otel_helper.failure` logger, in the span's context, carries the
 message, `exception.type`, `exception.message` and `exception.stacktrace`
 (task A36, [ADR-014](https://github.com/StaffOps/otel-libs/blob/main/specs/decisions/ADR-014-exception-detail-in-correlated-logs.md); HOW-TO §9).
+
+### Raw database drivers (`[sql]`)
+
+`instrument_sql()` and the default `SQL` path of `setup_telemetry()` also
+instrument each of these drivers that is installed. One `execute`,
+`executemany` or `callproc` gives one CLIENT span and one
+`db.client.operation.duration` point, sampled or not, with the attributes, error
+codes and correlated failure record of a SQLAlchemy statement. A statement that
+SQLAlchemy runs has SQLAlchemy's span only.
+
+| Driver | Versions (tested) | Connections traced | Cursors traced |
+|---|---|---|---|
+| PyMySQL | `< 2` (1.0.2, 1.2.4) | `pymysql.connect()` | cursors from the connection's `cursor()`, of any class |
+| mysqlclient | `< 3` (2.1.1, and the newest 2.x) | `MySQLdb.connect()` | cursors from the connection's `cursor()`, of any class |
+| psycopg2 / psycopg2-binary | `>= 2.7.3.1` (2.9.9, 2.9.10, 2.9.13) | `psycopg2.connect()` | cursors from the connection's `cursor()`, of any class, named too |
+| psycopg 3, sync and async | `>= 3.1` (3.1.18, 3.2.2, 3.3.10) | `psycopg.connect()`, `Connection.connect()`, `AsyncConnection.connect()` and subclasses | `cursor_factory` and `server_cursor_factory` as they are when `connect()` returns |
+
+The extra installs no driver. MariaDB servers are reported as `mysql`. Not
+traced: a failed connect, `commit` / `rollback`, `COPY`, psycopg's `stream()`,
+a connection or cursor class called directly (`psycopg.ClientCursor(conn)`).
+A statement passed as text is written to the span as it is, **also the `str` that
+`mogrify()` or `as_string()` returned, with its values**. Details and limits:
+HOW-TO §9 "Raw database drivers".
 
 HTTP and gRPC spans follow the same rule (task A37): every FastAPI / ASGI,
 requests, httpx and gRPC span keeps status ERROR without a description and a

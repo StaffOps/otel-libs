@@ -35,7 +35,15 @@ dependencies = [
 [project.optional-dependencies]
 aws = ["opentelemetry-instrumentation-botocore>=0.63b0,<0.68b0"]
 redis = ["opentelemetry-instrumentation-redis>=0.63b0,<0.68b0"]
-sql = ["opentelemetry-instrumentation-sqlalchemy>=0.63b0,<0.68b0"]
+# SQLAlchemy and the raw DB-API drivers. None of these installs SQLAlchemy or a driver.
+sql = [
+    "opentelemetry-instrumentation-sqlalchemy>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-dbapi>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-pymysql>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-mysqlclient>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-psycopg>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-psycopg2>=0.63b0,<0.68b0",
+]
 all = ["staffops-otel-helper[aws,redis,sql]"]
 dev = [
     "pytest>=7.0",
@@ -58,6 +66,8 @@ dev = [
     # Test-only (A54 fix round, owner approval 2026-12-01): an AsyncEngine for the SQL duration
     # metric test (tests/test_a54_sql_duration.py, sqlite+aiosqlite). MIT.
     "aiosqlite>=0.20,<1",
+    # The database drivers of tests/test_sm8_*.py are in ci/test-drivers.txt, not here: an
+    # extra is package metadata, and their licenses are approved for tests only.
 ]
 
 [tool.hatch.build.targets.wheel]

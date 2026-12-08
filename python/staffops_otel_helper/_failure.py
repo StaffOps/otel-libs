@@ -22,6 +22,8 @@ import traceback
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
+from staffops_otel_helper._row_values import rejected_row_value
+
 
 #: The logger of the failure records (design D15 "Channel").
 FAILURE_LOGGER = "staffops_otel_helper.failure"
@@ -230,7 +232,36 @@ def _cut_middle(text: str, limit: int = _MAX_STACK_BYTES) -> str:
     return "\n".join([*head, f"  ...{elided} lines elided by otel-helper...", *tail])
 
 
-def db_stacktrace(exc: BaseException) -> str:
+def _frames_only(exc: BaseException) -> str:
+    try:
+        return "".join(["Traceback (most recent call last):\n", *traceback.format_tb(exc.__traceback__),
+                        _qualified(type(exc))])
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _drop_row_values(te: traceback.TracebackException, exc: BaseException) -> None:
+    """Leave the type and the frames of each linked exception whose text can quote a row value.
+
+    Linked: cause, context and the members of a group. ``te`` is a tree already
+    (``traceback`` cuts cycles), so the walk ends.
+    """
+    pending: list = [(te, exc)]
+    while pending:
+        printed, link = pending.pop()
+        if printed is None or link is None:
+            continue
+        if rejected_row_value(link) is not None:
+            printed._str = ""  # noqa: SLF001 - the formatted message
+            printed.__notes__ = None
+            if isinstance(link, SyntaxError):  # prints the source line: ast.literal_eval(value)
+                printed.text = printed.lineno = None
+                printed.msg = "(not shown)"
+        pending += [(printed.__cause__, link.__cause__), (printed.__context__, link.__context__)]
+        pending += zip(getattr(printed, "exceptions", None) or (), getattr(link, "exceptions", None) or ())
+
+
+def db_stacktrace(exc: BaseException, text: bool = True) -> str:
     """The DB record's ``exception.stacktrace`` (task A36 review): the call stack above the traceback.
 
     A DB error is raised and handled inside the driver and SQLAlchemy, so its
@@ -238,8 +269,9 @@ def db_stacktrace(exc: BaseException) -> str:
     handling the error (the traceback's first frame, when it is still running;
     else every running frame) are put above the traceback's frames, both without the helper's and the OpenTelemetry
     instrumentations' frames, so the application frame shows; the chained
-    exceptions follow as ``traceback`` formats them. Cut in the middle above
-    12 KiB. Never raises.
+    exceptions follow as ``traceback`` formats them, without the text of a
+    rejected row value (:mod:`_row_values`). Cut in the middle above 12 KiB. ``text=False``: the frames and the type only, no message and no
+    chained exception. Never raises.
     """
     try:
         tb_frames = set()
@@ -268,9 +300,13 @@ def db_stacktrace(exc: BaseException) -> str:
         inner = [f for f in te.stack if not _skipped_file(f.filename)]
         te.stack = traceback.StackSummary.from_list(
             list(traceback.StackSummary.extract(outer, capture_locals=False)) + inner)
+        if not text:
+            return _cut_middle("".join(
+                ["Traceback (most recent call last):\n", *te.stack.format(), _qualified(type(exc))]))
+        _drop_row_values(te, exc)
         return _cut_middle("".join(te.format()).rstrip())
-    except Exception:  # noqa: BLE001 - the plain traceback, never a raise
-        return _cut_middle(_stacktrace(exc))
+    except Exception:  # noqa: BLE001 - the frames and the type (a message can hold a value), never a raise
+        return _cut_middle(_frames_only(exc))
 
 
 def db_exception_attributes(exc: BaseException, type_value: str) -> tuple[str, dict]:
@@ -281,6 +317,15 @@ def db_exception_attributes(exc: BaseException, type_value: str) -> tuple[str, d
         "exception.message": message,
         "exception.stacktrace": db_stacktrace(exc),
     }
+
+
+#: Body of the record of a call that a rejected row value stopped (:mod:`_row_values`).
+ROW_VALUE_MESSAGE = "a row value could not be converted before the call was complete"
+
+
+def row_value_attributes(exc: BaseException, type_value: str) -> tuple[str, dict]:
+    """The body and attributes of a DB record whose exception text can quote a row value: none of that text."""
+    return ROW_VALUE_MESSAGE, {"exception.type": type_value, "exception.stacktrace": db_stacktrace(exc, text=False)}
 
 
 def _emit(exc: BaseException, span: Span, type_value: str) -> None:

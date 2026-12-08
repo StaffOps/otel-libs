@@ -6,6 +6,8 @@
 #      `docker compose -f testing/docker-compose.yml stop sql-postgres sql-mysql redis-test`)
 #   docker compose -f testing/docker-compose.yml run --rm python-tests
 #   PY_VERSION=3.10 PY_DEPS=lower docker compose -f testing/docker-compose.yml run --rm python-tests
+#     (also starts sql-postgres and sql-mysql for the raw DB-API drivers, and redis-test; stop them
+#      afterwards with `docker compose -f testing/docker-compose.yml stop sql-postgres sql-mysql redis-test`)
 #   docker compose -f testing/docker-compose.yml run --rm dotnet-tests
 #     (also starts sql-postgres and sql-mysql for StaffOps.OtelHelper.Sql, and redis-test for
 #      StaffOps.OtelHelper.Redis; stop them afterwards with
@@ -124,6 +126,10 @@ services:
         condition: service_healthy
       redis-test:
         condition: service_healthy
+      sql-postgres:
+        condition: service_healthy
+      sql-mysql:
+        condition: service_healthy
     environment:
       <<: *fakeotlp-env
       PY_DEPS: ${PY_DEPS:-latest}
@@ -132,6 +138,10 @@ services:
       PARITY_COVERAGE_DATA: /work/.coverage
       # tests/test_a26_redis.py real-server cases (throwaway password).
       REDIS_TEST_URL: redis://default:otel-test-only@redis-test:6379/0
+      # tests/test_sm8_dbapi.py (specs/semconv-v1.45 SM8): a missing database or driver fails the run.
+      SQL_TEST_POSTGRES: postgres://otel:otel-test-only@sql-postgres:5432/otel_test
+      SQL_TEST_MYSQL: mysql://otel:otel-test-only@sql-mysql:3306/otel_test
+      SQL_TEST_REQUIRE: "1"
     volumes:
       - ../python:/src/python:ro
       - ../parity:/src/parity:ro
@@ -142,9 +152,12 @@ services:
       - sh
       - -ec
       - |
+        # mysqlclient has no Linux wheel; the drivers are test-only (python/ci/test-drivers.txt).
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends gcc libc6-dev pkg-config default-libmysqlclient-dev >/dev/null
         cp -r /src/python /work && cd /work
-        pip install -q -c ci/$${PY_DEPS}.txt -e '.[dev,all]'
-        pip list 2>/dev/null | grep -E '^opentelemetry-(sdk|instrumentation) '
+        pip install -q -c ci/$${PY_DEPS}.txt -e '.[dev,all]' -r ci/test-drivers.txt
+        pip list 2>/dev/null | grep -Ei '^(opentelemetry-(sdk|instrumentation)|pymysql|mysqlclient|psycopg|psycopg2-binary|sqlalchemy) '
         python -m pytest tests/ -p no:cacheprovider -q --cov=staffops_otel_helper --cov=otel_helper --cov-report=term --cov-fail-under=90
 
   dotnet-tests:
@@ -204,7 +217,7 @@ services:
 
   # Databases for @staffops/otel-helper-sql (Node task B10a) and the
   # StaffOps.OtelHelper.Sql integration tests (.NET task C14a), used by node-tests,
-  # dotnet-tests and go-tests (go/ext/otelsql/mysqltest, specs/semconv-v1.45 SM7). Throwaway credentials; data on tmpfs (no volume is created).
+  # dotnet-tests, go-tests (go/ext/otelsql/mysqltest, specs/semconv-v1.45 SM7) and python-tests (SM8). Throwaway credentials; data on tmpfs (no volume is created).
   # Each suite reaches them by service name through its fakeotlp container's network.
   sql-postgres:
     image: postgres:17.11-alpine

@@ -902,6 +902,87 @@ Waiting for PR 670: rejected by R13.
 
 ## SV-D8 — Python `[sql]` adds the DB-API driver instrumentations
 
+> *Corrected 2026-12-08 (r10, measured in SM8 against PostgreSQL 17.11 and MySQL 8.4.11 with contrib
+> 0.63b0 and 0.67b1; the text below is the reviewed one, these points replace it where they differ):*
+> 1. **Item 4, the double-span spike.** Neither (a) nor (b) is kept. (a) The context variable does
+>    cross SQLAlchemy's asyncio greenlets, but the queries of a new pool connection and the pre-ping fire
+>    no cursor event (psycopg2: 4 and 1 driver calls; PyMySQL: 6 and 0), a `checkout` handler runs after
+>    the ping, and a `before_cursor_execute` listener that raises leaves the variable set, which silences
+>    every later driver call of that context. (b) The connection mark covers all of those and also hides
+>    `engine.raw_connection()` statements, which nobody else reports. Built instead: SQLAlchemy's
+>    `do_execute`, `do_executemany` and `do_execute_no_params` events mark **the cursor** when contrib
+>    sqlalchemy started a span for that execution, and the pool events `connect`, `checkout` and
+>    `reset` mark the connection **while it is inside the pool**. Public events, state on the objects, no context.
+>    A suppressed call runs the driver's method directly, so no non-recording span is needed.
+>    An engine SQLAlchemy's instrumentation does not trace has driver spans (B57).
+> 2. **Item 3, the point.** dbapi's point is not forwarded. It catches `Exception` only, so a cancelled
+>    `AsyncCursor.execute` is a **success** for it (measured: Unset span, a point without `error.type`),
+>    and a histogram wrapper cannot tell that from a success inside an outer `except`. The helper
+>    overrides the public `CursorTracer` methods, times the driver call itself and records on the same
+>    histogram in the span's context; contrib gets a no-op meter. The `sys.exc_info()` read and the
+>    0.63b0 gap ("no point with another database mode") are gone.
+> 3. **Item 2, the factories.** contrib's psycopg and psycopg2 integrations change what the application
+>    gets (measured on both versions): `connection_factory=RealDictConnection` returns tuples, a positional
+>    `cursor_factory` raises `TypeError`, a `psycopg.Connection` subclass loses its own cursor class.
+>    They also miss `conn.cursor(cursor_factory=RealDictCursor)` (psycopg2) and named cursors (psycopg).
+>    The helper wraps the factories the connection ends up with. psycopg2 needs a subclass of the
+>    connection class asked for (`isinstance` holds, `type(conn) is connection` does not).
+> 4. **Item 2, private names.** The connection maps, `_DATABASE_SYSTEM` and the psycopg integration classes
+>    are not used. Left: `_is_instrumented_by_opentelemetry` (written) and wrapt's `_self_wrapper`.
+>    contrib's `uninstrument()` leaves `psycopg.Connection.connect` bound to that class, so a subclass then
+>    connects as `psycopg.Connection`; the helper's own undo restores the original.
+> 5. **Item 5.** `host`, `user` and `db` exist on a mysqlclient connection only in late 2.2 releases (not in
+>    2.1.1 or 2.2.0): they are read from the arguments of `connect()`. A MySQL Unix socket is its path, no port.
+> 6. **Text.** Not in the design: contrib writes `sql.Literal` values and the merged statement of
+>    `execute_values` / `execute_batch` / `mogrify` into `db.query.text`. Literals are `?`; a `bytes`
+>    statement has a summary and no text; `callproc` has `db.stored_procedure.name`, no text. *Corrected
+>    2026-12-08 (r10.1):* only psycopg2's `mogrify` returns `bytes`. The `str` of the `mogrify` of PyMySQL,
+>    mysqlclient 2.3 and `psycopg.ClientCursor`, and of `Composable.as_string()`, is written with its
+>    values: nothing tells it from a statement the application wrote (documented).
+> 7. **Row values** (owner ruling for Go, 2026-12-08, same meaning): PyMySQL and mysqlclient convert rows
+>    inside `execute`. An exception that leaves their conversion functions is no database failure: Unset, a
+>    successful point, no record (*r10.1:* when the server had answered the whole call, see the next note). Known by the function in the traceback, read in PyMySQL 1.0.2 / 1.2.4 and
+>    mysqlclient 2.1.1 / 2.3.2; check it when either is raised. psycopg and psycopg2 convert at fetch.
+> 8. A MySQL code is read from the driver's own `Error` classes only: `SystemExit(1)` gave `error.type=1`.
+> 9. **Item 6.** The drivers are in `python/ci/test-drivers.txt`, not in `[dev]`: an extra is metadata of the
+>    shipped wheel. `instrument_sql(engine=...)` instruments that engine and no driver.
+
+> *Corrected 2026-12-08 (r10.1, independent review of SM8, every finding reproduced on both contrib ends):*
+> 1. The row-value rule also holds through SQLAlchemy (H1), in one module for both paths
+>    (`python/staffops_otel_helper/_row_values.py`). contrib sets the status in its own `handle_error`
+>    listener, so the wrapped `set_status` applies the rule too. The fix found a third place:
+>    SQLAlchemy's `psycopg_async` adapter fetches inside `execute`, and psycopg's `DataError` quotes the
+>    value (`date too large (after year 10K): '10000-01-01'`). aiomysql, asyncmy and asyncpg: r10.2.
+> 2. A rejected value is a **failure** when it stopped the call (M1, coordinator): `execute` still reading
+>    the results of an earlier statement (PyMySQL; mysqlclient 2.1.1, not 2.3.2), and `executemany`. ERROR,
+>    `_OTHER`, a failed point and one record with the type and the frames, without the exception's text.
+> 3. Codes are read from the driver's own `Error` classes through SQLAlchemy too.
+> 4. SQLAlchemy's MySQL dialects set the isolation level on a raw cursor (M2). The pool's `reset` event
+>    covers the reset. Setting it after the checkout has an event before it and none after it
+>    (`set_connection_execution_options`), so those two statements keep their driver spans (B57).
+>    **Owner, 2026-12-08:** accepted and documented.
+> 5. The public `uninstrument()` of contrib's instrumentors now runs the helper's restore (M4).
+> 6. Warnings are keyed on driver, site and exception type, at most 64 types (M5). psycopg2 2.7 has no
+>    `connection.info`: `get_dsn_parameters()` is read there (L1, unit test only).
+
+> *Corrected 2026-12-08 (r10.2, re-review of SM8, reproduced on both contrib ends):*
+> 1. r10.1 item 3 took the code from failed connects (N1): SQLAlchemy lets asyncpg's exception through
+>    `connect()` (measured with 2.0.59, `28P01` became `_OTHER`), and a `handle_error` listener may replace
+>    the driver's exception. A SQLSTATE is always read; MySQL's `args[0]` only from a driver error, the
+>    exception or its `__cause__`.
+> 2. The record of another failure printed a rejected value in its exception chain (N2). Such a link (cause,
+>    context, member of a group) keeps its type and frames; its message, notes and a `SyntaxError`'s
+>    source line go.
+> 3. aiomysql, asyncmy and asyncpg follow the row-value rule through SQLAlchemy (N3). Cython writes
+>    qualified function names, so the last segment is compared. `_do_get_result` of aiomysql and asyncmy
+>    may send `SHOW WARNINGS`: driver, server and socket errors are never a conversion. Any other driver is not covered.
+> 4. An `executemany` of the application's cursor class is a failure through SQLAlchemy too (N4).
+> 5. StaticPool gives one connection to several users (N5): checkouts are counted, down on `reset`.
+>    `checkin` fires once for two returns there, so it is not used. After a leaked StaticPool connection the
+>    count can stay one too high, which gives the next pre-ping a span (accepted).
+> 6. The lost record or point of a SQLAlchemy statement is a warning, once per process (N6).
+> 7. A failed statement of an engine without a host in its URL had no address on its point (B60).
+
 **Choice.**
 
 1. **Packages.** `[sql]` adds `opentelemetry-instrumentation-dbapi`, `-pymysql`,
@@ -1155,7 +1236,7 @@ planned action, records evidence here, and the owner rules what remains.
 |---|---|---|---|
 | Go `ext/otelsql` | **Gap.** Spans at the driver-connection level, below `database/sql`'s `ErrBadConn` retry (a retry gives a second span); XSAM defaults emit `sql.rows`, `sql.conn.reset_session`, `sql.conn.prepare`, `sql.connector.connect`; the MySQL `ErrSkip` attempt span (SV-D7) | `sql.go:161`; A43 row (run `20261116t1812`: `sql.conn.query`, `sql.rows`, `reset_session`); `go-sql-driver/mysql` `connection.go:448-450,507-509` | `SpanOptions{OmitConnResetSession: true}` only; `sql.rows`, `sql.conn.prepare` and `sql.connector.connect` become error-only spans in the SV-D7 layer (3c), because their errors are recorded nowhere else; the pending MySQL span (SV-D7, *corrected 2026-12-08*); per-attempt spans and other drivers' skip spans stay gaps, accepted for 0.3.0 (owner, Q10, 2026-12-07; a `*sql.DB` wrapper is the promotion) |
 | Python SQLAlchemy | one span per cursor execute expected; contrib may create connect spans | unmeasured | measure; suppress connect spans carrying `db.system.name` |
-| Python DB-API | one span per `execute`; under SQLAlchemy and for pre-ping suppressed (SV-D8 item 4) | unmeasured | measure in SM8 |
+| Python DB-API | one span per `execute` / `executemany` / `callproc`; a cursor class that retries or calls itself has one; psycopg2 `execute_values` / `execute_batch` one per page; under SQLAlchemy, for pre-ping and for the queries of a new connection none | *measured 2026-12-08 (SM8)*: `python/tests/test_sm8_dbapi.py`, points and spans per driver and method, sampled and not | done in SM8 |
 | Python redis | contrib wraps `execute_command`, redis-py retries inside it | unmeasured | measure with a forced connection error |
 | Node.js pg | one span per query; `pg.connect` / `pg-pool.connect` spans | unmeasured | measure; suppress or document |
 | Node.js mysql2, redis, ioredis | one span per query/command | unmeasured | measure (ioredis per-command retries) |
@@ -1516,6 +1597,10 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B54 | *(r9)* `driver.ErrSkip` is a skip only where `database/sql` takes it as one (the value itself, from `ExecContext` / `QueryContext`): a wrapped one, or one from a prepared statement, reaches the application and is now an ERROR span, a failed point and a record (were: Unset, none, none) | Go | — | — |
 | B55 | *(r9)* The driver's context holds the caller's span, not XSAM's, in connect and prepare (**every driver**) and, with driver `mysql`, in `ExecContext` / `QueryContext`: those spans start when the driver has answered, with the time the call began, or not at all. Affected: pgx `ConnectTracer`, dialers with their own spans, drivers that log with the context, and processors that act on the goroutine while the span runs (profile labels: nothing for these spans) | Go | dialer spans under `sql.connector.connect` | under the caller's span; siblings of the ERROR span when the connect fails |
 | B56 | *(r9, owner ruling 2026-12-08)* Go 1.27 with pgx or go-sql-driver/mysql: a value `Scan` cannot convert to the destination gives no ERROR `sql.rows` span and no record, as on Go 1.26 (were one of each, the record with the row's value in its text). A value the driver itself cannot decode is a reported fetch failure on 1.26 and ignored on 1.27 (read in the source, not reproduced). Other drivers that implement `driver.RowsColumnScanner`, and wrappers of these two, are reported as before: their `ScanColumn` may read from the network | Go | `{name="sql.rows" && status=error}` counted them | log the `Scan` error where it is returned |
+| B57 | *(r10)* With `instrument_sql()` or the default `SQL` path, statements on `engine.raw_connection()` and statements of engines SQLAlchemy's instrumentation does not trace (created before it) get the driver's span and point (had none). *(r10.1, measured)* With MySQL, `execution_options(isolation_level=...)` on a connection gives two (`SET`, `COMMIT`; `AUTOCOMMIT` none; the reset none); `Connection.get_isolation_level()` gives one with every driver. The scope of those spans is the driver instrumentation's | Python | — | `{otel_scope_name="opentelemetry.instrumentation.psycopg"}` on spans |
+| B58 | *(r10)* PyMySQL and mysqlclient connections and cursors are proxies, psycopg2 connections and psycopg / psycopg2 cursors subclasses: `isinstance` holds, `type(x) is ...` does not. `setup_telemetry()` and `instrument_sql()` import every installed driver of SV-D8. `instrument_sql()` without SQLAlchemy returns `True` when a driver is installed (raised `ImportError`) | Python | `type(conn) is psycopg2.extensions.connection` | `isinstance(conn, ...)`; `instrument_sql(engine=...)` leaves the drivers alone |
+| B59 | *(r10.1, owner ruling 2026-12-08)* SQLAlchemy over PyMySQL, mysqlclient, `psycopg_async`, aiomysql, asyncmy or asyncpg (*r10.2:* the last three; no other driver): a row value the driver's converter rejects gives an Unset span, a successful point and no record (were ERROR, `error.type=_OTHER` and a record with the row's value in its text); in an `executemany` it stays a failure, and its record has no exception text. An exception that is not the driver's has no code: `SystemExit(1)` during a MySQL statement is `_OTHER` (was `error.type="1"`) | Python | `{error_type="_OTHER"}` counted them | log the conversion error where it is raised |
+| B60 | *(r10.2)* SQLAlchemy over PostgreSQL with no host in the URL (`?host=`, a `creator`): the `db.client.operation.duration` point of a **failed** statement has `server.address` and `server.port`, as a successful one (had neither), so those series restart. A connection the driver has already closed (psycopg 3, a statement interrupted while the server does not answer) has no address | Python | `{error_type!="",server_address=""}` | `{error_type!="",server_address="db"}` |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to
