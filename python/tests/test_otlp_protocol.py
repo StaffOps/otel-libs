@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from opentelemetry.sdk.resources import Resource
 
+from staffops_otel_helper._otel_logs import import_logs_module
 from staffops_otel_helper.config import TelemetryOptions
 from staffops_otel_helper.logging_setup import configure_logging
 from staffops_otel_helper.metrics import configure_metrics
@@ -106,10 +107,15 @@ class TestMetricsProtocolSelection:
                 provider.shutdown()
 
 
+# The module the installed OpenTelemetry has (public from 1.46).
+GRPC_LOGS = import_logs_module("opentelemetry.exporter.otlp.proto.grpc.log_exporter").__name__
+HTTP_LOGS = import_logs_module("opentelemetry.exporter.otlp.proto.http.log_exporter").__name__
+
+
 class TestLoggingProtocolSelection:
     def test_grpc_endpoint_uses_grpc_exporter(self):
-        with patch("opentelemetry.exporter.otlp.proto.grpc._log_exporter.OTLPLogExporter") as grpc_exp, \
-             patch("opentelemetry.exporter.otlp.proto.http._log_exporter.OTLPLogExporter") as http_exp:
+        with patch(f"{GRPC_LOGS}.OTLPLogExporter") as grpc_exp, \
+             patch(f"{HTTP_LOGS}.OTLPLogExporter") as http_exp:
             grpc_exp.return_value = MagicMock()
             opts = _opts(service_name="svc", otel_endpoint="http://collector:4317")
             configure_logging(_resource(), opts)
@@ -120,7 +126,7 @@ class TestLoggingProtocolSelection:
             assert grpc_exp.call_args.kwargs["insecure"] is True
 
     def test_http_endpoint_uses_http_exporter_with_path_appended(self):
-        with patch("opentelemetry.exporter.otlp.proto.http._log_exporter.OTLPLogExporter") as http_exp:
+        with patch(f"{HTTP_LOGS}.OTLPLogExporter") as http_exp:
             http_exp.return_value = MagicMock()
             opts = _opts(service_name="svc", otel_endpoint="http://collector:4318")
             configure_logging(_resource(), opts)

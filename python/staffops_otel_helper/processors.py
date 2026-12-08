@@ -39,13 +39,16 @@ class DebugProcessor(SpanProcessor):
 class GrpcSpanNameProcessor(SpanProcessor):
     """Names contrib gRPC spans ``<package.Service>/<Method>`` (contract D1 "gRPC span names", A30).
 
-    semconv v1.43 names an RPC span ``{rpc.method}``, the fully-qualified
+    semconv v1.45 names an RPC span ``{rpc.method}``, the fully-qualified
     method without a leading ``/`` (``docs/rpc/rpc-spans.md``), as Go's
-    otelgrpc and the Node.js helper do. contrib grpc 0.63b0–0.66b2 names its
+    otelgrpc and the Node.js helper do. contrib grpc 0.63b0–0.67b1 names its
     CLIENT and SERVER spans by the full method (``/pkg.Svc/Method``) and passes
     ``rpc.system=grpc``, ``rpc.service`` and ``rpc.method`` (the bare method)
-    as span-start attributes; a span whose name is exactly
-    ``/<rpc.service>/<rpc.method>`` is renamed at start, before any exporter
+    as span-start attributes, from which the helper's wrapper makes
+    ``rpc.system.name`` and, with ``rpc`` or ``rpc/dup``, a fully-qualified
+    ``rpc.method`` (``_grpc_status.start_attributes``); a span whose name is
+    exactly ``/<rpc.service>/<rpc.method>``, or ``/<rpc.method>`` with the
+    qualified method, is renamed at start, before any exporter
     sees it. Any other span (an app's own, or a contrib release that already
     uses the semconv name) is left alone. The health-check sampler decides
     before this rename and matches both forms.
@@ -54,11 +57,15 @@ class GrpcSpanNameProcessor(SpanProcessor):
     def on_start(self, span: Span, parent_context=None) -> None:
         try:
             attributes = span.attributes or {}
-            if attributes.get("rpc.system") != "grpc":
+            if "grpc" not in (attributes.get("rpc.system.name"), attributes.get("rpc.system")):
                 return
             service, method = attributes.get("rpc.service"), attributes.get("rpc.method")
-            if isinstance(service, str) and isinstance(method, str) and span.name == f"/{service}/{method}":
-                span.update_name(f"{service}/{method}")
+            if not isinstance(method, str):
+                return
+            full = f"{service}/{method}" if isinstance(service, str) else None
+            name = next((n for n in (full, method if "/" in method else None) if n and span.name == f"/{n}"), None)
+            if name is not None:
+                span.update_name(name)
         except Exception:  # noqa: BLE001 - a span processor never raises into the instrumented call
             pass
 

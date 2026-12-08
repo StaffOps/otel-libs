@@ -2,7 +2,7 @@
 
 The helper parses the variable itself, but the SDK still runs its own env detector
 whenever ``Resource.create()`` is called — notably at import of
-``opentelemetry.sdk._logs`` (a log-record class default) — and that detector logs every
+the SDK logs module (a log-record class default) — and that detector logs every
 item without ``=`` verbatim on the ``opentelemetry.sdk.resources`` logger. A
 process-local :class:`logging.Filter` drops exactly that record while the helper
 imports the SDK log module and while it sets up; the environment is never touched.
@@ -11,9 +11,10 @@ imports the SDK log module and while it sets up; the environment is never touche
 from __future__ import annotations
 
 import contextlib
-import importlib
 import logging
 from collections.abc import Iterator
+
+from staffops_otel_helper._otel_logs import import_logs_module
 
 _SDK_RESOURCES_LOGGER = "opentelemetry.sdk.resources"
 _INVALID_PAIR = "Invalid key value resource attribute pair"
@@ -43,6 +44,6 @@ def suppress_sdk_resource_echo() -> Iterator[None]:
 
 
 def import_sdk_logs_quietly() -> None:
-    """Import ``opentelemetry.sdk._logs`` with the filter on (it calls ``Resource.create()`` at import)."""
+    """Import the SDK logs module with the filter on (it calls ``Resource.create()`` at import)."""
     with suppress_sdk_resource_echo():
-        importlib.import_module("opentelemetry.sdk._logs")
+        import_logs_module("opentelemetry.sdk.logs")

@@ -17,14 +17,15 @@ import textwrap
 
 import pytest
 
-from opentelemetry import _logs
-
 import staffops_otel_helper.setup as setup_mod
 from staffops_otel_helper import _console, setup_telemetry, shutdown_telemetry
+from staffops_otel_helper._otel_logs import import_logs_module
 from staffops_otel_helper.config import TelemetryOptions
 from staffops_otel_helper.logging_setup import HelperLogHandler, build_logging
-from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk.resources import Resource
+
+_logs = import_logs_module("opentelemetry.logs")
+LoggerProvider = import_logs_module("opentelemetry.sdk.logs").LoggerProvider
 
 _PRELUDE = """
 import os
@@ -297,9 +298,15 @@ class TestNoLogsExporter:
         # opentelemetry-instrument model: its own providers and LoggingHandler exist
         # before setup; the helper's install-time SDK records must not be exported.
         proc = _run("""
-            from opentelemetry import _logs, trace
-            from opentelemetry.sdk._logs import LoggerProvider
-            from opentelemetry.sdk._logs.export import ConsoleLogRecordExporter, SimpleLogRecordProcessor
+            from opentelemetry import trace
+            try:
+                from opentelemetry import logs as _logs
+                from opentelemetry.sdk.logs import LoggerProvider
+                from opentelemetry.sdk.logs.export import ConsoleLogRecordExporter, SimpleLogRecordProcessor
+            except ImportError:  # OpenTelemetry < 1.46
+                from opentelemetry import _logs
+                from opentelemetry.sdk._logs import LoggerProvider
+                from opentelemetry.sdk._logs.export import ConsoleLogRecordExporter, SimpleLogRecordProcessor
             from opentelemetry.sdk.trace import TracerProvider
             from opentelemetry.instrumentation.logging import LoggingInstrumentor
             lp = LoggerProvider()
@@ -415,7 +422,7 @@ class TestLogsExporterActive:
 
     def test_otlp_and_console_both(self, monkeypatch):
         import staffops_otel_helper.logging_setup as ls
-        from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+        SimpleLogRecordProcessor = import_logs_module("opentelemetry.sdk.logs.export").SimpleLogRecordProcessor
 
         exporters = []
         monkeypatch.setattr(ls, "BatchLogRecordProcessor",

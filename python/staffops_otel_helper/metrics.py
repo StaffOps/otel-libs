@@ -1,6 +1,7 @@
 """Metrics setup — equivalent to MetricsSetup.cs."""
 
 import dataclasses
+import fnmatch
 import logging
 import re
 import socket
@@ -125,9 +126,10 @@ def _label_value(value) -> str:
 
 
 def _merged(attributes):
-    """Keys colliding once sanitized become one label, the sorted values joined with ``;``.
+    """Keys colliding once sanitized become one label, the values joined with ``;`` in the order of the keys.
 
-    Design D1 row "Colliding label names" (as Go, ``slices.Sort(vals)``): the exporter would
+    Design D1 row "Colliding label names", as the OpenTelemetry specification ("ordered by the
+    lexicographical order of the original keys", specs/semconv-v1.45 B34): the exporter would
     otherwise keep the last value. Attributes without a collision are returned unchanged.
     """
     if not attributes:
@@ -137,7 +139,7 @@ def _merged(attributes):
         groups.setdefault(_label_name(key), []).append(key)
     if all(len(keys) == 1 for keys in groups.values()):
         return attributes
-    return {name: attributes[keys[0]] if len(keys) == 1 else ";".join(sorted(_label_value(attributes[k]) for k in keys))
+    return {name: attributes[keys[0]] if len(keys) == 1 else ";".join(_label_value(attributes[k]) for k in keys)
             for name, keys in groups.items()}
 
 
@@ -206,7 +208,7 @@ def _view_pattern(pattern: str) -> str | None:
     return pattern.replace("[", "[[]")
 
 
-#: HTTP metrics semconv v1.43 makes opt-in (``docs/http/http-metrics.md``): dropped
+#: HTTP metrics semconv v1.45 makes opt-in (``docs/http/http-metrics.md``): dropped
 #: unless ``http_opt_in_metrics`` / ``OTEL_HELPER_HTTP_OPT_IN_METRICS`` is on (contract
 #: D1 "HTTP opt-in metrics", ruled 2026-11-06, A30), both HTTP semconv generations
 #: (contrib ASGI/requests/httpx write the ``*.size`` names in the old one). Only the
@@ -227,13 +229,27 @@ HTTP_OPT_IN_METRICS = (
 )
 
 
+#: Metrics an instrumentation the helper turns on renamed within the supported range: its scope
+#: and the old and the new name. A disabled-metric pattern on either name drops the metric
+#: (specs/semconv-v1.45 SV4), only in that scope, so an application's own metric is kept.
+RENAMED_METRICS = (
+    # contrib sqlalchemy < 0.67b0, >= 0.67b0
+    ("opentelemetry.instrumentation.sqlalchemy", ("db.client.connections.usage", "db.client.connection.count")),
+)
+
+
 def _build_drop_views(patterns: list[str]) -> list[View]:
     """Views that drop the instruments matching the contract globs, from every exporter."""
     views = []
     for pattern in patterns:
         view_pattern = _view_pattern(pattern)
-        if view_pattern is not None:
-            views.append(View(instrument_name=view_pattern, aggregation=DropAggregation()))
+        if view_pattern is None:
+            continue
+        views.append(View(instrument_name=view_pattern, aggregation=DropAggregation()))
+        for scope, names in RENAMED_METRICS:
+            if any(fnmatch.fnmatchcase(name, view_pattern) for name in names):
+                views += [View(instrument_name=name, meter_name=scope, aggregation=DropAggregation())
+                          for name in names if not fnmatch.fnmatchcase(name, view_pattern)]
     return views
 
 

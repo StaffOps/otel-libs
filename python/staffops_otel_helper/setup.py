@@ -12,7 +12,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, field
 
-from opentelemetry import _logs, metrics, trace
+from opentelemetry import metrics, trace
 from opentelemetry.propagate import set_global_textmap
 from opentelemetry.sdk.resources import (
     TELEMETRY_SDK_LANGUAGE,
@@ -22,6 +22,7 @@ from opentelemetry.sdk.resources import (
 )
 from opentelemetry.sdk.version import __version__ as _sdk_version
 
+from staffops_otel_helper._otel_logs import import_logs_module
 from staffops_otel_helper._propagators import build_propagator
 from staffops_otel_helper._resource_echo import suppress_sdk_resource_echo
 from staffops_otel_helper._semconv import ensure_semconv_default
@@ -49,6 +50,7 @@ from staffops_otel_helper.logging_setup import (
 )
 from staffops_otel_helper.instrumentation import configure_instrumentations, uninstrument
 
+_logs = import_logs_module("opentelemetry.logs")
 _log = logging.getLogger("staffops_otel_helper.setup")
 _initialized = False
 # Serializes setup/shutdown; reentrant so a failing setup can roll back under it.
@@ -195,9 +197,9 @@ if hasattr(os, "register_at_fork"):
 # The semantic-conventions schema the helper's resource declares: the semconv version the
 # helper targets, the same literal in every language (design D1 row "telemetry.sdk.* and the
 # resource schema URL", 2026-10-29). It is a contract literal, not read from the installed
-# semconv package, so on SDK 1.42-1.44 it may be newer than that package's newest schema.
+# semconv package, so on SDK 1.42-1.45 it is newer than that package's newest schema.
 # Bumping it is a contract change.
-SCHEMA_URL = "https://opentelemetry.io/schemas/1.43.0"
+SCHEMA_URL = "https://opentelemetry.io/schemas/1.45.0"
 
 # telemetry.sdk.* always come from the SDK; env and code values for these keys are ignored.
 _TELEMETRY_SDK = {
@@ -471,7 +473,7 @@ def _install(pipeline: _Pipeline, options: TelemetryOptions, prep=None) -> None:
             stop_listener(pipeline.listener)
             pipeline.listener = None
     if pipeline.logger_provider is not None and not _logs_global_installed:
-        # For code using the OTel Logs API directly (opentelemetry._logs), as Go does.
+        # For code using the OTel Logs API directly (opentelemetry.logs), as Go does.
         # Set once per process like the other globals: after shutdown -> setup the
         # helper's handler uses its new provider, the API global stays the first one.
         _logs.set_logger_provider(pipeline.logger_provider)

@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — requirements
 
-**Status**: r6.2 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 carries the corrections measured in the Go part, r6 those of the .NET part.
+**Status**: r7.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 carries the corrections measured in the Go part, r6 those of the .NET part, r7 those of the Python part.
 r1 (2026-12-04), r2 (2026-12-05), r3 and r4 (2026-12-07) were reviewed; every finding's disposition is in
 [tasks.md](tasks.md) ("Review r1 dispositions", "Review round 2 dispositions", "Review of r3").
 Origin: task A64 of
@@ -31,6 +31,14 @@ contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md)
 >    beyond gRPC (M13), the Go v1.48 bump effects (H6), version-dependent
 >    Python pool names (M2), the Collector span-metrics dimensions (found in
 >    r2), and the Python driver-instrumentation rules (S-H5).
+
+> *Corrected 2026-12-07 (r7.1, review of the Python change; design r7.1 note):* SV3 names
+> `aws.queue_url` and `http.status_code` for Python too; SV2 excepts a closed server stream whose
+> status is not known; SV10 gains B48.
+
+> *Corrected 2026-12-07 (r7, measured in the Python part; design r7 note):* SV10 missed B42–B47.
+> SV2 said every gRPC span carries `rpc.status_code`; a Python client failure without a gRPC
+> status (a closed channel) has none. SV1 gains the Python SDK effects.
 
 > *Corrected 2026-12-07 (r6, measured in the .NET part; design r6 note):* SV10 missed B37–B41.
 > No requirement changed its meaning; "Go or .NET record `rpc.server.call.duration`" (SV2)
@@ -123,6 +131,9 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   SV-D1, ".NET effects") SHALL be handled or recorded as breaking rows. The helper
   SHALL NOT change the propagator: the `traceparent` flags .NET now sends SHALL be
   documented with the upgrade order, Go before .NET (owner, 2026-12-07).
+- *(r7)* WHEN the Python caps move to SDK 1.46 / contrib 0.67 THEN the lower bounds
+  SHALL stay, both ends SHALL be tested, and the behavior changes (design SV-D1, "Python
+  effects") SHALL be handled or recorded as breaking rows.
 - WHEN A64 lands in Go THEN `otelhttp`, `otelgrpc`, `runtime` and `otelaws` SHALL
   be v0.73.0 and `otelslog` v0.21.1 in every Go module of the repository (owner,
   2026-12-07), and the CHANGELOG SHALL name the minimum versions consumers
@@ -132,7 +143,9 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 
 - WHEN a gRPC CLIENT or SERVER span ends THEN it SHALL carry
   `rpc.status_code` = the canonical code name (`OK`, `NOT_FOUND`, …) and
-  `rpc.system.name=grpc`, in every language, OK and failed calls alike.
+  `rpc.system.name=grpc`, in every language, OK and failed calls alike (*r7*: not a Python
+  client call that failed without a gRPC status, nor a Python server stream that grpcio closed
+  without a cancel: they carry no status key).
 - WHEN Go or .NET export a gRPC span THEN it SHALL NOT carry
   `rpc.response.status_code` (a key only 0.3 release candidates carried).
 - WHEN Python or Node.js export a gRPC span THEN the 0.2.x keys
@@ -163,8 +176,8 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 - WHEN the helper detects a messaging span THEN it SHALL accept either key and
   either SQS value as input.
 - WHEN Python botocore writes the pre-v1.43 keys `messaging.url`,
-  `messaging.destination`, `messaging.destination_kind`, or .NET AWS writes
-  `http.status_code` / `aws.queue_url`, THEN the helper SHALL map them to their
+  `messaging.destination`, `messaging.destination_kind`, or .NET AWS or (*added 2026-12-07, r7.1*)
+  Python botocore writes `http.status_code` / `aws.queue_url`, THEN the helper SHALL map them to their
   v1.45 keys (`aws.sqs.queue.url`, `messaging.destination.name`,
   `http.response.status_code`) or drop them where v1.45 has no key (M13).
 
@@ -277,7 +290,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
 - WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B41) under "Breaking — telemetry output changes" and the
+  change (design B1–B48) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
   prerequisites"; the `url.query` exposure for applications that call otelhttp
   directly (B27) SHALL be the first Go line, marked as a security note. The upgrade order of B31 SHALL be a prominent note

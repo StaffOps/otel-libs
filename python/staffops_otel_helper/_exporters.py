@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from collections.abc import Iterator
 
 from staffops_otel_helper._diag import error_once_per_process, warn_once_per_process
+from staffops_otel_helper._otel_logs import RENAMED, import_logs_module
 from staffops_otel_helper.config import PROTOCOL_HTTP, SignalExport
 
 _log = logging.getLogger("staffops_otel_helper.export")
@@ -25,12 +26,12 @@ _CREDENTIAL_PROVIDER = "OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER"
 _HTTP = {
     "traces": ("opentelemetry.exporter.otlp.proto.http.trace_exporter", "OTLPSpanExporter"),
     "metrics": ("opentelemetry.exporter.otlp.proto.http.metric_exporter", "OTLPMetricExporter"),
-    "logs": ("opentelemetry.exporter.otlp.proto.http._log_exporter", "OTLPLogExporter"),
+    "logs": ("opentelemetry.exporter.otlp.proto.http.log_exporter", "OTLPLogExporter"),
 }
 _GRPC = {
     "traces": ("opentelemetry.exporter.otlp.proto.grpc.trace_exporter", "OTLPSpanExporter"),
     "metrics": ("opentelemetry.exporter.otlp.proto.grpc.metric_exporter", "OTLPMetricExporter"),
-    "logs": ("opentelemetry.exporter.otlp.proto.grpc._log_exporter", "OTLPLogExporter"),
+    "logs": ("opentelemetry.exporter.otlp.proto.grpc.log_exporter", "OTLPLogExporter"),
 }
 
 
@@ -191,7 +192,8 @@ def _http_session(signal: str):  # noqa: ANN202 - requests.Session, or None to l
 def build_otlp_exporter(plan: SignalExport):  # noqa: ANN201 - one of six SDK exporter types
     """Instantiate the OTLP exporter for one signal."""
     module_name, class_name = (_HTTP if plan.protocol == PROTOCOL_HTTP else _GRPC)[plan.signal]
-    cls = getattr(importlib.import_module(module_name), class_name)
+    module = import_logs_module(module_name) if module_name in RENAMED else importlib.import_module(module_name)
+    cls = getattr(module, class_name)
     kwargs = dict(plan.kwargs)
     kwargs["compression"] = _compression(plan.protocol, kwargs["compression"])
     if plan.protocol != PROTOCOL_HTTP and isinstance(kwargs.get("headers"), dict):

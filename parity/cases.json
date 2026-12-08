@@ -4731,7 +4731,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:SM4",
+        "python": "pass",
         "dotnet": "pass",
         "nodejs": "xfail:SM5"
       }
@@ -11462,7 +11462,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:SM2",
+        "python": "pass",
         "dotnet": "pass",
         "nodejs": "xfail:SM2"
       }
@@ -11499,7 +11499,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:SM4",
+        "python": "pass",
         "dotnet": "pass",
         "nodejs": "xfail:SM5"
       }
@@ -11528,7 +11528,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:SM4",
+        "python": "pass",
         "dotnet": "pass",
         "nodejs": "xfail:SM5"
       }
@@ -11586,7 +11586,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:SM4",
+        "python": "pass",
         "dotnet": "pass",
         "nodejs": "xfail:SM5"
       }
@@ -11626,7 +11626,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:SM4",
+        "python": "pass",
         "dotnet": "pass",
         "nodejs": "xfail:SM5"
       }

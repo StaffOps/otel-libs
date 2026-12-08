@@ -1,7 +1,7 @@
 """A54 (2026-12-01): ``db.client.operation.duration`` for SQLAlchemy statements.
 
 Contract design D16, amendment of 2026-12-01 (task A54): the ``[sql]`` extra
-records the semconv v1.43 operation duration (seconds, the semconv buckets)
+records the semconv v1.45 operation duration (seconds, the semconv buckets)
 for every statement of a helper-wrapped contrib span, sampled or not, with
 connection attributes only (no ``db.operation.name``, no text-derived value)
 and the span's ``error.type`` / ``db.response.status_code`` rule on failure.

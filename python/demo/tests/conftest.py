@@ -44,18 +44,15 @@ _generate_stubs()
 import staffops_otel_helper  # noqa: E402,F401  isort: skip
 
 from opentelemetry.instrumentation.logging.handler import LoggingHandler  # noqa: E402
-from opentelemetry.sdk._logs import LoggerProvider  # noqa: E402
-from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor  # noqa: E402
+from opentelemetry.sdk.logs import LoggerProvider  # noqa: E402
+from opentelemetry.sdk.logs.export import SimpleLogRecordProcessor  # noqa: E402
 from opentelemetry.sdk.metrics import MeterProvider  # noqa: E402
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader  # noqa: E402
 from opentelemetry.sdk.trace import TracerProvider  # noqa: E402
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter  # noqa: E402
 
-try:  # renamed across SDK releases
-    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter as _InMemoryLogs  # noqa: E402
-except ImportError:  # pragma: no cover - older SDK
-    from opentelemetry.sdk._logs.export import InMemoryLogExporter as _InMemoryLogs  # noqa: E402
+from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter as _InMemoryLogs  # noqa: E402
 
 DEMO_LOGGERS = ("demo.backend", "demo.api", "demo.worker", "staffops_otel_helper.failure")
 

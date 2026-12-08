@@ -3,7 +3,7 @@
 ``BaseInstrumentor.instrument()`` turns into a no-op when a library the
 instrumentor declares (``instrumentation_dependencies()``) is installed in a
 version outside the supported range — e.g. SQLAlchemy 2.1 with
-``opentelemetry-instrumentation-sqlalchemy`` 0.63b0–0.66b1 (``< 2.1.0``). The
+``opentelemetry-instrumentation-sqlalchemy`` 0.63b0–0.66b3 (``< 2.1.0``). The
 upstream record is a terse ERROR on ``opentelemetry.instrumentation.instrumentor``
 (0.63b0: ``DependencyConflict: requested ... but found ...``) and the call
 returns normally, so the app runs without those spans. The helper adds one

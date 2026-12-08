@@ -17,6 +17,7 @@ import requests
 
 from staffops_otel_helper import _exporters
 from staffops_otel_helper._exporters import build_otlp_exporter
+from staffops_otel_helper._otel_logs import import_logs_module
 from staffops_otel_helper.config import TelemetryOptions
 
 TOKEN = "a31-redirect-token"
@@ -103,8 +104,8 @@ def _export(signal: str, exporter) -> object:  # noqa: ANN001 - one of three SDK
         reader = InMemoryMetricReader()
         MeterProvider(metric_readers=[reader]).get_meter("a31").create_counter("a31").add(1)
         return exporter.export(reader.get_metrics_data())
-    from opentelemetry.sdk._logs import LoggerProvider
-    from opentelemetry.sdk._logs import export as log_export
+    LoggerProvider = import_logs_module("opentelemetry.sdk.logs").LoggerProvider
+    log_export = import_logs_module("opentelemetry.sdk.logs.export")
 
     mem = getattr(log_export, "InMemoryLogRecordExporter", None) or log_export.InMemoryLogExporter
     mem = mem()
@@ -112,8 +113,7 @@ def _export(signal: str, exporter) -> object:  # noqa: ANN001 - one of three SDK
     provider.add_log_record_processor(log_export.SimpleLogRecordProcessor(mem))
     logger = provider.get_logger("a31")
     try:
-        from opentelemetry._logs import LogRecord
-        logger.emit(LogRecord(body="a31"))
+        logger.emit(import_logs_module("opentelemetry.logs").LogRecord(body="a31"))
     except TypeError:  # pragma: no cover - SDK LogRecord signature of older releases
         from opentelemetry.sdk._logs import LogRecord as SdkLogRecord
         logger.emit(SdkLogRecord(body="a31"))
@@ -136,7 +136,8 @@ def _sdk_export_errors(caplog) -> list[logging.LogRecord]:
 def _forget_sdk_duplicates() -> None:
     """The logs exporter's logger carries the SDK DuplicateFilter (both bounds): the same message
     template is written once per 20 s window. Forget it so each export's error is observable."""
-    for name in ("opentelemetry.exporter.otlp.proto.http._log_exporter",):
+    for name in ("opentelemetry.exporter.otlp.proto.http._log_exporter",
+                 "opentelemetry.exporter.otlp.proto.http.log_exporter"):  # the public name of 1.46
         for f in logging.getLogger(name).filters:
             if hasattr(f, "last_log"):
                 del f.last_log
@@ -179,7 +180,7 @@ def test_redirect_refused_once(monkeypatch, caplog, server, signal, status):
 
 def test_setup_path_fails_every_signal_and_leaks_nothing(monkeypatch, caplog, capfd, server):
     """Through setup_telemetry(): the body and the Location carry a token; no output names it."""
-    from opentelemetry import _logs, metrics, trace
+    from opentelemetry import metrics, trace
 
     from staffops_otel_helper import setup_telemetry, shutdown_telemetry
 
@@ -188,11 +189,11 @@ def test_setup_path_fails_every_signal_and_leaks_nothing(monkeypatch, caplog, ca
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", f"x-a31={HEADER_VALUE}")
     setup_telemetry(TelemetryOptions(service_name="a31"))
+    _logs = import_logs_module("opentelemetry.logs")
     trace.get_tracer("a31").start_span("a31").end()
     metrics.get_meter("a31").create_counter("a31").add(1)
     try:
-        from opentelemetry._logs import LogRecord
-        _logs.get_logger("a31").emit(LogRecord(body="a31"))
+        _logs.get_logger("a31").emit(_logs.LogRecord(body="a31"))
     except TypeError:  # pragma: no cover - SDK LogRecord signature of older releases
         from opentelemetry.sdk._logs import LogRecord as SdkLogRecord
         _logs.get_logger("a31").emit(SdkLogRecord(body="a31"))

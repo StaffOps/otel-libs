@@ -17,7 +17,8 @@ design D15, amendment of 2026-11-19, coordinator rulings R1 and R2):
     after the response started); an exception the application recorded and
     answered with 2xx / 4xx writes none;
   * gRPC: the explicit status code the application or contrib set
-    (``rpc.grpc.status_code`` written after start) is one of the server-error
+    (``rpc.status_code``, semconv v1.45, or ``rpc.grpc.status_code``, written
+    after start) is one of the server-error
     codes ``UNKNOWN``, ``DEADLINE_EXCEEDED``, ``UNIMPLEMENTED``, ``INTERNAL``,
     ``UNAVAILABLE``, ``DATA_LOSS``; with no explicit code, an exception that
     escaped the handler (the client sees ``UNKNOWN``);
@@ -56,7 +57,8 @@ from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from staffops_otel_helper._diag import warn_once_per_process
 from staffops_otel_helper._failure import emit_exception_record, error_type, exception_attributes, is_cancellation
-from staffops_otel_helper._grpc_status import grpc_error_type
+from staffops_otel_helper._grpc_status import CALL, LEGACY_STATUS_CODE, PREPARED, STATUS_CODE, grpc_status_name
+from staffops_otel_helper._spans import own_span
 
 _log = logging.getLogger("staffops_otel_helper._exception_detail")
 _diag = logging.getLogger("staffops_otel_helper.tracing")
@@ -72,11 +74,11 @@ _SCOPES = {
 #: Span and start attributes copied to a server record (never URL or query keys).
 RECORD_KEYS = ("error.type", "http.request.method", "http.route", "http.response.status_code", "http.method",
                "http.status_code", "rpc.system", "rpc.system.name", "rpc.service", "rpc.method",
-               "rpc.grpc.status_code", "rpc.response.status_code")
+               STATUS_CODE, LEGACY_STATUS_CODE, "rpc.response.status_code")
 _RECORDED = frozenset(RECORD_KEYS)
 #: The gRPC codes the semantic conventions count as server errors (D16): a server record only for these.
-GRPC_SERVER_ERROR_CODES = frozenset({2, 4, 12, 13, 14, 15})
-_GRPC_CODE = "rpc.grpc.status_code"
+GRPC_SERVER_ERROR_NAMES = frozenset({"UNKNOWN", "DEADLINE_EXCEEDED", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE",
+                                     "DATA_LOSS"})
 _HTTP_STATUS_KEYS = ("http.response.status_code", "http.status_code")
 #: Instance attribute of an HTTP server span: called with the response status by the patched
 #: ``opentelemetry.instrumentation.asgi.set_status_code`` (also for an unsampled span).
@@ -128,7 +130,7 @@ def patch_asgi_status() -> bool:
     """Wrap ``opentelemetry.instrumentation.asgi.set_status_code`` once per process (A37 review N1).
 
     ``otel_send`` calls this module-level function with the response status
-    for sampled and unsampled server spans alike (contrib 0.63b0–0.66b2), while
+    for sampled and unsampled server spans alike (contrib 0.63b0–0.67b1), while
     ``_set_status`` writes nothing on an unsampled span: the wrapper hands the
     status to the helper's patched span first. Without contrib asgi: nothing.
     """
@@ -190,13 +192,17 @@ def _internal_failure(what: str, internal: BaseException) -> None:
 def apply(span: Span, server: str | None, start_attributes: Any = None) -> Span:
     """Patch ``span`` (recording or not) with the A37 rule; ``server`` (``"http"``/``"grpc"``) selects the record.
 
-    Never raises.
+    Returns the span to use: a non-recording one is replaced by a span of this call (``_spans``). Never raises.
     """
+    owned = own_span(span)
+    if owned is None:
+        return span
+    span = owned
     known: dict = {}
     try:
         for key, value in dict(start_attributes or {}).items():
             # rpc.grpc.status_code at start is contrib's placeholder 0, not the call's code.
-            if key in _RECORDED and key != _GRPC_CODE and value is not None and not isinstance(value, (list, tuple)):
+            if key in _RECORDED and key != LEGACY_STATUS_CODE and value is not None and not isinstance(value, (list, tuple)):
                 known[key] = value
     except Exception:  # noqa: BLE001 - a foreign mapping
         known = {}
@@ -210,18 +216,39 @@ def apply(span: Span, server: str | None, start_attributes: Any = None) -> Span:
     # One request is handled on one thread, but end() and a late exception hook may race: guard the write.
     lock = threading.Lock()
     state: dict = {"seen": [], "failure": None, "dropped": None, "errored": False, "escaped": False,
-                   "cancelled": False, "written": False}
+                   "cancelled": False, "written": False, "code": None}
 
     def keep(key: Any, value: Any) -> None:
         if key in _RECORDED and value is not None and not isinstance(value, (list, tuple)):
             known[key] = value
+            if key == LEGACY_STATUS_CODE:
+                state["code"] = _int(value)
+
+    def grpc_name() -> str | None:
+        """How the call ended, as on the span; without the helper's gRPC wrapper, from the code contrib wrote."""
+        call = getattr(span, CALL, None)
+        if call is not None:
+            return call.status(state["failure"] if state["escaped"] else None)
+        return grpc_status_name(state["code"]) if state["code"] else "UNKNOWN" if state["escaped"] else "OK"
+
+    def grpc_details() -> str | None:
+        """The text of a failure contrib put nowhere (``abort_with_status``), in the form of its ``abort``."""
+        name, call = grpc_name(), getattr(span, CALL, None)
+        if call is None or name not in GRPC_SERVER_ERROR_NAMES or not call.code():
+            return None
+        return f"StatusCode.{name}:{call.details()}"
 
     def failed() -> bool:
         if server == "grpc":
-            code = _int(known.get(_GRPC_CODE))
-            if code is not None and code != 0:
-                return code in GRPC_SERVER_ERROR_CODES
-            return state["escaped"] or (state["errored"] and code is None)
+            name = grpc_name()
+            if name not in (None, "OK"):
+                return name in GRPC_SERVER_ERROR_NAMES
+            # rpc.status_code in `known` is the application's: it can make the call a failure, but not hide
+            # an exception that escaped.
+            call = getattr(span, CALL, None)
+            reported = state["code"] if call is None else call.reported
+            return (known.get(STATUS_CODE) in GRPC_SERVER_ERROR_NAMES or state["escaped"]
+                    or (state["errored"] and reported is None))
         # HTTP (review L3): a known response status decides; without one only an escaping exception counts
         # (sampled and unsampled agree: the patched set_status_code reports the status for both).
         status = http_status()
@@ -234,8 +261,11 @@ def apply(span: Span, server: str | None, start_attributes: Any = None) -> Span:
 
     def record_error_type(exc: BaseException | None) -> str:
         if server == "grpc":
-            code = _int(known.get(_GRPC_CODE))
-            return grpc_error_type(code) if code else "UNKNOWN"
+            name = grpc_name()
+            if name not in (None, "OK"):
+                return name if not name.isdigit() else "_OTHER"
+            name = known.get(STATUS_CODE)
+            return name if name in GRPC_SERVER_ERROR_NAMES else "UNKNOWN"
         # HTTP (review N6): the 5xx status when known, else the span's error.type, else the exception's type.
         status = http_status()
         if status is not None and status >= 500:
@@ -245,10 +275,18 @@ def apply(span: Span, server: str | None, start_attributes: Any = None) -> Span:
         return error_type(exc) if exc is not None else "_OTHER"
 
     def write() -> None:
+        try:
+            write_record()
+        except Exception as internal:  # noqa: BLE001 - never raise into the instrumented call
+            _internal_failure("write an exception record", internal)
+
+    def write_record() -> None:
         with lock:
             if state["written"] or not failed():
                 return
             exc = state["failure"]
+            if server == "grpc" and not state["dropped"]:
+                state["dropped"] = grpc_details()
             if exc is None and (state["cancelled"] or not state["dropped"]):
                 return
             state["written"] = True
@@ -265,10 +303,12 @@ def apply(span: Span, server: str | None, start_attributes: Any = None) -> Span:
             if server == "http" and not any(k in extra for k in _HTTP_STATUS_KEYS):
                 extra["http.response.status_code"] = 500
             extra["error.type"] = record_error_type(exc)
+            if server == "grpc" and STATUS_CODE not in extra:
+                name = grpc_name()
+                if name is not None:
+                    extra[STATUS_CODE] = name
             attributes.update(extra)
             emit_exception_record(span, message, attributes)
-        except Exception as internal:  # noqa: BLE001 - never raise into the instrumented call
-            _internal_failure("write an exception record", internal)
         finally:
             state["failure"] = None
 
@@ -311,7 +351,10 @@ def apply(span: Span, server: str | None, start_attributes: Any = None) -> Span:
         original_status(Status(StatusCode.ERROR))
 
     def set_attribute(key: str, value: Any) -> Any:
-        keep(key, value)
+        try:
+            keep(key, value)
+        except Exception:  # noqa: BLE001 - an unhashable key: passed on as given
+            pass
         return original_attribute(key, value)
 
     def set_attributes(attributes: Any) -> Any:
@@ -360,6 +403,8 @@ def apply(span: Span, server: str | None, start_attributes: Any = None) -> Span:
             span.is_recording = is_recording  # type: ignore[method-assign]
         if server == "http":
             setattr(span, _STATUS_HOOK, response_status)
+        elif server == "grpc":
+            setattr(span, PREPARED, True)
         if original_end is not None:
             span.end = end  # type: ignore[method-assign]
     except AttributeError:  # a span type with __slots__: left as it is

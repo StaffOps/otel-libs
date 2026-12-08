@@ -12,9 +12,16 @@ how to test the library is in [TESTS.md](TESTS.md).
 ## Requirements
 
 - Python 3.10 or newer (CI tests 3.10, 3.11 and 3.13; the examples use 3.11).
-- OpenTelemetry Python API/SDK `>=1.42,<1.46` and contrib `>=0.63b0,<0.67b0`.
+- OpenTelemetry Python API/SDK `>=1.42,<1.47` and contrib `>=0.63b0,<0.68b0`.
   The two ranges move together (contrib betas pin one SDK minor), so pip
-  resolves a matched pair.
+  resolves a matched pair: 1.46.1 with 0.67b1 for a new install. What changes
+  with that pair: ["OpenTelemetry 1.46"](#opentelemetry-146-and-semantic-conventions-v145).
+- **Go services that receive traces from Python need Go OpenTelemetry ≥
+  v1.42.0** (the Go helper 0.3.0). Every supported Python SDK (1.42 and newer,
+  so also the released Python helper 0.2.0) sets the W3C random-trace-id flag
+  on the traces it starts: `traceparent` ends in `03` when sampled. Go
+  OpenTelemetry up to v1.41.0, which includes the Go helpers 0.2.0 and 0.2.1,
+  rejects `03` and starts a new trace without an error.
 
 ## Installation
 
@@ -125,7 +132,7 @@ invalid per-signal value is warned and falls back the same way. A signal is
 one; with only `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, traces are exported,
 metrics use the Prometheus fallback and logs stay local.
 
-> **Redirects are refused** (0.3, task A31). The OTLP/HTTP exporters never follow a `3xx`: the export is dropped (not retried) and the helper logs one ERROR per signal and status code on `staffops_otel_helper.export` (`otelhelper: the OTLP endpoint for traces answered HTTP 307 (a redirect); redirects are not followed, … signal=traces status=307`), never the `Location` value. Before A31, with `opentelemetry-exporter-otlp-proto-http` 1.42, the exporters followed redirects: a 307/308 replayed the POST, its body and the custom OTLP headers to the `Location` host (requests drops only `Authorization` and `Cookie` when the host changes, so other headers, API keys included, were forwarded), and a 301/302/303 turned it into a GET without a body; 1.45 already does not follow, but writes no helper line. A credential-provider session (`OTEL_PYTHON_EXPORTER_OTLP_HTTP[_<SIGNAL>]_CREDENTIAL_PROVIDER`) is refused the same way. The export is reported to the processor as a **failure** on both exporter bounds (1.42 and 1.45): the helper's session raises a `requests` exception that is not a connection error, so the exporter does not retry it, logs its own export error (`Failed to export … batch code: None, reason: OTLP export answered HTTP 307, a redirect; not followed (signal=traces status=307)`) for every refused batch (the logs exporter's own errors pass through the SDK `DuplicateFilter`: one per message template per 20-second window), and the SDK self-metrics (`OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED`) count it as failed. Left alone, both bounds would count a `3xx` as a success (1.42 checks `Response.ok`, 1.45 `200 <= status < 400`). The response body is never read. If the SDK's private credential-provider loader is missing (an SDK outside 1.42–1.45), the helper warns once, naming the variable, and that provider's session keeps the SDK's redirect handling. Configure the final endpoint URL.
+> **Redirects are refused** (0.3, task A31). The OTLP/HTTP exporters never follow a `3xx`: the export is dropped (not retried) and the helper logs one ERROR per signal and status code on `staffops_otel_helper.export` (`otelhelper: the OTLP endpoint for traces answered HTTP 307 (a redirect); redirects are not followed, … signal=traces status=307`), never the `Location` value. Before A31, with `opentelemetry-exporter-otlp-proto-http` 1.42, the exporters followed redirects: a 307/308 replayed the POST, its body and the custom OTLP headers to the `Location` host (requests drops only `Authorization` and `Cookie` when the host changes, so other headers, API keys included, were forwarded), and a 301/302/303 turned it into a GET without a body; 1.45 already does not follow, but writes no helper line. A credential-provider session (`OTEL_PYTHON_EXPORTER_OTLP_HTTP[_<SIGNAL>]_CREDENTIAL_PROVIDER`) is refused the same way. The export is reported to the processor as a **failure** on both exporter bounds (1.42 and 1.46): the helper's session raises a `requests` exception that is not a connection error, so the exporter does not retry it, logs its own export error (`Failed to export … batch code: None, reason: OTLP export answered HTTP 307, a redirect; not followed (signal=traces status=307)`) for every refused batch (the logs exporter's own errors pass through the SDK `DuplicateFilter`: one per message template per 20-second window), and the SDK self-metrics (`OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED`) count it as failed. Left alone, both bounds would count a `3xx` as a success (1.42 checks `Response.ok`, 1.45 `200 <= status < 400`). The response body is never read. If the SDK's private credential-provider loader is missing (an SDK outside 1.42–1.46), the helper warns once, naming the variable, and that provider's session keeps the SDK's redirect handling. Configure the final endpoint URL.
 
 ### Signals, sampling, propagation
 
@@ -139,7 +146,7 @@ metrics use the Prometheus fallback and logs stay local.
 | `OTEL_METRIC_EXPORT_INTERVAL` | `30000` | Milliseconds (the SDK default is 60000): ASCII digits with an optional `+` (any number of digits; leading zeros ignored), > 0, else warned and 30 000; above 2 147 483 647 clamped with a warning |
 | `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` | `parentbased_always_on` | Spec names, case-insensitive. Unknown name → warning + default; invalid `_ARG` → warning + 1.0 |
 | `OTEL_PROPAGATORS` | `tracecontext,baggage` | `tracecontext`, `baggage`, `none`. Other values are warned and skipped (needs the import order above) |
-| `OTEL_SEMCONV_STABILITY_OPT_IN` | `http,database/dup` | Set by the helper when unset, before any instrumentation: stable HTTP metrics/attributes and both DB attribute generations. Your value wins for HTTP (`http/dup` = both HTTP generations); for the DB keys it is ASCII-folded and gets `database/dup` appended when it names no database mode, so only `database` without `/dup` drops the legacy `db.system` (A25, as Go and Node.js) AWS RPC keys (A30): `http,rpc` for the current keys, `http,rpc/dup` for both; always keep `http` in the value, or contrib falls back to the old HTTP conventions |
+| `OTEL_SEMCONV_STABILITY_OPT_IN` | `http,database/dup` | Set by the helper when unset, before any instrumentation: stable HTTP metrics/attributes and both DB attribute generations. Your value wins for HTTP (`http/dup` = both HTTP generations); for the DB keys it is ASCII-folded and gets `database/dup` appended when it names no database mode, so only `database` without `/dup` drops the legacy `db.system` (A25, as Go and Node.js). gRPC and AWS RPC keys: `http,rpc` for the current keys, `http,rpc/dup` for both. SQS and SNS: `http,messaging` leaves out the old `messaging.system`. Spaces and case do not matter and `/dup` wins over the plain token, as in Go and .NET. Always keep `http` in the value, or contrib falls back to the old HTTP conventions (warned) |
 | `OTEL_PYTHON_LOG_CODE_ATTRIBUTES` | `false` | Upstream variable: `true` adds `code.*` attributes to log records |
 
 ### Helper variables
@@ -150,7 +157,7 @@ metrics use the Prometheus fallback and logs stay local.
 | `OTEL_EXPORTER_PROMETHEUS_PORT` | _(unset)_ | Standalone `/metrics` listener port; beats `OTEL_HELPER_METRICS_PORT`, code (Python: `prometheus_metrics_port`) still wins. Same grammar; `0` = no listener; invalid → warned, next level (A29) |
 | `OTEL_EXPORTER_PROMETHEUS_HOST` | every interface | Listener bind address: an IPv4/IPv6 literal (brackets allowed, no zone id) or `localhost` (= `127.0.0.1`); `::` = every interface. Unset binds every interface — **not** the spec default `localhost`, so other pods can scrape. Other values (host names, `*`) are warned and every interface is used; no code option (A29) |
 | `OTEL_HELPER_METRICS_PORT` | `9464` | Standalone Prometheus `/metrics` listener (dual-stack, `GET`/`HEAD /metrics` only: other paths 404, other methods 405); ASCII digits with an optional `+`, in [0, 65535] (`9_464` and non-ASCII digits warn and use 9464); `0` disables it (serve `metrics_app()` from the app instead: `app.add_route("/metrics", metrics_app())`). Used when `OTEL_EXPORTER_PROMETHEUS_PORT` is unset or invalid. |
-| `OTEL_HELPER_DISABLED_METRICS` | _(unset)_ | Comma list of patterns, each a case-sensitive glob on the instrument name (`*` any run of characters, `.` and `/` included; `?` one character; everything else literal, no `[...]` classes); items trimmed, blank items ignored; matching instruments are dropped from every exporter. The SDK lower-cases instrument names, so use lower-case patterns |
+| `OTEL_HELPER_DISABLED_METRICS` | _(unset)_ | Comma list of patterns, each a case-sensitive glob on the instrument name (`*` any run of characters, `.` and `/` included; `?` one character; everything else literal, no `[...]` classes); items trimmed, blank items ignored; matching instruments are dropped from every exporter. The SDK lower-cases instrument names, so use lower-case patterns. The SQLAlchemy pool metric is dropped by a pattern on either of its names (`db.client.connections.usage`, `db.client.connection.count`) |
 | `OTEL_HELPER_HTTP_OPT_IN_METRICS` | `false` | `true` keeps contrib's `http.server.active_requests` and the HTTP body-size histograms (both semconv generations), dropped by default (semconv opt-in metrics; A30). `TelemetryOptions(http_opt_in_metrics=...)` wins. The drop applies to the contrib instrumentations the helper installs (FastAPI, ASGI, requests, httpx): an application's own instrument of those names is kept |
 | `OTEL_HELPER_SAMPLE_RATIO` | `1.0` | **Deprecated** → `OTEL_TRACES_SAMPLER=parentbased_traceidratio` + `OTEL_TRACES_SAMPLER_ARG`. Used only while `OTEL_TRACES_SAMPLER` is unset |
 | `OTEL_HELPER_DISABLED_SIGNALS` | _(unset)_ | **Deprecated** → `OTEL_{TRACES,METRICS,LOGS}_EXPORTER=none`. A standard variable with a valid entry wins for its signal, and `metric_exporters` wins for metrics; unknown entries warn once |
@@ -187,6 +194,25 @@ until 1.0.
 Without any OTLP endpoint: metrics on `http://<pod>:9464/metrics`, traces
 in-process only (propagation still works), logs as JSON on stdout.
 
+### gRPC and AWS keys (semantic conventions v1.45)
+
+| Span | Always | Also by default and with `/dup` | With `http,rpc` / `http,messaging` |
+|---|---|---|---|
+| gRPC CLIENT and SERVER | `rpc.status_code` (`OK`, `NOT_FOUND`), `rpc.system.name=grpc` | `rpc.grpc.status_code` (a number), `rpc.system`, `rpc.service` | the old keys are gone |
+| gRPC, value of `rpc.method` | — | `Method` by default, `pkg.Service/Method` with `rpc/dup` | `pkg.Service/Method` |
+| gRPC SERVER | `network.peer.address`, `network.peer.port`, `user_agent.original` | `net.peer.ip`, `net.peer.port` (text), `net.peer.name`, `rpc.user_agent` | the old keys are gone |
+| SQS, SNS (`[aws]` extra) | `messaging.system.name` (`aws.sqs`, `aws.sns`), `messaging.operation.name`, `messaging.destination.name`, SQS `aws.sqs.queue.url` | `messaging.system` (`aws_sqs`, `aws.sns`) | `messaging.system` is gone |
+
+Every AWS span carries `http.response.status_code`; botocore's
+`http.status_code` and `aws.queue_url` are no longer written.
+
+On a server `rpc.status_code` is the status the server ended the call with:
+`UNKNOWN` when a handler raises, the code of `abort_with_status()`, `CANCELLED`
+when a response stream is cancelled. The client can have seen another one after
+a deadline, a cancel or a response that does not serialize. A client failure
+without a gRPC status (a closed channel) has no `rpc.status_code`. Details and
+limits: HOW-TO §4 and §9.
+
 ### Error attributes on protocol spans (contract D16)
 
 Written when the span ends with status ERROR and has no `error.type` yet;
@@ -201,14 +227,16 @@ message text never reaches these attributes.
 | gRPC CLIENT span, status ERROR | `error.type` | the code name (`FAILED_PRECONDITION`); `_OTHER` for a code above 16 or a sync-channel failure that is not an `RpcError` |
 | gRPC SERVER span, status ERROR (contrib: `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` only) | `error.type` | the code name |
 
-Limits: a gRPC server handler that **raises** leaves the SERVER span Unset
-(no `error.type`) while the peer receives `UNKNOWN`; SQLite spans keep
+Limits: a gRPC server handler that **raises**, or calls
+`context.abort_with_status()`, leaves the SERVER span Unset (no `error.type`);
+`rpc.status_code` and the correlated record carry the status the server ended
+the call with; SQLite spans keep
 contrib's file path in `db.namespace` / `db.name` and the span name; Redis
 keeps its A26 rule and AWS spans are not covered; on a `grpc.aio` channel a
 unary-response call (unary-unary, stream-unary) whose failure is not an
 `AioRpcError` (a cancel included) exports no CLIENT span (upstream), while
 aio streaming-response calls get `_OTHER` as sync calls do; with another contrib layout of the sync gRPC client: warned
-once, no `error.type` on sync client spans. Details: HOW-TO §4 and §9.
+once, no `error.type` and no v1.45 keys on sync client spans. Details: HOW-TO §4 and §9.
 
 A failed SQLAlchemy span (`[sql]`) never carries the database's error text or
 a stack trace: statement spans have no `exception` event, the `connect`
@@ -226,6 +254,38 @@ exception without a code) with the message, type, stack, a sampling-independent
 `error.type` and the `http.*` / `rpc.*` attributes, sampled or not; client
 spans write none. `uvicorn.error`'s own uncorrelated
 traceback record stays (HOW-TO §2, "HTTP and gRPC exception detail").
+
+### OpenTelemetry 1.46 and semantic conventions v1.45
+
+Measured with the same program on 1.45.3 / 0.66b3 and 1.46.1 / 0.67b1. The
+resource schema URL is `https://opentelemetry.io/schemas/1.45.0` on every
+version; the rest depends on the OpenTelemetry version you install:
+
+- **Pool metric.** contrib 0.67 renames `db.client.connections.usage` to
+  `db.client.connection.count` (`/metrics`:
+  `db_client_connections_usage_connections` → `db_client_connection_count`), and
+  its attributes `pool.name`, `state` to `db.client.connection.pool.name`,
+  `db.client.connection.state`.
+- **A full span drops new attributes**, not the oldest ones
+  (`OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT`, 128). On a span that is already full,
+  the attributes written at its end (`error.type`, `rpc.status_code`) are lost;
+  the status and the correlated record are not.
+- **The first ERROR description stays.** A second `set_status(ERROR, ...)` no
+  longer replaces it, and a bare ERROR no longer clears it. So a description
+  *you* set on your own span stays when `traced` or `record_failure` marks it.
+- **Baggage.** A space is sent as `%20`, not `+`, and `+` is no longer read as a
+  space: `a b` from a Python service on ≤ 1.45 arrives as `a+b`. Keys are sent
+  as they are; one that is not a valid token is left out with a warning. All
+  `baggage` headers of a request are read, not only the first.
+- **HTTP server `error.type`.** An exception after the response started (a
+  stream that breaks after a 200) now has the exception's class name as
+  `error.type` on the span and on `http.server.request.duration`.
+- **Console log exporter** (`OTEL_LOGS_EXPORTER=console`): a new
+  `instrumentation_scope` object. The stdout JSON of the helper is unchanged.
+- **`opentelemetry._logs`, `opentelemetry.sdk._logs`** are deprecated aliases of
+  `opentelemetry.logs`, `opentelemetry.sdk.logs`, and the SDK's `LoggingHandler`
+  is gone: use the one of `opentelemetry.instrumentation.logging.handler`.
+- **SQLAlchemy 2.1** is instrumented with contrib 0.67 (`< 2.2.0`).
 
 ## Public API
 

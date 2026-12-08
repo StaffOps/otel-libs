@@ -5552,6 +5552,61 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **Python: semantic conventions v1.45, OpenTelemetry 1.46 (2026-12-07, SM2 Python part, SM4).**
+  - **Upgrade Go services that receive traces from Python.** Every supported
+    Python SDK (1.42 and newer, so also the helper 0.2.0) starts traces with the
+    W3C random-trace-id flag: `traceparent` ends in `03` when sampled. Go
+    OpenTelemetry up to v1.41.0, which includes the Go helpers 0.2.0 and 0.2.1,
+    rejects it and starts a new trace without an error. Not new in this release.
+  - Supports OpenTelemetry `>=1.42,<1.47` and contrib `>=0.63b0,<0.68b0`. The
+    minimum versions do not change.
+  - **BREAKING, with every OpenTelemetry version:**
+    - Resource schema URL `1.45.0`.
+    - gRPC spans gain `rpc.status_code` (`OK`, `NOT_FOUND`), `rpc.system.name`
+      and, on servers, `network.peer.address`, `network.peer.port` and
+      `user_agent.original`. On a server the status is the one the server ended
+      the call with: `UNKNOWN` when a handler raises. After a deadline, a cancel
+      or a response that does not serialize, the client can have seen another
+      one (HOW-TO section 4). The older keys stay;
+      `OTEL_SEMCONV_STABILITY_OPT_IN=http,rpc` removes them and makes
+      `rpc.method` `pkg.Service/Method`, `http,rpc/dup` keeps them.
+    - Failure records of gRPC handlers that call `abort_with_status()` carry its
+      code and details (they had `error.type=UNKNOWN` and no message); a code
+      that is not a server error, such as `NOT_FOUND`, writes no record.
+    - SQS and SNS spans gain `messaging.system.name` (`aws.sqs`, `aws.sns`) next
+      to `messaging.system` (`http,messaging` removes the old key).
+      `messaging.url` and `aws.queue_url` → `aws.sqs.queue.url`,
+      `messaging.destination` → `messaging.destination.name`;
+      `messaging.destination_kind` is gone. All AWS spans: `http.status_code` →
+      `http.response.status_code`.
+    - `/metrics`: attribute names that collide (`a.b`, `a_b`) are joined in the
+      order of the names, not of the values.
+  - **BREAKING, when OpenTelemetry 1.46 / contrib 0.67 is installed (a new
+    install gets it):**
+    - SQLAlchemy pool metric `db.client.connections.usage` →
+      `db.client.connection.count`, attributes `pool.name`, `state` →
+      `db.client.connection.pool.name`, `db.client.connection.state`. A
+      disabled-metrics pattern on either name works.
+    - A span that reached its attribute limit drops new attributes, not the
+      oldest; `error.type` and `rpc.status_code` can be lost there.
+    - The first ERROR description of a span stays, also when `traced` marks it.
+    - Baggage: a space is sent as `%20` and `+` is no longer read as a space, so
+      `a b` from a Python service on 1.45 or older arrives as `a+b`.
+    - An exception after the response started gives `error.type` = its class
+      name on the server span and on `http.server.request.duration`.
+    - `opentelemetry.sdk._logs.LoggingHandler` no longer exists: use
+      `opentelemetry.instrumentation.logging.handler.LoggingHandler`.
+      `opentelemetry._logs` and `opentelemetry.sdk._logs` are deprecated names
+      of `opentelemetry.logs` and `opentelemetry.sdk.logs`.
+    - `OTEL_LOGS_EXPORTER=console` output gains `instrumentation_scope`.
+  - **Security:** with OpenTelemetry 1.46 the OTLP header values stay masked in
+    the log exporter's errors, and the path of a gRPC endpoint is not printed.
+  - **Fixed:** with tracing turned off (`OTEL_HELPER_DISABLED_SIGNALS=traces`, or
+    an application's `NoOpTracerProvider`), gRPC, SQLAlchemy and Redis calls
+    failed with `RecursionError` after about a thousand calls until the process
+    restarted; SQLAlchemy and Redis also with `OTEL_SDK_DISABLED=true`.
+    `0.3.0-rc.3` is affected.
+  - **Added:** SQLAlchemy 2.1 is instrumented with contrib 0.67.
 - **.NET: semantic conventions v1.45, OpenTelemetry 1.21 (2026-12-07, SM2 .NET part, SM6).**
   - **Upgrade Go services before .NET services.** A trace started by .NET now
     carries the W3C random-trace-id flag: `traceparent` ends in `03` (sampled)

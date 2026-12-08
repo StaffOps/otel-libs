@@ -1,4 +1,4 @@
-"""A57 (2026-12-01): SQL query span names per semconv v1.43 (contract design D16 amendment).
+"""A57 (2026-12-01): SQL query span names per semconv v1.45 (contract design D16 amendment).
 
 - ``query_summary`` / ``query_span_name`` against the shared vectors
   (``parity/sql-query-summary.json``, read by every language's tests).

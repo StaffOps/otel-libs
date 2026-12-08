@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 
 from opentelemetry import trace
@@ -24,6 +25,30 @@ from staffops_otel_helper._support import warn_if_unsupported
 _log = logging.getLogger("staffops_otel_helper.ext.sql")
 
 
+def _pool_instrument(engine_tracer, meter):
+    """The pool instrument contrib's ``EngineTracer`` writes to, under the name contrib itself uses (SV-D5).
+
+    The third parameter names the generation: ``connection_count`` (contrib >=
+    0.67b0, ``db.client.connection.count``) or ``connections_usage`` (before,
+    ``db.client.connections.usage``). The class adds that generation's
+    attributes, so one pool never has two names.
+    """
+    parameters = inspect.signature(engine_tracer.__init__).parameters
+    if "connection_count" in parameters:
+        from opentelemetry.semconv._incubating.metrics.db_metrics import create_db_client_connection_count
+
+        return create_db_client_connection_count(meter)
+    if "connections_usage" in parameters:
+        from opentelemetry.semconv.metrics import MetricInstruments
+
+        return meter.create_up_down_counter(
+            name=MetricInstruments.DB_CLIENT_CONNECTIONS_USAGE,
+            unit="connections",
+            description="The number of connections that are currently in state described by the state attribute.",
+        )
+    raise TypeError("EngineTracer takes neither connection_count nor connections_usage")
+
+
 def _attach_engine(engine) -> bool:
     """Trace ``engine`` when SQLAlchemy is already instrumented globally (2026-11-03, M1).
 
@@ -31,9 +56,10 @@ def _attach_engine(engine) -> bool:
     before ``setup_telemetry()`` is never traced, and ``instrument(engine=…)`` is
     a no-op once the instrumentor is active. Builds the per-engine
     ``EngineTracer`` exactly as contrib's ``_instrument(engine=…)`` does — same
-    constructor ``(tracer, engine, connections_usage)`` in 0.63b0
-    (``engine.py:208-216``, ``__init__.py:270-278``) and 0.66b2
-    (``engine.py:200-208``, ``__init__.py:267-275``) — with the wrapped tracer.
+    constructor ``(tracer, engine, <pool instrument>)`` in 0.63b0
+    (``engine.py:208-216``, ``__init__.py:270-278``) and 0.67b1
+    (``engine.py:205-213``, ``__init__.py:293-301``), the instrument from
+    :func:`_pool_instrument` — with the wrapped tracer.
     An engine contrib already traces (listed in ``EngineTracer._remove_event_listener_params``)
     is left alone, so spans are never doubled. When that structure is not what
     these versions have, nothing is attached: warned, False.
@@ -42,7 +68,6 @@ def _attach_engine(engine) -> bool:
         from opentelemetry import metrics
         from opentelemetry.instrumentation.sqlalchemy.engine import EngineTracer
         from opentelemetry.instrumentation.sqlalchemy.version import __version__
-        from opentelemetry.semconv.metrics import MetricInstruments
 
         params = EngineTracer._remove_event_listener_params
         if not isinstance(params, list):
@@ -60,12 +85,7 @@ def _attach_engine(engine) -> bool:
         scope = "opentelemetry.instrumentation.sqlalchemy"
         tracer = trace.get_tracer(scope, __version__, wrapped_instrument_kwargs()["tracer_provider"], schema_url=schema_url)
         meter = metrics.get_meter(scope, __version__, schema_url=schema_url)
-        usage = meter.create_up_down_counter(
-            name=MetricInstruments.DB_CLIENT_CONNECTIONS_USAGE,
-            unit="connections",
-            description="The number of connections that are currently in state described by the state attribute.",
-        )
-        EngineTracer(tracer, engine, usage)
+        EngineTracer(tracer, engine, _pool_instrument(EngineTracer, meter))
         return True
     except Exception as e:  # noqa: BLE001 - a contrib layout this helper does not know
         warn_once_per_process(
@@ -86,7 +106,7 @@ def instrument_sql(engine=None) -> bool:
 
     Returns True when the instrumentor is active. False (with a warning on the
     ``staffops_otel_helper`` logger) when it refuses the installed SQLAlchemy version —
-    contrib 0.63b0-0.66b1 support ``< 2.1.0`` only (P18).
+    contrib 0.63b0-0.66b3 support ``< 2.1.0``, 0.67b0 and newer ``< 2.2.0`` (P18).
 
     A failed statement's span keeps the ERROR status code without its
     description, which is the database's error text (A25 R1). That text and

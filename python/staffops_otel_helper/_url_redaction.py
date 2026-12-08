@@ -108,7 +108,7 @@ def _redact_attributes(attributes: Any) -> Any:
 def _wrap_span(span: Span) -> None:
     """Patch the live span so every later URL attribute, status description and event is redacted.
 
-    Instrumentations write URL attributes after start too (ASGI 0.66b2 sets
+    Instrumentations write URL attributes after start too (ASGI 0.67b1 sets
     ``url.query``/``http.target`` again when the response starts), and a
     failed client call puts the URL in its status and exception (urllib3
     ``MaxRetryError``). The wrappers never raise: on an internal failure the
@@ -182,7 +182,7 @@ class UrlQueryRedactionProcessor(SpanProcessor):
 
     contrib util-http redacts only ``AWSAccessKeyId``, ``Signature``, ``sig``
     and ``X-Goog-Signature`` in client ``url.full`` (``PARAMS_TO_REDACT``,
-    0.63b0–0.66b1), so a presigned SigV4 URL kept its credential, signature
+    0.63b0–0.67b1), so a presigned SigV4 URL kept its credential, signature
     and session token; the ASGI server writes ``url.query`` unredacted
     (``_set_http_target``), at start and again later. ``on_start`` rewrites
     the start attributes and patches the live span (:func:`_wrap_span`), so

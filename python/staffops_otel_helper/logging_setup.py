@@ -1,8 +1,8 @@
 """Logging setup (design D6, P10, P16).
 
 With a logs exporter active, an OpenTelemetry handler from
-``opentelemetry-instrumentation-logging`` (the SDK's ``LoggingHandler`` is
-deprecated) goes on the root logger and on uvicorn's non-propagating loggers.
+``opentelemetry-instrumentation-logging`` (the SDK's ``LoggingHandler`` was
+deprecated and is gone in 1.46) goes on the root logger and on uvicorn's non-propagating loggers.
 Without one, no OTel handler is attached at all: application records reach
 stdout through a console fallback installed as ``logging.lastResort`` (see
 ``staffops_otel_helper._console``), so ``logging.basicConfig()`` called later still works.
@@ -18,14 +18,20 @@ import weakref
 from dataclasses import dataclass, field
 
 from opentelemetry.instrumentation.logging.handler import LoggingHandler
-from opentelemetry.sdk._logs import LoggerProvider, LogRecordLimits
-from opentelemetry.sdk._logs import LoggingHandler as _SDKLoggingHandler
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import Resource
 
 from staffops_otel_helper import _console
 from staffops_otel_helper._exporters import build_otlp_exporter
+from staffops_otel_helper._otel_logs import import_logs_module
 from staffops_otel_helper.config import TelemetryOptions, _env, ascii_lower, get_default_log_level
+
+_sdk_logs = import_logs_module("opentelemetry.sdk.logs")
+_sdk_logs_export = import_logs_module("opentelemetry.sdk.logs.export")
+LoggerProvider = _sdk_logs.LoggerProvider
+LogRecordLimits = _sdk_logs.LogRecordLimits
+BatchLogRecordProcessor = _sdk_logs_export.BatchLogRecordProcessor
+#: The OpenTelemetry handlers for the stdlib: contrib's and, before SDK 1.46, the SDK's deprecated one.
+_OTEL_HANDLERS = tuple(h for h in (LoggingHandler, getattr(_sdk_logs, "LoggingHandler", None)) if h is not None)
 
 # Upstream variable (opentelemetry-instrumentation-logging): code.file.path,
 # code.function.name and code.line.number on every record. Default false, as upstream.
@@ -42,7 +48,7 @@ _NOISE_LEVELS = {"urllib3": logging.ERROR, "httpcore": logging.ERROR, "grpc": lo
 # "uvicorn.access", so their records never reach the root handler (P16).
 _EXTRA_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 
-# Name of the SDK BatchLogRecordProcessor worker thread (sdk 1.42-1.45): records it
+# Name of the SDK BatchLogRecordProcessor worker thread (sdk 1.42-1.46): records it
 # emits come from exporting logs and would feed the next batch.
 _LOG_EXPORT_THREAD = "OtelBatchLogRecordProcessor"
 _ACCEPTS_LIMITS = "log_record_limits" in inspect.signature(LoggerProvider.__init__).parameters
@@ -98,7 +104,7 @@ def build_logging(resource: Resource, options: TelemetryOptions):
         return None, None, level
     limits = options.value_length_limits()
     kwargs = {}
-    # LoggerProvider takes log_record_limits in sdk 1.45 (not 1.42); without it the
+    # LoggerProvider takes log_record_limits from sdk 1.45 (not in 1.42); without it the
     # SDK's own handling of a 0 limit stays (documented limitation).
     if ("log" in limits or "generic" in limits) and _ACCEPTS_LIMITS:
         # A value-length limit of 0 is invalid (D1 ruling, A18): pass the next level explicitly.
@@ -114,9 +120,7 @@ def build_logging(resource: Resource, options: TelemetryOptions):
                                                                       export_timeout_millis=plan.timeout_ms,
                                                                       **options.batch_size_override("OTEL_BLRP")))
         if "console" in exporters:
-            from opentelemetry.sdk._logs.export import ConsoleLogRecordExporter
-
-            provider.add_log_record_processor(BatchLogRecordProcessor(ConsoleLogRecordExporter(),
+            provider.add_log_record_processor(BatchLogRecordProcessor(_sdk_logs_export.ConsoleLogRecordExporter(),
                                                                       **options.batch_size_override("OTEL_BLRP")))
         code_attributes = ascii_lower(_env(ENV_LOG_CODE_ATTRIBUTES) or "") == "true"
         handler = HelperLogHandler(level, provider, code_attributes)
@@ -140,7 +144,7 @@ class LogAttachment:
 
 
 def _is_foreign_otel_handler(handler: logging.Handler) -> bool:
-    return isinstance(handler, (LoggingHandler, _SDKLoggingHandler)) and not isinstance(handler, HelperLogHandler)
+    return isinstance(handler, _OTEL_HANDLERS) and not isinstance(handler, HelperLogHandler)
 
 
 def remove_foreign_otel_handlers() -> list:

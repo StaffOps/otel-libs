@@ -5,7 +5,8 @@ Re-validated 2026-10-28 on contrib 0.63b0 and 0.66b1: with SQLAlchemy 2.1.6,
 ``instrument()`` returns without instrumenting (upstream logs one terse ERROR on
 ``opentelemetry.instrumentation.instrumentor``); 2.0.55 instruments. Redis
 (``redis >= 2.6``) and botocore (``botocore~=1.0``) accepted redis 8.1.0 and
-botocore 1.43.120 on both legs.
+botocore 1.43.120 on both legs. 2026-12-07: contrib 0.67b1 declares
+``sqlalchemy >= 1.4.3, < 2.2.0``, so it instruments 2.1.x.
 
 The installed SQLAlchemy is not part of the test environment, so the version
 matrix uses real ``BaseInstrumentor`` subclasses whose declared range includes or

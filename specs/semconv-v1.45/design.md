@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — design
 
-**Status**: r6.2 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 corrects it with what the Go part (SM2, SM3, SM17) measured. Requirements:
+**Status**: r7.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 corrects it with what the Go part (SM2, SM3, SM17) measured, r6 with the .NET part, r7 with the Python part, r7.1 with its review. Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Origin: A64,
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R9, R10, R12, R13.
 
@@ -12,6 +12,33 @@ repository tags of contrib v0.72.0 / v0.73.0), XSAM otelsql v0.44.0,
 go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
+
+> *Corrected 2026-12-07 (r7.1, independent review of the Python change):*
+> 1. SV-D3's Python rule took an explicit 0 as final: `OK` on a failed call (aio
+>    `set_code(OK)` and a raise; sync `abort(OK)`). The status now comes from grpcio's servicer
+>    context, and the failure record uses the same one (H1).
+> 2. A closed response generator is not always a cancel; unknown gives no key (M1).
+> 3. The details of `abort_with_status` reach the record (M2, B48).
+> 4. "The code the peer receives" was too strong: deadlines, cancels and serialization
+>    failures differ (L1, `python/HOW-TO.md` section 4).
+> 5. Python also maps botocore's `aws.queue_url` and `http.status_code`, as .NET (coordinator,
+>    2026-12-07; B42).
+
+> *Corrected 2026-12-07 (r7, measured while implementing the Python part of SM2 and SM4; the
+> same programs on SDK 1.42.0 / 0.63b0, 1.45.3 / 0.66b3 and 1.46.1 / 0.67b1):*
+> 1. SV-D1 listed no effect of the Python bump. SDK 1.46 made the logs modules public and
+>    removed its `LoggingHandler`: the helper did not import with the caps raised ("Python
+>    effects", new; B43–B47).
+> 2. B31 named .NET only. Every Python SDK from 1.42 on sets the random flag, so the released
+>    Python helper 0.2.0 already sends `03` to Go.
+> 3. SV-D3 derived `rpc.status_code` from contrib's integer. That integer is a start
+>    placeholder: it stays 0 when a handler raises, calls `abort_with_status` or the stream is
+>    abandoned, and `OK` would have been written on failed calls.
+> 4. SV-D4 drops three botocore keys that released 0.2.x output carried; no breaking row said so
+>    (B42). SV3 names `aws.queue_url` and `http.status_code` for .NET only; botocore writes both
+>    too. *(r7.1: mapped in Python too.)*
+> 5. B8 said the pool name of "helper-attached" engines follows contrib. It is every engine, the
+>    attribute keys change too, and SV4's disabled-metrics rule applies to it in Python.
 
 > *Corrected 2026-12-07 (r6.2, second review of the .NET change):* the UNIMPLEMENTED rule also
 > needs `POST` and HTTP 200, because routing sets the route before authentication and CORS
@@ -360,6 +387,24 @@ cited behavior identical at the latest releases (0.302.0, 0.81.1, 0.79.1,
      way, `MeterProvider.Shutdown` does not; both are the same code as in v1.47.0, and an
      application cannot add a processor or a reader to a built provider. Not changed.
 
+   **Python effects** of SDK 1.46 / contrib 0.67 *(added 2026-12-07, r7, measured)*. The caps
+   move to `<1.47` and `<0.68b0`; the floors stay 1.42 and 0.63b0, so no consumer is forced to
+   upgrade, and a new install resolves 1.46.1 with 0.67b1.
+   - **Logs modules.** `opentelemetry.logs`, `opentelemetry.sdk.logs` and the exporters'
+     `log_exporter` are public; the underscored names are aliases that warn; `LoggingHandler` is
+     gone from the SDK. `_otel_logs.py` takes the public name and falls back. The exporter
+     loggers changed with the modules, so the header mask (A29) lists both names; without it a
+     header value echoed by the server was printed from the HTTP log exporter.
+   - **Endpoint path.** The gRPC exporter logs the path of an endpoint it reads from the variable
+     (A29: never the path). The helper passes such an endpoint without it.
+   - **Random flag (B31).** Root spans: `03` on the three versions. A continued trace keeps its
+     parent's flags from 1.45.3 on; 1.42.0 turns a parent's `01` into `03`. Nothing changes with
+     the bump, and the released Python helper 0.2.0 (`>=1.42`) sends it too.
+   - **Shutdown.** Ten queued spans are exported when an application's processor blocks in
+     `shutdown` longer than the timeout, as before: processors are shut down in the order they
+     were added, the helper's first. No change needed.
+   - Passed through: B43–B47.
+
 **Justification.** The literal is a tested contract value. ADR-018 lands A61–A65
 in one release, so ADR-004 phasing does not apply. On core 1.20.1 a 1.45.0
 helper would trigger C6 on every `AddService`; 1.21.0 declares 1.45.0. Go needs
@@ -472,6 +517,18 @@ Mechanisms:
   `_grpc_status.py:38-48` table) and `rpc.system.name`, and in `rpc` mode drops
   the 0.2.x keys and rewrites `rpc.method` (precedent:
   `_drop_sql_operation_name`, `_db_status.py:484-504`).
+  *Corrected 2026-12-07 (r7, r7.1):* the key is written at the span end (`_Call.status`). On a
+  server the code comes from grpcio's servicer context, handed over where contrib wraps it
+  (`patch_servicer_contexts`), so `abort_with_status` and an invalid `abort(OK)` count as grpcio
+  treats them. Without a code, an exception leaving the handler is `UNKNOWN`; an `OK` set before a
+  raise stays `OK` on a sync server only; a cancellation is `CANCELLED`, a response generator that
+  grpcio closes only when the call was cancelled (else no key). A client failure without a gRPC
+  status (a closed channel) has **no** `rpc.status_code` either: SV2's "every span" does not hold
+  for these two. The
+  span status is not changed: a raising handler still leaves the SERVER span Unset (D16, known
+  gap). The ADR-014 record asks the same object, because `rpc` mode leaves the integer
+  off the span, and an `rpc.status_code` written by the application cannot suppress the record of
+  an exception that escaped.
 - **Node.js (S-M7).** `GrpcServerStatusProcessor.onEnding` (`tracing.ts:498-523`)
   stops returning early for non-ERROR spans; for every gRPC span it writes
   `rpc.status_code` (`grpcErrorType` names, `tracing.ts:470`) and
@@ -529,7 +586,9 @@ messaging span (`mapAttributes`, `aws.go:365-389`) by either key; Python writes 
 same from contrib's `aws_sqs`. Python also maps botocore's legacy
 `messaging.url` → `aws.sqs.queue.url`, `messaging.destination` →
 `messaging.destination.name` (unless set), and drops
-`messaging.destination_kind` (no v1.45 key) (M13). .NET opts the AWS
+`messaging.destination_kind` (no v1.45 key) (M13); *added 2026-12-07 (r7.1, coordinator):*
+`aws.queue_url` → `aws.sqs.queue.url` and, on every AWS span, `http.status_code` →
+`http.response.status_code` (an integer, as before), never over a current key already on the span. .NET opts the AWS
 instrumentation into `SemanticConventionVersion.V1_45_0`, then re-measures
 names, kinds and keys against the A30 rulings and normalizes differences in
 the processor; it maps `http.status_code` → `http.response.status_code` and
@@ -1340,12 +1399,12 @@ dashboard keys on those labels today (grep 2026-12-04).
 |---|---|---|---|---|
 | B1 | Resource schema URL `1.43.0` → `1.45.0` | all | `schema_url` filters | `…/schemas/1.45.0` |
 | B2 | `rpc.response.status_code` → `rpc.status_code` | Go, .NET | `{span.rpc.response.status_code="NOT_FOUND"}` | `{span.rpc.status_code="NOT_FOUND"}` |
-| B3 | gRPC spans gain `rpc.status_code`, `rpc.system.name`; `rpc` mode removes the legacy keys and makes `rpc.method` fully qualified | Python, Node.js | `{span.rpc.grpc.status_code=5}` | `{span.rpc.status_code="NOT_FOUND"}` (all four) |
+| B3 | gRPC spans gain `rpc.status_code`, `rpc.system.name` (*r7.1* Python: the status the server ended the call with, so `UNKNOWN` where `rpc.grpc.status_code` is 0 because the handler raised; SERVER spans also `network.peer.address`, `network.peer.port`, `user_agent.original`; failure records too); `rpc` mode removes the legacy keys and makes `rpc.method` fully qualified | Python, Node.js | `{span.rpc.grpc.status_code=5}` | `{span.rpc.status_code="NOT_FOUND"}` (all four) |
 | B4 | RPC metric label `rpc_response_status_code` → `rpc_status_code` (*r6:* not .NET, which has no RPC metric). Go: `rpc/old` and `rpc/dup` no longer bring back `rpc.server.duration` / `rpc.client.duration` (ms) or the old span keys (SV-D15) | Go, .NET (per SM6) | `…{rpc_response_status_code=…}` | `…{rpc_status_code=…}` |
 | B5 | AWS spans gain `messaging.system.name` (`aws.sqs`, `aws.sns`); `messaging.system` by the SV-D3 rule | Go, Python, Node.js, .NET | `{span.messaging.system="aws_sqs"}` | `{span.messaging.system.name="aws.sqs"}` |
 | B6 | .NET AWS on `V1_45_0`, *measured (r6)*: `SQS.SendMessage` / `SNS.Publish` CLIENT → PRODUCER; SQS and SNS spans gain `messaging.destination.name`, `.operation.name`, `.operation.type`, `.message.id`, `.batch.message_count`, `aws.sns.topic.arn`, SQS `server.address` / `server.port`; `aws.queue_url` → `aws.sqs.queue.url`; `http.status_code` → `http.response.status_code` (absent without a response); DynamoDB gains `db.system.name`; the tokens `rpc` and `rpc/dup` now act on AWS spans | .NET | `{kind=client && name="SQS.SendMessage"}`; `{span.aws.queue_url=~".+"}`; `{span.http.status_code=404}` | `{kind=producer && name="SQS.SendMessage"}`; `{span.aws.sqs.queue.url=~".+"}`; `{span.http.response.status_code=404}` |
 | B7 | Pool `db.client.connection.max` → `.limit` | Node.js, .NET | `db_client_connection_max` | `db_client_connection_limit` |
-| B8 | Python helper-attached pool metric follows the installed contrib (`connections.usage` < 0.67b0, `connection.count` ≥ 0.67b0) | Python | version-dependent | version-dependent |
+| B8 | Python SQLAlchemy pool metric follows the installed contrib (*r7*: every engine, and the attributes): `db.client.connections.usage` {`pool.name`, `state`} < 0.67b0, `db.client.connection.count` {`db.client.connection.pool.name`, `db.client.connection.state`} ≥ 0.67b0; a disabled-metrics pattern on either name drops it | Python | `db_client_connections_usage_connections{state="used"}` | `db_client_connection_count{db_client_connection_state="used"}` |
 | B9 | Go SQL exemplars name the DB CLIENT span; value = span duration | Go | — | exemplar opens the query |
 | B10 | Python raw driver statements produce CLIENT spans and points; drivers the app instrumented itself are left alone (warned) | Python | — | `db_system_name="mysql"` series |
 | B11 | Node.js mysql2 duration histogram | Node.js | — | new series |
@@ -1368,10 +1427,10 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B28 | `go.opentelemetry.io/otel/log/global` left the log API module for a deprecated module with one planned release: an application that imports it does not build until `go mod tidy` adds it | Go | `global.SetLoggerProvider` | `otel.SetLoggerProvider`, `otel.GetLoggerProvider` |
 | B29 | With the HTTP opt-in metrics on: a new metric `http.client.active_requests` (series per method, `server.address`, `server.port`) | Go | — | `OTEL_HELPER_DISABLED_METRICS=http.client.active_requests` removes it |
 | B30 | Responses sent with `io.Copy` (`ReadFrom`): `http.response.body.size` (span, and metric when on) now counts the copied bytes, and the status is the 200 sent with the first byte, where a later ignored `WriteHeader(500)` used to be recorded with its `error.type` | Go | sizes of 0 or too low | real sizes |
-| B31 | **Upgrade Go before .NET.** .NET sends `traceparent` flags `03` (sampled) or `02`; Go otel ≤ v1.41.0 (Go helper 0.2.x, any Go service pinned there) rejects `03` and starts a new trace, directly behind .NET or further down the same trace | .NET → Go | a trace that ends at the Go service | Go helper 0.3.0, or otel ≥ v1.42.0, in every Go service the trace reaches |
+| B31 | **Upgrade Go before .NET.** .NET sends `traceparent` flags `03` (sampled) or `02`; Go otel ≤ v1.41.0 (Go helper 0.2.x, any Go service pinned there) rejects `03` and starts a new trace, directly behind .NET or further down the same trace | .NET → Go | a trace that ends at the Go service | Go helper 0.3.0, or otel ≥ v1.42.0, in every Go service the trace reaches. *(r7)* The same holds for traces started by Python, on every supported SDK and since the released helper 0.2.0: not new in 0.3.0, so far undocumented |
 | B32 | Providers start in `StartingAsync`, so telemetry of other services' `StartingAsync` is exported (it was lost); *measured (r6)*: `MeterProvider.ForceFlush(timeout)` returns `false` at its timeout and cancels the request, where it waited for the answer and returned `true` | .NET | — | — |
 | B33 | `/metrics`, *measured (r6)*: of two series with the same name and labels one is written, with a warning (both were, and a scraper rejects the response); *(r6.1)* **a metric whose name is a sample of another one is left out** (histogram `aa.hist`, counter `aa.hist.sum`), with a warning; no `# UNIT` line when the name does not end in the unit; array and map labels as JSON and `byte[]` as Base64, so those series restart; the order of the labels in a line | .NET | `{ids="System.Int32[]"}` | `{ids="[1,2]"}` |
-| B34 | *(r5)* `/metrics`: attribute keys that collide once sanitized (`a.b`, `a_b`) are joined in the order of the original keys, not sorted by value, on data points and `target_info` | Go; Python and Node.js with SM4, SM5 (.NET already does) | `a.b="y"`, `a_b="x"`: `{a_b="x;y"}` | `{a_b="y;x"}` |
+| B34 | *(r5)* `/metrics`: attribute keys that collide once sanitized (`a.b`, `a_b`) are joined in the order of the original keys, not sorted by value, on data points and `target_info` | Go; Python (SM4); Node.js with SM5 (.NET already does) | `a.b="y"`, `a_b="x"`: `{a_b="x;y"}` | `{a_b="y;x"}` |
 | B35 | *(r5)* Attributes added to the client Labeler while the request runs reach that request's `http.client.request.duration` (the helper no longer copies the Labeler at the start): new labels, so possibly more series | Go | — | — |
 | B36 | *(r5)* Go consumers move to `prometheus/client_golang` v1.25.0 | Go | — | — |
 | B37 | *(r6)* MySqlConnector 2.6: `error.type` is the MySQL error number (owner, Q6), on the span and on `db.client.operation.duration`; `db.response.status_code` on the span is text, not an integer; a failed connection (the driver's 1042) and 2000–2999 are `_OTHER` without a status code *(r6.1)*; a driver command timeout is `timeout` without a status code (was the class and `-1`) | .NET | `{error_type="MySqlConnector.MySqlException"}` | `{error_type="1146"}` |
@@ -1379,6 +1438,13 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B39 | *(r6, corrected r6.1)* MySqlConnector **3.0**, when the application moves to it: no `exception` event and no `db.statement`. The correlated ADR-014 record stays, written from the status description: the message for a driver error, only the code name (`NoSuchTable`) for a server error, no stack trace. The same for 2.6 with `OTEL_SEMCONV_STABILITY_OPT_IN=database`, where a driver error also gives only a code name (`CommandTimeoutExpired`, or `None`). The helper supports 2.6 and 3.0 | .NET | `exception.stacktrace` and the server text in the `StaffOps.OtelHelper.Database` record | log the exception where it is caught |
 | B40 | *(r6)* `OpenTelemetry.Instrumentation.AWS` 1.21: the context goes into a copy of the message attributes; after a send `request.MessageAttributes` is another instance, and the application's dictionary is not changed *(read in the sources)* | .NET | code that reads the injected `traceparent` from its own dictionary | `request.MessageAttributes` |
 | B41 | *(r6)* Upstream changes the helper passes through, *read in the changelogs, not measured*: a span status description is cut at `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`; `OTEL_DIAGNOSTICS.json` writes rolling `otel-dotnet-*.log` files; the console exporter writes arrays as nested JSON and `byte[]` as Base64 | .NET | — | — |
+| B42 | *(r7)* SQS and SNS spans: `messaging.url` → `aws.sqs.queue.url`, `messaging.destination` → `messaging.destination.name` (new on SQS), `messaging.destination_kind` is gone; *(r7.1)* SQS `aws.queue_url` → `aws.sqs.queue.url`; every AWS span `http.status_code` → `http.response.status_code`; in every mode (SV-D4) | Python | `{span.messaging.destination="orders"}`; `{span.http.status_code=404}` | `{span.messaging.destination.name="orders"}`; `{span.http.response.status_code=404}` |
+| B43 | *(r7)* SDK 1.46: a span with `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT` attributes (128) drops **new** keys, not the oldest; on a full span the keys written at its end (`error.type`, `rpc.status_code`) are lost, the status and the record are not | Python | — | raise the limit |
+| B44 | *(r7)* SDK 1.46: the first ERROR description stays; a later ERROR, bare or not, no longer replaces it. A description the application set on its own span survives `traced` / `record_failure`, which cleared it | Python | — | do not set one |
+| B45 | *(r7)* SDK 1.46 baggage: a space goes out as `%20` (was `+`), `+` is no longer read as a space (`a b` from Python ≤ 1.45 arrives as `a+b`), keys are not encoded or decoded (an invalid token is left out, warned), every `baggage` header is read | Python → Python | — | upgrade the receivers last, or avoid spaces |
+| B46 | *(r7)* contrib 0.67: an exception after the response started (a broken stream after a 200) gives `error.type` = the class name, on the span and as a label of `http.server.request.duration` (new series) | Python | `{error_type=""}` | `{error_type="ValueError"}` |
+| B47 | *(r7)* SDK 1.46: `from opentelemetry.sdk._logs import LoggingHandler` raises `ImportError`; `opentelemetry._logs`, `opentelemetry.sdk._logs` warn. The console log exporter adds `instrumentation_scope`. `Resource.merge` with another schema URL keeps all attributes and clears the URL (the other resource was dropped, with an ERROR) | Python | the SDK handler | `opentelemetry.instrumentation.logging.handler`, `opentelemetry.logs` |
+| B48 | *(r7.1, measured against `eac8a8f`)* Failure records of sync handlers that call `abort_with_status`: for a code that is no server error (`NOT_FOUND`) there is none (there was one, `error.type=UNKNOWN`, empty message); `INTERNAL` has `error.type=INTERNAL` and the details (was `UNKNOWN`, empty), also when the handler catches grpcio's exception (there was none) | Python | `error.type="UNKNOWN"` | `error.type="INTERNAL"` |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to
@@ -1448,6 +1514,9 @@ New expect keys land in the README schema and the four validators and runners
     cover every missing language (`soakextras.py:1195`) or SR10 fails;
   - new label differences (client `server_port`) are ruled from a demo run
     before A66.
+  - *(r7)* the Python demo lock is on contrib 0.67b1: the entries on the Python
+    pool metric `db_client_connections_usage` become `db_client_connection_count`
+    (which Node.js and .NET also emit, so some gaps close), from a demo run.
   The A66 handoff names this file, the Collector dimensions above and the larger
   Go RPC histograms (SV-D6).
 - Dashboards `dashboards/demo/*.json`: no query uses a renamed key or metric

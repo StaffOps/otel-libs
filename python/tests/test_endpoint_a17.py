@@ -166,7 +166,8 @@ class TestEnvEndpoints:
         assert plan.kwargs["endpoint"] == "http://good:4318/v1/traces"
         assert "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<unparseable URL>" in caplog.text
         os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = "http://h:4317/%zz"  # gRPC: the path is dropped
-        assert _plan().kwargs.get("endpoint") is None
+        # Passed without the path (SM2): the gRPC exporter of SDK 1.46 logs a path it reads from the variable.
+        assert _plan().kwargs["endpoint"] == "http://h:4317"
         with pytest.raises(ValueError, match="invalid percent-escape"):
             _plan(traces_endpoint="http://h:4318/%zz", otlp_protocol="http/protobuf")
 

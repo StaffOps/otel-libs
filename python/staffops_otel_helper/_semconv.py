@@ -5,7 +5,7 @@ first ``instrument()`` call, and default to the old HTTP generation
 (``http.server.duration`` in ms) and the legacy database keys (``db.system``).
 Go can only emit stable HTTP and its ext/otelsql emits both ``db.system.name``
 and ``db.system``, so the helper defaults the variable to ``http,database/dup``
-before any instrumentor runs (verified on contrib sqlalchemy 0.63b0 and 0.66b1:
+before any instrumentor runs (verified on contrib sqlalchemy 0.63b0 and 0.67b1:
 both keys). A value set by the user wins for HTTP; for the database keys it is
 normalized (A25, ``normalize_semconv_opt_in``): ASCII-folded, and ``database/dup``
 appended when it names no database mode, so only ``database`` without ``/dup``
@@ -48,6 +48,24 @@ def _late_initialized_old_http() -> bool:
 
 
 _DATABASE_TOKENS = frozenset({"database", "database/dup"})
+
+#: What ``OTEL_SEMCONV_STABILITY_OPT_IN`` asks for one category (:func:`opt_in_mode`).
+MODE_DEFAULT, MODE_CURRENT, MODE_BOTH = "default", "current", "both"
+
+
+def opt_in_mode(category: str, value: str | None = None) -> str:
+    """The mode of ``category`` (``rpc``, ``messaging``) in ``value`` (default: the environment).
+
+    ``<category>/dup`` gives :data:`MODE_BOTH` and wins over ``<category>``
+    (:data:`MODE_CURRENT`); neither token gives :data:`MODE_DEFAULT`. Tokens are
+    trimmed with the contract set and ASCII-folded, as Go ``ext/otelaws`` and
+    .NET ``SemconvOptIn`` read them (specs/semconv-v1.45 SV-D3).
+    """
+    raw = os.environ.get(ENV_SEMCONV_OPT_IN, "") if value is None else value
+    tokens = {ascii_lower(t.strip(TRIM_CHARS)) for t in raw.split(",")}
+    if f"{category}/dup" in tokens:
+        return MODE_BOTH
+    return MODE_CURRENT if category in tokens else MODE_DEFAULT
 
 
 def normalize_semconv_opt_in(value: str | None) -> str:

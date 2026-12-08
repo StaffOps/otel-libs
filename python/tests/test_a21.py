@@ -264,9 +264,9 @@ print("refused" if s.connect_ex(("127.0.0.1", {port})) != 0 else "listening")
 def test_colliding_label_names_merged_in_original_key_order():
     from staffops_otel_helper.metrics import _merged
 
-    assert _merged({"a_b": "x", "a.b": "y", "n": 3}) == {"a_b": "x;y", "n": 3}  # values sorted, as Go
-    assert _merged({"a.b": 5, "a_b": True, "a-b": ["a", "b"]}) == {"a_b": '5;["a","b"];true'}
-    assert _merged({"a.b": (1, 2), "a_b": 1.5}) == {"a_b": "1.5;[1,2]"}
+    assert _merged({"a_b": "x", "a.b": "y", "n": 3}) == {"a_b": "y;x", "n": 3}  # key order, not value order (B34)
+    assert _merged({"a.b": 5, "a_b": True, "a-b": ["a", "b"]}) == {"a_b": '["a","b"];5;true'}
+    assert _merged({"a.b": (1, 2), "a_b": 1.5}) == {"a_b": "[1,2];1.5"}
     plain = {"k": "v"}
     assert _merged(plain) is plain and _merged({}) == {}
     reader = InMemoryMetricReader()
@@ -274,8 +274,8 @@ def test_colliding_label_names_merged_in_original_key_order():
     provider.get_meter("parity").create_counter("c").add(1, {"a.b": "y", "a_b": "x"})
     data = _ratio_units(reader.get_metrics_data())
     rm = data.resource_metrics[0]
-    assert rm.resource.attributes["x_y"] == "1;2"
-    assert dict(rm.scope_metrics[0].metrics[0].data.data_points[0].attributes) == {"a_b": "x;y"}
+    assert rm.resource.attributes["x_y"] == "2;1"
+    assert dict(rm.scope_metrics[0].metrics[0].data.data_points[0].attributes) == {"a_b": "y;x"}
     provider.shutdown()
 
 

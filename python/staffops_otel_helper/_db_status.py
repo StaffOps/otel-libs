@@ -93,6 +93,7 @@ from staffops_otel_helper._failure import (
     error_type,
     is_cancellation,
 )
+from staffops_otel_helper._spans import is_recording, own_span
 from staffops_otel_helper._sql_summary import query_span_name, query_summary
 
 # Set on a contrib instrumentor singleton when the helper instrumented it with the wrapper.
@@ -365,7 +366,7 @@ _ARM = "_staffops_arm_failure"
 _RECORD_KEYS = ("db.system.name", "db.response.status_code", "error.type")
 
 
-#: SQLAlchemy dialect names → semconv ``db.system.name`` values (semconv v1.43.0, the version Go pins;
+#: SQLAlchemy dialect names → semconv ``db.system.name`` values (semconv v1.45.0, unchanged since v1.43.0;
 #: A36 review N4). Others are kept as they are. The record uses these; the span keeps contrib's value.
 _SEMCONV_SYSTEMS = {
     "mssql": "microsoft.sql_server",
@@ -444,7 +445,7 @@ def _in_context_chain(exception: BaseException, head: BaseException | None) -> b
 
 
 def _name_query_span(span: Span) -> None:
-    """Name a SQL query span per semconv v1.43 (contract design D16, amendment of 2026-12-01, task A57).
+    """Name a SQL query span per semconv v1.45 (contract design D16, amendment of 2026-12-01, task A57).
 
     A span that carries the query text (``db.query.text``, else the legacy
     ``db.statement``) gets ``db.query.summary`` (:func:`query_summary`, unless
@@ -519,6 +520,12 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
     ``end()`` (A44), keep a type-only exception event and write the
     correlated record (A36, module docstring).
     """
+    # Redis writes nothing for an unsampled call; a SQL failure still writes its record (A36). Never on a
+    # span object another call may share (_spans).
+    owned = own_span(span) if not redis or is_recording(span) else None
+    if owned is None:
+        return span
+    span = owned
     original_status = span.set_status
     original_record = getattr(span, "record_exception", None)
     original_end = getattr(span, "end", None)
@@ -698,7 +705,7 @@ def _set_operation_name_at_end(span: Span, span_name: str) -> Span:
     """Write ``db.operation.name`` on a command span when it ends (contract D1 "Redis ``db.operation.name``", A30)."""
     operation = redis_operation_name(span_name)
     original_end = getattr(span, "end", None)
-    if operation is None or original_end is None:
+    if operation is None or original_end is None or not is_recording(span):
         return span
 
     def end(end_time: int | None = None) -> None:
@@ -774,7 +781,7 @@ class _ErrorDescriptionDroppingTracerProvider(trace.TracerProvider):
 def _sql_handle_error(context: Any) -> None:
     """The helper's SQLAlchemy ``handle_error`` listener (A36): arms the record of a wrapped span.
 
-    contrib sqlalchemy (0.63b0 to 0.66b3, ``engine.py`` ``_handle_error``)
+    contrib sqlalchemy (0.63b0 to 0.67b1, ``engine.py`` ``_handle_error``)
     reports a failed statement only when its span records; this listener reads
     the same span (``context.execution_context._otel_span``, the attribute both
     versions set in ``_before_cur_exec``) and arms it with the original

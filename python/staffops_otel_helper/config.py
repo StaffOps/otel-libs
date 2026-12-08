@@ -1043,7 +1043,7 @@ class TelemetryOptions:
                 eff["prometheus_metrics_host"] = host
         # Task A33: parsed at every setup, also when metrics are off (as .NET and the
         # Prometheus variables, A29); the helper always passes the filter, so the SDK
-        # (which raises ValueError on an unknown value, 1.42-1.45) never parses it.
+        # (which raises ValueError on an unknown value, 1.42-1.46) never parses it.
         eff["exemplar_filter"] = "trace_based"
         env_filter = _env(ENV_EXEMPLAR_FILTER)
         if env_filter is not None:
@@ -1399,6 +1399,7 @@ class TelemetryOptions:
             # gRPC endpoint", A29; R8).
             self._warn_once(f"grpcpath:{name}", "[OtelHelper] %s: endpoint path is ignored by the gRPC exporter.",
                             name)
+            explicit = True  # SDK >= 1.46 logs the path of an endpoint it reads itself
 
         if scheme == "http":
             tls_vars = [v for suffix in ("CERTIFICATE", "CLIENT_CERTIFICATE", "CLIENT_KEY")

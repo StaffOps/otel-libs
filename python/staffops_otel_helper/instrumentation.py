@@ -146,7 +146,7 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
             kwargs: dict = {}
             if class_name in _GRPC:
                 env = {_ENV_GRPC_EXCLUDED_SERVICES: None}
-                # error.type on failed gRPC spans (D16, A46): the canonical code name, else _OTHER.
+                # The semconv v1.45 keys (SM4) and error.type on failed spans (D16, A46).
                 kwargs = _grpc_status.grpc_instrument_kwargs()
             elif class_name == "FastAPIInstrumentor":
                 kwargs = _fastapi_kwargs(options.asgi_event_spans)
@@ -235,7 +235,7 @@ def _fastapi_kwargs(asgi_event_spans: bool) -> dict:
     contrib ASGI starts one INTERNAL span per ``receive()`` and per ``send()``
     message (``<route> http receive``, ``<route> http send``: two or more per
     request); no other language's helper emits them. ``exclude_spans`` exists
-    in contrib fastapi and asgi 0.63b0 to 0.66b3 (the whole supported range).
+    in contrib fastapi and asgi 0.63b0 to 0.67b1 (the whole supported range).
     """
     return {} if asgi_event_spans else {"exclude_spans": list(ASGI_EVENT_SPANS)}
 

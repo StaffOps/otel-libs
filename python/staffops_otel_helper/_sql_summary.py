@@ -1,6 +1,6 @@
 """Query summary and span name of SQL query spans (contract design D16, amendment of 2026-12-01, task A57).
 
-Semantic conventions v1.43 database spans: a query span is named
+Semantic conventions v1.45 database spans: a query span is named
 ``{db.query.summary}``; instrumentations that parse the query SHOULD generate
 the summary — its operations and targets in order, as written, at most 255
 characters, never cut inside a part. Without a summary the name is the

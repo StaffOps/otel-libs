@@ -1,8 +1,8 @@
 """``db.client.operation.duration`` for SQLAlchemy statements (contract design D16, amendment of 2026-12-01, task A54).
 
-contrib sqlalchemy (0.63b0 to 0.66b3) records only the pool metric
-``db.client.connections.usage``; Go (XSAM otelsql), Node.js (instrumentation-pg)
-and .NET (Npgsql, SqlClient) record the semconv v1.43 operation duration. The
+contrib sqlalchemy (0.63b0 to 0.67b1) records only the pool metric
+(``db.client.connections.usage``, from 0.67b0 ``db.client.connection.count``); Go (XSAM otelsql), Node.js (instrumentation-pg)
+and .NET (Npgsql, SqlClient) record the semconv v1.45 operation duration. The
 helper records it for every statement whose span is a helper-wrapped contrib
 span (``instrument_sql()`` or the deprecated ``SQL`` flag), sampled or not:
 
@@ -58,7 +58,7 @@ _log = logging.getLogger("staffops_otel_helper._sql_metrics")
 
 METRIC_NAME = "db.client.operation.duration"
 SCOPE = "staffops_otel_helper.ext.sql"
-#: semconv v1.43 advice for ``db.client.operation.duration`` (as XSAM otelsql and instrumentation-pg).
+#: semconv v1.45 advice for ``db.client.operation.duration`` (as XSAM otelsql and instrumentation-pg).
 BUCKETS = (0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0)
 _DESCRIPTION = "Duration of database client operations."
 #: Set on the SQLAlchemy execution context: the start time, and the span already measured.
@@ -107,7 +107,7 @@ def vendor(dialect_name: Any) -> str:
 
 
 def connection_attributes(conn: Any, cursor: Any) -> dict:
-    """The metric's connection attributes, from contrib's sources (``engine.py``, 0.63b0 to 0.66b3).
+    """The metric's connection attributes, from contrib's sources (``engine.py``, 0.63b0 to 0.67b1).
 
     The engine URL gives ``server.address`` / ``server.port`` / ``db.namespace``
     (``_get_attributes_from_url``); without a URL host, PostgreSQL reads the

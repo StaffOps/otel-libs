@@ -2,7 +2,7 @@
 
 The DB error rule of A25/A26 extended to AWS clients (contract design D1 "AWS
 error status"): a failed botocore span keeps the ERROR status code and drops
-its description (contrib botocore 0.63b0–0.66b1 sets ``span.set_status(
+its description (contrib botocore 0.63b0–0.67b1 sets ``span.set_status(
 StatusCode.ERROR, str(error))``, ``__init__.py`` ``_patched_api_call``; an AWS
 error message can quote request values, e.g. a DynamoDB
 ``ValidationException``). ``error.type`` is the AWS error code
@@ -29,9 +29,18 @@ already redacted by contrib (``extensions/sns.py``: ``phone_number:**``).
 
 The exception event keeps the AWS error message (semconv; the A25 residual).
 
+Messaging keys (semantic conventions v1.45, specs/semconv-v1.45 SV-D4, task
+SM4): ``messaging.system.name`` (``aws.sqs``, ``aws.sns``) on every SQS and SNS
+span, and next to it ``messaging.system`` with the v1.43 value (``aws_sqs``,
+``aws.sns``), which released 0.2.x output carried, unless
+``OTEL_SEMCONV_STABILITY_OPT_IN`` holds ``messaging`` without ``messaging/dup``.
+contrib's keys from before v1.43 are replaced in every mode: ``messaging.url``
+and ``aws.queue_url`` by ``aws.sqs.queue.url``, ``messaging.destination`` by
+``messaging.destination.name``, ``http.status_code`` by
+``http.response.status_code``; ``messaging.destination_kind`` has no v1.45 key.
+
 Attribute values (A30, contract D1 "AWS service attribute values"):
-``messaging.system`` ``aws_sqs`` (contrib writes ``aws.sqs``; SNS is
-``aws.sns`` already) and, on DynamoDB spans, ``db.system.name=aws.dynamodb``
+on DynamoDB spans ``db.system.name=aws.dynamodb``
 next to contrib's legacy ``db.system=dynamodb`` (the legacy key dropped in the
 stable database mode); ``server.port`` 80 for a portless ``http://`` endpoint.
 Span names, kinds and RPC keys (ruled 2026-11-06, kinds amended 2026-11-08):
@@ -43,7 +52,6 @@ every AWS call span is ``<Service>.<Operation>``, CLIENT except SQS/SNS send
 from __future__ import annotations
 
 import logging
-import os
 import re
 import sys
 from typing import Any
@@ -54,8 +62,9 @@ from opentelemetry.trace import Span, Status, StatusCode
 
 from staffops_otel_helper._db_status import _ErrorDescriptionDroppingTracer, _ErrorDescriptionDroppingTracerProvider
 from staffops_otel_helper._diag import warn_once_per_process
-from staffops_otel_helper._semconv import legacy_db_keys_enabled
-from staffops_otel_helper.config import TRIM_CHARS, ascii_lower
+from staffops_otel_helper._semconv import MODE_BOTH, MODE_CURRENT, legacy_db_keys_enabled, opt_in_mode
+from staffops_otel_helper._spans import is_recording
+from staffops_otel_helper.config import ascii_lower
 
 #: AWS error codes are a bounded set of PascalCase identifiers (Go and Node use the same pattern).
 AWS_ERROR_CODE = re.compile(r"^[A-Z][A-Za-z0-9]{1,63}$")
@@ -65,33 +74,64 @@ _log = logging.getLogger("staffops_otel_helper._aws_status")
 #: Attributes never recorded on AWS spans.
 DROPPED_ATTRIBUTES = frozenset({"aws.dynamodb.item_collection_metrics"})
 
-#: contrib ``messaging.system`` values → the semconv v1.43 registry values
-#: (``registry/attributes/messaging.md``: ``aws.sns``, ``aws_sqs``); contrib
-#: 0.63b0–0.66b2 writes ``aws.sqs`` (``extensions/sqs.py``). A30.
-MESSAGING_SYSTEMS = {"aws.sqs": "aws_sqs"}
+#: A messaging system as any contrib version writes it → its registry values:
+#: ``messaging.system.name`` (v1.45) and ``messaging.system`` (v1.43). contrib
+#: 0.63b0–0.67b1 writes ``messaging.system`` ``aws.sqs`` and ``aws.sns``
+#: (``extensions/sqs.py``, ``sns.py``). The same table in Go ``ext/otelaws``.
+MESSAGING_SYSTEMS = {
+    "aws.sqs": ("aws.sqs", "aws_sqs"),
+    "aws_sqs": ("aws.sqs", "aws_sqs"),
+    "aws.sns": ("aws.sns", "aws.sns"),
+    "aws_sns": ("aws.sns", "aws.sns"),
+}
+_MESSAGING_SYSTEM_KEYS = ("messaging.system.name", "messaging.system")
 
-#: Legacy ``db.system`` (contrib ``extensions/dynamodb.py``) → semconv v1.43
+#: contrib keys from before semconv v1.43 → the v1.45 key (None: there is none).
+REPLACED_KEYS = {
+    "messaging.url": "aws.sqs.queue.url",
+    "aws.queue_url": "aws.sqs.queue.url",
+    "http.status_code": "http.response.status_code",
+    "messaging.destination": "messaging.destination.name",
+    "messaging.destination_kind": None,
+}
+
+#: Legacy ``db.system`` (contrib ``extensions/dynamodb.py``) → semconv v1.45
 #: ``db.system.name`` (``registry/attributes/db.md``: ``aws.dynamodb``). A30.
 DB_SYSTEM_NAMES = {"dynamodb": "aws.dynamodb"}
 
 
-def map_aws_attributes(attributes: Any) -> dict:
-    """The attributes recorded of a contrib botocore batch (A27 drops, A30 value mapping).
+def map_aws_attributes(attributes: Any, legacy_messaging: bool = True, present: Any = ()) -> dict:
+    """The attributes recorded of a contrib botocore batch (A27 drops, A30 and SM4 mapping).
 
     Drops :data:`DROPPED_ATTRIBUTES` and ``error.type`` (owned by the status
-    rule), maps ``messaging.system`` (:data:`MESSAGING_SYSTEMS`) and adds
+    rule); writes the messaging system, read from either key, as
+    ``messaging.system.name`` and, with ``legacy_messaging``, as
+    ``messaging.system`` (:data:`MESSAGING_SYSTEMS`; a value not in it passes
+    unchanged); replaces :data:`REPLACED_KEYS`, never over a current key in the batch
+    or in ``present`` (the keys already on the span); and adds
     ``db.system.name`` next to a legacy ``db.system`` (:data:`DB_SYSTEM_NAMES`),
     dropping the legacy key when ``OTEL_SEMCONV_STABILITY_OPT_IN`` holds
     ``database`` without ``database/dup`` (contract D1 "Database semconv
     opt-in"; the same rule in Go ``ext/otelaws`` and Node ``-aws``).
     """
-    out = {}
-    for key, value in dict(attributes).items():
+    out: dict = {}
+    batch = dict(attributes)
+    system = next((batch[k] for k in _MESSAGING_SYSTEM_KEYS if isinstance(batch.get(k), str)), None)
+    for key, value in batch.items():
         if key in DROPPED_ATTRIBUTES or key == "error.type":
             continue
-        if key == "messaging.system" and isinstance(value, str):
-            value = MESSAGING_SYSTEMS.get(value, value)
-        elif key == "db.system" and isinstance(value, str) and value in DB_SYSTEM_NAMES:
+        if key in _MESSAGING_SYSTEM_KEYS and system is not None:
+            name, old = MESSAGING_SYSTEMS.get(system, (system, system))
+            out["messaging.system.name"] = name
+            if legacy_messaging:
+                out["messaging.system"] = old
+            continue
+        if key in REPLACED_KEYS:
+            current = REPLACED_KEYS[key]
+            if current is not None and current not in batch and current not in present:
+                out[current] = value
+            continue
+        if key == "db.system" and isinstance(value, str) and value in DB_SYSTEM_NAMES:
             out.setdefault("db.system.name", DB_SYSTEM_NAMES[value])
             if not legacy_db_keys_enabled():
                 continue
@@ -140,13 +180,18 @@ def aws_error_type(exception: BaseException | None) -> str:
     return "_OTHER"
 
 
-def _sanitize_aws_span(span: Span) -> Span:
+def _sanitize_aws_span(span: Span, legacy_messaging: bool = True) -> Span:
     """Patch ``span``: ERROR without description, ``error.type``, dropped attributes."""
+    if not is_recording(span):
+        return span  # nothing to write, and the object may be shared (_spans)
     original_status = span.set_status
     original_record = getattr(span, "record_exception", None)
     original_attribute = span.set_attribute
     original_attributes = getattr(span, "set_attributes", None)
     errored = [False]  # the call failed (contrib set ERROR): record_exception names error.type
+
+    def present() -> Any:
+        return getattr(span, "attributes", None) or ()
 
     def write_error_type(value: str) -> None:
         # The SDK's set_attribute delegates to set_attributes, which the wrapper
@@ -176,7 +221,7 @@ def _sanitize_aws_span(span: Span) -> Span:
     # error.type is written only by this wrapper, through aws_error_type()
     # (contrib's Bedrock extension writes the exception class name).
     def set_attribute(key: str, value: Any) -> None:
-        mapped = map_aws_attributes({key: value})
+        mapped = map_aws_attributes({key: value}, legacy_messaging, present())
         if original_attributes is not None:
             if mapped:
                 original_attributes(mapped)
@@ -185,7 +230,7 @@ def _sanitize_aws_span(span: Span) -> Span:
                 original_attribute(k, v)
 
     def set_attributes(attributes: Any) -> None:
-        original_attributes(map_aws_attributes(attributes))
+        original_attributes(map_aws_attributes(attributes, legacy_messaging, present()))
 
     try:
         span.set_status = set_status  # type: ignore[method-assign]
@@ -202,9 +247,6 @@ def _sanitize_aws_span(span: Span) -> Span:
 #: RPC convention generations (contract D1 "AWS RPC keys", ruled 2026-11-06, A30).
 RPC_LEGACY, RPC_STABLE, RPC_DUP = "legacy", "rpc", "rpc/dup"
 
-#: ``messaging.system`` values (contrib's and the mapped ones) of SNS and SQS spans (A30).
-_MESSAGING_SYSTEMS = frozenset({"aws.sns", "aws.sqs", "aws_sqs"})
-
 #: Span kind of the SQS/SNS send and receive calls (contract D1 "AWS service attribute values",
 #: owner amendment 2026-11-08); every other AWS call is CLIENT.
 _MESSAGING_KINDS = {
@@ -219,15 +261,19 @@ _MESSAGING_KINDS = {
 def rpc_mode(value: str | None = None) -> str:
     """The RPC generation ``OTEL_SEMCONV_STABILITY_OPT_IN`` selects for AWS spans (A30).
 
-    ``rpc/dup`` wins over ``rpc`` (semconv ``rpc-spans.md``); tokens trimmed
-    with the contract set and ASCII-folded, as the database tokens. Default:
-    the legacy keys contrib writes.
+    ``rpc/dup`` wins over ``rpc`` (semconv ``rpc-spans.md``); the tokens are
+    read by :func:`~staffops_otel_helper._semconv.opt_in_mode`. Default: the
+    legacy keys contrib writes.
     """
-    raw = os.environ.get("OTEL_SEMCONV_STABILITY_OPT_IN", "") if value is None else value
-    tokens = {ascii_lower(t.strip(TRIM_CHARS)) for t in raw.split(",")}
-    if RPC_DUP in tokens:
-        return RPC_DUP
-    return RPC_STABLE if RPC_STABLE in tokens else RPC_LEGACY
+    return {MODE_BOTH: RPC_DUP, MODE_CURRENT: RPC_STABLE}.get(opt_in_mode("rpc", value), RPC_LEGACY)
+
+
+def legacy_messaging_enabled(value: str | None = None) -> bool:
+    """Whether ``messaging.system`` is written next to ``messaging.system.name`` (SV-D4).
+
+    Yes unless the value (default: the environment) holds ``messaging`` without ``messaging/dup``.
+    """
+    return opt_in_mode("messaging", value) != MODE_CURRENT
 
 
 def aws_call_span(name: Any, kind: Any, attributes: Any, mode: str) -> tuple[Any, Any, Any]:
@@ -253,7 +299,7 @@ def aws_call_span(name: Any, kind: Any, attributes: Any, mode: str) -> tuple[Any
         return name, kind, attributes
     if not any(k.startswith("gen_ai.") for k in attrs):
         name, kind = f"{service}.{method}", _MESSAGING_KINDS.get((service, method), trace.SpanKind.CLIENT)
-    if attrs.get("messaging.system") in _MESSAGING_SYSTEMS:
+    if any(isinstance(attrs.get(k), str) and attrs[k] in MESSAGING_SYSTEMS for k in _MESSAGING_SYSTEM_KEYS):
         attrs.setdefault("messaging.operation.name", method)
     if mode in (RPC_STABLE, RPC_DUP):
         attrs["rpc.system.name"] = "aws-api"
@@ -267,9 +313,10 @@ def aws_call_span(name: Any, kind: Any, attributes: Any, mode: str) -> tuple[Any
 class _AwsTracer(_ErrorDescriptionDroppingTracer):
     """Tracer for contrib botocore: its spans follow :func:`aws_call_span` and :func:`_sanitize_aws_span`."""
 
-    def __init__(self, tracer: trace.Tracer, mode: str = RPC_LEGACY) -> None:
+    def __init__(self, tracer: trace.Tracer, mode: str = RPC_LEGACY, legacy_messaging: bool = True) -> None:
         super().__init__(tracer)
         self._mode = mode
+        self._legacy_messaging = legacy_messaging
 
     def start_span(self, *args: Any, **kwargs: Any) -> Span:
         attributes = kwargs.get("attributes")
@@ -287,17 +334,18 @@ class _AwsTracer(_ErrorDescriptionDroppingTracer):
                 pass
             # error.type at start is kept as before (contrib sets none there).
             start_error = {k: v for k, v in dict(attributes).items() if k == "error.type"}
-            kwargs["attributes"] = {**map_aws_attributes(attributes), **start_error}
-        return _sanitize_aws_span(self._tracer.start_span(*args, **kwargs))
+            kwargs["attributes"] = {**map_aws_attributes(attributes, self._legacy_messaging), **start_error}
+        return _sanitize_aws_span(self._tracer.start_span(*args, **kwargs), self._legacy_messaging)
 
 
 class _AwsTracerProvider(_ErrorDescriptionDroppingTracerProvider):
-    def __init__(self, provider: trace.TracerProvider, mode: str = RPC_LEGACY) -> None:
+    def __init__(self, provider: trace.TracerProvider, mode: str = RPC_LEGACY, legacy_messaging: bool = True) -> None:
         super().__init__(provider)
         self._mode = mode
+        self._legacy_messaging = legacy_messaging
 
     def get_tracer(self, *args: Any, **kwargs: Any) -> trace.Tracer:
-        return _AwsTracer(self._provider.get_tracer(*args, **kwargs), self._mode)
+        return _AwsTracer(self._provider.get_tracer(*args, **kwargs), self._mode, self._legacy_messaging)
 
 
 def server_attributes(endpoint_url: str) -> dict:
@@ -328,8 +376,8 @@ _PATCHED = "_staffops_server_attributes"
 def _patch_server_attributes() -> None:
     """Point contrib's module-level ``get_server_attributes`` at :func:`server_attributes` (once).
 
-    contrib botocore 0.63b0–0.66b2 calls it by its module global name
-    (``__init__.py:263/423`` in 0.63b0, ``:264/423`` in 0.66b2); a release
+    contrib botocore 0.63b0–0.67b1 calls it by its module global name
+    (``__init__.py:263/423`` in 0.63b0, ``:264/423`` in 0.67b1); a release
     without it leaves contrib's own rule, warned once (``tests/test_a30.py``
     asserts the port, so such a release fails the suite).
     """
@@ -352,7 +400,7 @@ def aws_instrument_kwargs() -> dict:
 
     Shared by ``instrument_aws()`` and the deprecated ``AWS`` flag of
     ``setup_telemetry()`` (``instrumentation.configure_instrumentations``).
-    The RPC mode is read here, once per instrumentation (as Go's ``Instrument``).
+    The RPC and messaging modes are read here, once per instrumentation (as Go's ``Instrument``).
     """
     _patch_server_attributes()
-    return {"tracer_provider": _AwsTracerProvider(trace.get_tracer_provider(), rpc_mode())}
+    return {"tracer_provider": _AwsTracerProvider(trace.get_tracer_provider(), rpc_mode(), legacy_messaging_enabled())}

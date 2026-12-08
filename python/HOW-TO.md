@@ -163,7 +163,8 @@ text (ADR-014 decision 4; owner decisions of 2026-11-19):
   exception's qualified type — an exception escaping after a 200 started
   streaming gives its type and keeps `http.response.status_code=200`, and
   only a failure before any response gets `http.response.status_code=500`;
-  gRPC the code name (`INTERNAL`; `UNKNOWN` without a code); and the span's
+  gRPC the code name (`INTERNAL`; `UNKNOWN` without a code), also as
+  `rpc.status_code`; and the span's
   `http.request.method`, `http.route`, `http.response.status_code` (or the
   old `http.method` / `http.status_code`) and `rpc.*` keys, with their
   integer types; never the URL or query.
@@ -187,7 +188,8 @@ text (ADR-014 decision 4; owner decisions of 2026-11-19):
 Before 0.3 (contrib alone) the FastAPI middleware put the message and stack in
 the event and set the description `<Type>: <message>`, but on the 500 path
 contrib's own status handling replaced that description with a bare ERROR when
-the 500 response was sent, so only the event held the text.
+the 500 response was sent, so only the event held the text. Without the helper,
+SDK 1.46 keeps that description (a later ERROR no longer replaces it).
 
 **`uvicorn.error` writes a second, uncorrelated record.** uvicorn logs every
 exception that leaves the ASGI app (`Exception in ASGI application`, with the
@@ -279,8 +281,39 @@ add_MyServiceServicer_to_server(MyServicer(), server)
 ```
 
 - Spans are named `<package.Service>/<Method>` (semconv, as Go and Node.js;
-  contrib's leading `/` is removed since contract task A30); the attributes
-  stay contrib's legacy `rpc.system`, `rpc.service`, `rpc.method`.
+  contrib's leading `/` is removed since contract task A30).
+- **Attributes** (semantic conventions v1.45, [README table](README.md#grpc-and-aws-keys-semantic-conventions-v145)):
+  `rpc.status_code` is the code name on every span, OK included, with
+  `rpc.system.name=grpc`; SERVER spans carry `network.peer.address`,
+  `network.peer.port` and `user_agent.original`. contrib's older keys stay next
+  to them. `OTEL_SEMCONV_STABILITY_OPT_IN=http,rpc` removes the older keys and
+  makes `rpc.method` `pkg.Service/Method`; `http,rpc/dup` keeps them and changes
+  `rpc.method` only (one key cannot hold both values). Read once, when
+  `setup_telemetry()` instruments gRPC.
+- **On a SERVER span `rpc.status_code` is the status the server ended the call
+  with**, read from grpcio. A handler that raises: `UNKNOWN`; one that called
+  `set_code` before it raised: that code (`set_code(OK)` and then a raise is `OK`
+  on a sync server and `UNKNOWN` on `grpc.aio`, as grpcio answers);
+  `context.abort_with_status(...)` (sync): its code; a cancelled response stream:
+  `CANCELLED`. contrib's own `rpc.grpc.status_code` stays `0` after a raise and
+  after `abort_with_status`. A `rpc.status_code` you set on the span yourself is
+  kept. On a CLIENT span it is the status received, `CANCELLED` for a response
+  stream you stop reading; a call that never reached gRPC (a closed channel:
+  `ValueError`) has none, and its span is ERROR with `error.type=_OTHER`.
+- **Known gaps of the server status:** the client can have seen another one.
+
+  | Case | SERVER span | Client |
+  |---|---|---|
+  | deadline passes while a sync unary handler runs | `OK` | `DEADLINE_EXCEEDED` |
+  | sync unary call cancelled by the client (`future.cancel()`) | `OK` | `CANCELLED` |
+  | deadline passes in a `grpc.aio` handler | `CANCELLED` | `DEADLINE_EXCEEDED` |
+  | unary response that does not serialize | `OK` (the span ended before) | `INTERNAL`, from `grpc.aio` `UNKNOWN` |
+  | streamed response that does not serialize | no `rpc.status_code` | `INTERNAL`, from `grpc.aio` `UNKNOWN` |
+  | sync stream that yields `None` (grpcio ends it there) | no `rpc.status_code` | `OK` |
+- A `grpc.aio` unary call cancelled with `call.cancel()` exports **no CLIENT
+  span** (contrib never ends it).
+- A call to a method or service the server does not have creates **no SERVER
+  span** (contrib wraps handlers only); the CLIENT span is `UNIMPLEMENTED`.
 - The whole `grpc.health.v1.Health` service (Check, Watch, List) is not traced,
   on servers and clients. Spans your health servicer starts become roots.
 - `OTEL_PYTHON_GRPC_EXCLUDED_SERVICES` works as upstream documents; the helper
@@ -288,7 +321,7 @@ add_MyServiceServicer_to_server(MyServicer(), server)
 - The Python gRPC instrumentation emits **no RPC metrics** (spans only).
 - **`error.type` on failed calls** (contract D16, task A46; contrib writes
   none): when a gRPC span ends with status ERROR and has no `error.type`, the
-  helper writes the canonical name of the `rpc.grpc.status_code` contrib wrote
+  helper writes the canonical name of the code contrib reported
   (`FAILED_PRECONDITION`, `ALREADY_EXISTS`, `INTERNAL`, ...; the 16
   `grpc.StatusCode` error names), as Go (.NET measured for CLIENT spans;
   Node.js: a later task of this batch):
@@ -313,20 +346,21 @@ add_MyServiceServicer_to_server(MyServicer(), server)
   - A value already on the span (your handler's
     `trace.get_current_span().set_attribute("error.type", ...)`) is kept.
   - **Known gap:** a server handler that **raises** (instead of calling
-    `context.abort` / `set_code`) leaves the SERVER span Unset
-    (`rpc.grpc.status_code=0`, no `error.type`) while the peer receives
-    `UNKNOWN` (its CLIENT span carries `error.type=UNKNOWN`); Go marks the
-    server span ERROR + `UNKNOWN`. The exception event is still recorded.
+    `context.abort` / `set_code`), or calls `context.abort_with_status`, leaves
+    the SERVER span Unset (`rpc.grpc.status_code=0` after a raise, no
+    `error.type`); find it with `rpc.status_code` (`UNKNOWN`). Go marks the
+    server span ERROR + `UNKNOWN`. The exception event of a raising handler and
+    the correlated record are still written.
   - Only the helper's own instrumentation is covered: if other code
     instrumented gRPC before `setup_telemetry()`, its spans keep contrib's
-    attributes (no `error.type`).
-  - contrib 0.63b0–0.66b2 ignores the `tracer_provider` given to
+    attributes (no `error.type`, no v1.45 keys).
+  - contrib 0.63b0–0.67b1 ignores the `tracer_provider` given to
     `instrument()` for **sync** channels (it reads it from the
     `grpc.insecure_channel()` call), so the helper binds its own
     `wrapper_fn` on the sync client instrumentor, built from contrib's public
     `client_interceptor`. If a contrib release changes that layout, one
-    warning says sync client spans carry no `error.type`; nothing else
-    changes.
+    warning says sync client spans carry no `error.type` and no
+    `rpc.status_code`; nothing else changes.
 - Upstream limitation: the aio server interceptor supports server-streaming
   handlers written as async generators (`yield`) only; a traced handler using
   `await context.write(...)` fails. Exclude such services with
@@ -754,8 +788,9 @@ setup_telemetry()
   One warning on the `staffops_otel_helper` logger names the instrumentor, the contrib
   version, the installed version and the supported range (also when
   `setup_telemetry()` auto-instruments).
-- **SQLAlchemy 2.1 is not supported** by `opentelemetry-instrumentation-sqlalchemy`
-  0.63b0–0.66b1 (`< 2.1.0`): pin `sqlalchemy<2.1`. 2.0.x works. Redis 8.x and
+- **SQLAlchemy 2.1 needs contrib 0.67** (`< 2.2.0`; checked with 2.1.10).
+  `opentelemetry-instrumentation-sqlalchemy` 0.63b0–0.66b3 refuses it
+  (`< 2.1.0`): pin `sqlalchemy<2.1` there. 2.0.x works with every version. Redis 8.x and
   botocore 1.43 work.
 - An `ImportError` from these functions says to install the staffops-otel-helper wheel
   with the `[<extra>]` extra;
@@ -763,8 +798,15 @@ setup_telemetry()
   (`sqlalchemy`, `redis`, `botocore`).
 - **Redis and AWS values (A30):** Redis command spans carry
   `db.operation.name` (the command, `SET`; none on pipeline spans), as Go and
-  Node.js. botocore SQS spans carry `messaging.system="aws_sqs"` (contrib
-  writes `aws.sqs`) and DynamoDB spans `db.system.name="aws.dynamodb"` next to
+  Node.js. botocore SQS and SNS spans carry `messaging.system.name`
+  (`aws.sqs`, `aws.sns`) and, unless `OTEL_SEMCONV_STABILITY_OPT_IN` holds
+  `messaging` without `messaging/dup` (`http,messaging`), the older
+  `messaging.system` (`aws_sqs`, `aws.sns`). `messaging.destination.name` is the
+  queue name on SQS and the ARN on SNS; the queue URL is `aws.sqs.queue.url`,
+  and, on every AWS span, the HTTP status is `http.response.status_code`.
+  contrib's `messaging.url`, `messaging.destination`,
+  `messaging.destination_kind`, `aws.queue_url` and `http.status_code` are no
+  longer written. DynamoDB spans `db.system.name="aws.dynamodb"` next to
   the legacy `db.system="dynamodb"` (dropped when the value holds `database`
   without `database/dup`). Every botocore call span is named
   `<Service>.<Operation>` (contrib named an SNS publish `<topic> send`); SQS
@@ -798,8 +840,14 @@ setup_telemetry()
   `setup_telemetry()` is traced by `instrument_sql(engine)` (2026-11-03). Known
   gap: Python copies the dialect name unmapped (SQL Server → `mssql`, Go
   emits `microsoft.sql_server`); filter on both in cross-language queries.
+- **Pool metric:** contrib sqlalchemy records the number of connections per
+  engine, as `db.client.connections.usage` (attributes `pool.name`, `state`)
+  before 0.67 and as `db.client.connection.count`
+  (`db.client.connection.pool.name`, `db.client.connection.state`) from 0.67 on;
+  an engine passed to `instrument_sql(engine)` uses the same name. A
+  disabled-metrics pattern on either name drops it.
 - **`db.client.operation.duration` (task A54):** contrib sqlalchemy records
-  only the pool metric `db.client.connections.usage`; the helper records the
+  only the pool metric; the helper records the
   semconv operation duration (histogram, seconds, buckets `0.001 0.005 0.01
   0.05 0.1 0.5 1 5 10`, scope `staffops_otel_helper.ext.sql`) once per
   statement of an engine traced through `instrument_sql()` (or the `SQL`
@@ -1169,7 +1217,9 @@ setup_telemetry(TelemetryOptions(
 - In code, an empty key, a non-string key, or a non-string `service.name` /
   `deployment.environment.name` / `service.instance.id` raises `ValueError`
   in `setup_telemetry()`.
-- The resource declares `schema_url = https://opentelemetry.io/schemas/1.43.0`.
+- The resource declares `schema_url = https://opentelemetry.io/schemas/1.45.0`. A
+  `Resource.merge` with another schema URL keeps all attributes and clears the
+  URL on SDK 1.46; before, the other resource was dropped with an error.
 - `OTEL_EXPERIMENTAL_RESOURCE_DETECTORS` is ignored (one warning): add
   host/process/cloud attributes in the Collector (`resourcedetection`,
   `k8sattributes`).
@@ -1340,7 +1390,7 @@ TLS (`INSECURE`) before and after, gRPC:
 | `collector:4317` | unset / `yes` | TLS | TLS (`yes` warned) |
 
 For `http/protobuf` the scheme already decided in 0.2. Dependencies are now
-bounded: OpenTelemetry `>=1.42,<1.46`, contrib `>=0.63b0,<0.67b0`, plus the new
+bounded: OpenTelemetry `>=1.42,<1.47`, contrib `>=0.63b0,<0.68b0`, plus the new
 core dependency `opentelemetry-instrumentation-logging`.
 
 ---

@@ -165,12 +165,13 @@ def test_map_aws_attributes(monkeypatch):
 
     monkeypatch.delenv("OTEL_SEMCONV_STABILITY_OPT_IN", raising=False)
     assert map_aws_attributes({"messaging.system": "aws.sqs", "error.type": "x",
-                               "aws.dynamodb.item_collection_metrics": "k"}) == {"messaging.system": "aws_sqs"}
+                               "aws.dynamodb.item_collection_metrics": "k"}) == {
+        "messaging.system.name": "aws.sqs", "messaging.system": "aws_sqs"}  # v1.45 key added (B5)
     assert map_aws_attributes({"db.system": "dynamodb"}) == {"db.system.name": "aws.dynamodb", "db.system": "dynamodb"}
     assert map_aws_attributes({"db.system": "dynamodb", "db.system.name": "own"}) == {
         "db.system.name": "own", "db.system": "dynamodb"}
     assert map_aws_attributes({"messaging.system": "aws.sns", "db.system": "other"}) == {
-        "messaging.system": "aws.sns", "db.system": "other"}
+        "messaging.system.name": "aws.sns", "messaging.system": "aws.sns", "db.system": "other"}
     monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "DATABASE")
     assert map_aws_attributes({"db.system": "dynamodb"}) == {"db.system.name": "aws.dynamodb"}
 

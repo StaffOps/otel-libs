@@ -10,32 +10,32 @@ requires-python = ">=3.10"
 license = "Apache-2.0"
 dependencies = [
     # Lockstep bounds (design D9.a): contrib betas pin semconv/instrumentation
-    # exactly, which couples them to one SDK minor (0.63b0 -> 1.42, 0.66b1 ->
-    # 1.45), so both ranges are capped at the newest pair CI has tested. Raise both caps together, in a PR that
+    # exactly, which couples them to one SDK minor (0.63b0 -> 1.42, 0.67b1 ->
+    # 1.46), so both ranges are capped at the newest pair CI has tested. Raise both caps together, in a PR that
     # runs the "latest" leg.
-    "opentelemetry-api>=1.42,<1.46",
-    "opentelemetry-sdk>=1.42,<1.46",
-    "opentelemetry-exporter-otlp-proto-grpc>=1.42,<1.46",
-    "opentelemetry-exporter-otlp-proto-http>=1.42,<1.46",
-    "opentelemetry-exporter-prometheus>=0.63b0,<0.67b0",
+    "opentelemetry-api>=1.42,<1.47",
+    "opentelemetry-sdk>=1.42,<1.47",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.42,<1.47",
+    "opentelemetry-exporter-otlp-proto-http>=1.42,<1.47",
+    "opentelemetry-exporter-prometheus>=0.63b0,<0.68b0",
     "prometheus-client>=0.20.0",
     # Endpoint IDN hosts: UTS #46 non-transitional + IDNA 2008 (design D1 IDN row, task A17).
     # 3.7 is the first release without CVE-2024-3651 (quadratic encode).
     "idna>=3.7,<4",
     # Always-on instrumentations (web/HTTP frameworks + runtime metrics + the
     # stdlib logging bridge). SQL/Redis/AWS live in the optional extras below.
-    "opentelemetry-instrumentation-fastapi>=0.63b0,<0.67b0",
-    "opentelemetry-instrumentation-httpx>=0.63b0,<0.67b0",
-    "opentelemetry-instrumentation-requests>=0.63b0,<0.67b0",
-    "opentelemetry-instrumentation-grpc>=0.63b0,<0.67b0",
-    "opentelemetry-instrumentation-system-metrics>=0.63b0,<0.67b0",
-    "opentelemetry-instrumentation-logging>=0.63b0,<0.67b0",
+    "opentelemetry-instrumentation-fastapi>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-httpx>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-requests>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-grpc>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-system-metrics>=0.63b0,<0.68b0",
+    "opentelemetry-instrumentation-logging>=0.63b0,<0.68b0",
 ]
 
 [project.optional-dependencies]
-aws = ["opentelemetry-instrumentation-botocore>=0.63b0,<0.67b0"]
-redis = ["opentelemetry-instrumentation-redis>=0.63b0,<0.67b0"]
-sql = ["opentelemetry-instrumentation-sqlalchemy>=0.63b0,<0.67b0"]
+aws = ["opentelemetry-instrumentation-botocore>=0.63b0,<0.68b0"]
+redis = ["opentelemetry-instrumentation-redis>=0.63b0,<0.68b0"]
+sql = ["opentelemetry-instrumentation-sqlalchemy>=0.63b0,<0.68b0"]
 all = ["staffops-otel-helper[aws,redis,sql]"]
 dev = [
     "pytest>=7.0",
@@ -45,7 +45,8 @@ dev = [
     "httpx>=0.27",
     "grpcio>=1.60",
     # Test-only (approved 2026-10-28): real SQLAlchemy spans for the R10 db semconv
-    # matrix. Capped at the contrib sqlalchemy range (< 2.1.0, P18). Floor 2.0.31:
+    # matrix. Capped at the range of the oldest contrib (< 2.1.0 up to 0.66b3, P18; 0.67b1
+    # takes < 2.2.0, checked with 2.1.10 on 2026-12-07). Floor 2.0.31:
     # the first release that imports on Python 3.13 (TypingOnly __firstlineno__).
     "sqlalchemy>=2.0.31,<2.1",
     # Test-only (A26, 2026-11-03): real redis-py spans for the DB error-status rule

@@ -14,6 +14,7 @@ import re
 
 import pytest
 
+from staffops_otel_helper._otel_logs import import_logs_module
 from staffops_otel_helper.config import TelemetryOptions, parse_resource_attributes
 from staffops_otel_helper import setup as setup_mod
 from staffops_otel_helper.setup import SCHEMA_URL, _build_resource
@@ -221,7 +222,7 @@ class TestTelemetrySdkAndSchema:
         assert (attrs["telemetry.sdk.name"], attrs["telemetry.sdk.language"], attrs["telemetry.sdk.version"]) == (
             "opentelemetry", "python", __version__)
         assert attrs["telemetry.distro.name"] == "d"
-        assert resource.schema_url == SCHEMA_URL == "https://opentelemetry.io/schemas/1.43.0"
+        assert resource.schema_url == SCHEMA_URL == "https://opentelemetry.io/schemas/1.45.0"  # SV1
         # Code values warn once, naming the key only; env values are silent.
         lines = [r.getMessage() for r in helper_log.records if "the OpenTelemetry SDK sets" in r.getMessage()]
         assert lines == ["[OtelHelper] resource_attributes['telemetry.sdk.version'] is ignored: "
@@ -229,11 +230,12 @@ class TestTelemetrySdkAndSchema:
         _build_resource(opts)  # once per process
         assert sum("the OpenTelemetry SDK sets" in r.getMessage() for r in helper_log.records) == 1
 
-    def test_schema_url_matches_semconv_package_when_it_has_1_43(self):
+    def test_schema_url_matches_semconv_package_when_it_has_1_45(self):
+        """SV1: the literal is the package's own value where the package has it (0.67b0 and newer)."""
         schemas = pytest.importorskip("opentelemetry.semconv.schemas")
-        if not hasattr(schemas.Schemas, "V1_43_0"):
-            pytest.skip("semconv package predates 1.43.0 (SDK 1.42-1.44): the literal is newer, by design")
-        assert schemas.Schemas.V1_43_0.value == SCHEMA_URL
+        if not hasattr(schemas.Schemas, "V1_45_0"):
+            pytest.skip("semconv package predates 1.45.0 (SDK 1.42-1.45): the literal is newer, by design")
+        assert schemas.Schemas.V1_45_0.value == SCHEMA_URL
 
 
 class TestResourceDetectorsVariable:
@@ -294,7 +296,7 @@ class TestSdkNeverParses:
 
         os.environ["OTEL_RESOURCE_ATTRIBUTES"] = "bad"
         seen = []
-        monkeypatch.setattr(_resource_echo.importlib, "import_module",
+        monkeypatch.setattr(_resource_echo, "import_logs_module",
                             lambda name: seen.append(os.environ.get("OTEL_RESOURCE_ATTRIBUTES")))
         _resource_echo.import_sdk_logs_quietly()
         assert seen == ["bad"]
@@ -336,7 +338,7 @@ class TestForkRestore:
         assert provider.resource.schema_url == SCHEMA_URL
 
     def test_meter_and_logger_providers_restored(self):
-        from opentelemetry.sdk._logs import LoggerProvider
+        LoggerProvider = import_logs_module("opentelemetry.sdk.logs").LoggerProvider
         from opentelemetry.sdk.metrics import MeterProvider
         from opentelemetry.sdk.resources import Resource
 

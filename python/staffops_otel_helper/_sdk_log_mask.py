@@ -5,7 +5,8 @@ OTLP exporters never log a response body, but they do log server-controlled
 text: the HTTP reason phrase (``opentelemetry-exporter-otlp-proto-http``
 1.42.0 ``trace_exporter/__init__.py:205-220``; 1.45.2 through
 ``opentelemetry-exporter-otlp-common`` 0.66b2 ``http.py:202-218``) and, from
-1.45, the gRPC status message (``exporter.py:467-484`` ``error.details()``).
+1.45, the gRPC status message (``exporter.py:467-484``, 1.46.1 ``:476-495``,
+``error.details()``).
 A collector or proxy echoing the request there would print the header values.
 A filter on those loggers masks the values of ``OTEL_EXPORTER_OTLP_HEADERS``
 and ``OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS`` and of their whitespace-separated
@@ -31,15 +32,18 @@ from urllib.parse import quote_plus
 
 from staffops_otel_helper.config import TRIM_CHARS, _parse_headers
 
-#: The SDK OTLP exporter loggers (``logging.getLogger(__name__)`` of each module, 1.42-1.45).
+#: The SDK OTLP exporter loggers (``logging.getLogger(__name__)`` of each module, 1.42-1.46;
+#: the log exporters lost their underscore in 1.46).
 EXPORTER_LOGGERS: tuple[str, ...] = (
     "opentelemetry.exporter.otlp.proto.grpc.exporter",
     "opentelemetry.exporter.otlp.proto.grpc.trace_exporter",
     "opentelemetry.exporter.otlp.proto.grpc.metric_exporter",
     "opentelemetry.exporter.otlp.proto.grpc._log_exporter",
+    "opentelemetry.exporter.otlp.proto.grpc.log_exporter",
     "opentelemetry.exporter.otlp.proto.http.trace_exporter",
     "opentelemetry.exporter.otlp.proto.http.metric_exporter",
     "opentelemetry.exporter.otlp.proto.http._log_exporter",
+    "opentelemetry.exporter.otlp.proto.http.log_exporter",
     "opentelemetry.exporter.otlp.proto.http._common",
     "opentelemetry.exporter.otlp.common.http",
 )

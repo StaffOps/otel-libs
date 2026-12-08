@@ -19,6 +19,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
+from opentelemetry.sdk.version import __version__ as SDK_VERSION
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
 from staffops_otel_helper import TelemetryOptions, _exception_detail, setup_telemetry
@@ -105,7 +106,7 @@ def test_other_scopes_get_the_plain_sdk_tracer():
 
 
 def test_use_span_code_is_found():
-    """The escape hook needs use_span's generator code (API 1.42–1.45 keep __wrapped__); the self-test arms."""
+    """The escape hook needs use_span's generator code (API 1.42–1.46 keep __wrapped__); the self-test arms."""
     assert _exception_detail._USE_SPAN_CODE is not None
     assert _exception_detail.check_use_span_hook() is True
 
@@ -547,10 +548,11 @@ def test_tracer_getattr_does_not_recurse():
         bare.anything
 
 
-def test_upstream_fastapi_500_path_overwrites_the_description():
-    """Evidence for the README correction (contrib alone, no helper provider): on the 500 path the
-    middleware's description is replaced by a bare ERROR when ServerErrorMiddleware sends the response,
-    and the event keeps the message (the pre-A37 behavior)."""
+def test_upstream_fastapi_500_path_keeps_or_overwrites_the_description():
+    """Evidence for the README correction (contrib alone, no helper provider): on the 500 path the event
+    keeps the message, and the middleware's description, which holds it too, is replaced by a bare ERROR
+    when ServerErrorMiddleware sends the response, up to SDK 1.45. From 1.46 a repeated ERROR no longer
+    replaces a description (B44), so without the helper the message stays on the span."""
     pytest.importorskip("fastapi")
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
     from starlette.testclient import TestClient
@@ -566,7 +568,11 @@ def test_upstream_fastapi_500_path_overwrites_the_description():
     finally:
         FastAPIInstrumentor.uninstrument_app(app)
     (server,) = [s for s in exporter.get_finished_spans() if s.kind is SpanKind.SERVER]
-    assert server.status.status_code is StatusCode.ERROR and server.status.description is None
+    assert server.status.status_code is StatusCode.ERROR
+    if tuple(int(p) for p in SDK_VERSION.split(".")[:2]) >= (1, 46):
+        assert SECRET in server.status.description
+    else:
+        assert server.status.description is None
     assert any(SECRET in str(e.attributes.get("exception.message")) for e in server.events)
 
 

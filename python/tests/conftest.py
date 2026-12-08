@@ -3,6 +3,7 @@
 Ensures each test starts with a clean OTel global state — no bleeding between tests.
 """
 
+import importlib
 import os
 import logging
 import logging.config
@@ -11,11 +12,10 @@ import pytest
 import opentelemetry.trace as _trace_mod
 import opentelemetry.metrics._internal as _metrics_mod
 from opentelemetry.util._once import Once
-import opentelemetry._logs._internal as _logs_mod
 from opentelemetry.instrumentation.logging.handler import LoggingHandler as _ContribLoggingHandler
-from opentelemetry.sdk._logs import LoggingHandler
 
 from staffops_otel_helper import _diag, _sdk_log_mask
+from staffops_otel_helper._otel_logs import import_logs_module
 from staffops_otel_helper.setup import reset_telemetry
 
 # After the helper: it must import opentelemetry.propagate first (import_propagate_safely).
@@ -23,6 +23,10 @@ from opentelemetry.baggage.propagation import W3CBaggagePropagator
 from opentelemetry.propagate import set_global_textmap
 from opentelemetry.propagators.composite import CompositePropagator
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+_logs_mod = importlib.import_module(import_logs_module("opentelemetry.logs").__name__ + "._internal")
+# The SDK's deprecated stdlib handler: gone in 1.46.
+_SDK_HANDLER = getattr(import_logs_module("opentelemetry.sdk.logs"), "LoggingHandler", None)
 
 ALL_ENV_VARS = [
     "SERVICE_NAME",
@@ -81,7 +85,7 @@ def _shutdown_stray_prometheus_readers():
 
 _STDLIB_LAST_RESORT = logging.lastResort
 _STDLIB_CONFIG_FNS = (logging.basicConfig, logging.config.dictConfig, logging.config.fileConfig)
-_OTEL_HANDLERS = (LoggingHandler, _ContribLoggingHandler)
+_OTEL_HANDLERS = tuple(h for h in (_SDK_HANDLER, _ContribLoggingHandler) if h is not None)
 
 
 def _clean_logging_handlers():
