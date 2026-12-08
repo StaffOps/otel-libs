@@ -6,7 +6,7 @@ namespace StaffOps.OtelHelper.Tracing
     /// <summary>
     /// The AWS rules of the sanitizing processor (task C14c; contract A27, design D-NET14, DN9). They
     /// apply to the spans of the AWS SDK for .NET v4 sources (<c>AWSSDK.&lt;Service&gt;</c>, created
-    /// by <c>AWSSDK.Core</c> through <c>OpenTelemetry.Instrumentation.AWS</c> 1.20.3), whoever
+    /// by <c>AWSSDK.Core</c> through <c>OpenTelemetry.Instrumentation.AWS</c> 1.21.0), whoever
     /// subscribed them (the AWS package or the application). Measured 2026-11-11 against a local fake
     /// endpoint (S3, DynamoDB, SNS, SQS) and DynamoDB Local:
     /// <list type="number">
@@ -22,15 +22,18 @@ namespace StaffOps.OtelHelper.Tracing
     /// <c>ServiceUnavailable</c> (the SDK derives it from the status).</item>
     /// <item><b>Payload attributes</b>: <c>aws.s3.key</c> (written from the request's <c>Key</c>),
     /// <c>aws.s3.copy_source</c>, <c>aws.s3.delete</c> and <c>aws.dynamodb.item_collection_metrics</c>
-    /// are removed (the last three are not written at 1.20.3; removed if an enrichment adds them).</item>
+    /// are removed (the last three are not written at 1.21.0; removed if an enrichment adds them).</item>
     /// <item><b>Exception text</b>: <c>AWSSDK.Core</c> also writes <c>exception.message</c> and
     /// <c>exception.stacktrace</c> as span attributes; both are removed (<c>exception.type</c> kept).
     /// The <c>exception</c> event keeps only <c>exception.type</c> and the detail goes to a correlated
     /// log record (ADR-014, <see cref="DbExceptionEvents"/>): the SDK copies the service's message
     /// verbatim, and DynamoDB quotes expression literals in it
     /// (<c>Invalid UpdateExpression: Syntax error; token: "98765", near: "= 98765"</c>).</item>
+    /// <item><b>Semantic-convention keys</b> (specs/semconv-v1.45 SV-D4, task SM6; contract A30): the AWS
+    /// package opts the instrumentation into v1.45, whose output differs from the contract in the keys
+    /// <see cref="ApplySemconvKeys"/> rewrites.</item>
     /// </list>
-    /// SNS: a publish to a phone number records no destination at 1.20.3 (measured), so no phone
+    /// SNS: a publish to a phone number records no destination at 1.21.0 (measured), so no phone
     /// number reaches a span attribute; an SNS error quoting the number reaches only the log record.
     /// </summary>
     internal static class AwsSpanRules
@@ -54,8 +57,22 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>Whether <paramref name="sourceName"/> is an AWS SDK source these rules cover.</summary>
         internal static bool IsAwsSource(string sourceName) => sourceName.StartsWith(SourcePrefix, StringComparison.Ordinal);
 
+        /// <summary>
+        /// Which key generations an AWS SDK span carries, from <c>OTEL_SEMCONV_STABILITY_OPT_IN</c>:
+        /// <paramref name="Rpc"/> (contract A30: legacy by default), <paramref name="LegacyMessaging"/>
+        /// (<c>messaging.system</c> next to <c>messaging.system.name</c>, SV-D4) and
+        /// <paramref name="LegacyDb"/> (<c>db.system</c> next to <c>db.system.name</c>, A25).
+        /// </summary>
+        internal readonly record struct KeyModes(SemconvMode Rpc, bool LegacyMessaging, bool LegacyDb)
+        {
+            internal static KeyModes From(string? optIn) => new(
+                SemconvOptIn.Mode(optIn, "rpc"),
+                SemconvOptIn.Mode(optIn, "messaging") != SemconvMode.Current,
+                DbSpanRules.LegacyKeysEnabled(optIn));
+        }
+
         /// <summary>Applies the rules to a span of an AWS SDK source; other spans are left alone. Idempotent.</summary>
-        internal static void Apply(Activity activity)
+        internal static void Apply(Activity activity, KeyModes modes)
         {
             if (!IsAwsSource(activity.Source.Name))
             {
@@ -69,24 +86,111 @@ namespace StaffOps.OtelHelper.Tracing
 
             foreach (var key in DroppedKeys)
             {
-                if (activity.GetTagItem(key) is not null)
-                {
-                    activity.SetTag(key, null);
-                }
+                Set(activity, key, null);
             }
 
-            if (activity.GetTagItem("otel.status_description") is not null)
-            {
-                activity.SetTag("otel.status_description", null);
-            }
+            ApplySemconvKeys(activity, modes);
+
+            Set(activity, "otel.status_description", null);
 
             if (activity.Status == ActivityStatusCode.Error)
             {
-                var errorType = ErrorType(activity.GetTagItem(ErrorCodeKey) as string, ExceptionType(activity));
-                if (!Equals(activity.GetTagItem(ErrorTypeKey), errorType))
+                Set(activity, ErrorTypeKey, ErrorType(activity.GetTagItem(ErrorCodeKey) as string, ExceptionType(activity)));
+            }
+        }
+
+        /// <summary>
+        /// The semantic-convention keys (SV-D4; measured 2026-12-07 at 1.21.0 with <c>V1_45_0</c>, whose
+        /// version has no <c>/dup</c> mode):
+        /// <list type="bullet">
+        /// <item><c>http.status_code</c> (AWSSDK.Core, failed calls) becomes
+        /// <c>http.response.status_code</c>; its 0 (no response) is dropped.</item>
+        /// <item><c>aws.queue_url</c> (an application that registered the instrumentation first with its
+        /// <c>V1_28_0</c> default) becomes <c>aws.sqs.queue.url</c>; the queue URL's port completes the
+        /// <c>server.address</c> the instrumentation takes from it.</item>
+        /// <item>SQS and SNS calls get <c>messaging.system.name</c> (<c>aws.sqs</c>, <c>aws.sns</c>), and
+        /// <c>messaging.system</c> (<c>aws_sqs</c>, <c>aws.sns</c>) unless only <c>messaging</c> is opted
+        /// in.</item>
+        /// <item>RPC keys (A30): by default <c>rpc.system</c>, <c>rpc.service</c> and the operation as
+        /// <c>rpc.method</c>, so the <c>rpc.system.name</c> the instrumentation adds is removed; with
+        /// <c>rpc</c> the current keys only, <c>rpc.method=&lt;Service&gt;/&lt;Operation&gt;</c>; with
+        /// <c>rpc/dup</c> both, the method fully qualified.</item>
+        /// <item>DynamoDB: <c>db.system.name=aws.dynamodb</c>, and the legacy <c>db.system=dynamodb</c> by the
+        /// database rule (A25).</item>
+        /// </list>
+        /// The span kind cannot be changed here: <c>SQS.SendMessage</c> and <c>SNS.Publish</c> are PRODUCER
+        /// when the instrumentation injected the span's context in the message; batch sends and
+        /// <c>SQS.ReceiveMessage</c> stay CLIENT (PRODUCER and CONSUMER in the other languages).
+        /// </summary>
+        internal static void ApplySemconvKeys(Activity activity, KeyModes modes)
+        {
+            if (activity.GetTagItem("http.status_code") is { } status)
+            {
+                if (status is not 0 && activity.GetTagItem("http.response.status_code") is null)
                 {
-                    activity.SetTag(ErrorTypeKey, errorType);
+                    activity.SetTag("http.response.status_code", status);
                 }
+
+                activity.SetTag("http.status_code", null);
+            }
+
+            if (activity.GetTagItem("aws.queue_url") is { } legacyUrl)
+            {
+                Set(activity, "aws.sqs.queue.url", activity.GetTagItem("aws.sqs.queue.url") ?? legacyUrl);
+                activity.SetTag("aws.queue_url", null);
+            }
+
+            // <Service>.<Operation>: the SDK's internal spans (HttpRequest, …) share the source.
+            switch (activity.Source.Name)
+            {
+                case SourcePrefix + "SQS" when activity.OperationName.StartsWith("SQS.", StringComparison.Ordinal):
+                    MessagingSystem(activity, "aws.sqs", modes.LegacyMessaging ? "aws_sqs" : null);
+                    if (activity.GetTagItem("server.address") is string host && activity.GetTagItem("server.port") is null
+                        && Uri.TryCreate(activity.GetTagItem("aws.sqs.queue.url") as string, UriKind.Absolute, out var queue) && queue.Host == host)
+                    {
+                        activity.SetTag("server.port", queue.Port);
+                    }
+
+                    break;
+                case SourcePrefix + "SNS" when activity.OperationName.StartsWith("SNS.", StringComparison.Ordinal):
+                    MessagingSystem(activity, "aws.sns", modes.LegacyMessaging ? "aws.sns" : null);
+                    break;
+            }
+
+            if ((activity.GetTagItem("rpc.system.name") ?? activity.GetTagItem("rpc.system")) is { } system)
+            {
+                Set(activity, "rpc.system.name", modes.Rpc == SemconvMode.Default ? null : system);
+                Set(activity, "rpc.system", modes.Rpc == SemconvMode.Current ? null : system);
+                if (modes.Rpc != SemconvMode.Default && activity.GetTagItem("rpc.service") is string service)
+                {
+                    if (activity.GetTagItem("rpc.method") is string method && !method.StartsWith(service + "/", StringComparison.Ordinal))
+                    {
+                        activity.SetTag("rpc.method", service + "/" + method);
+                    }
+
+                    Set(activity, "rpc.service", modes.Rpc == SemconvMode.Current ? null : service);
+                }
+            }
+
+            if (activity.GetTagItem("db.system") is "dynamodb" || activity.GetTagItem("db.system.name") is "dynamodb" or "aws.dynamodb")
+            {
+                Set(activity, "db.system.name", "aws.dynamodb");
+                Set(activity, "db.system", modes.LegacyDb ? "dynamodb" : null);
+            }
+        }
+
+        private static void MessagingSystem(Activity activity, string name, string? legacy)
+        {
+            Set(activity, "messaging.system.name", name);
+            Set(activity, "messaging.system", legacy);
+        }
+
+        /// <summary>Writes (or, with null, removes) a tag only when that changes it.</summary>
+        private static void Set(Activity activity, string key, object? value)
+        {
+            if (!Equals(activity.GetTagItem(key), value))
+            {
+                activity.SetTag(key, value);
             }
         }
 

@@ -6,6 +6,8 @@
 > marked *(renamed)* or *(removed)* and followed by a dated note naming its
 > replacement. Run the suite: [README "Run unit tests"](README.md#run-unit-tests).
 
+2518 tests (xUnit) with the parity runner, 0 failed, 0 skipped, 0 warnings (compose `dotnet-tests` on `sdk:10.0` (runtime 10.0.15) with the three databases, 2026-12-07, specs/semconv-v1.45 SM2 and SM6: OpenTelemetry 1.21.0), twice: with MySqlConnector 2.6.2, coverlet total `| Total | 98.26% | 97.04% | 99.46% |` (line, branch, method), and with MySqlConnector 3.0.0 and `PARITY_RELEASE=1`, the same. Before the change, on OpenTelemetry 1.20.1: 2402 tests, `| Total | 98.24% | 96.94% | 99.44% |`. Also: the .NET demo tests with the regenerated lock files in locked mode (159 passed, 96.49% of lines), `SMOKE_LANGS=dotnet testing/e2e/smoke.sh` with the Prometheus scrape row (all rows OK), the three demo images (`linux/amd64`, as CI builds them), `dotnet pack` of the five packages and a `net10.0` consumer of all five (runs; a consumer that pins `OpenTelemetry` 1.20.1 or `System.Diagnostics.DiagnosticSource` 10.0.0 fails restore with `NU1605`). The C0 line below is the previous recorded run.
+
 2371 tests (xUnit) with the parity runner, 0 failed, 0 skipped, 0 warnings (compose `dotnet-tests` on `sdk:10.0` (runtime 10.0.15) with `sql-postgres`, `sql-mysql` and `redis-test`, `SQL_TEST_REQUIRE=1` and `REDIS_TEST_REQUIRE=1`, 2026-12-01, task C0: every project `net10.0`, no `DOTNET_ROLL_FORWARD`; the `sdk:8.0` leg is gone); coverlet total `| Total | 98.26% | 96.87% | 99.43% |` (line, branch, method). The runtime-dependent rows below that name ".NET 8" describe the earlier `net8.0` runs; on `net10.0` only their .NET 9+ branch runs. Also on 2026-12-01: the .NET demo tests (114 passed, `dotnet/demo/test.sh` on `sdk:10.0`), `SMOKE_LANGS=dotnet testing/e2e/smoke.sh` with `dotnet-prom-scrape.sh` (all rows OK), `dotnet pack` of the five packages (each `lib/net10.0/` only; a `net8.0` consumer fails restore with `NU1202`, a `net10.0` consumer builds).
 
 2074 tests (xUnit) with the parity runner, 0 failed, 0 skipped (`testing/verify.sh --release --only dotnet`, so `PARITY_RELEASE=1`; compose `dotnet-tests` on `sdk:8.0` with `sql-postgres`, `sql-mysql` and `redis-test`, and on `sdk:10.0` (10.0.403) with `DOTNET_ROLL_FORWARD=Major` on the same network, 2026-11-15, task C19 fix round 1: [`ExportClientMetricsTests`](#export-client-meter-and-bind-failure-message-task-c19-fix-round-1) and 6 rows); coverlet total `| Total | 98.76% | 97.19% | 99.64% |` on `sdk:8.0`, `| Total | 98.81% | 97.22% | 99.64% |` on SDK 10 (line, branch, method). The SDK 10 log of the dev re-probe cited for 2065 tests was not found in the scratchpad, so this run replaces it. The C19 line below is the previous run.
@@ -404,7 +406,7 @@ the native library); it was run against the real profiler in the measurement.
 ## PrometheusListenerTests
 
 The Prometheus fallback on `OpenTelemetry.Exporter.Prometheus.HttpListener`
-1.20.x keeps the 0.2.x listener behavior (task C3, design D-NET11). Uses
+1.21.x keeps the 0.2.x listener behavior (task C3, design D-NET11). Uses
 `[Collection("EnvVarTests")]`. *Corrected 2026-11-11 (C12 fix round 1):* these
 tests need no network, but two `PrometheusFallbackC12Tests` facts
 (`[NonLoopbackFact]`) need a non-loopback IPv4 address of the container and
@@ -1169,3 +1171,22 @@ may not carry a fragment, RFC 9112 §3.2). The row was removed; `A_Fragment_In_T
 accepts 200 or 400 and asserts that only the control request `/orders` gets a server span. The fragment
 cut of the health-path normalizer stays covered by its own rows (`/x#y?z` → `/x`). No library change;
 `0.3.0-rc.2` is cut for it.
+
+## Semantic conventions v1.45 and OpenTelemetry 1.21 (2026-12-07, specs/semconv-v1.45 SM2, SM6)
+
+| Area | Tests |
+|---|---|
+| Schema 1.45.0 | `Resource_Carries_The_Resolved_Identity_On_Every_Provider_With_The_Contract_Schema_Url`; `Later_ConfigureResource_Is_Reported_At_Start_For_Every_Signal_And_AddService_Is_No_Schema_Conflict` (renamed: an `AddService` no longer conflicts and the URL survives); `Later_Resource_With_A_Foreign_Schema_Is_Reported_As_Helper_Text` (new) |
+| What 1.21 changes (`Sdk121EffectsTests`) | `Spans_Of_A_Hosted_Services_StartingAsync_Are_Captured` × 2, `A_Metric_Flush_Ends_At_Its_Timeout_And_Cancels_The_Request`, `Max_Batch_Size_Splits_The_Metric_Export` × 4, `Max_Batch_Size_Reaches_Every_Reader_And_Code_Wins`, `Scrape_Drops_A_Duplicate_Series_And_A_Unit_The_Name_Does_Not_End_In`, `Scrape_Drops_A_Metric_Named_As_A_Sample_Of_Another_One`, `Scrape_Metadata_Conflicts_Are_Not_Reported_On_Every_Scrape`, `A_Second_Collision_Is_Reported_While_The_First_Persists`, the repeat rule of the scrape warnings (5 facts on a fake clock), `A_Page_Route_Value_From_The_Path_Is_Neither_Route_Nor_Span_Name` (GHSA-6xq4-gr25-qg2x), `Outbound_Traceparent_Flags` × 5 |
+| Key rules on hand-built spans (`SemconvKeyRulesTests`) | the opt-in tokens, the gRPC rename and code names, the MySQL error number, the AWS messaging, RPC, DynamoDB and older keys; every case runs the processor and the exporter pass, and the second changes nothing |
+| gRPC with real calls | `One_Client_Span_Per_Grpc_Call_And_The_Server_Continues_It`, `Grpc_Not_Found_Is_Unset_On_The_Server`, `Http_Shaped_Grpc_Server_Span_Carries_The_Rpc_Status` × 2, `Unknown_Grpc_Method_Or_Service_Is_Unimplemented` × 4, `Middleware_Answers_On_The_Unimplemented_Route_Are_No_Grpc_Status` × 2 (401, CORS preflight, 500, gRPC-Web); parity cases `grpc.*rpc_status_code*`, `grpc.rpc_mode_drops_legacy_keys`, `grpc.rpc_dup_keeps_status_code`, `resource.schema_url_1_45` |
+| AWS with real clients | `AwsTests.Messaging_Spans_Follow_V1_45` (SQS send, batch, receive; SNS publish, batch), `Opt_In_From_The_Environment_Gives_The_Current_Keys_Only` |
+| Pool limit | `Npgsql_Pool_Limit_Is_Renamed_And_Disabled_By_Either_Name`, `Npgsql_Pool_Metrics_Through_AddOtelHelper` × 6 |
+| MySqlConnector | `MySqlConnector_Spans_Are_Sanitized_And_Metrics_Exported`, `MySqlConnector_Command_Timeout_Is_Error_Type_Timeout`, `MySqlConnector_Client_Failures_Keep_Their_Detail_In_One_Record`, `MySqlConnector_Client_Failures_Keep_Their_Detail_With_A_Thread_Id_Enricher`, on both driver versions; without a server `MySql_Description_Without_An_Event_Becomes_One_Record` × 9, `A_Thread_Id_Of_The_Application_Does_Not_Suppress_The_Record` × 6, `MySql_Description_With_A_Late_Event_Gives_The_Events_Record_Only`, `Description_Records_Follow_The_Existing_Span_Rules` |
+
+**Second MySqlConnector leg.** The suite runs with MySqlConnector 2.6.2, the
+supported floor, and with 3.0.0 (CI runs both legs):
+
+```bash
+MYSQLCONNECTOR_VERSION=3.0.0 docker compose -f testing/docker-compose.yml run --rm dotnet-tests
+```

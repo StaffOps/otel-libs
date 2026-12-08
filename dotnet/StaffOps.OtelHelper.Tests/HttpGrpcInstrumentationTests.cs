@@ -647,6 +647,138 @@ public sealed class HttpGrpcInstrumentationTests : IDisposable
         Assert.Equal("Microsoft.AspNetCore", server.Source.Name);
         Assert.Equal("grpc", server.GetTagItem("rpc.system.name"));
         Assert.Equal(ActivityStatusCode.Unset, server.Status);
+        foreach (var span in new[] { client, server })
+        {
+            Assert.Equal("OK", span.GetTagItem("rpc.status_code"));
+            Assert.Null(span.GetTagItem("rpc.response.status_code"));
+        }
+    }
+
+    /// <summary>A call to an unknown method or service looks, in status, error.type and rpc keys, like an UNIMPLEMENTED a handler returns in the same mode.</summary>
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("true", false)]
+    [InlineData(null, true)]
+    [InlineData(null, false)]
+    public async Task Unknown_Grpc_Method_Or_Service_Is_Unimplemented(string? key, bool service)
+    {
+        Set(GrpcServerTracingCheck.GrpcInstrumentationKey, key);
+        await using var web = await StartAsync(grpc: true);
+        Assert.False(await CallAsync(web, TestGrpcMethods.EchoUnimplemented));
+        var handler = Assert.Single(await SettledServerSpans(web, 1));
+        Assert.False(await CallAsync(web, service ? TestGrpcMethods.UnknownService : TestGrpcMethods.UnknownMethod));
+        var unknown = Assert.Single(await SettledServerSpans(web, 2), s => s != handler);
+
+        Assert.Contains("grpcunimplemented", unknown.GetTagItem("http.route") as string);
+        Assert.Equal("UNIMPLEMENTED", unknown.GetTagItem("rpc.status_code"));
+        Assert.Equal("grpc", unknown.GetTagItem("rpc.system.name"));
+        foreach (var tag in new[] { "rpc.status_code", "rpc.system.name", "error.type" })
+        {
+            Assert.Equal(handler.GetTagItem(tag), unknown.GetTagItem(tag));
+        }
+
+        Assert.Equal(handler.Status, unknown.Status);
+        Assert.Equal(key is null ? ActivityStatusCode.Unset : ActivityStatusCode.Error, unknown.Status);
+    }
+
+    /// <summary>
+    /// The route of grpc-dotnet's unimplemented endpoint is set before the middleware runs: what authentication,
+    /// CORS or a failing middleware answers for an unknown method is no gRPC status. Only the request the
+    /// endpoint answered (here a gRPC-Web one) is <c>UNIMPLEMENTED</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("true")]
+    [InlineData(null)]
+    public async Task Middleware_Answers_On_The_Unimplemented_Route_Are_No_Grpc_Status(string? key)
+    {
+        Set(GrpcServerTracingCheck.GrpcInstrumentationKey, key);
+        await using var web = await StartAsync(
+            preHook: b =>
+            {
+                b.Services.AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
+                b.Services.AddGrpc();
+                b.Services.AddSingleton<IServiceMethodProvider<TestGrpcService>, TestGrpcMethods>();
+            },
+            map: app =>
+            {
+                app.UseRouting();
+                app.UseCors();
+                app.Use(async (context, next) =>
+                {
+                    if (context.Request.Headers.ContainsKey("x-deny"))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                        return;
+                    }
+
+                    if (context.Request.Headers.ContainsKey("x-throw"))
+                    {
+                        throw new InvalidOperationException("boom");
+                    }
+
+                    await next();
+                });
+                app.UseGrpcWeb(new GrpcWebOptions { DefaultEnabled = true });
+                app.MapGrpcService<TestGrpcService>();
+            });
+        using var http = new HttpClient();
+
+        async Task<Activity> SpanOf(string? header, int expected)
+        {
+            var before = web.ServerSpans().Count;
+            var preflight = header == "preflight";
+            using var request = new HttpRequestMessage(preflight ? HttpMethod.Options : HttpMethod.Post, $"http://127.0.0.1:{web.Port}/parity.v1.Echo/Nope");
+            if (preflight)
+            {
+                request.Headers.Add("Origin", "http://app.example");
+                request.Headers.Add("Access-Control-Request-Method", "POST");
+            }
+            else
+            {
+                request.Content = new ByteArrayContent(new byte[5]);
+                request.Content.Headers.ContentType = new("application/grpc-web");
+                if (header is not null)
+                {
+                    request.Headers.Add(header, "1");
+                }
+            }
+
+            using var response = await http.SendAsync(request);
+            Assert.Equal(expected, (int)response.StatusCode);
+            var span = (await SettledServerSpans(web, before + 1)).Skip(before).Single();
+            Assert.Contains("grpcunimplemented", span.GetTagItem("http.route") as string);
+            return span;
+        }
+
+        foreach (var (header, status) in new[] { ("x-deny", 401), ("preflight", 204), ("x-throw", 500) })
+        {
+            var span = await SpanOf(header, status);
+            Assert.Null(span.GetTagItem("rpc.status_code"));
+            Assert.Null(span.GetTagItem("rpc.system.name"));
+            Assert.Equal(status == 500 ? "500" : null, span.GetTagItem("error.type"));
+            Assert.Equal(status == 500 ? ActivityStatusCode.Error : ActivityStatusCode.Unset, span.Status);
+        }
+
+        var answered = await SpanOf(null, 200);
+        Assert.Equal("UNIMPLEMENTED", answered.GetTagItem("rpc.status_code"));
+        Assert.Equal("grpc", answered.GetTagItem("rpc.system.name"));
+        Assert.Equal(key is null ? null : "UNIMPLEMENTED", answered.GetTagItem("error.type"));
+        Assert.Equal(key is null ? ActivityStatusCode.Unset : ActivityStatusCode.Error, answered.Status);
+    }
+
+    /// <summary>Semantic conventions v1.45 (SV2) also without the upstream key: the HTTP-shaped span keeps its name and gets the status and the system.</summary>
+    [Theory]
+    [InlineData("Ping", "OK", "0")]
+    [InlineData("NotFound", "NOT_FOUND", "5")]
+    public async Task Http_Shaped_Grpc_Server_Span_Carries_The_Rpc_Status(string method, string status, string number)
+    {
+        await using var web = await StartAsync(grpc: true);
+        Assert.Equal(method == "Ping", await CallAsync(web, method == "Ping" ? TestGrpcMethods.EchoPing : TestGrpcMethods.EchoNotFound));
+        var server = Assert.Single(await SettledServerSpans(web, 1));
+        Assert.Equal(status, server.GetTagItem("rpc.status_code"));
+        Assert.Equal("grpc", server.GetTagItem("rpc.system.name"));
+        Assert.Equal(number, server.GetTagItem("grpc.status_code")); // the framework's tag, released before 0.3, is kept
+        Assert.StartsWith("POST", server.DisplayName, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -658,6 +790,8 @@ public sealed class HttpGrpcInstrumentationTests : IDisposable
         var server = Assert.Single(await SettledServerSpans(web, 1));
         Assert.Equal("parity.v1.Echo/NotFound", server.DisplayName);
         Assert.Equal(ActivityStatusCode.Unset, server.Status);
+        Assert.Equal("NOT_FOUND", server.GetTagItem("rpc.status_code"));
+        Assert.Null(server.GetTagItem("rpc.response.status_code"));
     }
 
     [Theory]
@@ -981,6 +1115,11 @@ public sealed class HttpGrpcInstrumentationTests : IDisposable
         public static readonly Method<byte[], byte[]> HealthWatch = new(MethodType.ServerStreaming, "grpc.health.v1.Health", "Watch", Raw, Raw);
         public static readonly Method<byte[], byte[]> EchoPing = new(MethodType.Unary, "parity.v1.Echo", "Ping", Raw, Raw);
         public static readonly Method<byte[], byte[]> EchoNotFound = new(MethodType.Unary, "parity.v1.Echo", "NotFound", Raw, Raw);
+        public static readonly Method<byte[], byte[]> EchoUnimplemented = new(MethodType.Unary, "parity.v1.Echo", "Unimplemented", Raw, Raw);
+
+        // Never registered.
+        public static readonly Method<byte[], byte[]> UnknownMethod = new(MethodType.Unary, "parity.v1.Echo", "Nope", Raw, Raw);
+        public static readonly Method<byte[], byte[]> UnknownService = new(MethodType.Unary, "no.Such", "Nope", Raw, Raw);
 
         public void OnServiceMethodDiscovery(ServiceMethodProviderContext<TestGrpcService> context)
         {
@@ -989,6 +1128,8 @@ public sealed class HttpGrpcInstrumentationTests : IDisposable
             context.AddUnaryMethod(EchoPing, Array.Empty<object>(), (_, _, _) => Task.FromResult(Serving));
             context.AddUnaryMethod(EchoNotFound, Array.Empty<object>(),
                 (_, _, _) => throw new RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.NotFound, "not found")));
+            context.AddUnaryMethod(EchoUnimplemented, Array.Empty<object>(),
+                (_, _, _) => throw new RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unimplemented, "no")));
         }
     }
 }

@@ -52,7 +52,9 @@ public sealed class ApiFlowTests : IDisposable
         var (key, fields, _) = _redis.Added[0];
         Assert.Equal("demo:dotnet:orders", key);
         var traceparent = fields.Single(f => f.Name == "traceparent").Value.ToString();
-        Assert.Equal($"00-{producer.TraceId}-{producer.SpanId}-01", traceparent);
+        // Sampled; DiagnosticSource 11 also sets the W3C random-trace-id flag (2) on a trace it starts.
+        Assert.StartsWith($"00-{producer.TraceId}-{producer.SpanId}-", traceparent);
+        Assert.Equal(1, Convert.ToInt32(traceparent[^2..], 16) & 1);
         Assert.Equal(["traceparent", "order_id", "scenario"], fields.Select(f => f.Name.ToString()));
         Assert.Equal("ok-1", fields.Single(f => f.Name == "order_id").Value.ToString());
         Assert.Empty(_logger.Entries);

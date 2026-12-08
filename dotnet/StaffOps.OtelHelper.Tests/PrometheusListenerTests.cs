@@ -12,7 +12,7 @@ namespace StaffOps.OtelHelper.Tests;
 
 /// <summary>
 /// Prometheus fallback listener on OpenTelemetry.Exporter.Prometheus.HttpListener
-/// 1.20.x (tasks C3 and C12, design D-NET11): every IPv4 interface on the resolved
+/// 1.21.x (tasks C3 and C12, design D-NET11): every IPv4 interface on the resolved
 /// port unless <c>OTEL_EXPORTER_PROMETHEUS_HOST</c> names an address, and fresh
 /// scrapes, although upstream defaults the host to <c>localhost</c> and caches
 /// responses for 300 ms. Reachability from another container is checked by
@@ -109,7 +109,7 @@ public class PrometheusListenerTests : IDisposable
     public async Task PrometheusPortEnvVar_BeatsHelperPort_AndHostStarDoesNotAbort()
     {
         // A29 (C12): OTEL_EXPORTER_PROMETHEUS_PORT wins over OTEL_HELPER_METRICS_PORT; an invalid
-        // host ("*", which aborts the 1.20.x build when it reaches the exporter) is warned and
+        // host ("*", which aborts the 1.21.x build when it reaches the exporter) is warned and
         // binds every interface.
         var helperPort = TestPorts.FreeTcpPort();
         var envPort = TestPorts.FreeTcpPort();

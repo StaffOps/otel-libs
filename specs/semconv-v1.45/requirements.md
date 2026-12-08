@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — requirements
 
-**Status**: r5.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 carries the corrections measured in the Go part.
+**Status**: r6.2 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 carries the corrections measured in the Go part, r6 those of the .NET part.
 r1 (2026-12-04), r2 (2026-12-05), r3 and r4 (2026-12-07) were reviewed; every finding's disposition is in
 [tasks.md](tasks.md) ("Review r1 dispositions", "Review round 2 dispositions", "Review of r3").
 Origin: task A64 of
@@ -31,6 +31,10 @@ contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md)
 >    beyond gRPC (M13), the Go v1.48 bump effects (H6), version-dependent
 >    Python pool names (M2), the Collector span-metrics dimensions (found in
 >    r2), and the Python driver-instrumentation rules (S-H5).
+
+> *Corrected 2026-12-07 (r6, measured in the .NET part; design r6 note):* SV10 missed B37–B41.
+> No requirement changed its meaning; "Go or .NET record `rpc.server.call.duration`" (SV2)
+> holds for Go only, because .NET records no RPC metric.
 
 > *Corrected 2026-12-07 (r5.1, independent review of the Go change; design r5.1 note):*
 > SV14 gains the size limit and the panic text as a third limit; B27 covers older helpers.
@@ -273,7 +277,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
 - WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B36) under "Breaking — telemetry output changes" and the
+  change (design B1–B41) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
   prerequisites"; the `url.query` exposure for applications that call otelhttp
   directly (B27) SHALL be the first Go line, marked as a security note. The upgrade order of B31 SHALL be a prominent note

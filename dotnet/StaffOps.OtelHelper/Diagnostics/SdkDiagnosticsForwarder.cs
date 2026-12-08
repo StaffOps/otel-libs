@@ -222,11 +222,12 @@ namespace StaffOps.OtelHelper.Diagnostics
                 var payload = eventData.Payload?.ToArray() ?? Array.Empty<object?>();
                 if (eventData.EventName == SchemaUrlConflictEvent)
                 {
-                    // C6: with the helper's resource on 1.43.0, this conflict usually means a resource
-                    // added after AddOtelHelper() (an app AddService declares the SDK's 1.44.0): say
-                    // so as the helper, once, with both URLs, instead of the SDK's text per merge.
+                    // C6: the helper's resource and the SDK's own (an app AddService) both declare 1.45.0,
+                    // so this conflict means a resource with another schema, usually one added after
+                    // AddOtelHelper(): say so as the helper, once, with both URLs, instead of the
+                    // SDK's text per merge.
                     sink.ReportOnce("resource:schema-url-conflict", DiagnosticLevel.Warn,
-                        "resources with different schema URLs were merged, so the resource has none (for example, a resource added after AddOtelHelper(), such as AddService in a later ConfigureResource); register it before AddOtelHelper()",
+                        "resources with different schema URLs were merged, so the resource has none (for example, a resource added after AddOtelHelper(), such as a detector in a later ConfigureResource that declares another version); register it before AddOtelHelper()",
                         ("old", payload.Length > 0 ? payload[0]?.ToString() ?? "" : ""),
                         ("updating", payload.Length > 1 ? payload[1]?.ToString() ?? "" : ""));
                     return;
@@ -236,7 +237,7 @@ namespace StaffOps.OtelHelper.Diagnostics
                     && !SdkTextSanitizer.IsPrivateRuntimeMeterNotice(eventData.EventName, payload)
                     && Format(source, eventData.EventName, eventData.Message, payload, secrets, stopping, invalidContextExpected) is { } text)
                 {
-                    sink.ReportSdk(level, source, text, SdkTextSanitizer.OnceKey(source, text));
+                    sink.ReportSdk(level, source, text, SdkTextSanitizer.OnceKey(source, text), SdkTextSanitizer.Repeated(source, text));
                 }
             }
             catch (Exception)

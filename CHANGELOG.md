@@ -5552,6 +5552,57 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **.NET: semantic conventions v1.45, OpenTelemetry 1.21 (2026-12-07, SM2 .NET part, SM6).**
+  - **Upgrade Go services before .NET services.** A trace started by .NET now
+    carries the W3C random-trace-id flag: `traceparent` ends in `03` (sampled)
+    or `02`. Go OpenTelemetry up to v1.41.0, which includes the Go helpers 0.2.0
+    and 0.2.1, rejects `03` and starts a new trace without an error, also behind
+    a newer Go service that forwards the flag. Move every Go service a .NET
+    trace can reach to the Go helper 0.3.0, or to otel ≥ v1.42.0, first.
+  - **Security:** `OpenTelemetry.Instrumentation.AspNetCore` 1.21.0 contains the
+    fix for GHSA-6xq4-gr25-qg2x: with an MVC fallback or dynamic controller
+    route that has a parameter named `page`, text from the request path (for
+    example a reset token) became the span name and `http.route`.
+  - **BREAKING:**
+    - Requires OpenTelemetry ≥ 1.21.0 and `System.Diagnostics.DiagnosticSource`
+      ≥ 11.0.0, also on `net10.0` (`NU1605` otherwise).
+    - Resource schema URL `1.45.0`; a later `AddService` no longer removes it.
+    - gRPC spans: `rpc.response.status_code` → `rpc.status_code`, also on
+      HTTP-shaped server spans, with `rpc.system.name`. A gRPC call to an
+      unknown method or service is `UNIMPLEMENTED`; with RPC server spans turned
+      on it is now ERROR with `error.type`. What a middleware answers on such a
+      route (a 401, a CORS preflight, a 500) has no gRPC status.
+    - AWS spans follow semantic conventions v1.45: `SQS.SendMessage` and
+      `SNS.Publish` are PRODUCER when they carry the context;
+      `messaging.system.name` next to `messaging.system`
+      (`OTEL_SEMCONV_STABILITY_OPT_IN=messaging` removes the old key);
+      `aws.queue_url` → `aws.sqs.queue.url`; `http.status_code` →
+      `http.response.status_code`; DynamoDB `db.system.name`; `rpc` and
+      `rpc/dup` now apply.
+    - Npgsql `db.client.connection.max` → `db.client.connection.limit`; a
+      disabled-metrics pattern on either name works.
+    - MySqlConnector: `error.type` is the MySQL error number (`1146`), not the
+      exception class. When no server answered there is no
+      `db.response.status_code`: a failed connection is `_OTHER`, a command
+      timeout of the driver is `timeout`.
+    - MySqlConnector 2.6 and 3.0 are supported. 3.0 records no exception event,
+      so the correlated log record is written from the span's status
+      description: the full message for an error of the driver, only the code
+      name (`NoSuchTable`) for an error of the server, and no stack trace. With
+      2.6 and `OTEL_SEMCONV_STABILITY_OPT_IN=database` the record is written the
+      same way, but a `MySqlException` of the driver also gives only a code name
+      (`CommandTimeoutExpired`, or `None`).
+    - `MeterProvider.ForceFlush(timeout)` returns `false` at its timeout instead
+      of waiting for the Collector.
+    - `/metrics`: duplicate series are written once. **A metric whose name
+      equals a sample of another metric is left out** (histogram `aa.hist` and
+      counter `aa.hist.sum`: rename the counter). Array labels are JSON. Each
+      loss is reported when it starts or grows, and every ten minutes while it
+      lasts.
+  - **Added:** `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` (digits only, 1 to
+    2147483647). Telemetry of other hosted services' `StartingAsync` is
+    captured.
+  - **CI:** the .NET tests run with MySqlConnector 2.6 and 3.0.
 - **Go: semantic conventions v1.45, otel v1.48.0, contrib v0.73.0 (2026-12-07, SM2 Go part, SM3, SM17).**
   - **Security: inbound query values in Go server spans.** `otelhttp` v0.73.0
     records `url.query` on server spans and redacts only `X-Amz-Signature`,

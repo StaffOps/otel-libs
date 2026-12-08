@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — design
 
-**Status**: r5.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 corrects it with what the Go part (SM2, SM3, SM17) measured. Requirements:
+**Status**: r6.2 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 corrects it with what the Go part (SM2, SM3, SM17) measured. Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Origin: A64,
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R9, R10, R12, R13.
 
@@ -12,6 +12,38 @@ repository tags of contrib v0.72.0 / v0.73.0), XSAM otelsql v0.44.0,
 go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
+
+> *Corrected 2026-12-07 (r6.2, second review of the .NET change):* the UNIMPLEMENTED rule also
+> needs `POST` and HTTP 200, because routing sets the route before authentication and CORS
+> answer (R1, B38); an application's `thread.id` no longer suppresses the MySqlConnector
+> record (R2); 2.6 with `database` gives only code names for a `MySqlException` (R3, B39).
+
+> *Corrected 2026-12-07 (r6.1, independent review of the .NET change):*
+> 1. B39 said MySqlConnector 3.0 failures have no correlated record. The status description
+>    holds the driver's message; the helper removed it without a record. It writes one now
+>    (H1). Server text and stack trace are still not available.
+> 2. The "once per metric name" rule for the listener's warnings hid a second collision (H2):
+>    `RepeatLimiter` writes a larger loss at once and repeats a lasting one every ten minutes.
+> 3. Calls to an unknown gRPC method or service got no `rpc.*` key (M1, B38).
+> 4. B33 missed that a whole metric is dropped when its name is a sample of another (M2).
+> 5. B37: a failed connection (the driver's 1042) and 2000–2999 follow the contract value
+>    table: `_OTHER`, no status code (L2).
+
+> *Corrected 2026-12-07 (r6, measured while implementing the .NET part of SM2 and SM6; the
+> same program on OpenTelemetry .NET 1.20.1 and 1.21.0):*
+> 1. SV-D1 said `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` is inherited. It is not: the .NET helper
+>    builds its metric readers itself, and a reader gets only what is passed to it (ten
+>    points went out in one request with the variable at 4). The helper passes it on now.
+> 2. SV-D1 told SM2 to keep "the foreign-schema test": there was none. It exists now.
+> 3. Two of the four tests SV-D1 expected to change do not (`FailureHelperTests.cs:763`,
+>    `SamplerPropagatorDebugTests.cs:589`): the first reads flags the helper writes, the
+>    second continues a trace that came with `01`.
+> 4. B4 does not apply to .NET: no component records an RPC metric (SV-D6).
+> 5. SV-D4 did not say that `V1_45_0` adds `rpc.system.name` next to the legacy RPC keys,
+>    against the A30 default, that `http.status_code` comes from AWSSDK.Core (so every
+>    version writes it), or that batch sends and `ReceiveMessage` stay CLIENT.
+> 6. B31 is proven on the wire; B6, B32 and B33 hold measured text; B33 missed the array
+>    labels. B37–B41 are new.
 
 > *Corrected 2026-12-07 (r5.1, independent review of the Go change):*
 > 1. SV-D14 item 3 set no size limit: redaction makes a query longer, and one request with
@@ -208,7 +240,8 @@ cited behavior identical at the latest releases (0.302.0, 0.81.1, 0.79.1,
      the flags are above 2 (`propagation/trace_context.go:107` at v1.31.0 and v1.41.0),
      so it loses `03`, the sampled traces, and accepts `02`; v1.42.0 accepts both. The
      released Go helpers 0.2.0 and 0.2.1 pin otel v1.31.0. The receiving Go service would
-     start a new trace without an error. **Inferred from the sources**; SM2 proves it.
+     start a new trace without an error. *Proven on the wire 2026-12-07 (r6; the table is in
+     tasks.md, SM2), with v1.41.0 rejecting and v1.42.0 accepting `03`.*
      A newer Go service does not stop the problem: since v1.42.0 Go keeps the flag on
      extraction and injection, and its SDK copies the parent's flags to the child
      (`sdk/trace/tracer.go:126` at v1.48.0), so .NET → Go 0.3 → Go 0.2 splits at the
@@ -219,21 +252,36 @@ cited behavior identical at the latest releases (0.302.0, 0.81.1, 0.79.1,
    - **Package floor (J2-M1, B18).** An application that pins
      `System.Diagnostics.DiagnosticSource` 10.x gets NU1605, also on net10.0.
    - **Metric batches.** `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` is now read by the SDK:
-     inherited (principle 7), one README line, as in Go.
+     *corrected 2026-12-07 (r6):* into `MetricReaderOptions`, not into a reader built with
+     its constructor, as the helper does. The helper passes `MaxExportBatchSize` to the OTLP
+     and console readers and copies it to the named options of the histogram path
+     (`MetricsSetup.cs`); the SDK parses the value and warns about an invalid one.
    - **Start (B32).** The hosted providers start in `StartingAsync`, so before the
      application's hosted services. SM2 re-runs the start-up order, diagnostics and
-     `/metrics` listener tests.
+     `/metrics` listener tests. *Measured (r6):* a span of another service's `StartingAsync`
+     was lost on 1.20.1 and is exported now, whatever the registration order.
    - **Flush and export timeouts (B32).** A shorter flush or export timeout now cancels
      the OTLP request in flight. SM2 re-runs the shutdown, timeout and redirect tests
-     (ADR-013: the helper's own `HttpClient`).
+     (ADR-013: the helper's own `HttpClient`). *Measured (r6)* with a receiver that answers
+     after 3 s and a timeout of 500 ms: `MeterProvider.ForceFlush` went from 3 s and `true` to
+     0.5 s and `false`, with a warning; the tracer flush and both `Shutdown` calls already
+     returned at 0.5 s. The cancellation goes through the helper's client.
    - **Prometheus listener (B33).** It drops duplicate series and changes the `# UNIT`
      lines. SM2 diffs a scrape before and after and runs the parity scrape cases.
+     *Measured (r6):* B33. The exporter warns on **every** scrape, naming only the first
+     dropped metric and the total. *Corrected 2026-12-07 (r6.1, H2):* the helper writes the line at once
+     when the total is above the highest one written, and else every ten minutes while the
+     loss lasts, at most 12 lines in the first hour per key and 6 after it (`RepeatLimiter`);
+     the same for dropped families, HELP and UNIT lines.
    - **Security.** `.Instrumentation.AspNetCore` passes 1.20.2, which fixes
-     GHSA-6xq4-gr25-qg2x: a security line in the CHANGELOG.
+     GHSA-6xq4-gr25-qg2x: a security line in the CHANGELOG. *Reproduced (r6)* with
+     `MapFallbackToController("{**page}", …)`: 1.20.1 named the span
+     `GET users/alice@example.com/reset/RESETTOKEN`, 1.21.0 names it `GET`.
    - **Tests likely to change**: `dotnet/demo/Tests/ApiFlowTests.cs:55`,
      `FailureHelperTests.cs:763`, `SamplerPropagatorDebugTests.cs:589,816`. They expect
      the flags `01`. They move to "sampled bit set", not to a fixed `03`: a trace id that
-     came from a parent without the flag still goes out as `01`.
+     came from a parent without the flag still goes out as `01`. *(r6: only the first and the
+     last of them changed.)*
 3. Go moves everything in one step (owner, Q13, 2026-12-07):
    `go.opentelemetry.io/otel` and the SDK modules v1.48.0 (needed for
    `semconv/v1.45.0`), `stdoutlog` v1.48.0 (now stable), the OTLP log exporters
@@ -411,7 +459,13 @@ Mechanisms:
   AspNetCore activities (`OnEnd`, before the export processor) and adds
   `rpc.status_code` where only `grpc.status_code` exists; SM6 measures which
   component records .NET RPC duration metrics and with which key, then renames
-  where the helper owns the instrument or records the gap (B4).
+  where the helper owns the instrument or records the gap (B4). *Measured 2026-12-07 (r6):*
+  none does: of the 72 instruments published in a process that serves and makes gRPC calls,
+  no meter or instrument name holds `rpc`, with grpc-dotnet 2.62.0 and 2.85.0. HTTP-shaped
+  server spans (no upstream gRPC key) also get `rpc.system.name=grpc`, which SV2 requires.
+  *Added (r6.1, M1):* grpc-dotnet's endpoints for unknown methods and services write no gRPC
+  tag; the route (`:grpcunimplemented}`), on a `POST` that ended with HTTP 200, gives `UNIMPLEMENTED`, with ERROR and `error.type` only
+  when the upstream key is on, as for a handler's UNIMPLEMENTED.
 - **Python (S-M7).** The gRPC span wrapper (`_grpc_status.py:76-126`, today
   wraps `end` only) also filters start attributes and `set_attribute(s)`
   calls: it writes `rpc.status_code` (name from the int via the
@@ -481,7 +535,17 @@ names, kinds and keys against the A30 rulings and normalizes differences in
 the processor; it maps `http.status_code` → `http.response.status_code` and
 `aws.queue_url` → `aws.sqs.queue.url` where V1_45_0 still writes them; V1_45_0
 has no dup mode, so the .NET processor writes `messaging.system` itself by the
-same rule (M10).
+same rule (M10). *Measured 2026-12-07 (r6), with the normalization:* `V1_45_0` adds
+`rpc.system.name` to the legacy RPC keys, so the processor applies the A30 rule
+(`rpc`, `rpc/dup`, default legacy only), which .NET did not have; DynamoDB still has only
+`db.system=dynamodb`, so the processor adds `db.system.name=aws.dynamodb`; the queue URL is
+already `aws.sqs.queue.url` (the mapping serves an application that registered the
+instrumentation first); `http.status_code` is AWSSDK.Core's, on failed calls, with 0 when
+there was no response (dropped); SQS spans get `server.port` from the queue URL. Names match
+A30 except `S3.GetObjectMetadata`. **Kinds:** `SQS.SendMessage` and `SNS.Publish` are PRODUCER
+when the span's context went into the message, else CLIENT; `SendMessageBatch`,
+`PublishBatch` and `ReceiveMessage` are CLIENT where A30 says PRODUCER and CONSUMER. A
+processor cannot change the kind of an `Activity`: recorded gap.
 
 **Justification.** Semconv says existing instrumentations SHOULD NOT change
 the default messaging version before the conventions are stable
@@ -1277,9 +1341,9 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B1 | Resource schema URL `1.43.0` → `1.45.0` | all | `schema_url` filters | `…/schemas/1.45.0` |
 | B2 | `rpc.response.status_code` → `rpc.status_code` | Go, .NET | `{span.rpc.response.status_code="NOT_FOUND"}` | `{span.rpc.status_code="NOT_FOUND"}` |
 | B3 | gRPC spans gain `rpc.status_code`, `rpc.system.name`; `rpc` mode removes the legacy keys and makes `rpc.method` fully qualified | Python, Node.js | `{span.rpc.grpc.status_code=5}` | `{span.rpc.status_code="NOT_FOUND"}` (all four) |
-| B4 | RPC metric label `rpc_response_status_code` → `rpc_status_code`. Go: `rpc/old` and `rpc/dup` no longer bring back `rpc.server.duration` / `rpc.client.duration` (ms) or the old span keys (SV-D15) | Go, .NET (per SM6) | `…{rpc_response_status_code=…}` | `…{rpc_status_code=…}` |
+| B4 | RPC metric label `rpc_response_status_code` → `rpc_status_code` (*r6:* not .NET, which has no RPC metric). Go: `rpc/old` and `rpc/dup` no longer bring back `rpc.server.duration` / `rpc.client.duration` (ms) or the old span keys (SV-D15) | Go, .NET (per SM6) | `…{rpc_response_status_code=…}` | `…{rpc_status_code=…}` |
 | B5 | AWS spans gain `messaging.system.name` (`aws.sqs`, `aws.sns`); `messaging.system` by the SV-D3 rule | Go, Python, Node.js, .NET | `{span.messaging.system="aws_sqs"}` | `{span.messaging.system.name="aws.sqs"}` |
-| B6 | .NET AWS on `V1_45_0` (kinds, keys per SM6); `http.status_code`, `aws.queue_url` mapped | .NET | per SM6 | per SM6 |
+| B6 | .NET AWS on `V1_45_0`, *measured (r6)*: `SQS.SendMessage` / `SNS.Publish` CLIENT → PRODUCER; SQS and SNS spans gain `messaging.destination.name`, `.operation.name`, `.operation.type`, `.message.id`, `.batch.message_count`, `aws.sns.topic.arn`, SQS `server.address` / `server.port`; `aws.queue_url` → `aws.sqs.queue.url`; `http.status_code` → `http.response.status_code` (absent without a response); DynamoDB gains `db.system.name`; the tokens `rpc` and `rpc/dup` now act on AWS spans | .NET | `{kind=client && name="SQS.SendMessage"}`; `{span.aws.queue_url=~".+"}`; `{span.http.status_code=404}` | `{kind=producer && name="SQS.SendMessage"}`; `{span.aws.sqs.queue.url=~".+"}`; `{span.http.response.status_code=404}` |
 | B7 | Pool `db.client.connection.max` → `.limit` | Node.js, .NET | `db_client_connection_max` | `db_client_connection_limit` |
 | B8 | Python helper-attached pool metric follows the installed contrib (`connections.usage` < 0.67b0, `connection.count` ≥ 0.67b0) | Python | version-dependent | version-dependent |
 | B9 | Go SQL exemplars name the DB CLIENT span; value = span duration | Go | — | exemplar opens the query |
@@ -1305,11 +1369,16 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B29 | With the HTTP opt-in metrics on: a new metric `http.client.active_requests` (series per method, `server.address`, `server.port`) | Go | — | `OTEL_HELPER_DISABLED_METRICS=http.client.active_requests` removes it |
 | B30 | Responses sent with `io.Copy` (`ReadFrom`): `http.response.body.size` (span, and metric when on) now counts the copied bytes, and the status is the 200 sent with the first byte, where a later ignored `WriteHeader(500)` used to be recorded with its `error.type` | Go | sizes of 0 or too low | real sizes |
 | B31 | **Upgrade Go before .NET.** .NET sends `traceparent` flags `03` (sampled) or `02`; Go otel ≤ v1.41.0 (Go helper 0.2.x, any Go service pinned there) rejects `03` and starts a new trace, directly behind .NET or further down the same trace | .NET → Go | a trace that ends at the Go service | Go helper 0.3.0, or otel ≥ v1.42.0, in every Go service the trace reaches |
-| B32 | Providers start in `StartingAsync`; a short flush or export timeout cancels the OTLP request in flight | .NET | — | per SM2 |
-| B33 | `/metrics`: duplicate series dropped, `# UNIT` lines changed | .NET | per SM2 diff | per SM2 diff |
+| B32 | Providers start in `StartingAsync`, so telemetry of other services' `StartingAsync` is exported (it was lost); *measured (r6)*: `MeterProvider.ForceFlush(timeout)` returns `false` at its timeout and cancels the request, where it waited for the answer and returned `true` | .NET | — | — |
+| B33 | `/metrics`, *measured (r6)*: of two series with the same name and labels one is written, with a warning (both were, and a scraper rejects the response); *(r6.1)* **a metric whose name is a sample of another one is left out** (histogram `aa.hist`, counter `aa.hist.sum`), with a warning; no `# UNIT` line when the name does not end in the unit; array and map labels as JSON and `byte[]` as Base64, so those series restart; the order of the labels in a line | .NET | `{ids="System.Int32[]"}` | `{ids="[1,2]"}` |
 | B34 | *(r5)* `/metrics`: attribute keys that collide once sanitized (`a.b`, `a_b`) are joined in the order of the original keys, not sorted by value, on data points and `target_info` | Go; Python and Node.js with SM4, SM5 (.NET already does) | `a.b="y"`, `a_b="x"`: `{a_b="x;y"}` | `{a_b="y;x"}` |
 | B35 | *(r5)* Attributes added to the client Labeler while the request runs reach that request's `http.client.request.duration` (the helper no longer copies the Labeler at the start): new labels, so possibly more series | Go | — | — |
 | B36 | *(r5)* Go consumers move to `prometheus/client_golang` v1.25.0 | Go | — | — |
+| B37 | *(r6)* MySqlConnector 2.6: `error.type` is the MySQL error number (owner, Q6), on the span and on `db.client.operation.duration`; `db.response.status_code` on the span is text, not an integer; a failed connection (the driver's 1042) and 2000–2999 are `_OTHER` without a status code *(r6.1)*; a driver command timeout is `timeout` without a status code (was the class and `-1`) | .NET | `{error_type="MySqlConnector.MySqlException"}` | `{error_type="1146"}` |
+| B38 | *(r6)* HTTP-shaped gRPC server spans (no upstream gRPC key) gain `rpc.status_code` and `rpc.system.name`; *(r6.1)* so do the spans of unknown methods and services that gRPC answered, in both modes (`UNIMPLEMENTED`; not a 401, a CORS preflight or a 500 of a middleware), which become ERROR with `error.type` when the key is on; a query that tells gRPC from HTTP by the absence of `rpc.*` changes | .NET | — | `{span.rpc.status_code="NOT_FOUND"}` |
+| B39 | *(r6, corrected r6.1)* MySqlConnector **3.0**, when the application moves to it: no `exception` event and no `db.statement`. The correlated ADR-014 record stays, written from the status description: the message for a driver error, only the code name (`NoSuchTable`) for a server error, no stack trace. The same for 2.6 with `OTEL_SEMCONV_STABILITY_OPT_IN=database`, where a driver error also gives only a code name (`CommandTimeoutExpired`, or `None`). The helper supports 2.6 and 3.0 | .NET | `exception.stacktrace` and the server text in the `StaffOps.OtelHelper.Database` record | log the exception where it is caught |
+| B40 | *(r6)* `OpenTelemetry.Instrumentation.AWS` 1.21: the context goes into a copy of the message attributes; after a send `request.MessageAttributes` is another instance, and the application's dictionary is not changed *(read in the sources)* | .NET | code that reads the injected `traceparent` from its own dictionary | `request.MessageAttributes` |
+| B41 | *(r6)* Upstream changes the helper passes through, *read in the changelogs, not measured*: a span status description is cut at `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`; `OTEL_DIAGNOSTICS.json` writes rolling `otel-dotnet-*.log` files; the console exporter writes arrays as nested JSON and `byte[]` as Base64 | .NET | — | — |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to

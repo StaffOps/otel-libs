@@ -15,7 +15,8 @@ namespace StaffOps.OtelHelper.Metrics
     /// <see cref="MeterName"/> with the semantic-convention buckets, from the activity's own tags:
     /// <c>db.system.name</c>, <c>db.namespace</c>, <c>server.address</c>, <c>server.port</c> (the
     /// driver's default port when it omits it on TCP), and on a failure <c>error.type</c> (the
-    /// driver's value, else <c>_OTHER</c>) and <c>db.response.status_code</c>. Never
+    /// driver's value, for MySQL the error number (<see cref="Tracing.DbSpanRules.MySqlError"/>), else
+    /// <c>_OTHER</c>) and <c>db.response.status_code</c>. Never
     /// <c>db.operation.name</c>, <c>db.query.summary</c> or <c>db.query.text</c> (owner rulings
     /// 2026-12-01). The driver's own duration instrument is dropped (<see cref="DbMetricViews"/>).
     /// <para>
@@ -37,7 +38,7 @@ namespace StaffOps.OtelHelper.Metrics
     /// root whose trace id can appear in the driver's own logs but is never exported.
     /// </para>
     /// <para>
-    /// MySqlConnector 2.6 sets the status and <c>error.type</c> of a command that fails while its
+    /// MySqlConnector 2.6 (fixed in 3.0, which tags before it stops) sets the status and <c>error.type</c> of a command that fails while its
     /// reader starts after stopping the activity (<c>MySqlDataReader.InitAsync</c> disposes the
     /// reader, then <c>CommandExecutor</c>'s catch tags it). A MySqlConnector activity that stops
     /// without an error status is therefore recorded later (<see cref="Grace"/>) from a timer that
@@ -570,8 +571,16 @@ namespace StaffOps.OtelHelper.Metrics
 
             if (Failed(activity))
             {
-                tags.Add("error.type", Text(activity, "error.type") ?? "_OTHER");
-                if (Text(activity, "db.response.status_code") is { } code)
+                var errorType = Text(activity, "error.type");
+                var code = Text(activity, "db.response.status_code");
+                // The span rule's value also here: a deferred point can be recorded before the exporter's pass.
+                if (system == "mysql" && code is not null && Tracing.DbSpanRules.MySqlError(code) is var (mysqlType, mysqlCode))
+                {
+                    (errorType, code) = (mysqlType, mysqlCode);
+                }
+
+                tags.Add("error.type", errorType ?? "_OTHER");
+                if (code is not null)
                 {
                     tags.Add("db.response.status_code", code);
                 }

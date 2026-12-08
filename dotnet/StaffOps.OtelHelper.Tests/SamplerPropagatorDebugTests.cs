@@ -813,7 +813,8 @@ public sealed class SamplerPropagatorDebugTests : IDisposable
                 break;
             default:
                 Assert.DoesNotContain(TraceId.ToHexString(), Assert.Single(sent));
-                Assert.EndsWith("-01", sent[0]);
+                // Sampled. DiagnosticSource 11 also sets the W3C random-trace-id flag (2) on a trace it starts.
+                Assert.Equal(1, Convert.ToInt32(sent[0][^2..], 16) & 1);
                 break;
         }
     }

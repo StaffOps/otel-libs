@@ -43,9 +43,10 @@ namespace StaffOps.OtelHelper.Diagnostics
 
         /// <summary>
         /// Writes a forwarded SDK record: the text is redacted, cut at the scan limit and escaped;
-        /// with <paramref name="onceKey"/>, at most once per sink.
+        /// with <paramref name="onceKey"/>, at most once per sink; with <paramref name="repeated"/>, as often
+        /// as <see cref="RepeatLimiter"/> allows.
         /// </summary>
-        void ReportSdk(DiagnosticLevel level, string source, string text, string? onceKey = null);
+        void ReportSdk(DiagnosticLevel level, string source, string text, string? onceKey = null, RepeatedLine? repeated = null);
     }
 
     /// <summary>Default <see cref="IOtelHelperDiagnostics"/>: a writer (standard error by default) plus per-sink "once" keys.</summary>
@@ -56,11 +57,13 @@ namespace StaffOps.OtelHelper.Diagnostics
         private readonly Func<TextWriter> _writer;
         private readonly HashSet<string> _once = new(StringComparer.Ordinal);
         private readonly object _gate = new();
+        private readonly RepeatLimiter _repeats;
 
-        /// <summary>A sink writing to <paramref name="writer"/>, resolved at each write (default: the current <see cref="Console.Error"/>).</summary>
-        internal OtelHelperDiagnostics(Func<TextWriter>? writer = null)
+        /// <summary>A sink writing to <paramref name="writer"/>, resolved at each write (default: the current <see cref="Console.Error"/>); <paramref name="time"/> is the clock of the repeated SDK lines.</summary>
+        internal OtelHelperDiagnostics(Func<TextWriter>? writer = null, TimeProvider? time = null)
         {
             _writer = writer ?? (() => Console.Error);
+            _repeats = new RepeatLimiter(time ?? TimeProvider.System);
         }
 
         /// <summary>The sink for diagnostics produced before a service provider exists (registration time).</summary>
@@ -100,16 +103,13 @@ namespace StaffOps.OtelHelper.Diagnostics
             return true;
         }
 
-        public void ReportSdk(DiagnosticLevel level, string source, string text, string? onceKey = null)
+        public void ReportSdk(DiagnosticLevel level, string source, string text, string? onceKey = null, RepeatedLine? repeated = null)
         {
-            if (onceKey is not null)
+            lock (_gate)
             {
-                lock (_gate)
+                if ((onceKey is not null && !_once.Add(onceKey)) || (repeated is { } occurrence && !_repeats.ShouldWrite(occurrence)))
                 {
-                    if (!_once.Add(onceKey))
-                    {
-                        return;
-                    }
+                    return;
                 }
             }
 

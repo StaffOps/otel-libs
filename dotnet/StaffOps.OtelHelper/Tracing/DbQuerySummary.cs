@@ -4,7 +4,7 @@ namespace StaffOps.OtelHelper.Tracing
 {
     /// <summary>
     /// Query summary and span name of SQL query spans (contract design D16, amendment of
-    /// 2026-12-01, task A57; semantic conventions v1.43 database spans). A query span is named
+    /// 2026-12-01, task A57; semantic conventions v1.45 database spans, unchanged since v1.43). A query span is named
     /// <c>{db.query.summary}</c> — its operations and targets in order, as written, at most 255
     /// characters, never cut inside a part; without a summary, the target, else
     /// <c>db.system.name</c>. The text is never used for <c>db.operation.name</c> or

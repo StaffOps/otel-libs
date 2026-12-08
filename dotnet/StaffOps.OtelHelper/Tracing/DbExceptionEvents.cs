@@ -9,7 +9,7 @@ namespace StaffOps.OtelHelper.Tracing
     /// <c>exception.stacktrace</c> go to one correlated log record. <see cref="Activity"/> has no API to
     /// remove or replace an event, and the OTLP serializer reads <see cref="Activity.EnumerateEvents"/>
     /// directly, so the event list is rebuilt through the private field <c>_events</c> (present in
-    /// System.Diagnostics.DiagnosticSource 5.0 through 10.0; canary test). Without that field nothing
+    /// System.Diagnostics.DiagnosticSource 5.0 through 11.0; canary test). Without that field nothing
     /// is changed and the caller reports it (fail loud; the detail then stays on the span).
     /// </summary>
     internal static class DbExceptionEvents

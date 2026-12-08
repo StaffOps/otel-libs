@@ -26,9 +26,11 @@ namespace StaffOps.OtelHelper
         /// <summary>
         /// The semantic-conventions schema the helper's resource declares: one literal in every
         /// language (contract design D1 row "telemetry.sdk.* and the resource schema URL"). The
-        /// SDK 1.20 default builder declares 1.44.0; bumping this is a contract change.
+        /// SDK 1.21 default builder and <c>AddService</c> declare the same 1.45.0, so an application's
+        /// <c>AddService</c> is no schema conflict; bumping this is a contract change, made together with
+        /// the core packages (specs/semconv-v1.45 SV-D1).
         /// </summary>
-        internal const string SchemaUrl = "https://opentelemetry.io/schemas/1.43.0";
+        internal const string SchemaUrl = "https://opentelemetry.io/schemas/1.45.0";
 
         private static readonly IReadOnlyList<KeyValuePair<string, object>> TelemetrySdk =
             ResourceBuilder.CreateEmpty().AddTelemetrySdk().Build().Attributes.ToArray();
@@ -58,7 +60,7 @@ namespace StaffOps.OtelHelper
                 // An earlier AddDetector(sp => …) factory detector cannot be built before the
                 // provider sets the service provider: keep everything and add the helper's
                 // attributes last (later wins), without clearing (D-NET7). No schema URL: the
-                // kept SDK resources declare theirs (1.44.0), and a different one would be a merge conflict.
+                // kept SDK resources declare theirs, the same 1.45.0, and it survives the merge.
                 var unresolvedEnvironment = resolved.Environment is null
                     ? "; deployment.environment.name is not set by the helper, so a value (also a blank one) from the SDK's own OTEL_RESOURCE_ATTRIBUTES parse stays"
                     : "";

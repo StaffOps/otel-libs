@@ -65,7 +65,7 @@ namespace StaffOps.OtelHelper
         /// Compares each built provider's resource with what the helper set for its signal and
         /// warns once naming the signals and the changed keys: a <c>ConfigureResource</c> or
         /// <c>SetResourceBuilder</c> registered after <c>AddOtelHelper()</c> runs after the helper
-        /// (SDK 1.20.1 has no later hook). Called at host start, after the providers are built.
+        /// (SDK 1.21.0 has no later hook). Called at host start, after the providers are built.
         /// </summary>
         internal void CheckBuiltResources(IReadOnlyDictionary<string, Resource?> built, ResolvedTelemetry resolved, Diagnostics.IOtelHelperDiagnostics diagnostics)
         {

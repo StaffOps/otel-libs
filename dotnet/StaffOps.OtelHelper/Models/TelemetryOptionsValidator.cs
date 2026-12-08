@@ -109,7 +109,7 @@ namespace StaffOps.OtelHelper
             }
         }
 
-        /// <summary>The value types <c>OpenTelemetry.Resources.Resource</c> accepts (<c>Resource.SanitizeValue</c>, SDK 1.20).</summary>
+        /// <summary>The value types <c>OpenTelemetry.Resources.Resource</c> accepts (<c>Resource.SanitizeValue</c>, SDK 1.21).</summary>
         private static bool IsResourceValue(object? value) => value is string or bool or double or long or int or short or float
             or string[] or bool[] or double[] or long[] or int[] or short[] or float[];
 

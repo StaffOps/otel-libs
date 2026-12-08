@@ -34,7 +34,7 @@ public sealed class DatabaseFactAttribute : FactAttribute
 
 /// <summary>
 /// Task C14a against real servers (compose <c>sql-postgres</c>, <c>sql-mysql</c>; throwaway
-/// credentials): Npgsql 10.0.3 and MySqlConnector 2.6.2 spans through <c>AddOtelHelper</c> +
+/// credentials): Npgsql 10.0.3 and MySqlConnector 2.6.2 (and 3.0.0, second leg) spans through <c>AddOtelHelper</c> +
 /// <c>AddOtelHelperSql</c>, after the sanitizer. Each test asserts what the driver emits upstream
 /// (attribute keys at the pinned version) and that no literal, password or error text of the
 /// statement reaches a span attribute or the status.
@@ -76,7 +76,7 @@ public sealed class SqlDriverIntegrationTests
         return record;
     }
 
-    private static ServiceProvider Build(Capture capture, List<MetricSnapshot> metrics, LogCapture? logs = null, List<Activity>? exportedSpans = null, string? parentSource = null)
+    private static ServiceProvider Build(Capture capture, List<MetricSnapshot> metrics, LogCapture? logs = null, List<Activity>? exportedSpans = null, string? parentSource = null, BaseProcessor<Activity>? enricher = null)
     {
         var services = new ServiceCollection();
         services.AddSingleton<IOtelHelperDiagnostics>(new TestDiagnostics().Sink);
@@ -89,6 +89,11 @@ public sealed class SqlDriverIntegrationTests
         });
         services.AddOtelHelperSql();
         services.ConfigureOpenTelemetryTracerProvider(b => b.AddProcessor(capture));
+        if (enricher is not null)
+        {
+            services.ConfigureOpenTelemetryTracerProvider(b => b.AddProcessor(enricher));
+        }
+
         if (parentSource is not null)
         {
             services.ConfigureOpenTelemetryTracerProvider(b => b.AddSource(parentSource));
@@ -275,6 +280,136 @@ public sealed class SqlDriverIntegrationTests
         Assert.Contains(points, p => Equals(p.GetValueOrDefault("error.type"), "42P01") && Equals(p.GetValueOrDefault("db.response.status_code"), "42P01"));
     }
 
+    /// <summary>
+    /// The suite runs with MySqlConnector 2.6 (the supported floor) and, in a second leg, with 3.0 (compose
+    /// <c>MYSQLCONNECTOR_VERSION</c>, <c>dotnet/TESTS.md</c>), which removed the legacy conventions.
+    /// </summary>
+    private static readonly bool DriverV3 = typeof(MySqlConnection).Assembly.GetName().Version!.Major >= 3;
+
+    /// <summary>The statement key MySqlConnector itself writes by default.</summary>
+    private static readonly string TextKey = DriverV3 ? "db.query.text" : "db.statement";
+
+    /// <summary>The one ADR-014 record of a span without an exception event: correlated, with the description as the message.</summary>
+    private static void AssertDescriptionLog(LogCapture logs, Activity span, string message, string type)
+    {
+        var record = Assert.Single(logs.Records, r => r.Category == "StaffOps.OtelHelper.Database" && r.SpanId == span.SpanId);
+        Assert.Equal(span.TraceId, record.TraceId);
+        Assert.Equal(message, record.Body);
+        Assert.Equal(message, record.Attributes.FirstOrDefault(a => a.Key == "exception.message").Value);
+        Assert.Equal(type, record.Attributes.FirstOrDefault(a => a.Key == "exception.type").Value);
+        Assert.DoesNotContain(record.Attributes, a => a.Key == "exception.stacktrace");
+        Assert.Null(span.StatusDescription);
+        Assert.Empty(span.Events);
+    }
+
+    /// <summary>
+    /// Failures no server answered, with both driver versions: the detail (the unsupported-type message holds
+    /// the parameter's value) leaves the span and is in exactly one correlated record per span.
+    /// A refused connection is no server status: <c>_OTHER</c>, no status code (contract D16 value table).
+    /// </summary>
+    [DatabaseFact("SQL_TEST_MYSQL")]
+    public Task MySqlConnector_Client_Failures_Keep_Their_Detail_In_One_Record() => ClientFailuresAsync(enrich: false);
+
+    /// <summary>The same with an application processor that writes the semantic-convention <c>thread.id</c> in <c>OnStart</c>.</summary>
+    [DatabaseFact("SQL_TEST_MYSQL")]
+    public Task MySqlConnector_Client_Failures_Keep_Their_Detail_With_A_Thread_Id_Enricher() => ClientFailuresAsync(enrich: true);
+
+    private sealed class ThreadIdEnricher : BaseProcessor<Activity>
+    {
+        public override void OnStart(Activity data) => data.SetTag("thread.id", Environment.CurrentManagedThreadId);
+    }
+
+    private static async Task ClientFailuresAsync(bool enrich)
+    {
+        var (host, port, user, password, database) = Url("SQL_TEST_MYSQL");
+        var capture = new Capture();
+        var logs = new LogCapture();
+        using (var provider = Build(capture, new List<MetricSnapshot>(), logs, enricher: enrich ? new ThreadIdEnricher() : null))
+        {
+            var cs = new MySqlConnectionStringBuilder
+            {
+                Server = host, Port = (uint)port, UserID = user, Password = password, Database = database,
+                SslMode = MySqlSslMode.None, ConnectionTimeout = 10, Pooling = false, CancellationTimeout = -1,
+            };
+            await using (var connection = new MySqlConnection(cs.ConnectionString))
+            {
+                await connection.OpenAsync();
+                await using var undefined = new MySqlCommand("SELECT @h1_missing", connection);
+                await Assert.ThrowsAsync<MySqlException>(() => undefined.ExecuteScalarAsync());
+                await using var unsupported = new MySqlCommand("SELECT 1, @p", connection);
+                unsupported.Parameters.AddWithValue("@p", new Version(91, 92, 93, 94));
+                await Assert.ThrowsAsync<NotSupportedException>(() => unsupported.ExecuteScalarAsync());
+                await using var slow = new MySqlCommand("SELECT SLEEP(30)", connection) { CommandTimeout = 1 };
+                await Assert.ThrowsAsync<MySqlException>(() => slow.ExecuteScalarAsync());
+            }
+
+            var refused = new MySqlConnectionStringBuilder(cs.ConnectionString) { Server = "127.0.0.1", Port = (uint)TestPorts.FreeTcpPort() };
+            await using (var connection = new MySqlConnection(refused.ConnectionString))
+            {
+                await Assert.ThrowsAsync<MySqlException>(() => connection.OpenAsync());
+            }
+
+            provider.GetRequiredService<TracerProvider>().ForceFlush();
+            provider.GetRequiredService<OpenTelemetry.Logs.LoggerProvider>().ForceFlush();
+        }
+
+        var failed = capture.Ended.Where(s => s.Source.Name == "MySqlConnector" && s.Status == ActivityStatusCode.Error).ToList();
+        Assert.Equal(4, failed.Count);
+        Assert.DoesNotContain("91.92.93.94", Texts(failed), StringComparison.Ordinal);
+        Assert.Equal(4, logs.Records.Count(r => r.Category == "StaffOps.OtelHelper.Database"));
+        foreach (var (errorType, type, message) in new[]
+        {
+            ("MySqlConnector.MySqlException", "MySqlConnector.MySqlException", "Parameter '@h1_missing' must be defined"),
+            ("System.NotSupportedException", "System.NotSupportedException", "Value: 91.92.93.94"),
+            ("timeout", "MySqlConnector.MySqlException", "The Command Timeout expired"),
+            ("_OTHER", "MySqlConnector.MySqlException", DriverV3 ? "UnableToConnectToHost" : "Unable to connect to any of the specified MySQL hosts"),
+        })
+        {
+            var span = Assert.Single(failed, s => Equals(s.GetTagItem("error.type"), errorType));
+            Assert.Null(span.StatusDescription);
+            Assert.Null(span.GetTagItem("db.response.status_code"));
+            var record = Assert.Single(logs.Records, r => r.Category == "StaffOps.OtelHelper.Database" && r.SpanId == span.SpanId);
+            Assert.Equal(span.TraceId, record.TraceId);
+            Assert.StartsWith(message.StartsWith("Value", StringComparison.Ordinal) ? "Parameter type Version is not supported" : message, record.Body, StringComparison.Ordinal);
+            Assert.Contains(message, record.Body, StringComparison.Ordinal);
+            Assert.Equal(type, record.Attributes.FirstOrDefault(a => a.Key == "exception.type").Value);
+            Assert.Equal(!DriverV3, record.Attributes.Any(a => a.Key == "exception.stacktrace"));
+        }
+    }
+
+    /// <summary>A command timeout raised by the driver is no server status: <c>timeout</c>, without a status code, on both driver versions.</summary>
+    [DatabaseFact("SQL_TEST_MYSQL")]
+    public async Task MySqlConnector_Command_Timeout_Is_Error_Type_Timeout()
+    {
+        var (host, port, user, password, database) = Url("SQL_TEST_MYSQL");
+        var capture = new Capture();
+        var metrics = new List<MetricSnapshot>();
+        using (var provider = Build(capture, metrics))
+        {
+            // CancellationTimeout -1: the driver closes the connection at the timeout instead of sending
+            // KILL QUERY, after which the server would answer with its own error 1317.
+            var cs = new MySqlConnectionStringBuilder
+            {
+                Server = host, Port = (uint)port, UserID = user, Password = password, Database = database,
+                SslMode = MySqlSslMode.None, ConnectionTimeout = 10, CancellationTimeout = -1, Pooling = false,
+            };
+            await using var connection = new MySqlConnection(cs.ConnectionString);
+            await connection.OpenAsync();
+            await using var slow = new MySqlCommand("SELECT SLEEP(30)", connection) { CommandTimeout = 1 };
+            var error = await Assert.ThrowsAnyAsync<MySqlException>(() => slow.ExecuteScalarAsync());
+            Assert.Equal(MySqlErrorCode.CommandTimeoutExpired, error.ErrorCode);
+            provider.GetRequiredService<TracerProvider>().ForceFlush();
+            provider.ForceFlushOtelHelper();
+            provider.GetRequiredService<MeterProvider>().ForceFlush();
+        }
+
+        var span = Assert.Single(capture.Ended, s => s.Source.Name == "MySqlConnector" && Equals(s.GetTagItem(TextKey), "SELECT SLEEP(?)"));
+        Assert.Equal(ActivityStatusCode.Error, span.Status);
+        Assert.Equal("timeout", span.GetTagItem("error.type"));
+        Assert.Null(span.GetTagItem("db.response.status_code"));
+        Assert.Contains(DurationPoints(metrics), p => Equals(p.GetValueOrDefault("error.type"), "timeout") && !p.ContainsKey("db.response.status_code"));
+    }
+
     [DatabaseFact("SQL_TEST_MYSQL")]
     public async Task MySqlConnector_Spans_Are_Sanitized_And_Metrics_Exported()
     {
@@ -326,9 +461,10 @@ public sealed class SqlDriverIntegrationTests
             // Dispose, then CommandExecutor's catch): a processor after the helper's sees the
             // description (residual for application processors). The helper's OTLP exporter sanitizes
             // each batch again; it has not exported yet (batch delay 5 s), and does at shutdown below.
-            var late = Assert.Single(capture.Ended, s => Equals(s.GetTagItem("db.statement"), "SELECT * FROM missing_c14a WHERE a = ?"));
-            Assert.Equal("NoSuchTable", late.StatusDescription);
-            Assert.Contains(late.Events, e => e.Name == "exception" && e.Tags.Any(t => t.Key == "exception.message"));
+            // 3.0 sets the status first, so the helper's processor already cleaned it, and has no event.
+            var late = Assert.Single(capture.Ended, s => Equals(s.GetTagItem(TextKey), "SELECT * FROM missing_c14a WHERE a = ?"));
+            Assert.Equal(DriverV3 ? null : "NoSuchTable", late.StatusDescription);
+            Assert.Equal(!DriverV3, late.Events.Any(e => e.Name == "exception" && e.Tags.Any(t => t.Key == "exception.message")));
 
             provider.GetRequiredService<TracerProvider>().ForceFlush();
             provider.GetRequiredService<OpenTelemetry.Logs.LoggerProvider>().ForceFlush();
@@ -336,9 +472,11 @@ public sealed class SqlDriverIntegrationTests
         }
 
         var spans = capture.Ended.Where(a => a.Source.Name == "MySqlConnector").ToList();
-        // MySqlConnector's default without OTEL_SEMCONV_STABILITY_OPT_IN: the legacy conventions only
-        // (db.system, db.statement; no db.system.name): the helper adds the new keys.
-        var query = Assert.Single(spans, s => Equals(s.GetTagItem("db.statement"), "SELECT ?, ?, ? "));
+        // MySqlConnector 2.6's default without OTEL_SEMCONV_STABILITY_OPT_IN: the legacy conventions only
+        // (db.system, db.statement; no db.system.name): the helper adds the new keys. 3.0 writes the stable
+        // keys only: the helper adds db.system (as for Npgsql), not db.statement.
+        var query = Assert.Single(spans, s => Equals(s.GetTagItem(TextKey), "SELECT ?, ?, ? "));
+        Assert.Equal(DriverV3 ? null : "SELECT ?, ?, ? ", query.GetTagItem("db.statement"));
         Assert.Equal("mysql", query.GetTagItem("db.system"));
         Assert.Equal("mysql", query.GetTagItem("db.system.name")); // added by the helper, with db.query.text
         Assert.Equal("SELECT ?, ?, ? ", query.GetTagItem("db.query.text"));
@@ -350,14 +488,28 @@ public sealed class SqlDriverIntegrationTests
         Assert.Equal("SELECT", query.DisplayName); // task A57: db.query.summary
         Assert.Equal("SELECT", query.GetTagItem("db.query.summary"));
 
-        var failed = Assert.Single(spans, s => Equals(s.GetTagItem("db.statement"), "SELECT * FROM missing_c14a WHERE a = ?"));
-        AssertCorrelatedLog(logs, failed, "missing_c14a");
-        var dup = Assert.Single(spans, s => Equals(s.GetTagItem("db.statement"), "INSERT INTO c14a_dup VALUES (?)") && s.Status == ActivityStatusCode.Error);
+        var failed = Assert.Single(spans, s => Equals(s.GetTagItem(TextKey), "SELECT * FROM missing_c14a WHERE a = ?"));
+        var dup = Assert.Single(spans, s => Equals(s.GetTagItem(TextKey), "INSERT INTO c14a_dup VALUES (?)") && s.Status == ActivityStatusCode.Error);
         Assert.Null(dup.StatusDescription);
-        AssertCorrelatedLog(logs, dup, "mydupsecret");
+        Assert.Equal("1062", dup.GetTagItem("error.type"));
+        if (DriverV3)
+        {
+            // MySqlConnector 3.0 records no exception event: the record comes from the status description,
+            // which for a server error is only the name of its code (no server text, no stack trace).
+            AssertDescriptionLog(logs, failed, "NoSuchTable", typeof(MySqlException).FullName!);
+            AssertDescriptionLog(logs, dup, "DuplicateKeyEntry", typeof(MySqlException).FullName!);
+        }
+        else
+        {
+            AssertCorrelatedLog(logs, failed, "missing_c14a");
+            AssertCorrelatedLog(logs, dup, "mydupsecret");
+        }
+
         Assert.Equal(ActivityStatusCode.Error, failed.Status);
         Assert.Null(failed.StatusDescription);
-        Assert.Equal(typeof(MySqlException).FullName, failed.GetTagItem("error.type"));
+        // The MySQL error number, whatever the driver version writes (owner, Q6, 2026-12-07).
+        Assert.Equal("1146", failed.GetTagItem("error.type"));
+        Assert.Equal("1146", failed.GetTagItem("db.response.status_code"));
 
         var texts = Texts(spans);
         foreach (var secret in new[] { "my-literal-secret", "my-double-secret", "my-comment-secret", "my-where-secret", "mydupsecret", "c14a-cert-secret", PasswordInUrl })
@@ -370,14 +522,14 @@ public sealed class SqlDriverIntegrationTests
 
         // Task A55: MySqlConnector has no duration of its own; the helper's carries the legacy keys'
         // values under the stable names, the default port, and the failures tagged after the stop
-        // (legacy conventions: error.type = the exception type, the code as db.response.status_code).
+        // (error.type and db.response.status_code: the MySQL error number).
         var points = DurationPoints(metrics);
         Assert.Contains(points, p => p.Count == 4 && Equals(p["db.system.name"], "mysql") && Equals(p["db.namespace"], database)
             && Equals(p["server.address"], host) && Equals(p["server.port"], port));
         foreach (var code in new[] { "1146", "1062" })
         {
             Assert.Contains(points, p => Equals(p.GetValueOrDefault("db.response.status_code"), code)
-                && Equals(p.GetValueOrDefault("error.type"), typeof(MySqlException).FullName));
+                && Equals(p.GetValueOrDefault("error.type"), code));
         }
     }
 

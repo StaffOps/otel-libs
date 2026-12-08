@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # .NET Prometheus fallback scraped from ANOTHER container (design D-NET11, task C3).
 #
-# The 1.20.x Prometheus HttpListener binds `localhost` by default, which no
+# The 1.21.x Prometheus HttpListener binds `localhost` by default, which no
 # other container or pod can reach; the helper replaces the prefix with
 # `http://+:<port>/metrics/`. This check builds the e2e smoke program
 # testing/e2e/dotnet-smoke (a generic host, no ASP.NET Core pipeline; run with

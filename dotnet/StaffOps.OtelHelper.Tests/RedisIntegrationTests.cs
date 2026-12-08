@@ -32,7 +32,7 @@ public sealed class RedisFactAttribute : FactAttribute
 
 /// <summary>
 /// Task C14b against a real server (compose <c>redis-test</c>, <c>redis:7.4.12-alpine</c>,
-/// throwaway password): <c>OpenTelemetry.Instrumentation.StackExchangeRedis</c> 1.20.1-beta.1 with
+/// throwaway password): <c>OpenTelemetry.Instrumentation.StackExchangeRedis</c> 1.21.0-beta.1 with
 /// StackExchange.Redis 2.6.122 through <c>AddOtelHelper</c> + <c>AddOtelHelperRedis()</c> (the DI
 /// overload), after the sanitizer. Failing commands whose error text quotes a key, an argument or a
 /// script literal (WRONGTYPE, Lua <c>error_reply</c>, a Lua runtime error, an unknown command, a

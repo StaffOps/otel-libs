@@ -161,6 +161,9 @@ services:
       # password). REQUIRE (default 1): a missing URL fails instead of skipping.
       REDIS_TEST_URL: redis://default:otel-test-only@redis-test:6379/0
       REDIS_TEST_REQUIRE: ${REDIS_TEST_REQUIRE:-1}
+      # MySqlConnector of the Sql integration tests (an MSBuild property): 2.6.2 is the supported
+      # floor, MYSQLCONNECTOR_VERSION=3.0.0 the second leg (specs/semconv-v1.45 SM6; dotnet/TESTS.md).
+      MySqlConnectorVersion: ${MYSQLCONNECTOR_VERSION:-2.6.2}
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
       # vstest kills the test host ~100 ms after the last test, before coverlet

@@ -67,8 +67,6 @@ DR13 pending DE12 docs (A50 docs pass; code and CI part applied 2026-11-27)
 # semconv-v1.45 (contract row A64): "SV<n> pending SM<x>" = no passing test cites the id yet
 # (a parity case with an xfail in any language is not evidence). Owner task from specs/semconv-v1.45/tasks.md
 # (Requirement column); it deletes its line when its tests cite the id (added by SM0, 2026-12-07).
-SV3 pending SM3, SM4, SM5, SM6 (AWS messaging keys, one task per language)
-SV4 pending SM4, SM5, SM6 (pool metric names)
 SV5 pending SM3, SM4, SM5, SM6 (database and Redis citations moved to v1.45.0)
 SV6 pending SM7 (Go SQL duration in the DB span context)
 SV7 pending SM8 (Python DB-API drivers)

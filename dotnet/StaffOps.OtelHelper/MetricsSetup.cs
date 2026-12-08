@@ -46,7 +46,7 @@ namespace StaffOps.OtelHelper.Metrics
             => meterName == serviceName || meterName.StartsWith(serviceName + ".", StringComparison.Ordinal);
 
         /// <summary>
-        /// The HTTP metrics semantic conventions v1.43 make opt-in (contract D1 row "HTTP opt-in
+        /// The HTTP metrics semantic conventions make opt-in (contract D1 row "HTTP opt-in
         /// metrics", A30): the list Go and Python drop, plus the .NET-only
         /// <c>http.client.request.time_in_queue</c>. Of these, the runtime records the active requests
         /// and the three connection metrics (measured on .NET 8 before task C0); the body sizes and the old-generation sizes have no instrument.
@@ -223,6 +223,7 @@ namespace StaffOps.OtelHelper.Metrics
                     opts.TemporalityPreference = defaults.TemporalityPreference;
                     opts.PeriodicExportingMetricReaderOptions.ExportTimeoutMilliseconds = defaults.PeriodicExportingMetricReaderOptions.ExportTimeoutMilliseconds;
                     opts.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds = defaults.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds;
+                    opts.PeriodicExportingMetricReaderOptions.MaxExportBatchSize = defaults.PeriodicExportingMetricReaderOptions.MaxExportBatchSize;
                     if (!ResolvedAccess.TryGet(sp, out var resolved))
                     {
                         return;
@@ -362,7 +363,7 @@ namespace StaffOps.OtelHelper.Metrics
                 ? Array.Empty<string>()
                 : DbMetricViews.Drivers.Where(resolved.AdditionalMeters.Contains).ToArray();
             builder.AddView(instrument => DbMetricViews.View(instrument,
-                i => (helperOff && IsHelperInstrumentation(i.Meter.Name, resolved)) || disabledPatterns.Any(p => p.IsMatch(i.Name)),
+                i => (helperOff && IsHelperInstrumentation(i.Meter.Name, resolved)) || DbMetricViews.Matches(i, name => disabledPatterns.Any(p => p.IsMatch(name))),
                 recorded));
 
             // "Off" (signal disabled, or no metric exporter at all): instrumentation registered, no
@@ -544,8 +545,9 @@ namespace StaffOps.OtelHelper.Metrics
         }
 
         /// <summary>
-        /// The OTLP periodic reader: the resolved interval, and the temporality and export timeout
-        /// of the default <c>MetricReaderOptions</c>. The helper configures their temporality from
+        /// The OTLP periodic reader: the resolved interval and export deadline, and the temporality and
+        /// maximum batch size (<c>OTEL_METRIC_EXPORT_MAX_BATCH_SIZE</c>, parsed by the SDK's options) of
+        /// the default <c>MetricReaderOptions</c>: a reader built here gets only what is passed to it. The helper configures their temporality from
         /// <c>OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE</c> (the SDK does so only under
         /// <c>AddOtlpExporter</c>, measured 2026-11-10), registered at <c>AddOtelHelper</c> like
         /// upstream, so an application's later <c>Configure&lt;MetricReaderOptions&gt;</c> wins.
@@ -559,7 +561,8 @@ namespace StaffOps.OtelHelper.Metrics
             return new PeriodicExportingMetricReader(
                 new OtlpMetricExporter(otlp),
                 interval,
-                OtlpExporters.TimeoutFor("metrics", resolved))
+                OtlpExporters.TimeoutFor("metrics", resolved),
+                readerOptions.PeriodicExportingMetricReaderOptions.MaxExportBatchSize)
             {
                 TemporalityPreference = readerOptions.TemporalityPreference,
             };
@@ -567,14 +570,15 @@ namespace StaffOps.OtelHelper.Metrics
 
         /// <summary>
         /// The console metric reader: the resolved interval and the default <c>MetricReaderOptions</c>
-        /// temporality, as upstream's <c>AddConsoleExporter</c> reads them.
+        /// temporality and maximum batch size, as upstream's <c>AddConsoleExporter</c> reads them.
         /// </summary>
         internal static PeriodicExportingMetricReader CreateConsoleReader(IServiceProvider sp, ResolvedTelemetry resolved)
         {
             var readerOptions = sp.GetRequiredService<IOptionsMonitor<MetricReaderOptions>>().Get(Options.DefaultName);
             return new PeriodicExportingMetricReader(
                 new ConsoleMetricExporter(new ConsoleExporterOptions()),
-                (int)Math.Min(resolved.ExportIntervalMs, int.MaxValue))
+                (int)Math.Min(resolved.ExportIntervalMs, int.MaxValue),
+                maxExportBatchSize: readerOptions.PeriodicExportingMetricReaderOptions.MaxExportBatchSize)
             {
                 TemporalityPreference = readerOptions.TemporalityPreference,
             };

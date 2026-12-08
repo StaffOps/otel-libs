@@ -51,12 +51,12 @@ namespace StaffOps.OtelHelper.Tracing
         internal static readonly string[] RecordSpanKeys =
         {
             "http.request.method", "http.route", "http.response.status_code",
-            "rpc.system", "rpc.system.name", "rpc.service", "rpc.method", "rpc.grpc.status_code", "rpc.response.status_code",
+            "rpc.system", "rpc.system.name", "rpc.service", "rpc.method", "rpc.grpc.status_code", GrpcSpanRules.StatusCodeKey,
         };
 
         private static readonly string[] RpcKeys =
         {
-            "rpc.system", "rpc.system.name", "rpc.service", "rpc.method", "rpc.grpc.status_code", "rpc.response.status_code",
+            "rpc.system", "rpc.system.name", "rpc.service", "rpc.method", "rpc.grpc.status_code",
         };
 
         private static readonly ConcurrentDictionary<Type, (PropertyInfo? Context, PropertyInfo? Exception)> Payloads = new();
@@ -324,13 +324,20 @@ namespace StaffOps.OtelHelper.Tracing
                 }
             }
 
+            // The span may still carry the instrumentation's older status key here: the sanitizing
+            // processor renames it when the span ends (specs/semconv-v1.45 SV-D3).
+            if (GrpcSpanRules.StatusCode(activity) is { } rpcStatus)
+            {
+                extra.Add(new(GrpcSpanRules.StatusCodeKey, rpcStatus));
+            }
+
             activity.SetCustomProperty(RecordedKey, true);
             Failures.WriteRecord(first, Failures.ErrorTypeOf(first), activity, markingStack: false, extra, _channel);
         }
 
         /// <summary>
         /// The known methods as upstream builds them (<c>RequestDataHelper</c>, Instrumentation.AspNetCore
-        /// 1.20.1): the variable's comma-separated entries (empty entries dropped, case-insensitive, the
+        /// 1.21.0): the variable's comma-separated entries (empty entries dropped, case-insensitive, the
         /// entry as written is the normalized form) when it has any, else the nine semconv methods plus
         /// <c>QUERY</c> on runtimes other than .NET 9.
         /// </summary>

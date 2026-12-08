@@ -313,6 +313,7 @@ How the helper treats the standard variables on this branch. The helper reads it
 | `OTEL_METRICS_EXPORTER` | As above plus `prometheus`. `otlp` without a metrics endpoint warns and is dropped; when nothing is left, the default applies (0.2.x failed start). `TelemetryOptions.MetricExporters` wins; there `logging` or an unknown entry fails start. | `otlp` with an endpoint, else `prometheus` |
 | `OTEL_HELPER_DISABLED_SIGNALS` | Deprecated. Disables each listed signal unless that signal's `OTEL_<SIGNAL>_EXPORTER` holds a valid entry (`none` included) or, for metrics, `TelemetryOptions.MetricExporters` is set; an unknown entry warns once, echoing it. `TelemetryOptions.DisabledSignals` wins over every variable. A set value is warned once as deprecated, also when a standard variable wins (task C16, [Deprecated variables](#deprecated-variables-03-this-branch-task-c16)). | _(unset)_ |
 | `OTEL_METRIC_EXPORT_INTERVAL` | Interval of the OTLP and console metric readers, milliseconds: digits with an optional `+`, any length (`5_000`, `-1`, `0` and non-ASCII digits warn, 30 000 is used); above 2 147 483 647 clamped with a warning. Read from the process environment only: an `IConfiguration`-only value (`appsettings.json`) has no effect and warns once naming the variable. `TelemetryOptions.ExportIntervalMs` wins and fails start outside [1, 2 147 483 647]. 0.2.x: read as an `int`, invalid values ignored silently. | `30000` |
+| `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` | The most metric points per export request of the OTLP and console readers (OpenTelemetry 1.21): a larger collection is sent as several requests, each with the export deadline. Unset or blank: no limit. Parsed by the SDK, as `OTEL_BSP_*`: decimal digits only, 1 to 2147483647, no sign and no surrounding spaces; `0`, `+4`, ` 4 ` or a larger number is ignored with one `otelhelper: WARN sdk …` line and no limit applies. `MetricReaderOptions.PeriodicExportingMetricReaderOptions.MaxExportBatchSize` in code wins |
 | `OTEL_METRICS_EXEMPLAR_FILTER` | `always_on`, `always_off`, `trace_based`; anything else warns. Read by the helper, which always sets the filter. | `trace_based` |
 | `OTEL_SDK_DISABLED` | `true` (any case): no-op providers, no exporters, no Prometheus listener, propagators kept, one INFO line `otelhelper: INFO OTEL_SDK_DISABLED=true: telemetry disabled, only propagators installed`. Read from `IConfiguration` (which includes the environment in a host), as the SDK reads it; a value other than `true`/`false` warns and means `false` (`otelhelper: WARN invalid OTEL_SDK_DISABLED: not a boolean (true or false), using false variable=OTEL_SDK_DISABLED value=yes`). 0.2.x: handled by the SDK alone, no line. | `false` |
 | `OTEL_CONFIG_FILE`, `OTEL_EXPERIMENTAL_CONFIG_FILE` | Not supported (contract A19): set, ignored with one warning per diagnostics sink (container) naming the variable, never the path: `otelhelper: WARN OTEL_CONFIG_FILE is not supported by the .NET helper and is ignored; configure it with environment variables or TelemetryOptions variable=OTEL_CONFIG_FILE`. 0.2.x: not read. | _(unset)_ |
@@ -380,7 +381,7 @@ The name is matched after trimming, ignoring ASCII case only (`prd` = `PRD`; `İ
 | AWS SDK | S3, SQS, SNS, DynamoDB calls, etc. — only with the `StaffOps.OtelHelper.AWS` subpackage (`AddOtelHelperAws()`; one CLIENT span per call, [AWS](#aws)) |
 | Custom Sources | Spans created via `ActivitySource(serviceName)` |
 
-> Exceptions on spans: database and AWS spans keep only `exception.type` in their `exception` event; the message and stack trace go to an ERROR log record correlated by `trace_id` / `span_id` (ADR-014, [Sql](#sql-databases), [AWS](#aws)). ASP.NET Core (gRPC server calls included) and HttpClient spans are not covered yet: their event still holds the message and stack trace (`RecordException`, HOW-TO §9); their review is contract task A37 (ADR-014 decision 4, all languages). In your own spans, put the type on the span and the detail in a log record written inside the activity (HOW-TO §5).
+> Exceptions on spans: database and AWS spans keep only `exception.type` in their `exception` event; the message and stack trace go to an ERROR log record correlated by `trace_id` / `span_id` (ADR-014, [Sql](#sql-databases), [AWS](#aws)). ASP.NET Core and HttpClient spans too keep only `exception.type` (task C20, HOW-TO §9): a failed request's detail is in the log record. In your own spans, put the type on the span and the detail in a log record written inside the activity (HOW-TO §5).
 
 Sampler (0.3, this branch, task C10): `parentbased_always_on` in all environments (ADR-002, as Go, Python and Node.js): roots are sampled, a span with a parent follows the parent's sampled flag, so an unsampled caller stays unsampled. Configurable with `opts.Sampler`, `opts.SampleRatio` or `OTEL_TRACES_SAMPLER`. The sampler is set also when traces are off (`OTEL_TRACES_EXPORTER=none`, a disabled signal): the instrumentations stay registered, and `HttpClient` passes the inbound trace and its sampled flag on. 0.2.x: a bare `AlwaysOnSampler`, which ignored the parent's flag. Tail-based sampling is done in the Collector.
 
@@ -388,9 +389,11 @@ Sampler (0.3, this branch, task C10): `parentbased_always_on` in all environment
 
 #### gRPC server spans
 
-Without `OTEL_DOTNET_EXPERIMENTAL_ASPNETCORE_ENABLE_GRPC_INSTRUMENTATION=true` in the application configuration, gRPC server spans are **HTTP-shaped**: named `POST /pkg.Svc/Method`, with the status taken from the HTTP status, which is 200 also when the RPC fails. With the key, ASP.NET Core emits RPC spans (semconv 1.42 in the 1.20.x instrumentation): name `pkg.Svc/Method` (the gRPC span name of every language, contract D1 row "gRPC span names"), `rpc.system.name`, `rpc.method`, `rpc.response.status_code`, and ERROR only for `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE` and `DATA_LOSS` (contract A22). The key is experimental upstream (attribute changes per bump). When gRPC endpoints are mapped, traces are exported and the key is not `true`, the helper writes one warning at start.
+Without `OTEL_DOTNET_EXPERIMENTAL_ASPNETCORE_ENABLE_GRPC_INSTRUMENTATION=true` in the application configuration, gRPC server spans are **HTTP-shaped**: named `POST /pkg.Svc/Method`, with the status taken from the HTTP status, which is 200 also when the RPC fails. With the key, ASP.NET Core emits RPC spans: name `pkg.Svc/Method` (the gRPC span name of every language, contract D1 row "gRPC span names"), `rpc.system.name`, `rpc.method`, `rpc.status_code`, and ERROR only for `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE` and `DATA_LOSS` (contract A22). The key is experimental upstream (attribute changes per bump). When gRPC endpoints are mapped, traces are exported and the key is not `true`, the helper writes one warning at start.
 
-gRPC calls are counted in `http.server.request.duration` with `http.response.status_code=200` **even when the RPC fails**: the .NET instrumentations have no RPC metric (`rpc.server.call.duration` exists in Go only), so error rates of gRPC services come from spans, not from this metric.
+**gRPC status (semantic conventions v1.45).** gRPC SERVER and CLIENT spans carry `rpc.status_code` (the canonical name: `OK`, `NOT_FOUND`) and `rpc.system.name=grpc`, for successful and failed calls. The 1.21 instrumentations still write the older `rpc.response.status_code`; the helper renames it, so that key is gone (only 0.3 release candidates had it). An HTTP-shaped server span gets both keys too, next to the framework's `grpc.status_code` (the number). `OTEL_SEMCONV_STABILITY_OPT_IN=rpc` or `rpc/dup` changes nothing on .NET gRPC spans. The failure log record of a gRPC server span carries `rpc.status_code` as well. A call to a method or service the application does not have is `UNIMPLEMENTED` (its span keeps the route name `…/{unimplementedMethod:grpcunimplemented}`; what a middleware answers on that route, such as a 401 or a CORS preflight, has no gRPC status), with `ERROR` and `error.type` only when the key is on, as for an `UNIMPLEMENTED` your handler returns.
+
+gRPC calls are counted in `http.server.request.duration` with `http.response.status_code=200` **even when the RPC fails**: no .NET component records an RPC metric (no instrument of grpc-dotnet 2.62 or 2.85, or of the 1.21 instrumentations, measured; `rpc.server.call.duration` exists in Go only), so error rates of gRPC services come from spans, not from this metric.
 
 ### Metrics
 
@@ -452,8 +455,8 @@ Exemplars enabled (`ExemplarFilterType.TraceBased`) — metric → trace correla
 > `ServiceName` resolves (0.3, this branch): `ServiceName` > `ResourceAttributes["service.name"]` > `OTEL_SERVICE_NAME` > `service.name` in `OTEL_RESOURCE_ATTRIBUTES` > `SERVICE_NAME` > `unknown_service:<process name>` with one warning. A blank value counts as not set at every level.
 > `Environment` resolves: `Environment` > `ResourceAttributes["deployment.environment.name"]` > `OTEL_RESOURCE_ATTRIBUTES` > `ENVIRONMENT` > absent with one warning; a code or `OTEL_RESOURCE_ATTRIBUTES` value is emitted as written, a known `ENVIRONMENT` name (`LOCAL`, `DEV`, `HML`, `PRD`, any case) in its canonical spelling, any other `ENVIRONMENT` value as written.
 > `service.instance.id`: `ResourceAttributes` > `OTEL_RESOURCE_ATTRIBUTES` > one id per process (the one the SDK's `AddService` generates).
-> `ResourceAttributes` beat `OTEL_RESOURCE_ATTRIBUTES` per key; an empty key or a value the SDK cannot hold fails host start; `telemetry.sdk.*` always come from the SDK (a code value is ignored with a warning). The resource declares the schema URL `https://opentelemetry.io/schemas/1.43.0`. Attributes added by an earlier `ConfigureResource` are kept (they beat `OTEL_RESOURCE_ATTRIBUTES`, lose to `ResourceAttributes`); their `service.name` is replaced by the resolved one, with a warning; their `deployment.environment.name` and an explicit `service.instance.id` are kept when the helper resolves none of its own (the environment then also picks the log level), else replaced with one warning per key.
-> **Register `ConfigureResource` before `AddOtelHelper()`.** The SDK applies resource callbacks in registration order with no later hook, so one registered after `AddOtelHelper()` overrides the helper's resource (an `AddService` there replaces `service.name` and drops the schema URL; a `SetResourceBuilder(...)` there replaces the whole resource of that signal). At host start, after the providers are built, the helper compares each provider's resource with what it set and warns once naming the signals and the changed keys; an app without a host (a bare `ServiceProvider`) gets no such check. An environment set by an earlier `ConfigureResource` applies to the signals whose resource carries it, and picks the log level; one set only by a later callback does not. In a host the "environment not set" warning is written at start, only when no signal's resource carries it (one "differs between signals" line names the signals that lack it otherwise); without a host it is written when a provider builds its resource.
+> `ResourceAttributes` beat `OTEL_RESOURCE_ATTRIBUTES` per key; an empty key or a value the SDK cannot hold fails host start; `telemetry.sdk.*` always come from the SDK (a code value is ignored with a warning). The resource declares the schema URL `https://opentelemetry.io/schemas/1.45.0`, as the SDK 1.21 does. Attributes added by an earlier `ConfigureResource` are kept (they beat `OTEL_RESOURCE_ATTRIBUTES`, lose to `ResourceAttributes`); their `service.name` is replaced by the resolved one, with a warning; their `deployment.environment.name` and an explicit `service.instance.id` are kept when the helper resolves none of its own (the environment then also picks the log level), else replaced with one warning per key.
+> **Register `ConfigureResource` before `AddOtelHelper()`.** The SDK applies resource callbacks in registration order with no later hook, so one registered after `AddOtelHelper()` overrides the helper's resource (an `AddService` there replaces `service.name`; a resource that declares another schema version leaves no schema URL; a `SetResourceBuilder(...)` there replaces the whole resource of that signal). At host start, after the providers are built, the helper compares each provider's resource with what it set and warns once naming the signals and the changed keys; an app without a host (a bare `ServiceProvider`) gets no such check. An environment set by an earlier `ConfigureResource` applies to the signals whose resource carries it, and picks the log level; one set only by a later callback does not. In a host the "environment not set" warning is written at start, only when no signal's resource carries it (one "differs between signals" line names the signals that lack it otherwise); without a host it is written when a provider builds its resource.
 > A blank code `ServiceName` or `Environment` (`""`, whitespace) fails host start; leave it `null` for "not set".
 > Identity and `OTEL_RESOURCE_ATTRIBUTES` warnings are written once per service provider (one diagnostics sink per container), not once per process as in Go and Python.
 > `MinimumLogLevel` when null: LOCAL=Debug, DEV/HML=Information, PRD=Warning, unset or any other value=Information; the name is matched ignoring ASCII case (`prd` = `PRD`). Use `GetDefaultLogLevel()` to query.
@@ -510,7 +513,7 @@ otelhelper: WARN TelemetryOptions.ResourceAttributes["telemetry.sdk.name"] is ig
 otelhelper: WARN service.name set by an earlier ConfigureResource is replaced by the helper's resolved value; set it in TelemetryOptions or the environment instead
 otelhelper: WARN resource configuration registered after AddOtelHelper() (ConfigureResource or SetResourceBuilder) changed the helper's resource; register it before AddOtelHelper(), or set these values in TelemetryOptions signals=traces,metrics,logs changed=service.name,service.instance.id
 otelhelper: WARN deployment.environment.name differs between signals: only an earlier ConfigureResource set it, not for every signal; set it in OTEL_RESOURCE_ATTRIBUTES or TelemetryOptions missing=metrics,logs
-otelhelper: WARN resources with different schema URLs were merged, so the resource has none (for example, a resource added after AddOtelHelper(), such as AddService in a later ConfigureResource); register it before AddOtelHelper() old=https://opentelemetry.io/schemas/1.43.0 updating=https://opentelemetry.io/schemas/1.44.0
+otelhelper: WARN resources with different schema URLs were merged, so the resource has none (for example, a resource added after AddOtelHelper(), such as a detector in a later ConfigureResource that declares another version); register it before AddOtelHelper() old=https://opentelemetry.io/schemas/1.45.0 updating=https://opentelemetry.io/schemas/1.30.0
 otelhelper: WARN an earlier ConfigureResource added a resource detector factory (AddDetector(sp => ...)); the helper keeps the builder and adds its attributes last, so the SDK's own OTEL_RESOURCE_ATTRIBUTES and OTEL_SERVICE_NAME handling stays for keys the helper does not set
 otelhelper: WARN AddOtelHelper was called more than once; the later calls change nothing (configure options with Configure<TelemetryOptions> instead)
 ```
@@ -560,7 +563,7 @@ services.AddOtelHelperRedis(connectionMultiplexer);
 ### AWS
 
 `AddOtelHelperAws()` (task C14c) instruments the AWS SDK for .NET v4 through
-`OpenTelemetry.Instrumentation.AWS` 1.20.3 (verified with `AWSSDK.Core` 4.0.3.3,
+`OpenTelemetry.Instrumentation.AWS` 1.21.0, opted into its semantic conventions v1.45 (verified with `AWSSDK.Core` 4.0.3.3,
 S3 4.0.14, DynamoDBv2 4.0.10.1, SNS 4.0.2.7, SQS 4.0.2.5 against a local fake
 endpoint, and DynamoDB Local 2.6.1). Examples of a successful call, a failed
 call with its correlated log record, the URL redaction and the warnings:
@@ -568,15 +571,18 @@ call with its correlated log record, the URL redaction and the warnings:
 
 | Item | .NET |
 |---|---|
-| Spans | one CLIENT span per call, `<Service>.<Operation>` (`S3.PutObject`, `SQS.SendMessage`), sources `AWSSDK.<Service>`; S3 `HEAD` is `S3.GetObjectMetadata` (the .NET request name) |
+| Spans | one span per call, `<Service>.<Operation>` (`S3.PutObject`, `SQS.SendMessage`), sources `AWSSDK.<Service>`; S3 `HEAD` is `S3.GetObjectMetadata` (the .NET request name) |
+| Kind | CLIENT, except `SQS.SendMessage` and `SNS.Publish`: PRODUCER when the instrumentation put the span's context in the message; CLIENT with a span link when the message already carries a `traceparent` attribute, CLIENT when the context does not fit (message-attribute limit). `SendMessageBatch`, `PublishBatch` and `ReceiveMessage` stay CLIENT (PRODUCER and CONSUMER in Go, Python and Node.js) |
 | HttpClient span under an AWS call | none (`SuppressDownstreamInstrumentation`, set by the helper; without it the HttpClient span's `url.full` path is the S3 object key) |
 | AWS client created before the tracer provider is built | SDK spans without the instrumentation's attributes and without the suppression: the HttpClient child span comes back, but the helper replaces its URL path with `/` (no key; fix round 1). Create clients after the provider to get the instrumentation's attributes |
 | Your own `AddAWSInstrumentation()` first | AWSSDK.Core keeps the first registration in the process: your options win; the HttpClient child span, if any, loses its URL path as above |
 | Failed call | status `ERROR` without description; the helper owns `error.type` (a value set by `Enrich` or upstream is replaced): the AWS error code (`NoSuchKey`, `ValidationException`), else the modeled exception name (`QueueDoesNotExist` for SQS's dotted code), else the class of a non-SDK error (`HttpRequestException`), else `_OTHER`; `aws.error_code` and `exception.type` kept |
 | Removed attributes | `aws.s3.key`, `aws.s3.copy_source`, `aws.s3.delete`, `aws.dynamodb.item_collection_metrics`, and the `exception.message` / `exception.stacktrace` attributes AWSSDK.Core writes on the span |
 | `exception` event (ADR-014) | keeps only `exception.type`; message and stack trace in one ERROR log record of category `StaffOps.OtelHelper.Aws` with the span's `trace_id` / `span_id` (DynamoDB quotes request literals in its messages, measured) |
-| SNS phone number | never on a span (1.20.3 records no destination for a phone publish). The error text of a failed call, which can include the phone number or item values, goes to the correlated log (or stdout without an exporter): treat the log pipeline as sensitive |
-| Keys | the legacy RPC keys `rpc.system=aws-api`, `rpc.service`, `rpc.method=<Operation>`, `aws.s3.bucket`, `aws.dynamodb.table_names`, `db.system=dynamodb`, `aws.queue_url`, `aws.request_id`, `http.status_code` (the instrumentation's `V1_28_0` default); no `server.address` / `server.port`, `messaging.system`, `db.system.name` (root `README.md` gap row) |
+| SNS phone number | never on a span (1.21.0 records no destination for a phone publish). The error text of a failed call, which can include the phone number or item values, goes to the correlated log (or stdout without an exporter): treat the log pipeline as sensitive |
+| Messaging keys (SQS, SNS) | `messaging.system.name` (`aws.sqs`, `aws.sns`), `messaging.destination.name` (queue or topic name), `messaging.operation.name` (the AWS operation), `messaging.operation.type`, `messaging.message.id`, `messaging.batch.message_count`; `aws.sqs.queue.url`, `aws.sns.topic.arn`; SQS also `server.address` / `server.port` (from the queue URL). The older `messaging.system` (`aws_sqs`, `aws.sns`) is written next to the new key; `OTEL_SEMCONV_STABILITY_OPT_IN=messaging` removes it, `messaging/dup` keeps both |
+| RPC keys | `rpc.system=aws-api`, `rpc.service`, `rpc.method=<Operation>` by default; with `rpc` in `OTEL_SEMCONV_STABILITY_OPT_IN`: `rpc.system.name=aws-api` and `rpc.method=<Service>/<Operation>` only; with `rpc/dup`: all four, the method fully qualified (contract A30, as Go, Python and Node.js) |
+| Other keys | `aws.s3.bucket`, `aws.dynamodb.table_names`, `aws.request_id`; DynamoDB `db.system.name=aws.dynamodb` and, unless only `database` is opted in, `db.system=dynamodb`; on a failed call `http.response.status_code` (none without a response). No `server.address` / `server.port` except on SQS spans |
 | URL query (every HTTP span) | upstream text kept (`Redacted`; .NET 9+ client `?*`); with upstream redaction turned off the ten contract names (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `access_token`, …) are written `REDACTED` (span URL attributes only, also `Uri` values; not free text) |
 
 Tests: `TESTS.md` "AWS and URL redaction (task C14c)". Gaps: root `README.md`,
@@ -585,7 +591,7 @@ Tests: `TESTS.md` "AWS and URL redaction (task C14c)". Gaps: root `README.md`,
 ### Redis
 
 `AddOtelHelperRedis()` (task C14b) instruments StackExchange.Redis through
-`OpenTelemetry.Instrumentation.StackExchangeRedis` 1.20.1-beta.1 (verified with
+`OpenTelemetry.Instrumentation.StackExchangeRedis` 1.21.0-beta.1 (verified with
 StackExchange.Redis 2.6.122 on `redis:7.4.12-alpine`). Examples of the spans and
 of counting failures: `HOW-TO.md` §14 "Redis".
 
@@ -611,13 +617,13 @@ Tests: `TESTS.md` "Redis (task C14b)" (the integration tests need compose
 
 `AddOtelHelperSql()` (task C14a) instruments three drivers; the application brings
 the driver, the package depends on none of them except through the SqlClient
-instrumentation (`OpenTelemetry.Instrumentation.SqlClient` 1.20.2):
+instrumentation (`OpenTelemetry.Instrumentation.SqlClient` 1.21.0):
 
 | Driver | Spans | Metrics | Verified at |
 |---|---|---|---|
 | Microsoft.Data.SqlClient / System.Data.SqlClient | `OpenTelemetry.Instrumentation.SqlClient` (exception events recorded: `exception.type` only on the span, the detail in a correlated log, ADR-014) | `db.client.operation.duration` | instrumentation 1.20.2 with Microsoft.Data.SqlClient 5.2.2 on `mcr.microsoft.com/mssql/server:2022-latest` (task C19, a manual probe: the test suite uses synthetic SqlClient spans) |
 | Npgsql | source `Npgsql` | meter `Npgsql` (`db.client.operation.*`, `db.client.connection.*`) | Npgsql 10.0.3 on `postgres:17.11-alpine` |
-| MySqlConnector | source `MySqlConnector` | meter `MySqlConnector` (`db.client.connections.*`) | MySqlConnector 2.6.2 on `mysql:8.4.11` |
+| MySqlConnector | source `MySqlConnector` | meter `MySqlConnector` (`db.client.connections.*`) | MySqlConnector 2.6.2 (the supported floor) and 3.0.0 on `mysql:8.4.11` |
 
 The Npgsql and MySqlConnector names are added to `AdditionalActivitySources` and
 `AdditionalMeters` (a post-configure step, so a later `Configure<TelemetryOptions>`
@@ -632,7 +638,8 @@ three sources, also when the application subscribed them itself:
 
 | Rule | Effect |
 |---|---|
-| Failed span (contract A25) | status `ERROR` kept, description removed (Npgsql writes the SQLSTATE or the exception message, MySqlConnector the error code or the message; SqlClient 1.20 writes none) |
+| Failed span (contract A25) | status `ERROR` kept, description removed (Npgsql writes the SQLSTATE or the exception message, MySqlConnector the error code or the message; SqlClient 1.21 writes none) |
+| MySQL `error.type` | the MySQL error number as text (`1146`), the same as `db.response.status_code`, on the span and on `db.client.operation.duration`, with MySqlConnector 2.6 and 3.0 (2.6 writes the class `MySqlConnector.MySqlException` by default). Failures no server answered have no `db.response.status_code`: a failed connection (the driver's 1042) and the client numbers 2000–2999 are `_OTHER`, a command timeout raised by the driver is `timeout`, any other driver error its exception class |
 | Query text | Npgsql and MySqlConnector record the command text as written: the literals of `db.query.text` and `db.statement` become `?` and comments are dropped (PostgreSQL rules for Npgsql, MySQL rules for MySqlConnector). SqlClient sanitizes its own |
 | `db.connection_string` | removed (MySqlConnector legacy conventions, Npgsql 8 and 9): the connection string without `Password` but with every other key, `Certificate Password` included |
 | `db.npgsql.data_source` | the value of every password key (`SSL Password`, …) written as `REDACTED`; a value that does not parse is removed |
@@ -645,6 +652,21 @@ On the `Npgsql` and `MySqlConnector` meters a view drops the pool-name attribute
 (`db.client.connection.pool.name`, `pool.name`): an unnamed pool is named after
 its connection string, `SSL Password` / `Certificate Password` included. The view
 keeps an allowlist of semconv keys and merges the pools.
+
+The pool limit of Npgsql is exported as `db.client.connection.limit` (semantic
+conventions v1.45; Npgsql 10 calls it `db.client.connection.max`), and an
+`OTEL_HELPER_DISABLED_METRICS` pattern that matches either name drops it.
+MySqlConnector's older `db.client.connections.*` metrics keep their names,
+`db.client.connections.max` included.
+
+MySqlConnector 3.0 records no `exception` event. The helper then writes the
+correlated log record from the status description, which it removes from the
+span: one record per failed span, with `exception.message` and
+`exception.type`. For an error of the driver that is the full message (it can
+hold a parameter value); for an error of the server it is only the name of the
+code (`NoSuchTable`). The server's text and the stack trace are not available
+with 3.0: log the exception where you catch it when you need them
+(`Failures.RecordFailure`).
 
 SqlClient as measured on SQL Server 2022 (task C19, both semconv modes): the
 span name is `db.query.summary` — `SELECT [dbo].[probe_items]`,
@@ -807,15 +829,53 @@ fails restore with `NU1202` (package not compatible). The published
 and `net10.0` assets. An application that stays on .NET 8: the migration
 guide in [`CHANGELOG.md`](../CHANGELOG.md) (C0 section).
 
-OpenTelemetry .NET 1.20.x (core and contrib, one generation; minimum
+OpenTelemetry .NET 1.21.x (core and contrib, one generation; minimum
 versions, NuGet semantics). Three packages exist only as prereleases, so the
 helper depends on the newest prerelease of the matching minor: the contrib
 instrumentations `OpenTelemetry.Instrumentation.GrpcNetClient` and
 `OpenTelemetry.Instrumentation.StackExchangeRedis` (`StaffOps.OtelHelper.Redis`),
 and the Prometheus listener `OpenTelemetry.Exporter.Prometheus.HttpListener`,
-all `1.20.1-beta.1`. The core package also depends on the stable
-`OpenTelemetry.Exporter.Console` 1.20.1 (0.3, this branch, task C9), used only
+all `1.21.0-beta.1`. The core package also depends on the stable
+`OpenTelemetry.Exporter.Console` 1.21.0 (0.3, this branch, task C9), used only
 when an `OTEL_<SIGNAL>_EXPORTER` (or `MetricExporters`) lists `console`.
+
+| What your project pins | Minimum | Otherwise |
+|---|---|---|
+| `OpenTelemetry*` | 1.21.0 (`1.21.0-beta.1` for the three above) | `NU1605` (package downgrade, a restore error) |
+| `System.Diagnostics.DiagnosticSource` | **11.0.0**, also on `net10.0` (through `OpenTelemetry.Api`) | `NU1605` |
+| `Microsoft.Extensions.*` | 10.0.0 | `NU1605` |
+| `AWSSDK.Core`, `AWSSDK.SQS`, `AWSSDK.SimpleNotificationService` (with `StaffOps.OtelHelper.AWS`) | 4.0.3.3, 4.0.2.5, 4.0.2.7, unchanged | `NU1605` |
+
+### Upgrade order: Go services before .NET services
+
+**Upgrade every Go service that a .NET trace can reach before the .NET
+services.** With `System.Diagnostics.DiagnosticSource` 11 a trace started in
+.NET carries the W3C *random trace id* flag, so `traceparent` ends in `03`
+(sampled) or `02` (not sampled) instead of `01` and `00`. Go's OpenTelemetry up
+to v1.41.0 (the released Go helpers `0.2.0` and `0.2.1` use v1.31.0) rejects a
+header that ends in `03`: the Go service starts a **new trace**, without an
+error. Measured on the wire (2026-12-07):
+
+| Call | Sampled (`03`) | Not sampled (`02`) |
+|---|---|---|
+| .NET → Go helper 0.2.0 (otel v1.31.0) | **the trace splits** | continues |
+| .NET → Go on otel v1.48.0 | continues | continues |
+| .NET → Go on v1.48.0 → Go helper 0.2.0 | **splits at the last service**: the newer Go service passes the flag on | continues |
+
+Use the Go helper `0.3.0`, or `go.opentelemetry.io/otel` v1.42.0 or newer, in
+every Go service the trace reaches, directly, through another service or
+through a message. A trace that another service started without the flag keeps
+`01` through .NET. The helper does not change the header: the flags are valid
+W3C Trace Context Level 2.
+
+### What OpenTelemetry 1.21 changes
+
+| Change | Effect (measured against 1.20.1) |
+|---|---|
+| Security: `GHSA-6xq4-gr25-qg2x` (ASP.NET Core instrumentation, fixed in 1.20.2) | an MVC fallback or dynamic controller route with a parameter named `page` put text from the request path in the span name and `http.route` (`GET users/…/<token>`); now `GET` without a route |
+| Start | the providers start in `StartingAsync`: spans, metrics and logs of another hosted service's `StartingAsync` are captured (they were lost). A busy metrics port therefore fails host start before the application's hosted services run any `StartingAsync` |
+| Flush | `MeterProvider.ForceFlush(timeout)` ends at its timeout, cancels the request and returns `false`; it waited for the Collector's answer before. `TracerProvider.ForceFlush` and both `Shutdown` calls already returned at their timeout |
+| `/metrics` | series with the same name and labels (`dup.name` and `dup_name`) are written once, with a warning (the duplicate made scrapers reject the whole response); a whole metric whose name is that of a sample of another one is **left out** (a histogram `aa.hist` and a counter `aa.hist.sum`: the counter disappears; rename it), with a warning; the helper writes such warnings at once when the loss grows and else every ten minutes while it lasts; no `# UNIT` line when the name does not end in the unit (OpenMetrics); array and map labels are JSON (`[1,2]`, was `System.Int32[]`) and `byte[]` is Base64, so those series get new label values |
 
 ### .NET 10 Note
 
@@ -823,7 +883,7 @@ The lib is compiled for `net10.0`; no roll-forward setting is needed.
 
 - **Runtime image**: use `aspnet` (not `runtime`) — the lib depends on `Microsoft.AspNetCore.App` for ASP.NET Core instrumentation
 - **Pinned `Microsoft.Extensions.*`**: packages any consuming project pins
-  must be 10.x (OpenTelemetry 1.20.x declares 10.0.0 for `net10.0`; an 8.x
+  must be 10.x (OpenTelemetry 1.21.x declares 10.0.0 for `net10.0`; an 8.x
   pin gives `NU1605`, package downgrade — a restore error, NU1605 being an
   error by default in SDK-style projects).
 

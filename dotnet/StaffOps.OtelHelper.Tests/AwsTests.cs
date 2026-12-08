@@ -705,9 +705,88 @@ public sealed class AwsTests
 
         Assert.Equal("AWS.SimpleQueueService.NonExistentQueue", Assert.IsType<QueueDoesNotExistException>(error).ErrorCode);
         Assert.Equal("SQS.SendMessage", span.DisplayName);
-        Assert.Equal(ActivityKind.Client, span.Kind);
+        Assert.Equal(ActivityKind.Producer, span.Kind); // V1_45_0: the span's context was injected in the message
+        Assert.Equal(400, span.GetTagItem("http.response.status_code"));
+        Assert.Null(span.GetTagItem("http.status_code"));
         AssertFailed(span, "QueueDoesNotExist");
         Assert.Equal("AWS.SimpleQueueService.NonExistentQueue", span.GetTagItem("aws.error_code"));
+    }
+
+    /// <summary>
+    /// Semantic conventions v1.45 (SM6) with the real clients: names, kinds and keys of the messaging calls
+    /// against the A30 rulings. Batch sends and receives stay CLIENT (recorded gap: a processor cannot
+    /// change the kind).
+    /// </summary>
+    [Fact]
+    public async Task Messaging_Spans_Follow_V1_45()
+    {
+        using var rig = Start();
+        using var sqs = Sqs(rig);
+        using var sns = Sns(rig);
+        var queue = rig.Fake.Url + "/123456789012/orders";
+        const string topic = "arn:aws:sns:us-east-1:123456789012:orders";
+        const string snsOk = "<{0}Response xmlns=\"http://sns.amazonaws.com/doc/2010-03-31/\"><{0}Result>{1}</{0}Result><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata></{0}Response>";
+        var calls = new (string Name, ActivityKind Kind, string Type, int? Batch, string Body, bool Xml, Func<Task> Call)[]
+        {
+            ("SQS.SendMessage", ActivityKind.Producer, "send", null, "{\"MessageId\":\"m1\"}", false, () => sqs.SendMessageAsync(queue, "b")),
+            ("SQS.SendMessageBatch", ActivityKind.Client, "send", 2, "{\"Successful\":[],\"Failed\":[]}", false,
+                () => sqs.SendMessageBatchAsync(queue, new List<SendMessageBatchRequestEntry> { new("1", "a"), new("2", "b") })),
+            ("SQS.ReceiveMessage", ActivityKind.Client, "receive", 1,
+                "{\"Messages\":[{\"MessageId\":\"m1\",\"Body\":\"a\",\"MD5OfBody\":\"0cc175b9c0f1b6a831c399e269772661\",\"ReceiptHandle\":\"r\"}]}", false, () => sqs.ReceiveMessageAsync(queue)),
+            ("SNS.Publish", ActivityKind.Producer, "send", null, string.Format(snsOk, "Publish", "<MessageId>m1</MessageId>"), true, () => sns.PublishAsync(topic, "b")),
+            ("SNS.PublishBatch", ActivityKind.Client, "send", 1, string.Format(snsOk, "PublishBatch", "<Successful/><Failed/>"), true,
+                () => sns.PublishBatchAsync(new PublishBatchRequest { TopicArn = topic, PublishBatchRequestEntries = new() { new() { Id = "1", Message = "a" } } })),
+        };
+        foreach (var c in calls)
+        {
+            rig.Fake.Next = (200, c.Body, c.Xml ? Xml : Json);
+            var (error, span) = await CallAsync(rig, c.Call);
+
+            Assert.Null(error);
+            Assert.Equal(c.Name, span.DisplayName);
+            Assert.Equal(c.Kind, span.Kind);
+            var isSqs = c.Name.StartsWith("SQS", StringComparison.Ordinal);
+            Assert.Equal(isSqs ? "aws.sqs" : "aws.sns", span.GetTagItem("messaging.system.name"));
+            Assert.Equal(isSqs ? "aws_sqs" : "aws.sns", span.GetTagItem("messaging.system"));
+            Assert.Equal("orders", span.GetTagItem("messaging.destination.name"));
+            Assert.Equal(c.Name[4..], span.GetTagItem("messaging.operation.name"));
+            Assert.Equal(c.Type, span.GetTagItem("messaging.operation.type"));
+            Assert.Equal(c.Batch, span.GetTagItem("messaging.batch.message_count"));
+            Assert.Equal(isSqs ? queue : null, span.GetTagItem("aws.sqs.queue.url"));
+            Assert.Equal(isSqs ? null : topic, span.GetTagItem("aws.sns.topic.arn"));
+            Assert.Equal(isSqs ? rig.Fake.Port : null, span.GetTagItem("server.port"));
+            Assert.Null(span.GetTagItem("aws.queue_url"));
+            Assert.Equal("aws-api", span.GetTagItem("rpc.system")); // the legacy RPC keys by default (A30)
+            Assert.Equal(c.Name[4..], span.GetTagItem("rpc.method"));
+            Assert.Null(span.GetTagItem("rpc.system.name"));
+        }
+    }
+
+    /// <summary><c>OTEL_SEMCONV_STABILITY_OPT_IN</c> from the environment reaches the spans of a real client through <c>AddOtelHelper</c>.</summary>
+    [Fact]
+    public async Task Opt_In_From_The_Environment_Gives_The_Current_Keys_Only()
+    {
+        Environment.SetEnvironmentVariable(SemconvOptIn.Variable, "messaging,rpc");
+        try
+        {
+            using var rig = Start();
+            using var sqs = Sqs(rig);
+            rig.Fake.Next = (200, "{\"MessageId\":\"m1\"}", Json);
+
+            var (error, span) = await CallAsync(rig, () => sqs.SendMessageAsync(rig.Fake.Url + "/123456789012/orders", "b"));
+
+            Assert.Null(error);
+            Assert.Equal("aws.sqs", span.GetTagItem("messaging.system.name"));
+            Assert.Null(span.GetTagItem("messaging.system"));
+            Assert.Equal("aws-api", span.GetTagItem("rpc.system.name"));
+            Assert.Equal("SQS/SendMessage", span.GetTagItem("rpc.method"));
+            Assert.Null(span.GetTagItem("rpc.system"));
+            Assert.Null(span.GetTagItem("rpc.service"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(SemconvOptIn.Variable, null);
+        }
     }
 
     [Fact]
@@ -720,6 +799,8 @@ public sealed class AwsTests
 
         Assert.IsType<HttpRequestException>(error);
         AssertFailed(span, "HttpRequestException");
+        Assert.Null(span.GetTagItem("http.response.status_code")); // no response (AWSSDK.Core writes http.status_code=0)
+        Assert.Null(span.GetTagItem("http.status_code"));
         Assert.Single(rig.AwsRecords(), r => r.SpanId == span.SpanId);
     }
 

@@ -128,7 +128,7 @@ Example-specific:
 `dotnet-backend/appsettings.json` sets
 `OTEL_DOTNET_EXPERIMENTAL_ASPNETCORE_ENABLE_GRPC_INSTRUMENTATION=true`: with it
 the backend's server spans are RPC-shaped (`order.OrderService/ProcessOrder`,
-`rpc.system.name`, `rpc.method`, `rpc.response.status_code`); without it they
+`rpc.system.name`, `rpc.method`, `rpc.status_code`); without it they
 stay HTTP-shaped (`POST`, status from HTTP 200) and the helper prints one
 warning at start (owner decision O7 (b), [HOW-TO §3](../HOW-TO.md#grpc-server-spans-set-the-upstream-key-03-this-branch-task-c11)).
 The key is read from the app's `IConfiguration`, so an environment variable of
@@ -211,14 +211,14 @@ sample-process  GET                                  Client
 sample-api      GET /order/{id}                      Server
 sample-api      api.get-order                        Internal
 sample-api      order.OrderService/ProcessOrder      Client
-sample-backend  order.OrderService/ProcessOrder      Server   (rpc.system.name grpc, rpc.method, rpc.response.status_code OK)
+sample-backend  order.OrderService/ProcessOrder      Server   (rpc.system.name grpc, rpc.method, rpc.status_code OK)
 sample-backend  backend.db-query-order               Internal
 sample-backend  backend.external-enrich-order        Internal
 sample-backend  GET                                  Client
 ```
 
 `GET /retry/7` gives a server span `order.OrderService/UnstableOperation` with
-`rpc.response.status_code` `UNAVAILABLE` on the failed attempts; the API's
+`rpc.status_code` `UNAVAILABLE` on the failed attempts; the API's
 `api.retry-attempt` spans carry `error.type` `Unavailable` and no status
 description, the gRPC detail text is in the WARN log of the same span.
 The backend prints no gRPC warning (the O7 key is set).

@@ -7,7 +7,7 @@ namespace StaffOps.OtelHelper.Tests;
 
 /// <summary>
 /// Task A57 (contract design D16, amendment of 2026-12-01): SQL query span names per semconv
-/// v1.43. <see cref="DbQuerySummary"/> against the shared vectors (<c>parity/sql-query-summary.json</c>,
+/// v1.45 (unchanged since v1.43). <see cref="DbQuerySummary"/> against the shared vectors (<c>parity/sql-query-summary.json</c>,
 /// read by every language's tests) and lexer edges, and <see cref="DbSpanRules.NameQuerySpan"/> on
 /// activities of the driver sources.
 /// </summary>
@@ -127,7 +127,7 @@ public sealed class DbQuerySummaryTests
     }
 
     /// <summary>
-    /// SqlClient 1.20 writes its own <c>db.query.summary</c> (and names the span by it) when
+    /// SqlClient 1.21 writes its own <c>db.query.summary</c> (and names the span by it) when
     /// <c>OTEL_SEMCONV_STABILITY_OPT_IN</c> holds <c>database</c>; that summary wins. In the default mode it
     /// writes none and the helper's applies.
     /// </summary>

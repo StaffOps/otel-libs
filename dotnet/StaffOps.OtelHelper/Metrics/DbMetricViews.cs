@@ -20,14 +20,14 @@ namespace StaffOps.OtelHelper.Metrics
         internal const string NpgsqlMeter = "Npgsql";
         internal const string MySqlConnectorMeter = "MySqlConnector";
 
-        /// <summary>The meter of <c>OpenTelemetry.Instrumentation.SqlClient</c> (its assembly name; verified at 1.20.2).</summary>
+        /// <summary>The meter of <c>OpenTelemetry.Instrumentation.SqlClient</c> (its assembly name; verified at 1.21.0).</summary>
         internal const string SqlClientMeter = "OpenTelemetry.Instrumentation.SqlClient";
 
         /// <summary>The drivers whose duration the helper records itself (<see cref="DbOperationDuration"/>, task A55).</summary>
         internal static readonly string[] Drivers = { NpgsqlMeter, MySqlConnectorMeter };
 
         /// <summary>
-        /// SqlClient 1.20.2 records <c>db.client.operation.duration</c> sampled or not, with
+        /// SqlClient 1.21.0 records <c>db.client.operation.duration</c> sampled or not, with
         /// <c>db.system.name</c>, <c>db.namespace</c>, <c>server.address</c>, <c>server.port</c>,
         /// <c>error.type</c>, <c>db.response.status_code</c>, and also <c>db.query.summary</c> (text
         /// commands) or the stored-procedure keys; the last two groups are not kept (task A55, owner
@@ -45,7 +45,13 @@ namespace StaffOps.OtelHelper.Metrics
             "db.operation.name", "db.collection.name", "db.query.summary", "db.response.status_code", "error.type",
         };
 
-        /// <summary>MySqlConnector 2.6.2 writes <c>state</c> (and <c>pool.name</c>).</summary>
+        /// <summary>Npgsql 10's name of the pool limit, and the semantic-conventions v1.45 name it is exported as (specs/semconv-v1.45 SV-D5).</summary>
+        internal const string ConnectionMax = "db.client.connection.max";
+
+        /// <inheritdoc cref="ConnectionMax"/>
+        internal const string ConnectionLimit = "db.client.connection.limit";
+
+        /// <summary>MySqlConnector 2.6.2 and 3.0.0 write <c>state</c> (and <c>pool.name</c>). Its pre-stable <c>db.client.connections.*</c> family is kept whole, <c>connections.max</c> included (SV-D5).</summary>
         internal static readonly string[] MySqlConnectorKeys =
         {
             "state", "db.system.name", "db.namespace", "server.address", "server.port", "db.client.connection.state", "error.type",
@@ -72,7 +78,20 @@ namespace StaffOps.OtelHelper.Metrics
             }
 
             var helperRecords = instrument.Name == DbOperationDuration.InstrumentName && replaced?.Contains(instrument.Meter.Name) == true;
-            return dropped(instrument) || helperRecords ? MetricStreamConfiguration.Drop : new MetricStreamConfiguration { TagKeys = keys };
+            return dropped(instrument) || helperRecords
+                ? MetricStreamConfiguration.Drop
+                : new MetricStreamConfiguration { TagKeys = keys, Name = IsPoolLimit(instrument) ? ConnectionLimit : null };
         }
+
+        /// <summary>
+        /// Whether a disabled-metric pattern names <paramref name="instrument"/>: by its own name, or, for
+        /// Npgsql's pool limit, by either the old or the v1.45 name (SV4), so a pattern written for one
+        /// name still holds after the rename.
+        /// </summary>
+        internal static bool Matches(Instrument instrument, Func<string, bool> pattern)
+            => pattern(instrument.Name) || (IsPoolLimit(instrument) && (pattern(ConnectionMax) || pattern(ConnectionLimit)));
+
+        private static bool IsPoolLimit(Instrument instrument)
+            => instrument.Meter.Name == NpgsqlMeter && instrument.Name is ConnectionMax or ConnectionLimit;
     }
 }

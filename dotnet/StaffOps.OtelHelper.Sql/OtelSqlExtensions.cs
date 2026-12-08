@@ -15,7 +15,7 @@ namespace StaffOps.OtelHelper.Sql
         /// <summary>The <c>ActivitySource</c> and <c>Meter</c> name of Npgsql (verified at 10.0.3).</summary>
         private const string NpgsqlSourceName = "Npgsql";
 
-        /// <summary>The <c>ActivitySource</c> and <c>Meter</c> name of MySqlConnector (verified at 2.6.2).</summary>
+        /// <summary>The <c>ActivitySource</c> and <c>Meter</c> name of MySqlConnector (verified at 2.6.2 and 3.0.0).</summary>
         private const string MySqlConnectorSourceName = "MySqlConnector";
 
         /// <summary>

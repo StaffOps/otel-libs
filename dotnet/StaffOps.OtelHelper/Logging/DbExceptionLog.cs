@@ -8,7 +8,8 @@ namespace StaffOps.OtelHelper.Logging
     /// <summary>
     /// The correlated log record of ADR-014 (task C14a round 2): one record per detailed
     /// <c>exception</c> event of a database client span (category <see cref="Category"/>) or of an AWS
-    /// SDK span (<see cref="AwsCategory"/>, task C14c), through the application's
+    /// SDK span (<see cref="AwsCategory"/>, task C14c), or per MySqlConnector failure without such an event
+    /// (from the status description, without a stack trace), through the application's
     /// <see cref="ILogger"/> pipeline (OTLP when a logs exporter is active, else the C13 stdout line;
     /// the helper's level rules apply). Category <see cref="Category"/>, level Error, the message as
     /// the body, attributes <c>exception.type</c>, <c>exception.message</c>,
@@ -64,12 +65,17 @@ namespace StaffOps.OtelHelper.Logging
             {
                 new(Tracing.DbExceptionEvents.TypeKey, type),
                 new(Tracing.DbExceptionEvents.MessageKey, message),
-                new(Tracing.DbExceptionEvents.StackTraceKey, Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.StackTraceKey)),
                 new(TraceIdKey, span.TraceId.ToHexString()),
                 new(SpanIdKey, span.SpanId.ToHexString()),
                 new(EventTimeKey, e.Timestamp.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)),
                 new(TraceFlagsKey, FlagsOf(span)),
             };
+            // None for a MySqlConnector 3.0 failure (DbSpanRules.TakeDescription).
+            if (Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.StackTraceKey) is { } stackTrace)
+            {
+                state.Insert(2, new(Tracing.DbExceptionEvents.StackTraceKey, stackTrace));
+            }
+
             var body = message ?? type ?? fallbackBody;
 
             // Not under SuppressInstrumentation on the exporter path: the helper's exporters sanitize

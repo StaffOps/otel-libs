@@ -803,12 +803,16 @@ public sealed class HttpExceptionDetailTests : IDisposable
         using var tagged = Started(source, HttpExceptionDetail.ServerOperation, ActivityKind.Server);
         tagged.SetTag("http.response.status_code", 502);
         tagged.SetTag("rpc.system.name", "grpc");
+        tagged.SetTag("rpc.response.status_code", "UNKNOWN"); // what the instrumentation writes before the span ends
         observer.OnException(tagged, escaped: false, new BoomException(Secret));
         observer.OnStop(tagged, null);
         var second = logs.Records()[1];
         Assert.Equal(502, second.Attributes["http.response.status_code"]);
         Assert.Equal("502", second.Attr("error.type"));
         Assert.Equal("grpc", second.Attr("rpc.system.name"));
+        Assert.Equal("UNKNOWN", second.Attr("rpc.status_code"));
+        Assert.False(second.Attributes.ContainsKey("rpc.response.status_code"));
+        Assert.False(first.Attributes.ContainsKey("rpc.status_code"));
     }
 
     [Fact]
@@ -821,11 +825,13 @@ public sealed class HttpExceptionDetailTests : IDisposable
         server.SetStatus(ActivityStatusCode.Error);
         server.SetTag("rpc.system.name", "grpc");
         server.SetTag("rpc.method", "Throw");
+        server.SetTag("rpc.status_code", "INTERNAL");
         server.AddEvent(Detailed(Secret));
         HttpExceptionDetail.Apply(server, DbExceptionEvents.ActivityEventsField, () => logs.CreateLogger(FailureLog.Category));
         var record = Assert.Single(logs.Records());
         Assert.Equal("grpc", record.Attr("rpc.system.name"));
         Assert.Equal("Throw", record.Attr("rpc.method"));
+        Assert.Equal("INTERNAL", record.Attr("rpc.status_code"));
     }
 
     [Fact]

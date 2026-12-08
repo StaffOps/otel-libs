@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Diagnostics;
+using System.Globalization;
 
 namespace StaffOps.OtelHelper.Tracing
 {
@@ -9,7 +10,7 @@ namespace StaffOps.OtelHelper.Tracing
     /// subscribed the source (the Sql package or the application):
     /// <list type="number">
     /// <item><b>Status</b>: a failed span keeps <c>ERROR</c> and loses its description, the
-    /// database's error text (A25). SqlClient 1.20.x already exports none; Npgsql 10 writes the
+    /// database's error text (A25). SqlClient 1.21.0 already exports none; Npgsql 10 writes the
     /// SQLSTATE or, for other errors, the exception message; MySqlConnector 2.6 the error code or
     /// the exception message.</item>
     /// <item><b>Query text</b>: the literals of <c>db.query.text</c> and the legacy
@@ -29,6 +30,7 @@ namespace StaffOps.OtelHelper.Tracing
     /// <c>db.system</c> both by default, the new keys only when <c>OTEL_SEMCONV_STABILITY_OPT_IN</c>
     /// holds <c>database</c> without <c>database/dup</c>; a MySqlConnector or Redis <c>db.statement</c> also
     /// gives <c>db.query.text</c>. Spans only: the drivers' metrics keep the keys each driver writes.</item>
+    /// <item><b>MySQL error</b> (SM6): <see cref="MySqlError"/>.</item>
     /// <item><b>Span name</b> (task A57): a SQL query span gets <c>db.query.summary</c> and is named
     /// by it (<see cref="NameQuerySpan"/>).</item>
     /// </list>
@@ -57,7 +59,7 @@ namespace StaffOps.OtelHelper.Tracing
         internal const string NpgsqlSource = "Npgsql";
         internal const string MySqlConnectorSource = "MySqlConnector";
 
-        /// <summary>The source of <c>OpenTelemetry.Instrumentation.StackExchangeRedis</c> (its assembly name; verified at 1.20.1-beta.1).</summary>
+        /// <summary>The source of <c>OpenTelemetry.Instrumentation.StackExchangeRedis</c> (its assembly name; verified at 1.21.0-beta.1).</summary>
         internal const string StackExchangeRedisSource = "OpenTelemetry.Instrumentation.StackExchangeRedis";
         internal const string Redacted = "REDACTED";
 
@@ -71,24 +73,7 @@ namespace StaffOps.OtelHelper.Tracing
         /// (contract R10, A25; tokens trimmed with the contract set and ASCII-folded, as Go
         /// <c>ext/otelsql</c> <c>legacyKeysEnabled</c>).
         /// </summary>
-        internal static bool LegacyKeysEnabled(string? optIn)
-        {
-            bool stable = false, dup = false;
-            foreach (var token in (optIn ?? string.Empty).Split(','))
-            {
-                switch (ContractText.AsciiLower(ContractText.Trim(token)))
-                {
-                    case "database":
-                        stable = true;
-                        break;
-                    case "database/dup":
-                        dup = true;
-                        break;
-                }
-            }
-
-            return dup || !stable;
-        }
+        internal static bool LegacyKeysEnabled(string? optIn) => SemconvOptIn.Mode(optIn, "database") != SemconvMode.Current;
 
         /// <summary>
         /// Applies the rules to a span of a database client source; other spans are left alone.
@@ -153,6 +138,12 @@ namespace StaffOps.OtelHelper.Tracing
                 SanitizeQuery(activity, "db.statement", d);
             }
 
+            if (source == MySqlConnectorSource && activity.GetTagItem("db.response.status_code") is { } code && MySqlError(code) is var (errorType, status))
+            {
+                Set(activity, "error.type", errorType);
+                Set(activity, "db.response.status_code", status);
+            }
+
             if (source == NpgsqlSource && activity.GetTagItem("db.npgsql.data_source") is string dataSource)
             {
                 Set(activity, "db.npgsql.data_source", RedactConnectionString(dataSource));
@@ -211,7 +202,7 @@ namespace StaffOps.OtelHelper.Tracing
         }
 
         /// <summary>
-        /// Names a SQL query span per semconv v1.43 (contract design D16, amendment of 2026-12-01,
+        /// Names a SQL query span per semconv v1.45, unchanged since v1.43 (contract design D16, amendment of 2026-12-01,
         /// task A57): a span with a query text (<c>db.query.text</c>, else <c>db.statement</c>) is named by
         /// its <c>db.query.summary</c> (written by <see cref="SummarizeRawText"/> from the raw text in
         /// <see cref="Apply"/>; with <paramref name="summarize"/>, computed here when absent); without one, the
@@ -362,6 +353,103 @@ namespace StaffOps.OtelHelper.Tracing
 
         /// <summary>The Redis statement keys, legacy and current.</summary>
         private static readonly string[] RedisStatementKeys = { "db.statement", "db.query.text" };
+
+        /// <summary>
+        /// The <c>error.type</c> and <c>db.response.status_code</c> of a failed MySqlConnector command from the
+        /// code the driver wrote (owner, Q6, 2026-12-07), one form for 2.6 and 3.0 and the form of the other
+        /// languages: the MySQL error number as text for both keys. 2.6 writes the number as an integer and
+        /// the exception class as <c>error.type</c> in its default conventions. Accepted numbers are those of
+        /// the contract's value table (config-contract-v0.3 design D16): 1–65535 outside the client range
+        /// 2000–2999. A number that no server sent gives <c>_OTHER</c> and no
+        /// <c>db.response.status_code</c>: that range, and <see cref="UnableToConnect"/>. The driver's own
+        /// codes are no server status either: -1 (command timeout) is <c>timeout</c>, as 3.0 writes it, any
+        /// other the exception class, which the table's "only if absent" rule keeps. Null when the code is no
+        /// number.
+        /// </summary>
+        internal static (string ErrorType, string? StatusCode)? MySqlError(object code)
+        {
+            if (!int.TryParse(Convert.ToString(code, CultureInfo.InvariantCulture), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var number))
+            {
+                return null;
+            }
+
+            var text = number.ToString(CultureInfo.InvariantCulture);
+            return number switch
+            {
+                UnableToConnect or (>= 2000 and <= 2999) or > 65535 => (AwsSpanRules.Other, null),
+                > 0 => (text, text),
+                -1 => ("timeout", null),
+                _ => ("MySqlConnector.MySqlException", null),
+            };
+        }
+
+        /// <summary>
+        /// <c>MySqlErrorCode.UnableToConnectToHost</c>: the number MySqlConnector 2.6 and 3.0 give every failure
+        /// to connect (refused, timeout, TLS), although no server answered. A server's own 1042
+        /// (<c>ER_BAD_HOST_ERROR</c>, a failed reverse lookup while connecting) has the same number and name
+        /// and is treated the same.
+        /// </summary>
+        internal const int UnableToConnect = 1042;
+
+        /// <summary>The custom property that marks a span whose status description became a log record.</summary>
+        private const string DescriptionLogged = "StaffOps.OtelHelper.DbDescriptionLogged";
+
+        /// <summary>Whether <see cref="TakeDescription"/> took the description of <paramref name="activity"/>.</summary>
+        internal static bool IsDescriptionLogged(Activity activity) => activity.GetCustomProperty(DescriptionLogged) is not null;
+
+        /// <summary>
+        /// The failure detail of a MySqlConnector span that has no <c>exception</c> event, as the event the
+        /// ADR-014 record is written from (null: none, or already taken). MySqlConnector 3.0 removed the event,
+        /// and 2.6 writes none with <c>OTEL_SEMCONV_STABILITY_OPT_IN=database</c>: the status description, which
+        /// <see cref="Apply"/> clears, is then all there is — the exception message, which can hold a
+        /// parameter value, or for a server error the name of its code (<c>NoSuchTable</c>). Called before
+        /// <see cref="Apply"/>. Once per span, under the lock of the event rewrite. A span whose event is
+        /// still to come is left to <see cref="DbExceptionEvents"/> (<see cref="EventFollows"/>).
+        /// </summary>
+        internal static ActivityEvent? TakeDescription(Activity activity)
+        {
+            if (activity.Source.Name != MySqlConnectorSource || activity.Status != ActivityStatusCode.Error || string.IsNullOrEmpty(activity.StatusDescription))
+            {
+                return null;
+            }
+
+            lock (DbExceptionEvents.Gate)
+            {
+                if (activity.StatusDescription is not { Length: > 0 } description || IsDescriptionLogged(activity) || EventFollows(activity))
+                {
+                    return null;
+                }
+
+                foreach (ref readonly var e in activity.EnumerateEvents())
+                {
+                    if (e.Name == DbExceptionEvents.EventName)
+                    {
+                        return null;
+                    }
+                }
+
+                activity.SetCustomProperty(DescriptionLogged, true);
+                // error.type is a class name except for an error number (2.6 also writes its own negative
+                // codes, "-1") and 3.0's "timeout".
+                var type = activity.GetTagItem("error.type") is string { Length: > 0 } text && text is not ("timeout" or AwsSpanRules.Other)
+                    && !int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _)
+                    ? text
+                    : "MySqlConnector.MySqlException";
+                return new ActivityEvent(DbExceptionEvents.EventName, activity.StartTimeUtc + activity.Duration,
+                    new ActivityTagsCollection { { DbExceptionEvents.TypeKey, type }, { DbExceptionEvents.MessageKey, description } });
+            }
+        }
+
+        /// <summary>
+        /// Whether the driver adds an <c>exception</c> event, possibly a moment after the description: a version
+        /// before 3 in its legacy conventions, which write <c>thread.id</c> as text. Both are checked because
+        /// an application may add <c>thread.id</c> too (an integer in the semantic conventions). With a source
+        /// version that is missing or does not parse the answer is no: the description is logged, and a later
+        /// event then adds no second record.
+        /// </summary>
+        private static bool EventFollows(Activity activity)
+            => activity.GetTagItem("thread.id") is string
+                && Version.TryParse(activity.Source.Version, out var version) && version.Major < 3;
 
         /// <summary>MySqlConnector 2.6 legacy keys and their current names.</summary>
         private static readonly (string Legacy, string New)[] MySqlLegacyKeys =

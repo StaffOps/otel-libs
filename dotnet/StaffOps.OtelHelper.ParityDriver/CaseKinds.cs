@@ -247,7 +247,7 @@ internal static class CaseKinds
 
     /// <summary>
     /// The exemplar filter of the built provider, from the SDK's internal member of type
-    /// <c>ExemplarFilterType?</c> (<c>MeterProviderSdk</c>, 1.20.x); null under a no-op provider.
+    /// <c>ExemplarFilterType?</c> (<c>MeterProviderSdk</c>, 1.21.x); null under a no-op provider.
     /// A missing member is an adapter error (an SDK bump renamed it).
     /// </summary>
     private static string? InstalledExemplarFilter(OpenTelemetry.Metrics.MeterProvider provider)

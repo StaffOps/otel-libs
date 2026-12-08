@@ -117,12 +117,15 @@ jobs:
           path: go/coverage.out
 
   dotnet-test:
-    name: .NET ${{ matrix.dotnet }} (test + coverage)
+    name: .NET ${{ matrix.dotnet }}${{ matrix.mysqlconnector && format(' MySqlConnector {0}', matrix.mysqlconnector) || '' }} (test + coverage)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        # '' = the MySqlConnector version of the test project (2.6); 3.0 changes
+        # its span shape (specs/semconv-v1.45, SM6), so it has its own leg.
         dotnet: ['10.0.x']
+        mysqlconnector: ['', '3.0.0']
     defaults:
       run:
         working-directory: dotnet
@@ -131,6 +134,8 @@ jobs:
       # coverlet.msbuild writes its hit files (total drops, gate fails); give
       # the host 10 s to exit (dotnet/TESTS.md).
       VSTEST_TESTHOST_SHUTDOWN_TIMEOUT: '10000'
+      # MSBuild property of the test project; empty = its default.
+      MySqlConnectorVersion: ${{ matrix.mysqlconnector }}
       # Parity release gate (parity/README.md, DN11): no xfail or skip:C<n> left; runs on a
       # dotnet/v* release tag only.
       PARITY_RELEASE: ${{ startsWith(github.ref, 'refs/tags/dotnet/v') && '1' || '' }}
@@ -206,7 +211,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: dotnet-coverage-${{ matrix.dotnet }}
+          name: dotnet-coverage-${{ matrix.dotnet }}${{ matrix.mysqlconnector && format('-mysqlconnector-{0}', matrix.mysqlconnector) || '' }}
           path: dotnet/StaffOps.OtelHelper.Tests/coverage/
 
   python-test:

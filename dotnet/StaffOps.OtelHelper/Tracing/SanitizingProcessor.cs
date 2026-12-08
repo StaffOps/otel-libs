@@ -16,30 +16,41 @@ namespace StaffOps.OtelHelper.Tracing
     /// a span after it ended — MySqlConnector 2.6 sets the status and <c>error.type</c> of a failed
     /// command after stopping its activity (<c>MySqlDataReader.Dispose</c>, then
     /// <c>CommandExecutor</c>'s catch) — which no processor sees. Rules: <see cref="DbSpanRules"/>
-    /// (task C14a), <see cref="AwsSpanRules"/> and <see cref="UrlQueryRedaction"/> (task C14c); they
-    /// are idempotent. A rule that throws never lets the raw values through: the span's sensitive
+    /// (task C14a), <see cref="AwsSpanRules"/> and <see cref="UrlQueryRedaction"/> (task C14c) and
+    /// <see cref="GrpcSpanRules"/> (semantic conventions v1.45, task SM6); they are idempotent. A rule that throws never lets the raw values through: the span's sensitive
     /// attributes are removed and one warning names the exception type.
     /// </summary>
     internal sealed class SanitizingProcessor : BaseProcessor<Activity>
     {
         private readonly IOtelHelperDiagnostics _diagnostics;
 
-        /// <summary>A processor for <paramref name="diagnostics"/>; the database key mode is read from the environment now.</summary>
+        /// <summary>A processor for <paramref name="diagnostics"/>; the semantic-convention key modes are read from the environment now.</summary>
         internal SanitizingProcessor(IOtelHelperDiagnostics diagnostics)
-            : this(diagnostics, DbSpanRules.LegacyKeysEnabled(Environment.GetEnvironmentVariable(SemconvOptInVariable)))
+            : this(diagnostics, Environment.GetEnvironmentVariable(SemconvOptIn.Variable))
         {
         }
 
         internal SanitizingProcessor(IOtelHelperDiagnostics diagnostics, bool legacyDbKeys)
+            : this(diagnostics, legacyDbKeys ? null : "database")
         {
-            _diagnostics = diagnostics;
-            LegacyDbKeys = legacyDbKeys;
         }
 
-        internal const string SemconvOptInVariable = "OTEL_SEMCONV_STABILITY_OPT_IN";
+        /// <summary>A processor with the key modes of <paramref name="optIn"/> (a value of <c>OTEL_SEMCONV_STABILITY_OPT_IN</c>).</summary>
+        internal SanitizingProcessor(IOtelHelperDiagnostics diagnostics, string? optIn)
+        {
+            _diagnostics = diagnostics;
+            LegacyDbKeys = DbSpanRules.LegacyKeysEnabled(optIn);
+            AwsKeys = AwsSpanRules.KeyModes.From(optIn);
+        }
 
         /// <summary>Whether the legacy database keys are emitted (<see cref="DbSpanRules.LegacyKeysEnabled"/>), read once when the provider is built.</summary>
         internal bool LegacyDbKeys { get; }
+
+        /// <summary>Which generations of the RPC, messaging and database keys an AWS SDK span carries, read once when the provider is built.</summary>
+        internal AwsSpanRules.KeyModes AwsKeys { get; }
+
+        /// <summary>Whether ASP.NET Core traces gRPC server calls as RPC spans (<see cref="GrpcServerTracingCheck.GrpcInstrumentationKey"/>).</summary>
+        internal bool GrpcServerSpans { get; init; }
 
         /// <summary>Test seam: replaces the rules (null = <see cref="DbSpanRules.Apply"/> with <see cref="LegacyDbKeys"/>).</summary>
         internal Action<Activity>? Rules { get; init; }
@@ -81,6 +92,8 @@ namespace StaffOps.OtelHelper.Tracing
         {
             try
             {
+                // Before the rules clear it; written after them (fail closed, as for the events).
+                var description = DbSpanRules.TakeDescription(data);
                 if (Rules is { } rules)
                 {
                     rules(data);
@@ -88,9 +101,10 @@ namespace StaffOps.OtelHelper.Tracing
                 else
                 {
                     DbSpanRules.Apply(data, LegacyDbKeys);
-                    AwsSpanRules.Apply(data);
+                    AwsSpanRules.Apply(data, AwsKeys);
                     AwsSpanRules.ApplyToChild(data);
                     UrlQueryRedaction.Apply(data);
+                    GrpcSpanRules.Apply(data, GrpcServerSpans);
                 }
 
                 if (HttpExceptionDetail.Applies(data)
@@ -100,9 +114,14 @@ namespace StaffOps.OtelHelper.Tracing
                         "cannot rewrite span events on this runtime (System.Diagnostics.Activity has no _events field); an HTTP or gRPC exception event keeps its message and stack trace (ADR-014)");
                 }
 
+                if (description is { } detail)
+                {
+                    Log(aws: false, data, detail);
+                }
+
                 var aws = AwsSpanRules.IsAwsSource(data.Source.Name);
                 if ((aws || DbSpanRules.IsDbSource(data.Source.Name))
-                    && DbExceptionEvents.Handle(data, EventsField, (span, e) => Log(aws, span, e)) == DbExceptionEvents.Outcome.Unsupported)
+                    && DbExceptionEvents.Handle(data, EventsField, (span, e) => LogEvent(aws, span, e)) == DbExceptionEvents.Outcome.Unsupported)
                 {
                     _diagnostics.ReportOnce("exception-events-unsupported", DiagnosticLevel.Warn,
                         "cannot rewrite span events on this runtime (System.Diagnostics.Activity has no _events field); database and AWS exception events keep their message and stack trace (ADR-014)");
@@ -124,6 +143,15 @@ namespace StaffOps.OtelHelper.Tracing
                 _diagnostics.ReportOnce("sanitizer-failed", DiagnosticLevel.Warn,
                     "span sanitizer failed; the span's status description, query text, connection, URL and AWS payload attributes were removed",
                     ("source", data.Source.Name), ("error", e.GetType().Name));
+            }
+        }
+
+        /// <summary>The record of an event; none when the span's status description already gave one.</summary>
+        private void LogEvent(bool aws, Activity span, ActivityEvent e)
+        {
+            if (!DbSpanRules.IsDescriptionLogged(span))
+            {
+                Log(aws, span, e);
             }
         }
 

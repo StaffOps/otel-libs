@@ -99,6 +99,40 @@ namespace StaffOps.OtelHelper.Diagnostics
         internal static string? OnceKey(string source, string text)
             => text.StartsWith("Configuration key '", StringComparison.Ordinal) ? "sdk:" + source + ":" + text : null;
 
+        /// <summary>The event source of the Prometheus listener.</summary>
+        internal const string PrometheusSource = "OpenTelemetry-Exporter-Prometheus";
+
+        private const string DroppedSeriesPrefix = "Dropped ";
+        private const string DroppedSeries = " series from the scrape response";
+
+        /// <summary>
+        /// The Prometheus listener's lines about what a scrape response leaves out, which it writes on
+        /// every scrape (null: another line): dropped series, a dropped metric family, a dropped HELP or UNIT
+        /// line, an attribute it cannot write. The dropped-series line names only the first metric and the
+        /// total, so its count is what tells a second collision from the first (<see cref="RepeatLimiter"/>).
+        /// </summary>
+        internal static RepeatedLine? Repeated(string source, string text)
+        {
+            if (source != PrometheusSource)
+            {
+                return null;
+            }
+
+            if (text.StartsWith(DroppedSeriesPrefix, StringComparison.Ordinal)
+                && text.IndexOf(DroppedSeries, StringComparison.Ordinal) is > 0 and var at
+                && long.TryParse(text.AsSpan(DroppedSeriesPrefix.Length, at - DroppedSeriesPrefix.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var count))
+            {
+                return new RepeatedLine(text[at..], count);
+            }
+
+            return text.StartsWith("Dropping metric family '", StringComparison.Ordinal)
+                || text.StartsWith("Dropping duplicate HELP metadata ", StringComparison.Ordinal)
+                || text.StartsWith("Dropping duplicate UNIT metadata ", StringComparison.Ordinal)
+                || text.StartsWith("Unsupported attribute type '", StringComparison.Ordinal)
+                ? new RepeatedLine(text, 0)
+                : null;
+        }
+
         /// <summary>
         /// The event text with every configured secret masked. Body rule: the forwarder drops the
         /// OTLP response body by payload position (<see cref="SdkDiagnosticsForwarder.Render"/>,

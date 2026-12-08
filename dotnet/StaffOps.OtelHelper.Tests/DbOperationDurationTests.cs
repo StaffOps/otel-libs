@@ -195,11 +195,17 @@ public sealed class DbOperationDurationTests : IDisposable
         Assert.Equal("22P02", tags["error.type"]);
         Assert.Equal("22P02", tags["db.response.status_code"]);
 
-        // MySqlConnector's legacy mode writes an int code and the exception type.
+        // MySqlConnector 2.6's legacy mode writes an int code and the exception type: the number is the
+        // error.type, as in 3.0 and in the other languages (owner, Q6, 2026-12-07).
         using var intCode = Start(source, "x", ("db.system", "mysql"), ("error.type", "MySqlConnector.MySqlException"), ("db.response.status_code", 1146));
         tags = DbOperationDuration.Tags(intCode).ToArray().ToDictionary(t => t.Key, t => t.Value);
-        Assert.Equal("MySqlConnector.MySqlException", tags["error.type"]);
+        Assert.Equal("1146", tags["error.type"]);
         Assert.Equal("1146", tags["db.response.status_code"]);
+
+        using var timeout = Start(source, "x", ("db.system", "mysql"), ("error.type", "MySqlConnector.MySqlException"), ("db.response.status_code", -1));
+        tags = DbOperationDuration.Tags(timeout).ToArray().ToDictionary(t => t.Key, t => t.Value);
+        Assert.Equal("timeout", tags["error.type"]);
+        Assert.DoesNotContain("db.response.status_code", tags.Keys);
 
         using var bare = Start(source, "x", ("db.system.name", "postgresql"), ("error.type", ""));
         bare.SetStatus(ActivityStatusCode.Error);
@@ -1135,6 +1141,69 @@ public sealed class DbOperationDurationTests : IDisposable
         Assert.Same(MetricStreamConfiguration.Drop, DbMetricViews.View(npgsqlDuration, none, new[] { DbMetricViews.NpgsqlMeter }));
         Assert.Equal(DbMetricViews.NpgsqlKeys, DbMetricViews.View(npgsqlDuration, none, new[] { DbMetricViews.MySqlConnectorMeter })!.TagKeys);
         Assert.Equal(DbMetricViews.NpgsqlKeys, DbMetricViews.View(npgsqlCount, none, new[] { DbMetricViews.NpgsqlMeter })!.TagKeys);
+    }
+
+    /// <summary>SV4 / SV-D5: Npgsql's pool limit gets the v1.45 name; only on the Npgsql meter, and MySqlConnector's pre-stable family is kept.</summary>
+    [Fact]
+    public void Npgsql_Pool_Limit_Is_Renamed_And_Disabled_By_Either_Name()
+    {
+        using var npgsql = new Meter(DbMetricViews.NpgsqlMeter);
+        using var mysql = new Meter(DbMetricViews.MySqlConnectorMeter);
+        using var app = new Meter("sm6-app");
+        var max = npgsql.CreateUpDownCounter<int>("db.client.connection.max");
+        var limit = npgsql.CreateUpDownCounter<int>("db.client.connection.limit");
+        var count = npgsql.CreateUpDownCounter<int>("db.client.connection.count");
+        var mysqlMax = mysql.CreateUpDownCounter<int>("db.client.connections.max");
+        var mysqlOther = mysql.CreateUpDownCounter<int>("db.client.connection.max");
+        var appMax = app.CreateUpDownCounter<int>("db.client.connection.max");
+        Func<Instrument, bool> none = _ => false;
+
+        Assert.Equal("db.client.connection.limit", DbMetricViews.View(max, none)!.Name);
+        Assert.Equal("db.client.connection.limit", DbMetricViews.View(limit, none)!.Name);
+        Assert.Equal(DbMetricViews.NpgsqlKeys, DbMetricViews.View(max, none)!.TagKeys);
+        Assert.Null(DbMetricViews.View(count, none)!.Name);
+        Assert.Null(DbMetricViews.View(mysqlMax, none)!.Name);
+        Assert.Null(DbMetricViews.View(appMax, none));
+
+        foreach (var pattern in new[] { "db.client.connection.max", "db.client.connection.limit" })
+        {
+            Assert.True(DbMetricViews.Matches(max, n => n == pattern));
+            Assert.True(DbMetricViews.Matches(limit, n => n == pattern));
+            Assert.False(DbMetricViews.Matches(count, n => n == pattern));
+            Assert.Equal(pattern == mysqlOther.Name, DbMetricViews.Matches(mysqlOther, n => n == pattern));
+            Assert.Equal(pattern == appMax.Name, DbMetricViews.Matches(appMax, n => n == pattern));
+        }
+    }
+
+    [Theory]
+    [InlineData(null, "db.client.connection.limit", "db.client.connection.count")]
+    [InlineData("db.client.connection.max", "db.client.connection.count")]
+    [InlineData("db.client.connection.limit", "db.client.connection.count")]
+    [InlineData("*.connection.max", "db.client.connection.count")]
+    [InlineData("*.l?mit", "db.client.connection.count")]
+    [InlineData("db.client.connection.*")]
+    public void Npgsql_Pool_Metrics_Through_AddOtelHelper(string? disabled, params string[] exported)
+    {
+        var metrics = new List<MetricSnapshot>();
+        var services = new ServiceCollection();
+        services.AddSingleton<IOtelHelperDiagnostics>(new TestDiagnostics().Sink);
+        services.AddOtelHelper(o =>
+        {
+            TestDiagnostics.Identified(o);
+            o.OtelCollectorEndpoint = "http://127.0.0.1:1";
+            o.PrometheusMetricsPort = 0;
+            o.DisabledMetrics = disabled;
+        });
+        services.AddOtelHelperSql();
+        services.ConfigureOpenTelemetryMeterProvider(b => b.AddInMemoryExporter(metrics));
+        using var provider = services.BuildServiceProvider();
+        var meterProvider = provider.GetRequiredService<MeterProvider>();
+        using var npgsql = new Meter(DbMetricViews.NpgsqlMeter);
+        npgsql.CreateUpDownCounter<int>("db.client.connection.max").Add(100, new KeyValuePair<string, object?>("db.client.connection.pool.name", "Host=h;SSL Password=x"));
+        npgsql.CreateUpDownCounter<int>("db.client.connection.count").Add(1);
+        meterProvider.ForceFlush();
+
+        Assert.Equal(exported.Order(), metrics.Where(m => m.MeterName == DbMetricViews.NpgsqlMeter).Select(m => m.Name).Distinct().Order());
     }
 
     // ── through AddOtelHelper ──────────────────────────────────────────────

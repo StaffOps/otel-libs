@@ -94,7 +94,7 @@ namespace StaffOps.OtelHelper.Logging
                 }
             }
 
-            // An SDK provider that takes no scope provider (not the case in OpenTelemetry 1.20):
+            // An SDK provider that takes no scope provider (not the case in OpenTelemetry 1.21):
             // the filter cannot apply, so say what will be exported.
             if (targets.Count > 0 && installed == 0)
             {

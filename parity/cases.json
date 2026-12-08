@@ -11463,7 +11463,7 @@
       "status": {
         "go": "pass",
         "python": "xfail:SM2",
-        "dotnet": "xfail:SM2",
+        "dotnet": "pass",
         "nodejs": "xfail:SM2"
       }
     },
@@ -11500,7 +11500,7 @@
       "status": {
         "go": "pass",
         "python": "xfail:SM4",
-        "dotnet": "xfail:SM6",
+        "dotnet": "pass",
         "nodejs": "xfail:SM5"
       }
     },
@@ -11529,7 +11529,7 @@
       "status": {
         "go": "pass",
         "python": "xfail:SM4",
-        "dotnet": "xfail:SM6",
+        "dotnet": "pass",
         "nodejs": "xfail:SM5"
       }
     },
@@ -11587,7 +11587,7 @@
       "status": {
         "go": "pass",
         "python": "xfail:SM4",
-        "dotnet": "xfail:SM6",
+        "dotnet": "pass",
         "nodejs": "xfail:SM5"
       }
     },
@@ -11627,7 +11627,7 @@
       "status": {
         "go": "pass",
         "python": "xfail:SM4",
-        "dotnet": "xfail:SM6",
+        "dotnet": "pass",
         "nodejs": "xfail:SM5"
       }
     },

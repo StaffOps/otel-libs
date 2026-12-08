@@ -349,7 +349,7 @@ public class IdentityResourceTests : IDisposable
         {
             var attributes = TraceResource(provider, out var resource);
             Assert.Equal(ResourceSetup.SchemaUrl, resource.SchemaUrl);
-            Assert.Equal("https://opentelemetry.io/schemas/1.43.0", resource.SchemaUrl);
+            Assert.Equal("https://opentelemetry.io/schemas/1.45.0", resource.SchemaUrl);
             Assert.Equal("svc", attributes["service.name"]);
             Assert.Equal("PRD", attributes["deployment.environment.name"]);
             Assert.Equal("inst-1", attributes["service.instance.id"]);
@@ -579,7 +579,7 @@ public class IdentityResourceTests : IDisposable
         => Assert.Single(diagnostics.Lines, l => l.Contains("registered after AddOtelHelper() (ConfigureResource or SetResourceBuilder) changed", StringComparison.Ordinal));
 
     [Fact]
-    public void Later_ConfigureResource_Is_Reported_At_Start_For_Every_Signal_With_The_Schema_Conflict_As_Helper_Text()
+    public void Later_ConfigureResource_Is_Reported_At_Start_For_Every_Signal_And_AddService_Is_No_Schema_Conflict()
     {
         Env("OTEL_SERVICE_NAME", "svc-env");
         Env("ENVIRONMENT", "DEV");
@@ -600,22 +600,47 @@ public class IdentityResourceTests : IDisposable
         };
         foreach (var resource in resources)
         {
-            // What the SDK 1.20.1 builds: the later resources win, and the two schema URLs
-            // (helper 1.43.0, AddService 1.44.0) leave none. No SDK hook runs after them.
+            // What the SDK 1.21.0 builds: the later resources win, and the schema URL survives the merge,
+            // because AddService declares the helper's 1.45.0 too. No SDK hook runs after them.
             var attributes = resource.Attributes.ToDictionary(kv => kv.Key, kv => kv.Value);
             Assert.Equal("app-name", attributes["service.name"]);
             Assert.Equal("app", attributes["telemetry.sdk.name"]);
             Assert.NotEqual("inst-env", attributes["service.instance.id"]);
-            Assert.Null(resource.SchemaUrl);
+            Assert.Equal("https://opentelemetry.io/schemas/1.45.0", resource.SchemaUrl);
         }
 
         var line = LaterChangeLine(diagnostics);
         Assert.Contains("signals=traces,metrics,logs", line);
         Assert.Contains("changed=service.name,service.instance.id,telemetry.sdk.name", line);
         Assert.DoesNotContain("schema_URL", line);
+        Assert.Equal(0, Count(diagnostics, "different schema URLs were merged"));
+        Assert.Equal(0, Count(diagnostics, "conflicting Schema URLs"));
+    }
+
+    /// <summary>A resource with another schema, added after the helper, still leaves none and is reported once as helper text (C6).</summary>
+    [Fact]
+    public void Later_Resource_With_A_Foreign_Schema_Is_Reported_As_Helper_Text()
+    {
+        Env("OTEL_SERVICE_NAME", "svc");
+        Env("ENVIRONMENT", "DEV");
+        const string foreign = "https://opentelemetry.io/schemas/1.30.0";
+        var diagnostics = new TestDiagnostics();
+        var services = new ServiceCollection();
+        services.AddSingleton<IOtelHelperDiagnostics>(diagnostics.Sink);
+        services.AddOtelHelper(_ => { });
+        services.AddOpenTelemetry().ConfigureResource(r => r.AddAttributes(new[] { new KeyValuePair<string, object>("cloud.region", "r1") }, foreign));
+        using var provider = services.BuildServiceProvider();
+        StartHelper(provider);
+
+        foreach (var resource in new[] { provider.GetRequiredService<TracerProvider>().GetResource(), provider.GetRequiredService<MeterProvider>().GetResource() })
+        {
+            Assert.Null(resource.SchemaUrl);
+            Assert.Contains(resource.Attributes, kv => kv.Key == "cloud.region");
+        }
+
         var schema = Assert.Single(diagnostics.Lines, l => l.Contains("different schema URLs were merged", StringComparison.Ordinal));
-        Assert.Contains("old=https://opentelemetry.io/schemas/1.43.0", schema);
-        Assert.Contains("updating=https://opentelemetry.io/schemas/1.44.0", schema);
+        Assert.Contains("old=https://opentelemetry.io/schemas/1.45.0", schema);
+        Assert.Contains("updating=" + foreign, schema);
         Assert.Equal(0, Count(diagnostics, "conflicting Schema URLs"));
     }
 

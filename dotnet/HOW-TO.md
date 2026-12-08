@@ -137,15 +137,15 @@ builder.Services.AddOtelHelper();
 
 The SDK runs resource callbacks in registration order and has no hook after them, so a
 `ConfigureResource` registered **after** `AddOtelHelper()` overrides the helper's resource on
-every signal (an `AddService` there replaces `service.name` and the instance id, and its schema
-URL conflicts with the helper's, leaving none; a `SetResourceBuilder(...)` there replaces that
-signal's whole resource). At host start the helper compares each built provider's resource with
+every signal (an `AddService` there replaces `service.name` and the instance id; a resource that
+declares another schema version leaves no schema URL, with one warning; a `SetResourceBuilder(...)`
+there replaces that signal's whole resource). At host start the helper compares each built provider's resource with
 what it set and warns once on standard error naming the signals and what changed; without a host
 (a bare `ServiceProvider`) there is no such check.
 
 The helper rebuilds the resource from what earlier callbacks added and drops a value that equals
 what the SDK's own `OTEL_RESOURCE_ATTRIBUTES` parse produces for the same key. When the SDK and the
-helper decode a value differently (the SDK reads `+` as a space, the helper keeps it), an app value
+helper decode a value differently (before OpenTelemetry 1.21 the SDK read `+` as a space, which the helper keeps), an app value
 equal to the SDK's spelling is dropped and the helper's parse is emitted instead.
 
 A blank `ServiceName` or `Environment` (`""` or whitespace) fails at start; leave it `null`. Identity
@@ -221,7 +221,7 @@ or in `appsettings.json`:
 | | Without the key | With the key |
 |---|---|---|
 | Server span name | `POST /order.OrderService/CancelOrder` | `order.OrderService/CancelOrder` |
-| Attributes | HTTP ones (`http.request.method`, `url.path`, `http.response.status_code=200`) | `rpc.system.name=grpc`, `rpc.method`, `rpc.response.status_code` |
+| Attributes | HTTP ones (`http.request.method`, `url.path`, `http.response.status_code=200`), `grpc.status_code` (the number) and, from the helper, `rpc.system.name=grpc` and `rpc.status_code` (`NOT_FOUND`) | `rpc.system.name=grpc`, `rpc.method`, `rpc.status_code` |
 | Status of a failed RPC | from the HTTP status: 200, so UNSET | ERROR for `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS`; UNSET for the other codes (`NOT_FOUND` included) |
 | `grpc.health.v1.Health/*` | no span | no span |
 
@@ -237,7 +237,8 @@ works and `1` does not).
 
 gRPC calls are counted in `http.server.request.duration` with
 `http.response.status_code=200` even when the RPC fails: there is no RPC
-metric in the .NET instrumentations. Compute gRPC error rates from spans.
+metric in the .NET instrumentations. Compute gRPC error rates from spans, by
+`rpc.status_code` (in TraceQL `{span.rpc.system.name="grpc" && span.rpc.status_code!="OK"}`).
 
 ---
 
@@ -393,7 +394,7 @@ design D-NET10 (g)): the record's own trace context already says it. The filter
 goes by origin, not by key — your own scope with a `SpanId` key is exported, and
 so are the opt-in `ActivityTrackingOptions.Tags`/`Baggage` scopes. Other logging
 providers (console, third-party) still get the scope. If the OpenTelemetry
-logger provider takes no scope provider (not the case with OpenTelemetry 1.20),
+logger provider takes no scope provider (not the case with OpenTelemetry 1.21),
 the helper cannot apply the filter and writes once:
 
 ```text
@@ -1120,7 +1121,7 @@ builder.Services.AddOtelHelperProfiling();
 ### SQL: drivers, sanitizing and semantic conventions
 
 `AddOtelHelperSql()` subscribes SqlClient (tracing with exception events, and the
-`db.client.operation.duration` metric, instrumentation 1.20.2), and the `Npgsql` and `MySqlConnector`
+`db.client.operation.duration` metric, instrumentation 1.21.0), and the `Npgsql` and `MySqlConnector`
 sources and meters of those drivers (task C14a). Call it next to
 `AddOtelHelper()`; nothing else is needed for Npgsql or MySqlConnector (no
 `Npgsql.OpenTelemetry`, no `AddNpgsql()`):
@@ -1142,8 +1143,8 @@ the command's span is sampled or not, and Npgsql's own instrument is dropped
 point carries `db.system.name`, `db.namespace`, `server.address`,
 `server.port` (the default 5432 / 3306 when the driver omits it on TCP), and on
 a failure `error.type` (Npgsql: the SQLSTATE, else the exception type;
-MySqlConnector: the error number with `OTEL_SEMCONV_STABILITY_OPT_IN=database`,
-else the exception type) and `db.response.status_code`. Never
+MySqlConnector: the MySQL error number, `timeout` for the driver's command
+timeout, `_OTHER` when no server could be reached) and `db.response.status_code`. Never
 `db.operation.name`, `db.query.summary` or the statement. SqlClient's own
 instrument keeps the same keys (its `error.type` is the exception type).
 Behaviours worth knowing:
@@ -1153,7 +1154,7 @@ Behaviours worth knowing:
   inherited the flag from a recorded parent in the same process (before task
   A60 such a command, dropped by the sampler, was exported). The span id can
   still leave the process: MySqlConnector sends the activity's id to the
-  server as a `traceparent` query attribute (flags `-00`). Processors you add
+  server as a `traceparent` query attribute (not sampled: flags `-00` or `-02`). Processors you add
   to the tracer provider see these as record-only spans (`OnEnd`, and
   `OnStart` when the helper's listener runs first); the helper
   sanitizes them (about 0.9 µs per command, measured; the full rules on a
@@ -1198,14 +1199,15 @@ Behaviours worth knowing:
 What the spans look like after the helper's sanitizer (the application runs
 `SELECT * FROM orders WHERE email = 'a@example.com' AND id = 42`):
 
-| Attribute | Npgsql 10 | MySqlConnector 2.6 (default conventions) |
-|---|---|---|
-| `db.query.text` | `SELECT * FROM orders WHERE email = ? AND id = ?` | the same (added by the helper from `db.statement`) |
-| `db.statement` | — | `SELECT * FROM orders WHERE email = ? AND id = ?` |
-| `db.system.name` | `postgresql` | `mysql` (added by the helper) |
-| `db.system` | `postgresql` (added by the helper) | `mysql` |
-| status of a failed command | `ERROR`, no description; `error.type` = SQLSTATE (`22P02`) | `ERROR`, no description in what the helper exports; `error.type` = `MySqlConnector.MySqlException` |
-| `db.connection_string` | — | removed |
+| Attribute | Npgsql 10 | MySqlConnector 2.6 (default conventions) | MySqlConnector 3.0 |
+|---|---|---|---|
+| `db.query.text` | `SELECT * FROM orders WHERE email = ? AND id = ?` | the same (added by the helper from `db.statement`) | the same |
+| `db.statement` | — | `SELECT * FROM orders WHERE email = ? AND id = ?` | — |
+| `db.system.name` | `postgresql` | `mysql` (added by the helper) | `mysql` |
+| `db.system` | `postgresql` (added by the helper) | `mysql` | `mysql` (added by the helper) |
+| status of a failed command | `ERROR`, no description; `error.type` = SQLSTATE (`22P02`) | `ERROR`, no description in what the helper exports; `error.type` = `db.response.status_code` = the error number (`1146`; the driver writes its exception class) | the same, written by the driver |
+| `exception` event and correlated log record | yes | yes | no event; the record comes from the status description (below) |
+| `db.connection_string` | — | removed | — |
 
 SqlClient spans get `db.system=mssql` next to `db.system.name=microsoft.sql_server`.
 With `OTEL_SEMCONV_STABILITY_OPT_IN=database` (without `database/dup`) the helper
@@ -1231,6 +1233,21 @@ other non-detail attribute); the helper writes the detail as one log record:
 | body | the exception message |
 | attributes | `exception.type`, `exception.message`, `exception.stacktrace` |
 | trace context | the span's `trace_id` / `span_id` on the OTLP record (Grafana: Tempo → Loki by trace id); on the stdout fallback line as the fields `trace_id` and `span_id` |
+
+MySqlConnector 3.0 records no `exception` event, and 2.6 none with
+`OTEL_SEMCONV_STABILITY_OPT_IN=database`. The record then comes from the span's
+status description, once per span, and has no `exception.stacktrace`. What the
+driver puts there:
+
+| Failure | 3.0 | 2.6 with `database` |
+|---|---|---|
+| an error of the server | the name of its code (`NoSuchTable`) | the same |
+| a `MySqlException` of the driver | its message (`The Command Timeout expired before the operation completed.`) | only the name of the driver's code: `CommandTimeoutExpired`, and `None` for an error without one, such as an undefined parameter |
+| another exception | its message (`Parameter type Version is not supported; … Value: 1.2.3.4`) | the same |
+
+When you need the server's text, the driver's message in the last column or the
+stack trace, log the exception where you catch it, for example with
+`Failures.RecordFailure`.
 
 In Tempo a failed DB span shows the status, `error.type`,
 `db.response.status_code` and the exception type; follow the trace-to-logs link
@@ -1304,7 +1321,7 @@ tables in order, as written, at most 255 characters (`INSERT orders`,
 `SELECT orders customers`, `CREATE TABLE orders`; read from the raw text
 before the sanitizer, as the other languages read it; it holds no literal; a
 `'…'` string with a backslash ends what is read, in every dialect) — and is named by it; a driver's own `db.query.summary` wins: SqlClient
-1.20 writes one (and names the span by it) when `OTEL_SEMCONV_STABILITY_OPT_IN`
+1.21 writes one (and names the span by it) when `OTEL_SEMCONV_STABILITY_OPT_IN`
 holds `database`, so SQL Server spans then follow SqlClient's algorithm, and
 the helper's in the default mode. Without a
 summary it is named after `db.namespace`, else `server.address:server.port`,
@@ -1370,6 +1387,19 @@ also reads `OTEL_SEMCONV_STABILITY_OPT_IN` itself (once per process, exact
 lower-case tokens); `database/dup` set in the deployment gives its native new
 keys too.
 
+**Pool limit.** Npgsql's `db.client.connection.max` is exported as
+`db.client.connection.limit`, its semantic-conventions v1.45 name; change
+queries on `db_client_connection_max`. A disabled-metric pattern written for
+either name drops it:
+
+```bash
+OTEL_HELPER_DISABLED_METRICS=db.client.connection.max     # still works
+OTEL_HELPER_DISABLED_METRICS=db.client.connection.limit   # the same
+```
+
+MySqlConnector's `db.client.connections.*` family (an older convention) keeps
+its names.
+
 **Metric attributes.** Npgsql names a pool after the data source's `Name`, else
 its connection string without `Password` (`SSL Password` stays); MySqlConnector
 after `Application Name`, else the connection string without the password keys
@@ -1402,7 +1432,7 @@ silences your exporters too.
 
 ### Redis: semantic conventions and failed commands
 
-Measured with `OpenTelemetry.Instrumentation.StackExchangeRedis` 1.20.1-beta.1,
+Measured with `OpenTelemetry.Instrumentation.StackExchangeRedis` 1.21.0-beta.1,
 StackExchange.Redis 2.6.122 and `redis:7.4.12-alpine` (task C14b and its fix
 round; host names and ids below are placeholders or test values).
 
@@ -1597,10 +1627,10 @@ The connection string (and its `password=`) never reaches a span.
 
 ### AWS: spans, failed calls and URL redaction
 
-Measured with `OpenTelemetry.Instrumentation.AWS` 1.20.3 and `AWSSDK.Core` 4.0.3.3
+Measured with `OpenTelemetry.Instrumentation.AWS` 1.21.0 (semantic conventions v1.45) and `AWSSDK.Core` 4.0.3.3
 (S3 4.0.14, DynamoDBv2 4.0.10.1, SNS 4.0.2.7, SQS 4.0.2.5) against a local fake
 endpoint, and DynamoDB Local 2.6.1 for DynamoDB's error texts (task C14c,
-2026-11-11; credentials are placeholders, ids are test values).
+2026-11-11; keys and kinds again on 2026-12-07; credentials are placeholders, ids are test values).
 
 **Registration.** Build the tracer provider before you create AWS clients
 (resolve them from DI after the host starts, or after `AddOtelHelper` has run):
@@ -1613,7 +1643,9 @@ builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client());   // create
 
 | Case | Behavior |
 |---|---|
-| spans | one CLIENT span per call, `<Service>.<Operation>` (`S3.PutObject`, `DynamoDB.UpdateItem`, `SQS.SendMessage`), source `AWSSDK.<Service>` |
+| spans | one span per call, `<Service>.<Operation>` (`S3.PutObject`, `DynamoDB.UpdateItem`, `SQS.SendMessage`), source `AWSSDK.<Service>` |
+| kind | CLIENT; PRODUCER for `SQS.SendMessage` and `SNS.Publish` when the instrumentation put the span's context in the message. A message that already has a `traceparent` attribute keeps it: the span is CLIENT and links to that context. `SendMessageBatch`, `PublishBatch` and `ReceiveMessage` are CLIENT |
+| message attributes | the instrumentation adds `traceparent` (and `tracestate`, `baggage`) to the request it sends, not to the dictionary your code passed: after the call `request.MessageAttributes` is another instance |
 | HttpClient span under the call | none: `AddOtelHelperAws()` sets the upstream `SuppressDownstreamInstrumentation`. Without it each call also gives a `System.Net.Http` span whose `url.full` path is the S3 object key (`/orders/<key>`), plus the SDK's internal `HttpRequest` and `CredentialsRetrieval` spans (measured) |
 | your own `AddAWSInstrumentation()` before `AddOtelHelperAws()` | AWSSDK.Core keeps the **first** pipeline customizer registered in the process, so your options win: no suppression unless you set it, and the HttpClient / `HttpRequest` / `CredentialsRetrieval` spans come back. The helper still removes the key from them (child-span rule below) |
 | an AWS client created before the tracer provider is built | gets the SDK's spans but none of the instrumentation's: no `aws.s3.bucket` / table names and **no suppression**, so the HttpClient child span comes back; its URL path is replaced with `/` by the child-span rule (measured on .NET 8 and 10, C14c fix round 1). Create clients after the provider to get the instrumentation's attributes |
@@ -1631,10 +1663,30 @@ span "S3.PutObject"  source=AWSSDK.S3  kind=Client  status=Unset
   rpc.system=aws-api  rpc.service=S3  rpc.method=PutObject  aws.s3.bucket=orders
 ```
 
-The `rpc.*` keys are the **legacy** RPC keys (the instrumentation's `V1_28_0`
-default, the contract default in every language); the current keys behind
-`OTEL_SEMCONV_STABILITY_OPT_IN=rpc` were not measured on .NET and the helper
-does not map them.
+The `rpc.*` keys are the **legacy** RPC keys, the contract default in every
+language. `OTEL_SEMCONV_STABILITY_OPT_IN` selects the generation, per category
+(tokens separated by commas, any case; `/dup` wins):
+
+| Token | AWS spans |
+|---|---|
+| none (default) | `rpc.system`, `rpc.service`, `rpc.method=PutObject`; `messaging.system.name` **and** `messaging.system`; DynamoDB `db.system.name` and `db.system` |
+| `rpc` | `rpc.system.name=aws-api`, `rpc.method=S3/PutObject`; no `rpc.system`, no `rpc.service` |
+| `rpc/dup` | all four keys, `rpc.method=S3/PutObject` |
+| `messaging` | `messaging.system.name` only |
+| `messaging/dup` | both, as by default |
+| `database` | DynamoDB `db.system.name` only |
+
+**Example: a message sent to SQS** (measured):
+
+```text
+span "SQS.SendMessage"  source=AWSSDK.SQS  kind=Producer  status=Unset
+  rpc.system=aws-api  rpc.service=SQS  rpc.method=SendMessage
+  messaging.system.name=aws.sqs  messaging.system=aws_sqs
+  messaging.destination.name=orders  messaging.operation.name=SendMessage
+  messaging.operation.type=send  messaging.message.id=<message-id>
+  aws.sqs.queue.url=https://sqs.<region>.amazonaws.com/<account>/orders
+  server.address=sqs.<region>.amazonaws.com  server.port=443
+```
 
 **Example: the HttpClient child of an early-built client** (or of your own
 `AddAWSInstrumentation()` registered first), the same `PutObject`, measured:
@@ -1656,10 +1708,10 @@ the application subscribed itself; contract A27):
 | Failed call | status `ERROR` kept, description removed (upstream writes the exception message there) |
 | `error.type` ownership | the helper owns it on AWS spans: a value set by an `Enrich` callback, upstream or another processor before the helper's is replaced by the rule below |
 | `error.type` (upstream writes none) | the AWS error code (`aws.error_code`) when it matches `^[A-Z][A-Za-z0-9]{1,63}$` (`NoSuchKey`, `ValidationException`, `ConditionalCheckFailedException`, `InvalidParameter`); else the modeled exception's name without `Exception` (SQS: code `AWS.SimpleQueueService.NonExistentQueue`, exception `QueueDoesNotExistException` → `QueueDoesNotExist`); else, for an error from outside the SDK, its class name (`HttpRequestException` for a refused connection); else `_OTHER` (an unparseable response, `AmazonUnmarshallingException`; a generic `AmazonS3Exception` without a code). A body-less S3 `HEAD` 404 / 403 / 503 gives `NotFound` / `Forbidden` / `ServiceUnavailable` (the SDK's own code) |
-| `aws.s3.key` | removed (upstream writes the request's `Key`); `aws.s3.copy_source`, `aws.s3.delete` and `aws.dynamodb.item_collection_metrics` are removed too (not written by 1.20.3; measured absent for `CopyObject`, `DeleteObjects` and a `PutItem` whose response had `ItemCollectionMetrics`) |
+| `aws.s3.key` | removed (upstream writes the request's `Key`); `aws.s3.copy_source`, `aws.s3.delete` and `aws.dynamodb.item_collection_metrics` are removed too (not written by 1.21.0; measured absent for `CopyObject`, `DeleteObjects` and a `PutItem` whose response had `ItemCollectionMetrics`) |
 | `exception.message`, `exception.stacktrace` **attributes** | removed: AWSSDK.Core writes them on the span as well as in the event (`exception.type` and `aws.error_code` kept) |
 | `exception` event ([ADR-014](https://github.com/StaffOps/otel-libs/blob/main/specs/decisions/ADR-014-exception-detail-in-correlated-logs.md)) | keeps only `exception.type`; the message and the stack trace go to one ERROR log record of category `StaffOps.OtelHelper.Aws` with the span's `trace_id` / `span_id` ([Exceptions: traces vs logs](#exceptions-traces-vs-logs)) |
-| SNS publish to a phone number | never on a span (1.20.3 records no destination for a phone publish). The error text of a failed call, which can include the phone number (`Invalid parameter: PhoneNumber Reason: <phone> is not valid to publish to`) or item values, goes to the correlated log record — or to standard output without a logs exporter — by ADR-014's design: **treat the log pipeline as sensitive**. Python and Node.js write `messaging.destination.name=phone_number:**`, Go nothing |
+| SNS publish to a phone number | never on a span (1.21.0 records no destination for a phone publish). The error text of a failed call, which can include the phone number (`Invalid parameter: PhoneNumber Reason: <phone> is not valid to publish to`) or item values, goes to the correlated log record — or to standard output without a logs exporter — by ADR-014's design: **treat the log pipeline as sensitive**. Python and Node.js write `messaging.destination.name=phone_number:**`, Go nothing |
 
 Why the message goes to the log: the SDK copies the service's error message
 verbatim, and DynamoDB quotes request literals in it (DynamoDB Local 2.6.1:
@@ -1675,7 +1727,7 @@ no OTLP endpoint — with OTLP the record carries the same ids as its trace cont
 span "S3.GetObject"  source=AWSSDK.S3  kind=Client  status=Error   (no description)
   rpc.system=aws-api  rpc.service=S3  rpc.method=GetObject  aws.s3.bucket=orders
   exception.type=Amazon.S3.AmazonS3Exception  aws.error_code=NoSuchKey  error.type=NoSuchKey
-  http.status_code=404  aws.request_id=<request-id>
+  http.response.status_code=404  aws.request_id=<request-id>
   event "exception" [exception.type=Amazon.S3.AmazonS3Exception]   <- type only
 ```
 
@@ -1689,10 +1741,11 @@ response quoting the number; span measured, record body asserted by
 measured for S3 above; the number is a placeholder):
 
 ```text
-span "SNS.Publish"  source=AWSSDK.SNS  kind=Client  status=Error
+span "SNS.Publish"  source=AWSSDK.SNS  kind=Producer  status=Error
   rpc.system=aws-api  rpc.service=SNS  rpc.method=Publish
+  messaging.system.name=aws.sns  messaging.system=aws.sns  messaging.operation.name=Publish
   exception.type=Amazon.SimpleNotificationService.Model.InvalidParameterException
-  aws.error_code=InvalidParameter  error.type=InvalidParameter  http.status_code=400
+  aws.error_code=InvalidParameter  error.type=InvalidParameter  http.response.status_code=400
   event "exception" [exception.type=Amazon.SimpleNotificationService.Model.InvalidParameterException]
 ```
 

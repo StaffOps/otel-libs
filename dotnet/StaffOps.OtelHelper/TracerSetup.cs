@@ -142,6 +142,7 @@ namespace StaffOps.OtelHelper.Tracing
                 ExceptionLogger = () => exceptionLogger.Value,
                 AwsExceptionLogger = () => awsExceptionLogger.Value,
                 FailureLogger = () => failureChannel.Logger,
+                GrpcServerSpans = GrpcServerTracingCheck.KeyIsTrue(sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()),
             };
             builder.AddProcessor(sanitizer);
 
