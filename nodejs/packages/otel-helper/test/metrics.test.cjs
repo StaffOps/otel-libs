@@ -596,12 +596,13 @@ test('A21 listener: GET and HEAD /metrics only; other methods 405 with Allow', a
   assert.equal((await get(port, '/other', '127.0.0.1', 'POST')).status, 404);
 });
 
-test('D1 colliding label names: merged, sorted values joined with ";" (data points and target_info); data-point keys win over otel_scope_*', () => {
+test('D1 colliding label names: merged, values joined with ";" in the order of the original keys, SM5 (data points and target_info); data-point keys win over otel_scope_*', () => {
   const { mergedLabels } = endpoint;
   assert.deepEqual({ ...mergedLabels({ a_b: 'y', 'a.b': 'x', n: 3, 'x..y': true }) }, { a_b: 'x;y', n: '3', x_y: 'true' });
-  // Values are sorted, not keys (Go exporter.go slices.Sort(vals)).
-  assert.equal(mergedLabels({ 'a.b': 'y', a_b: 'x' }).a_b, 'x;y');
-  assert.equal(mergedLabels({ 'a.b': 5, a_b: true, 'a-b': ['a', 'b'] }).a_b, '5;["a","b"];true');
+  // The keys are sorted, not the values, whatever the insertion order (OTel specification, "Metric Attributes").
+  assert.equal(mergedLabels({ 'a.b': 'y', a_b: 'x' }).a_b, 'y;x');
+  assert.equal(mergedLabels({ a_b: 'x', 'a.b': 'y' }).a_b, 'y;x');
+  assert.equal(mergedLabels({ 'a.b': 5, a_b: true, 'a-b': ['a', 'b'] }).a_b, '["a","b"];5;true');
   assert.deepEqual({ ...mergedLabels({ 'otel.scope.name': 'dp' }, { otel_scope_name: 'parity', otel_scope_version: '' }) }, { otel_scope_name: 'dp', otel_scope_version: '' });
   const text = serializeMetrics({
     resource: { attributes: { 'service.name': 'svc', 'x.y': '1', x_y: '2' } },

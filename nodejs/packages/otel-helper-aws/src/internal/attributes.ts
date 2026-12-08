@@ -4,6 +4,7 @@
  * 2026-11-03).
  */
 import { SpanKind, type Attributes } from '@opentelemetry/api';
+import { optInMode } from '@staffops/otel-helper/internal/db';
 
 /**
  * Never recorded: the DynamoDB `ItemCollectionMetrics` response field holds
@@ -26,7 +27,7 @@ export const ALIASES: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /**
- * Contrib `db.system.name` values → the semconv v1.43 registry values
+ * Contrib `db.system.name` values → the semconv v1.45 registry values
  * (`registry/attributes/db.md`: `aws.dynamodb`; instrumentation-aws-sdk 0.79
  * writes `dynamodb`, `services/dynamodb.cjs:16`, `semconv.cjs:402`). Contract
  * D1 "AWS service attribute values", A30; the legacy `db.system` stays
@@ -46,22 +47,73 @@ export const DB_SYSTEM_NAMES: Readonly<Record<string, string>> = Object.freeze({
 export type RpcMode = 'legacy' | 'rpc' | 'rpc/dup';
 
 export function rpcModeFrom(value: string | undefined): RpcMode {
-  const tokens = new Set(
-    (value ?? '').split(',').map((t) => t.replace(/^[ \t\n\r\v\f]+|[ \t\n\r\v\f]+$/g, '').replace(/[A-Z]+/g, (m) => m.toLowerCase())),
-  );
-  if (tokens.has('rpc/dup')) return 'rpc/dup';
-  return tokens.has('rpc') ? 'rpc' : 'legacy';
+  return ({ default: 'legacy', current: 'rpc', both: 'rpc/dup' } as const)[optInMode('rpc', value)];
 }
 
 let mode: RpcMode | undefined;
+let olderMessaging: boolean | undefined;
 /** {@link rpcModeFrom} of `OTEL_SEMCONV_STABILITY_OPT_IN`, read once per process (as `legacyKeysMode`). */
 export function rpcMode(): RpcMode {
   mode ??= rpcModeFrom(process.env.OTEL_SEMCONV_STABILITY_OPT_IN);
   return mode;
 }
-/** Test seam: forget the cached mode. */
+/**
+ * Whether the older `messaging.system` is written next to `messaging.system.name`
+ * (specs/semconv-v1.45 SV3, SV-D4): unless `OTEL_SEMCONV_STABILITY_OPT_IN`
+ * holds `messaging` without `messaging/dup`. Read once per process.
+ */
+export function olderMessagingKeys(): boolean {
+  olderMessaging ??= optInMode('messaging', process.env.OTEL_SEMCONV_STABILITY_OPT_IN) !== 'current';
+  return olderMessaging;
+}
+/** Test seam: forget the cached modes. */
 export function resetRpcModeForTests(): void {
   mode = undefined;
+  olderMessaging = undefined;
+}
+
+/**
+ * A messaging system as any contrib version may write it (`aws_sqs` today, the
+ * v1.45 `aws.sqs` later) → the v1.45 `messaging.system.name` and the v1.43
+ * `messaging.system` (the maps of Go and Python).
+ */
+const MESSAGING_SYSTEMS: Readonly<Record<string, readonly [name: string, older: string]>> = Object.freeze({
+  'aws.sqs': ['aws.sqs', 'aws_sqs'],
+  aws_sqs: ['aws.sqs', 'aws_sqs'],
+  'aws.sns': ['aws.sns', 'aws.sns'],
+  aws_sns: ['aws.sns', 'aws.sns'],
+});
+const SYSTEM_NAME = 'messaging.system.name';
+const OLDER_SYSTEM = 'messaging.system';
+/**
+ * Keys from before semconv v1.43 that the contrib writes on SNS `Publish`:
+ * gone in every mode, as in Python (owner, 2026-12-08). The destination is
+ * `messaging.destination.name`; the kind has no v1.45 key.
+ */
+const OLDER_DESTINATION = 'messaging.destination';
+const DESTINATION = 'messaging.destination.name';
+const REPLACED_KEYS = [OLDER_DESTINATION, 'messaging.destination_kind'] as const;
+/** An SNS topic name with a letter or underscore: what the older destination key holds for a topic, never a phone number. */
+const TOPIC_NAME = /^(?=.*[A-Za-z_])[A-Za-z0-9_-]{1,256}(\.fifo)?$/;
+
+/** Whether a span with these attributes is an SNS call: the messaging system (either key) or the RPC keys of any mode. */
+function isSns(attributes: Attributes): boolean {
+  const method = attributes['rpc.method'];
+  return messagingSystem(attributes)?.[0] === 'aws.sns' || attributes['rpc.service'] === 'SNS' || (typeof method === 'string' && method.startsWith('SNS/'));
+}
+
+/** The destination of an SNS call from the older key alone: `unknown`, an ARN or a topic name; anything else may be a phone number. */
+function snsDestination(older: Attributes[string]): Attributes[string] {
+  return typeof older === 'string' && (older === 'unknown' || older.startsWith('arn:') || TOPIC_NAME.test(older)) ? older : REDACTED_PHONE;
+}
+
+/** The SQS or SNS entry of {@link MESSAGING_SYSTEMS} in `attributes`, from either key. */
+function messagingSystem(attributes: Attributes): readonly [string, string] | undefined {
+  for (const key of [SYSTEM_NAME, OLDER_SYSTEM]) {
+    const value = attributes[key];
+    if (typeof value === 'string' && Object.hasOwn(MESSAGING_SYSTEMS, value)) return MESSAGING_SYSTEMS[value];
+  }
+  return undefined;
 }
 
 /** `<Service>` and `<Operation>` of an AWS SDK call span's start attributes (the contrib's legacy keys), if any. */
@@ -109,42 +161,53 @@ export function awsSpanKind(requested: SpanKind | undefined, attributes: Attribu
 /** The SNS destination of a `Publish` to a phone number, as Python botocore writes it (the number is PII). */
 export const REDACTED_PHONE = 'phone_number:**';
 
-const SNS_DESTINATION_KEYS = ['messaging.destination', 'messaging.destination.name'] as const;
-
 /**
  * The attributes actually recorded, from those the contrib passes at span
  * start or to `setAttribute`/`setAttributes` (core `internal/db`
- * `sanitizeAttributes`). Idempotent; returns `attributes` itself when nothing
- * changes.
+ * `sanitizeAttributes`). Idempotent, except for a topic name mapped from
+ * `messaging.destination` alone, which a second pass would take for a phone
+ * number; the core applies it once. Returns `attributes` itself when nothing changes.
  *
  * - {@link DROPPED_ATTRIBUTES} are removed;
  * - each {@link ALIASES} key with a value gets its semconv twin (unless set);
  * - `db.system.name` is mapped by {@link DB_SYSTEM_NAMES} (A30);
+ * - an SQS or SNS span gets `messaging.system.name` (`aws.sqs`, `aws.sns`), and
+ *   SQS the queue URL as `aws.sqs.queue.url` (the contrib writes it as
+ *   `url.full` only); the older `messaging.system` stays unless {@link olderMessagingKeys} says no;
+ * - {@link REPLACED_KEYS} are removed; `messaging.destination` gives
+ *   `messaging.destination.name` only where there is none, in the batch or in
+ *   `present` (the attributes already on the span);
  * - an SNS span whose `messaging.destination.name` is neither an ARN nor
  *   `unknown` is a `Publish` to a phone number (the contrib writes
- *   `TopicArn || TargetArn || PhoneNumber || 'unknown'`): both destination
- *   keys become {@link REDACTED_PHONE}. The rule needs `messaging.system`
- *   and the destination **in the same batch**: the contrib's SNS extension
- *   sets them together in the span-start attributes and never through a
- *   later `setAttribute` (instrumentation-aws-sdk 0.79 `services/sns`); a
- *   contrib release that moved them would bypass it (a unit case pins this).
+ *   `TopicArn || TargetArn || PhoneNumber || 'unknown'`): it becomes
+ *   {@link REDACTED_PHONE}. {@link isSns} reads the batch and `present`, so the
+ *   order of the writes does not matter; the contrib's SNS extension sets all of
+ *   them in the span-start attributes (instrumentation-aws-sdk 0.79 `services/sns`).
  */
-export function sanitizeAttributes(attributes: Attributes): Attributes {
+export function sanitizeAttributes(attributes: Attributes, present: Attributes = {}): Attributes {
   let out: Attributes | undefined = Object.keys(attributes).some((key) => DROPPED_ATTRIBUTES.has(key))
     ? Object.fromEntries(Object.entries(attributes).filter(([key]) => !DROPPED_ATTRIBUTES.has(key)))
     : undefined;
   const copy = (): Attributes => (out ??= { ...attributes });
+  const set = (key: string, value: string): void => {
+    if (attributes[key] !== value) copy()[key] = value;
+  };
   for (const [from, to] of Object.entries(ALIASES)) {
     const value = attributes[from];
     if (value !== undefined && attributes[to] === undefined) copy()[to] = value;
   }
   const call = awsCall(attributes);
+  const messaging = messagingSystem(attributes);
+  if (messaging !== undefined) {
+    set(SYSTEM_NAME, messaging[0]);
+    const queueUrl = attributes['url.full'];
+    if (messaging[0] === 'aws.sqs' && typeof queueUrl === 'string' && (attributes['aws.sqs.queue.url'] ?? present['aws.sqs.queue.url']) === undefined) set('aws.sqs.queue.url', queueUrl);
+    if (olderMessagingKeys()) set(OLDER_SYSTEM, messaging[1]);
+    else if (OLDER_SYSTEM in attributes) Reflect.deleteProperty(copy(), OLDER_SYSTEM);
+  }
   if (call !== undefined) {
     // SNS and SQS: messaging.operation.name is the AWS operation (semconv Required; A30; Go maps otelaws's publish_input).
-    const messaging = attributes['messaging.system'];
-    if ((messaging === 'aws.sns' || messaging === 'aws_sqs') && attributes['messaging.operation.name'] === undefined) {
-      copy()['messaging.operation.name'] = call[1];
-    }
+    if (messaging !== undefined && attributes['messaging.operation.name'] === undefined) copy()['messaging.operation.name'] = call[1];
     const rpc = rpcMode();
     if (rpc !== 'legacy') {
       copy()['rpc.system.name'] = 'aws-api';
@@ -157,9 +220,14 @@ export function sanitizeAttributes(attributes: Attributes): Attributes {
   }
   const system = attributes['db.system.name'];
   if (typeof system === 'string' && DB_SYSTEM_NAMES[system] !== undefined) copy()['db.system.name'] = DB_SYSTEM_NAMES[system];
-  const destination = attributes['messaging.destination.name'];
-  if (attributes['messaging.system'] === 'aws.sns' && typeof destination === 'string' && destination !== 'unknown' && !destination.startsWith('arn:')) {
-    for (const key of SNS_DESTINATION_KEYS) if (attributes[key] !== undefined) copy()[key] = REDACTED_PHONE;
+  const older = attributes[OLDER_DESTINATION];
+  for (const key of REPLACED_KEYS) if (key in attributes) Reflect.deleteProperty(copy(), key);
+  const destination = attributes[DESTINATION];
+  const sns = isSns(attributes) || isSns(present);
+  if (destination === undefined) {
+    if (older !== undefined && present[DESTINATION] === undefined) copy()[DESTINATION] = sns ? snsDestination(older) : older;
+  } else if (sns && typeof destination === 'string' && destination !== 'unknown' && destination !== REDACTED_PHONE && !destination.startsWith('arn:')) {
+    copy()[DESTINATION] = REDACTED_PHONE;
   }
   return out ?? attributes;
 }

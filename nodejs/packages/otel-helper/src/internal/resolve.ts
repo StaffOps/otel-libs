@@ -19,6 +19,7 @@ import { asciiLower, envBool, envValue, trimWS, typeName, type Warn } from './en
 import { checkCodeOtlp, resolveOtlp, type OtlpHeaders, type OtlpPlan, type Reporter } from './otlp';
 import type { Signal } from './otlp-settings';
 import { resolveSdkSettings, type SdkSettings } from './sdk-settings';
+import { ENV_SEMCONV_OPT_IN } from './semconv';
 import { checkCodeSignals, resolveSignals, type MetricExporterName, type SpanLogExporterName } from './signals';
 import { checkCodeDisabledMetrics, checkCodeMetricsPort, resolveDisabledMetrics, resolveMetricsHost, resolveMetricsPort } from './metrics-endpoint';
 import { defaultLogLevel, knownEnvironment, LOG_LEVELS, type LogLevel } from './log-level';
@@ -40,8 +41,6 @@ export const ENV_NODE_RESOURCE_DETECTORS = 'OTEL_NODE_RESOURCE_DETECTORS';
 export const ENV_CONFIG_FILE = 'OTEL_CONFIG_FILE';
 /** Deprecated name of `OTEL_CONFIG_FILE`, warned the same way (contract D1 row "OTEL_CONFIG_FILE"). */
 export const ENV_EXPERIMENTAL_CONFIG_FILE = 'OTEL_EXPERIMENTAL_CONFIG_FILE';
-/** Semantic-convention migration switch (design D-JS9); its database tokens are read by the opt-in packages. */
-export const ENV_SEMCONV_OPT_IN = 'OTEL_SEMCONV_STABILITY_OPT_IN';
 
 export const ATTR_SERVICE_NAME = 'service.name';
 export const ATTR_ENVIRONMENT = 'deployment.environment.name';
@@ -509,7 +508,8 @@ function warnDeprecatedEnv(): void {
  * 0.300 has no old generation), so a value asking for the old ones — no
  * `http` token, or `http/dup` — is warned once and has no HTTP effect. Tokens
  * are trimmed and ASCII case-folded (contract D1 row "ASCII case folding").
- * The database tokens are read by the opt-in packages (`-sql`).
+ * The database tokens are read by the opt-in packages (`-sql`), `rpc` and
+ * `messaging` by `semconv.ts`.
  */
 function warnSemconvOptIn(): void {
   const value = envValue(ENV_SEMCONV_OPT_IN);

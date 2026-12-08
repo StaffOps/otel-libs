@@ -97,8 +97,12 @@ test per case in `parity/cases.json`, each in a fresh process
 (`test/parity/driver.cjs`) so global OpenTelemetry state never leaks between
 cases. Status `pass` must pass; `xfail:<task>` must fail on a behavior
 mismatch; `skip:<reason>` is skipped. Node.js today: every case `pass` except
-three upstream gaps recorded in design D-JS14 —
-`skip:no-upstream-rpc-metrics` (2, no gRPC RPC metrics, as Python) and
+`xfail:A51` (1, the warning for a redirected gRPC export, open in Go and Python too) and
+ten upstream gaps recorded in design D-JS14 —
+`skip:no-upstream-rpc-metrics` (2, no gRPC RPC metrics, as Python),
+`skip:no-upstream-node-http-opt-in-metrics` (3),
+`skip:no-upstream-node-exemplar-filter` (3),
+`skip:no-upstream-node-bin-padding` (1) and
 `skip:no-upstream-resource-proto-key` (1). Never delete a case to make the
 suite pass. The `export` cases need the fake receiver (`PARITY_REQUIRE_FAKEOTLP=1`
 fails them instead of skipping); the Node.js legs reach it by DNS name
@@ -161,6 +165,7 @@ The example apps run against the same Collector: see
 | `api.test.cjs` | `getTracer`, `getMeter`, `startRootSpan` (settlement, root trace, the failure rule on the span) |
 | `failure.test.cjs` | `withSpan`, `recordFailure` and `startRootSpan` failure rule (contract R11, design D15): ERROR without description, `error.type` and its override, no event, cancellation Unset (an `AbortError` caused by a `TimeoutError` is a failure), one correlated record per marked span (3 nested spans give 3 records), `recordFailure` always records and rejects `undefined`/`null`, `root` validation, unsampled and non-current spans, marking without a log pipeline, the OTLP record (event name, attributes, ids), stdout `trace_id`/`span_id` (A23 amendment) |
 | `exception-detail.test.cjs` | task A37: HTTP, express and gRPC spans keep a type-only `exception` event and no description or `grpc.error_message`; server spans write one correlated record (sampled or not, none for a cancellation), client spans none — unit cases on SDK spans and real express, `node:http`, `fetch` and grpc-js; review round: records only for failed server spans (gRPC code table sampled and unsampled, NOT_FOUND none, express 404 none, a handled exception none), the deterministic `error.type` |
+| `semconv145.test.cjs` | semantic conventions v1.45 (specs/semconv-v1.45 SV2–SV4, SM2, SM5): the opt-in table of Go, Python and .NET; gRPC on a real grpc-js server in the three `rpc` modes and the four streaming shapes, `rpc.status_code` on both spans and the failure record against the status the client received, the documented differences (deadline, cancel, serialization, a throwing handler); an application's own RPC span untouched; failures of the helper's rules contained and reported once; trailing metadata kept, with the `_patchServer` seam; a no-op span shared by an application's provider never modified (20 000 calls per wrapper); unsampled failures under a span of a second API copy or of an application's own class keep their record; the status is the handler's answer whatever the application wrote on the span; a refused duplicate registration; the renamed pool metric and the disabled-metrics patterns; the `traceparent` flags on the wire |
 | `db.test.cjs`, `contrib.test.cjs` | the internal entries the opt-in packages share (including the D16 status-code hooks `exceptionStatusCode` / `pendingStatusCode`) |
 | `dual-load.test.cjs`, `esm-wrapper.test.mjs`, `state.test.cjs`, `version.test.cjs`, `diagnostics.test.cjs` | one implementation and one state for `require` and `import`, the ESM wrappers, the shared state, the version, the diagnostics sink and redaction |
 | `types/` | type-level checks (`tsc`) of the public API |

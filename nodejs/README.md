@@ -215,7 +215,7 @@ rejected never reaches the SDK or the wire.
 | `OTEL_METRIC_EXPORT_INTERVAL` | `30000` | Milliseconds (the SDK default is 60000): ASCII digits with an optional `+` (any number of digits), > 0, else warned and 30 000; above 2 147 483 647 clamped with a warning |
 | `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` | `parentbased_always_on` | The six spec names, case-insensitive. Unknown name → warning + default; invalid `_ARG` → warning + 1.0. Across languages prefer `parentbased_traceidratio` to a bare `traceidratio` ([HOW-TO §7](HOW-TO.md#7-sampling)) |
 | `OTEL_PROPAGATORS` | `tracecontext,baggage` | `tracecontext`, `baggage`, `none`. Other values are warned and skipped. A propagator registered before `setup()` is kept (warned) unless `replaceGlobals` is set |
-| `OTEL_SEMCONV_STABILITY_OPT_IN` | _(unset)_ | Not set by the helper. HTTP: the Node.js instrumentations emit only the stable conventions, so a value without `http`, or with `http/dup`, is warned once and has no HTTP effect. Database keys (opt-in packages): both `db.system.name` and the legacy `db.system` unless the value holds `database` without `database/dup`; read once per process by the first `sqlInstrumentation()`, `redisInstrumentation()` or `awsInstrumentation()` AWS RPC keys (`-aws`, A30): `http,rpc` for the current keys, `http,rpc/dup` for both; keep `http` in the value, a value without it is warned |
+| `OTEL_SEMCONV_STABILITY_OPT_IN` | _(unset)_ | Not set by the helper. HTTP: the Node.js instrumentations emit only the stable conventions, so a value without `http`, or with `http/dup`, is warned once and has no HTTP effect. Database keys (opt-in packages): both `db.system.name` and the legacy `db.system` unless the value holds `database` without `database/dup`; read once per process by the first `sqlInstrumentation()`, `redisInstrumentation()` or `awsInstrumentation()`. gRPC and AWS RPC keys: `http,rpc` for the current keys, `http,rpc/dup` for both. SQS and SNS (`-aws`): `http,messaging` leaves out the old `messaging.system`. The table is [below](#grpc-and-aws-keys-semantic-conventions-v145). Spaces and case do not matter and `/dup` wins over the plain token, as in Go, Python and .NET; keep `http` in the value, a value without it is warned |
 | `OTEL_BSP_*`, `OTEL_BLRP_*`, `OTEL_*_LIMIT` | spec defaults | Batch processor sizes and delays and the attribute, span, event, link and log record limits are read by the helper (SDK 3.0 no longer does). A value-length limit of `0` is invalid (warned); a batch size above the queue size warns and uses the queue size |
 | `OTEL_LOG_LEVEL` | `WARN` | **Node only.** Level of the OpenTelemetry SDK's own messages (`NONE`, `ERROR`, `WARN`, `INFO`, `DEBUG`, `VERBOSE`, `ALL`), written by the helper's `DiagLogger` to stderr. Unset → WARN (not the spec's INFO); another value warns and uses WARN. `installDiagLogger: false` leaves `diag` alone |
 | `OTEL_METRICS_EXEMPLAR_FILTER` | — | Not honored: `@opentelemetry/sdk-metrics` 3.0 exports no exemplar filter, so Node.js metric points carry no exemplars (Go and Python do) |
@@ -228,7 +228,7 @@ rejected never reaches the SDK or the wire.
 | `OTEL_EXPORTER_PROMETHEUS_PORT` | _(unset)_ | Standalone `/metrics` listener port; beats `OTEL_HELPER_METRICS_PORT`, code (Node.js: `prometheusMetricsPort`) still wins. Same grammar; `0` = no listener; invalid → warned, next level (A29) |
 | `OTEL_EXPORTER_PROMETHEUS_HOST` | every interface | Listener bind address: an IPv4/IPv6 literal (brackets allowed, no zone id) or `localhost` (= `127.0.0.1`); `::` = every interface. Unset binds every interface — **not** the spec default `localhost`, so other pods can scrape. Other values (host names, `*`) are warned and every interface is used; no code option (A29) |
 | `OTEL_HELPER_METRICS_PORT` | `9464` | Standalone Prometheus `/metrics` listener (dual-stack `::`, `GET`/`HEAD /metrics` only: other paths 404, other methods 405); ASCII digits with an optional `+`, in [0, 65535]; `0` disables it (mount `metricsHandler()` instead). A busy port does not fail `setup()`: it is reported. Used when `OTEL_EXPORTER_PROMETHEUS_PORT` is unset or invalid. |
-| `OTEL_HELPER_DISABLED_METRICS` | _(unset)_ | Comma list of patterns, each a case-sensitive glob on the instrument name (`*` any run of characters, `?` one character, everything else literal); items trimmed, blank items ignored; matching instruments are dropped from every exporter |
+| `OTEL_HELPER_DISABLED_METRICS` | _(unset)_ | Comma list of patterns, each a case-sensitive glob on the instrument name (`*` any run of characters, `?` one character, everything else literal); items trimmed, blank items ignored; matching instruments are dropped from every exporter. The pg pool maximum is dropped by a pattern on either of its names (`db.client.connection.limit`, and `db.client.connection.max`, the one before v1.45) |
 | `OTEL_HELPER_HTTP_OPT_IN_METRICS` | `false` | Accepted for the shared contract (`httpOptInMetrics` wins; `Resolved.httpOptInMetrics`), **no effect in Node.js**: instrumentation-http records only the two durations (A30) |
 | `OTEL_HELPER_SAMPLE_RATIO` | `1.0` | **Deprecated** → `OTEL_TRACES_SAMPLER=parentbased_traceidratio` + `OTEL_TRACES_SAMPLER_ARG`. Used only while `OTEL_TRACES_SAMPLER` is unset |
 | `OTEL_HELPER_DISABLED_SIGNALS` | _(unset)_ | **Deprecated** → `OTEL_{TRACES,METRICS,LOGS}_EXPORTER=none`. A standard variable with a valid entry wins for its signal, and `metricExporters` wins for metrics; unknown entries warn once. Disabled traces are a no-op tracer (since A35), unless a foreign TracerProvider is kept (`inactiveSignals` lists `traces`): a root carries no trace context (only `baggage` is injected), an inbound `traceparent`/`tracestate` is passed on unchanged and no span reaches a processor; log records carry `trace_id`/`span_id` only under an inbound context, and then they point at the caller's span; `OTEL_TRACES_EXPORTER=none` instead keeps the SDK provider, which samples roots and injects their context |
@@ -236,6 +236,30 @@ rejected never reaches the SDK or the wire.
 
 Deprecated variables warn once per process, naming the replacement (never the
 value), also when a standard variable or code wins.
+
+### gRPC and AWS keys (semantic conventions v1.45)
+
+The resource declares `schema_url` `https://opentelemetry.io/schemas/1.45.0`.
+
+| Span | Always | Also by default and with `/dup` | With `http,rpc` / `http,messaging` |
+|---|---|---|---|
+| gRPC CLIENT and SERVER | `rpc.status_code` (`OK`, `NOT_FOUND`), `rpc.system.name=grpc` | `rpc.grpc.status_code` (a number), `rpc.system`, `rpc.service` | the old keys are gone |
+| gRPC, value of `rpc.method` | — | `Method` by default, `pkg.Service/Method` with `rpc/dup` | `pkg.Service/Method` |
+| SQS, SNS (`-aws`) | `messaging.system.name` (`aws.sqs`, `aws.sns`), `messaging.operation.name`, `messaging.destination.name`, SQS `aws.sqs.queue.url` | `messaging.system` (`aws_sqs`, `aws.sns`) | `messaging.system` is gone |
+
+On a server `rpc.status_code` is the status the handler answered with:
+`UNKNOWN` for an error without a numeric code, as grpc-js sends (a negative
+number is no gRPC code and gives no `rpc.status_code`). The client can
+have seen another one after a deadline, a cancel or a response that does not
+serialize ([HOW-TO §3](HOW-TO.md#3-grpc)).
+
+**`traceparent` flags.** This SDK writes `01` (sampled) or `00` on every span,
+never the W3C random-trace-id flag (checked on the wire with SDK 3.0.0 and
+3.1.2), so a trace started by Node.js is accepted by every Go OpenTelemetry
+version, and a trace that arrives with the flag (`…-03`, from .NET or Python)
+goes on without it. One exception: with traces disabled
+(`OTEL_HELPER_DISABLED_SIGNALS=traces`) the inbound header is passed on
+unchanged, and Go OpenTelemetry up to v1.41.0 behind it starts a new trace.
 
 ## Endpoint and TLS rules
 
@@ -354,7 +378,7 @@ core instrumentations keep status ERROR without a description, a type-only
 `exception` event (once per error object) and never `grpc.error_message`.
 Server spans (http SERVER, express, grpc SERVER) write one correlated ERROR
 record per **failed** span (ERROR without a 4xx error status; a gRPC
-server-error code or no code) — message, type, stack (none for gRPC, which
+server-error status, `UNKNOWN` for an error without a code) — message, type, stack (none for gRPC, which
 hands the span no error object), a sampling-independent `error.type` and the
 `http.*` / `rpc.*` attributes — sampled or not, none for a cancellation; client spans (http CLIENT, undici,
 grpc CLIENT) write none. A handler inside `withSpan` gives two records, one
@@ -389,13 +413,14 @@ full Node.js record, with the status of each item, is
 [design D-JS14](https://github.com/StaffOps/otel-libs/blob/main/specs/nodejs-otel-helper/design.md#d-js14--known-node-differences-reference-each-with-a-fixture-status).
 The ones you meet first:
 
-- gRPC spans carry the legacy `rpc.*` attributes (named `<pkg.Svc>/<Method>`,
-  as in Go and Python) and no RPC metrics; a handler that throws synchronously leaves its SERVER
-  span unended. Failed gRPC and SQL spans carry the same `error.type` as Go
+- gRPC spans carry the older `rpc.*` keys next to the v1.45 ones by default
+  ([table](#grpc-and-aws-keys-semantic-conventions-v145)) and there are no RPC
+  metrics; a handler that throws synchronously, and a response stream the
+  client cancels and the handler never ends, leave the SERVER span unended. Failed gRPC and SQL spans carry the same `error.type` as Go
   and Python (the status code name; the SQLSTATE or MySQL error number), except
   callback-form gRPC calls (unary, client-streaming) whose handler or
-  callback fails without a code (that span Unset; the client usually still
-  gets `UNKNOWN`) and the mysql2 streaming form (`_OTHER`); a server-stream or
+  callback fails without a code (that span Unset, without `error.type`; a
+  SERVER span still has `rpc.status_code=UNKNOWN`, what the client gets) and the mysql2 streaming form (`_OTHER`); a server-stream or
   bidi handler error without a code is ERROR + `UNKNOWN`, as in Go
   ([HOW-TO §3](HOW-TO.md#3-grpc), [§9 SQL](HOW-TO.md#sql-staffopsotel-helper-sql)).
 - Only two HTTP metrics (the default in every language since A30; `OTEL_HELPER_HTTP_OPT_IN_METRICS` has nothing to add in Node.js); `http.route` only with express; `node:http2` is not

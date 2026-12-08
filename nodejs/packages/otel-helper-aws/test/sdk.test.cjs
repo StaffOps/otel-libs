@@ -145,17 +145,18 @@ test('JS8 every service: one span per send(), the contrib semconv plus aws.regio
     const [sqsMissing] = by('SQS.SendMessage', 'messaging.destination.name', 'missing');
     const [receive] = byOrder('SQS.ReceiveMessage');
     assert.equal(send.kind, SpanKind.PRODUCER);
-    assertHas(send, { ...rpc('SQS', 'SendMessage'), 'messaging.system': 'aws_sqs', 'messaging.destination.name': 'orders', 'messaging.message.id': 'msg-1', 'url.full': `${fake.url}/123456789012/orders` });
+    assertHas(send, { ...rpc('SQS', 'SendMessage'), 'messaging.system.name': 'aws.sqs', 'messaging.system': 'aws_sqs', 'aws.sqs.queue.url': `${fake.url}/123456789012/orders`, 'messaging.destination.name': 'orders', 'messaging.message.id': 'msg-1', 'url.full': `${fake.url}/123456789012/orders` });
     assert.equal(receive.kind, SpanKind.CONSUMER);
     assertHas(receive, { 'messaging.operation.type': 'receive', 'messaging.batch.message_count': 1 });
     assert.deepEqual(receive.links, [{ traceId: send.traceId, attributes: { 'messaging.message.id': 'msg-1' } }], 'the producer context travels in the message attributes');
     assertHas(sqsMissing, { 'error.type': 'QueueDoesNotExist' });
-    const [publish] = by('SNS.Publish', 'messaging.destination', 'alerts');
-    const [phone, invalidPhone] = by('SNS.Publish', 'messaging.destination', 'phone_number:**');
-    const [snsMissing] = by('SNS.Publish', 'messaging.destination', 'missing');
+    const [publish] = by('SNS.Publish', 'messaging.destination.name', 'arn:aws:sns:us-east-1:123456789012:alerts');
+    const [phone, invalidPhone] = by('SNS.Publish', 'messaging.destination.name', 'phone_number:**');
+    const [snsMissing] = by('SNS.Publish', 'messaging.destination.name', 'arn:aws:sns:us-east-1:123456789012:missing');
     assert.equal(publish.kind, SpanKind.PRODUCER);
-    assertHas(publish, { ...rpc('SNS', 'Publish'), 'messaging.operation.name': 'Publish', 'messaging.system': 'aws.sns', 'messaging.destination.name': 'arn:aws:sns:us-east-1:123456789012:alerts', 'aws.sns.topic.arn': 'arn:aws:sns:us-east-1:123456789012:alerts' });
-    assertHas(phone, { 'messaging.destination': 'phone_number:**', 'messaging.destination.name': 'phone_number:**' });
+    assertHas(publish, { ...rpc('SNS', 'Publish'), 'messaging.operation.name': 'Publish', 'messaging.system.name': 'aws.sns', 'messaging.system': 'aws.sns', 'messaging.destination.name': 'arn:aws:sns:us-east-1:123456789012:alerts', 'aws.sns.topic.arn': 'arn:aws:sns:us-east-1:123456789012:alerts' });
+    assertHas(phone, { 'messaging.destination.name': 'phone_number:**' });
+    for (const s of byOrder('SNS.Publish')) for (const key of ['messaging.destination', 'messaging.destination_kind']) assert.ok(!(key in s.attributes), `${key}: replaced in every mode (B49)`);
     assertHas(snsMissing, { 'error.type': 'NotFoundException' });
     // M2: SNS quotes an invalid number in its error message: attributes, name and status never carry it; the exception event does (the A25 residual).
     assertHas(invalidPhone, { 'error.type': 'InvalidParameterException', 'messaging.destination.name': 'phone_number:**' });
@@ -332,7 +333,7 @@ test('OTEL_SEMCONV_STABILITY_OPT_IN=database: DynamoDB spans carry db.system.nam
       const out = await runNode([path.join(FIXTURES, 'preload.cjs')], { AWS_FAKE_URL: fake.url, FIXTURE_NO_PRELOAD: '1', FIXTURE_DYNAMODB: '1', OTEL_SEMCONV_STABILITY_OPT_IN: value });
       assert.equal(out.status, 0, out.stderr);
       const [span] = out.spans.filter((s) => s.name === 'DynamoDB.GetItem');
-      assert.equal(span.attributes['db.system.name'], 'aws.dynamodb', 'semconv v1.43 value (A30)');
+      assert.equal(span.attributes['db.system.name'], 'aws.dynamodb', 'semconv v1.45 value (A30)');
       assert.equal(span.attributes['db.system'], legacy, JSON.stringify(value));
     }
   } finally {
@@ -353,6 +354,23 @@ test('A30 OTEL_SEMCONV_STABILITY_OPT_IN rpc / rpc/dup: AWS RPC keys (legacy by d
       const [span] = out.spans.filter((s) => s.name === 'SQS.SendMessage');
       for (const [k, v] of Object.entries(want)) assert.equal(span.attributes[k], v, `${JSON.stringify(value)} ${k}`);
       for (const k of absent) assert.equal(span.attributes[k], undefined, `${JSON.stringify(value)} ${k}`);
+    }
+  } finally {
+    await fake.close();
+  }
+});
+
+test('SV3 OTEL_SEMCONV_STABILITY_OPT_IN messaging / messaging/dup: messaging.system.name always, the older key by the mode (Go, Python and .NET)', async () => {
+  const fake = await startAwsFake();
+  try {
+    for (const [value, older] of [['', 'aws_sqs'], ['http,rpc', 'aws_sqs'], ['http, Messaging ', undefined], ['messaging,messaging/dup', 'aws_sqs']]) {
+      const out = await runNode([path.join(FIXTURES, 'preload.cjs')], { AWS_FAKE_URL: fake.url, FIXTURE_NO_PRELOAD: '1', OTEL_SEMCONV_STABILITY_OPT_IN: value });
+      assert.equal(out.status, 0, out.stderr);
+      const [span] = out.spans.filter((s) => s.name === 'SQS.SendMessage');
+      assert.equal(span.attributes['messaging.system.name'], 'aws.sqs', value);
+      assert.equal(span.attributes['messaging.system'], older, value);
+      assert.equal(span.attributes['aws.sqs.queue.url'], `${fake.url}/123456789012/early`, value);
+      assert.equal(span.attributes['messaging.operation.name'], 'SendMessage', value);
     }
   } finally {
     await fake.close();

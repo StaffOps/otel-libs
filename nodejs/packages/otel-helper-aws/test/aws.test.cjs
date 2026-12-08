@@ -142,22 +142,23 @@ test('sanitizeAttributes: item collection metrics dropped, semconv aliases added
   assert.deepEqual(sanitizeAttributes({ 'cloud.region': 'eu-west-1', 'aws.region': 'own' }), { 'cloud.region': 'eu-west-1', 'aws.region': 'own' }, 'a set twin is kept');
   const phone = { 'messaging.system': 'aws.sns', 'messaging.destination': '+15555550123', 'messaging.destination.name': '+15555550123' };
   const redacted = sanitizeAttributes(phone);
-  assert.deepEqual(redacted, { 'messaging.system': 'aws.sns', 'messaging.destination': REDACTED_PHONE, 'messaging.destination.name': REDACTED_PHONE });
+  assert.deepEqual(redacted, { 'messaging.system.name': 'aws.sns', 'messaging.system': 'aws.sns', 'messaging.destination.name': REDACTED_PHONE });
   assert.equal(phone['messaging.destination'], '+15555550123', 'the input is not mutated');
   assert.deepEqual(sanitizeAttributes(redacted), redacted, 'idempotent');
   assert.equal(REDACTED_PHONE, 'phone_number:**', 'as Python botocore');
   for (const kept of [
-    { 'messaging.system': 'aws.sns', 'messaging.destination': 'alerts', 'messaging.destination.name': 'arn:aws:sns:us-east-1:123456789012:alerts' },
-    { 'messaging.system': 'aws.sns', 'messaging.destination': 'unknown', 'messaging.destination.name': 'unknown' },
-    { 'messaging.system': 'aws_sqs', 'messaging.destination.name': 'orders' },
-    { 'messaging.system': 'aws.sns', 'messaging.destination.name': 5 },
+    { 'messaging.system.name': 'aws.sns', 'messaging.system': 'aws.sns', 'messaging.destination.name': 'arn:aws:sns:us-east-1:123456789012:alerts' },
+    { 'messaging.system.name': 'aws.sns', 'messaging.system': 'aws.sns', 'messaging.destination.name': 'unknown' },
+    { 'messaging.system.name': 'aws.sqs', 'messaging.system': 'aws_sqs', 'messaging.destination.name': 'orders' },
+    { 'messaging.system.name': 'aws.sns', 'messaging.system': 'aws.sns', 'messaging.destination.name': 5 },
   ]) {
     assert.equal(sanitizeAttributes(kept), kept, JSON.stringify(kept));
   }
-  assert.deepEqual(sanitizeAttributes({ 'messaging.system': 'aws.sns', 'messaging.destination.name': '+1555' }), { 'messaging.system': 'aws.sns', 'messaging.destination.name': REDACTED_PHONE }, 'only the keys present');
-  // L4: the rule needs messaging.system in the same batch (the contrib sets both at span start).
+  assert.deepEqual(sanitizeAttributes({ 'messaging.system': 'aws.sns', 'messaging.destination.name': '+1555' }), { 'messaging.system.name': 'aws.sns', 'messaging.system': 'aws.sns', 'messaging.destination.name': REDACTED_PHONE }, 'only the keys present');
+  // L4: the rule needs the messaging system in the same batch (the contrib sets both at span start) or on the span.
   const alone = { 'messaging.destination.name': '+1555' };
   assert.equal(sanitizeAttributes(alone), alone, 'a destination set alone, without messaging.system, is not recognized');
+  assert.deepEqual(sanitizeAttributes(alone, { 'messaging.system.name': 'aws.sns' }), { 'messaging.destination.name': REDACTED_PHONE }, 'SNS from the span');
 });
 
 test('awsErrorType: the PascalCase AWS error code from name, else Code; anything else _OTHER (D-JS14)', () => {
@@ -371,4 +372,89 @@ test('A30 RPC mode, span name and kind rules (contract D1 "AWS RPC keys", "AWS s
   assert.equal(kind('SQS', 'ListQueues'), 2 /* CLIENT */);
   assert.equal(kind('SNS', 'CreateTopic'), 2);
   assert.equal(kind('Lambda', 'Invoke'), 2);
+});
+
+test('an SNS phone number is redacted whatever the order of the writes, in every messaging mode; a topic name is kept', () => {
+  const { sanitizeAttributes, resetRpcModeForTests, REDACTED_PHONE } = attributes;
+  const { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } = require('@opentelemetry/sdk-trace');
+  const { dbTracerProvider } = require('@staffops/otel-helper/internal/db');
+  const saved = process.env.OTEL_SEMCONV_STABILITY_OPT_IN;
+  const base = { 'rpc.system': 'aws-api', 'rpc.service': 'SNS', 'rpc.method': 'Publish' };
+  const system = { 'messaging.system': 'aws.sns' };
+  const name = (value) => ({ 'messaging.destination.name': value });
+  const older = (value) => ({ 'messaging.destination': value });
+  const phone = '+15551234567';
+  try {
+    for (const value of ['http', 'http,messaging', 'http,messaging/dup', 'http,rpc,messaging']) {
+      process.env.OTEL_SEMCONV_STABILITY_OPT_IN = value;
+      resetRpcModeForTests();
+      const exporter = new InMemorySpanExporter();
+      const tracer = dbTracerProvider(new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] }), { legacyKeys: true, sanitizeAttributes }).getTracer('t');
+      for (const [label, want, start, ...later] of [
+        ['name at start, system later', REDACTED_PHONE, { ...base, ...name(phone) }, system],
+        ['older key at start, system later', REDACTED_PHONE, { ...base, ...older(phone) }, system],
+        ['name later, system last', REDACTED_PHONE, base, name(phone), system],
+        ['older key later, system last', REDACTED_PHONE, base, older(phone), system],
+        ['older key with an extension', REDACTED_PHONE, { ...base, ...system, ...older('+1 555 1234567 x12') }],
+        ['older key with U+2011 hyphens', REDACTED_PHONE, { ...base, ...system, ...older('+1\u2011555\u20111234') }],
+        ['older key, digits only', REDACTED_PHONE, { ...base, ...system, ...older('15551234567') }],
+        ['older key, not a text', REDACTED_PHONE, { ...base, ...system, ...older(15551234567) }],
+        ...['alerts', 'Order_Events-2.fifo', '555-alerts', 'unknown', 'arn:aws:sns:us-east-1:123456789012:alerts'].map((topic) => [`older key ${topic}`, topic, { ...base, ...system, ...older(topic) }]),
+        ['topic later, system last', 'alerts', base, older('alerts'), system],
+      ]) {
+        exporter.reset();
+        const span = tracer.startSpan('SNS.Publish', { attributes: start });
+        for (const batch of later) span.setAttributes(batch);
+        span.end();
+        const got = exporter.getFinishedSpans()[0].attributes;
+        assert.equal(got['messaging.destination.name'], want, `${value}: ${label}`);
+        assert.ok(!('messaging.destination' in got), `${value}: ${label}`);
+      }
+    }
+  } finally {
+    if (saved === undefined) delete process.env.OTEL_SEMCONV_STABILITY_OPT_IN;
+    else process.env.OTEL_SEMCONV_STABILITY_OPT_IN = saved;
+    resetRpcModeForTests();
+  }
+});
+
+test('SV3 messaging keys: either input key and spelling; the contrib\'s older destination keys are gone in every mode; a current key is never overwritten', () => {
+  const { sanitizeAttributes, resetRpcModeForTests, REDACTED_PHONE } = attributes;
+  const saved = process.env.OTEL_SEMCONV_STABILITY_OPT_IN;
+  const arn = 'arn:aws:sns:us-east-1:123456789012:alerts';
+  const publish = { 'messaging.system': 'aws.sns', 'messaging.destination': 'alerts', 'messaging.destination_kind': 'topic', 'messaging.destination.name': arn };
+  try {
+    for (const [value, older] of [['http', true], ['messaging/dup', true], ['messaging', false]]) {
+      process.env.OTEL_SEMCONV_STABILITY_OPT_IN = value;
+      resetRpcModeForTests();
+      for (const [key, written, name, old] of [
+        ['messaging.system', 'aws_sqs', 'aws.sqs', 'aws_sqs'],
+        ['messaging.system', 'aws.sqs', 'aws.sqs', 'aws_sqs'],
+        ['messaging.system.name', 'aws.sqs', 'aws.sqs', 'aws_sqs'],
+        ['messaging.system', 'aws.sns', 'aws.sns', 'aws.sns'],
+        ['messaging.system', 'aws_sns', 'aws.sns', 'aws.sns'],
+      ]) {
+        const got = sanitizeAttributes({ [key]: written });
+        assert.deepEqual(got, { 'messaging.system.name': name, ...(older ? { 'messaging.system': old } : {}) }, `${value} ${key}=${written}`);
+        assert.deepEqual(sanitizeAttributes(got), got, 'idempotent');
+      }
+      const system = { 'messaging.system.name': 'aws.sns', ...(older ? { 'messaging.system': 'aws.sns' } : {}) };
+      assert.deepEqual(sanitizeAttributes(publish), { ...system, 'messaging.destination.name': arn }, value);
+      const phone = sanitizeAttributes({ ...publish, 'messaging.destination': '+15555550123', 'messaging.destination.name': '+15555550123' });
+      assert.deepEqual(phone, { ...system, 'messaging.destination.name': REDACTED_PHONE }, value);
+      // Only the older key: mapped, the phone number redacted, never over the current key of the batch or the span.
+      assert.deepEqual(sanitizeAttributes({ 'messaging.system': 'aws.sns', 'messaging.destination': 'alerts' }), { ...system, 'messaging.destination.name': 'alerts' }, value);
+      assert.deepEqual(sanitizeAttributes({ 'messaging.system': 'aws.sns', 'messaging.destination': '+15555550123' }), { ...system, 'messaging.destination.name': REDACTED_PHONE }, value);
+      assert.deepEqual(sanitizeAttributes({ 'messaging.destination': '+15555550123' }, { 'messaging.system.name': 'aws.sns' }), { 'messaging.destination.name': REDACTED_PHONE }, value);
+      assert.deepEqual(sanitizeAttributes({ 'messaging.destination': 'alerts', 'messaging.destination_kind': 'topic' }, { 'messaging.destination.name': arn }), {}, value);
+      const other = { 'messaging.system': 'kafka', 'messaging.destination.name': 'x' };
+      assert.equal(sanitizeAttributes(other), other, 'another system passes unchanged');
+      assert.equal(sanitizeAttributes({ 'messaging.system': 'aws_sqs', 'url.full': 'http://q/1/a', 'aws.sqs.queue.url': 'kept' })['aws.sqs.queue.url'], 'kept');
+      assert.equal('aws.sqs.queue.url' in sanitizeAttributes({ 'messaging.system': 'aws_sqs', 'url.full': 'http://q/1/a' }, { 'aws.sqs.queue.url': 'kept' }), false);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.OTEL_SEMCONV_STABILITY_OPT_IN;
+    else process.env.OTEL_SEMCONV_STABILITY_OPT_IN = saved;
+    resetRpcModeForTests();
+  }
 });

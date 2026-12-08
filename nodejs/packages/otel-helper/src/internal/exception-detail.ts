@@ -15,9 +15,9 @@
  *   helper's log channel (logger `otel-helper`, design D15 "Channel") in the
  *   span's context, **only for a failed span** (R1): HTTP and express — the
  *   span was set ERROR, and for express the error carries no 4xx
- *   `status` / `statusCode`; gRPC — the status code is one of the six
- *   server-error codes, or the handler failed without a code (the client
- *   sees `UNKNOWN`). The first recorded exception's message, type and stack
+ *   `status` / `statusCode`; gRPC — the status is one of the six
+ *   server-error ones, `UNKNOWN` for a handler that failed without a code.
+ *   The first recorded exception's message, type and stack
  *   (else the dropped description, or instrumentation-grpc's
  *   `grpc.error_message` / `grpc.error_name`, without a stack), a
  *   deterministic `error.type` (R2, review N6: HTTP the 5xx status when
@@ -27,6 +27,10 @@
  * - client — instrumentation-http and instrumentation-grpc CLIENT spans,
  *   instrumentation-undici: no record (the server explains the failure).
  *
+ * instrumentation-grpc's spans also get the semconv v1.45 RPC keys here
+ * (`grpc-call.ts`): the record and the span then agree on the status in every
+ * `rpc` mode.
+ *
  * @internal
  */
 
@@ -34,11 +38,14 @@ import { context as apiContext, SpanKind, SpanStatusCode, trace, type Attributes
 import { reportOnce } from './diagnostics';
 import { errorTypeOf, exceptionRecord, FAILURE_LOGGER, isCancellation } from './failure';
 import { emitFailureRecord } from './logging';
-import { grpcErrorType } from './tracing';
+import { CALLS, GRPC_ERROR_MESSAGE, GRPC_ERROR_NAME, GrpcCall } from './grpc-call';
+import { optInMode, type OptInMode } from './semconv';
+import { originalSpan, ownSpan } from './spans';
+import { ATTR_GRPC_CODE, ATTR_RPC_STATUS_CODE, grpcErrorType, GRPC_SERVER_ERROR_NAMES } from './tracing';
 
 /** How an instrumentation's spans get the server role: by SERVER kind, always (a framework), or never. */
 type ServerRole = 'kind' | 'always' | 'never';
-/** The server rule a span follows (undefined: the client rule). */
+/** The instrumentation family of a span: its server rule, and the RPC keys of `grpc`. */
 type ServerKind = 'http' | 'express' | 'grpc';
 
 const ROLES: Readonly<Record<string, readonly [ServerRole, ServerKind]>> = {
@@ -60,16 +67,11 @@ export const RECORD_KEYS: readonly string[] = [
   'rpc.system.name',
   'rpc.service',
   'rpc.method',
-  'rpc.grpc.status_code',
+  ATTR_RPC_STATUS_CODE,
+  ATTR_GRPC_CODE,
   'rpc.response.status_code',
 ];
 const RECORDED = new Set(RECORD_KEYS);
-/** The gRPC codes the semantic conventions count as server errors (D16): a server record only for these. */
-export const GRPC_SERVER_ERROR_CODES: ReadonlySet<number> = new Set([2, 4, 12, 13, 14, 15]);
-/** instrumentation-grpc's message attribute: the peer's or the handler's error text, never written. */
-const GRPC_ERROR_MESSAGE = 'grpc.error_message';
-const GRPC_ERROR_NAME = 'grpc.error_name';
-const GRPC_CODE = 'rpc.grpc.status_code';
 const HTTP_STATUS_KEYS = ['http.response.status_code', 'http.status_code'];
 /** Distinct exception values remembered per span (the dedupe of the type-only event). */
 const MAX_SEEN = 16;
@@ -100,6 +102,7 @@ function errorStatus(error: unknown): number | undefined {
   }
 }
 
+/** Failures must be loud: once per process and `what`, the type only (an error's text may quote the call). */
 function internalFailure(what: string, err: unknown): void {
   let type = 'unknown';
   try {
@@ -110,12 +113,31 @@ function internalFailure(what: string, err: unknown): void {
   reportOnce(`a37:${what}`, `could not ${what} on an HTTP or gRPC span`, { reason: type });
 }
 
+/** `attributes` with the RPC keys of a gRPC call; as given for another span and when the rule fails. */
+function rpcKeys(call: GrpcCall | undefined, attributes: Attributes, start = false): Attributes {
+  if (call === undefined) return attributes;
+  try {
+    return call.map(attributes, start);
+  } catch (err) {
+    internalFailure('write the semantic-conventions v1.45 RPC keys', err);
+    return attributes;
+  }
+}
+
 /**
- * Patches `span` in place with the A37 rule; `server` selects the record
- * rule (undefined: the client rule). Never throws (a frozen span is left as
- * it is).
+ * Applies the A37 rule, and the RPC keys when `call` is given; `server` selects
+ * the record rule (undefined: the client rule). Returns the span to use:
+ * `span` itself, patched, when it records; for an unsampled server call a span
+ * of this call with the same context, because the given one may be shared
+ * (`spans.ts`); any other span as it is. Never throws (a frozen span is left
+ * as it is).
  */
-export function applyExceptionDetail(span: Span, server: ServerKind | undefined, startAttributes?: Attributes): Span {
+export function applyExceptionDetail(started: Span, server: ServerKind | undefined, startAttributes?: Attributes, call?: GrpcCall): Span {
+  // Nothing is written to an unsampled span, and only a server call writes a record.
+  const own = ownSpan(started, server !== undefined);
+  if (own === undefined) return originalSpan(started);
+  const span = own;
+  if (call !== undefined) CALLS.set(span, call);
   const known: Record<string, Scalar> = {};
   const keep = (key: string, value: unknown): void => {
     if (!RECORDED.has(key)) return;
@@ -123,7 +145,7 @@ export function applyExceptionDetail(span: Span, server: ServerKind | undefined,
     if (v !== undefined) known[key] = v;
   };
   // rpc.grpc.status_code is never taken from the start attributes: a placeholder there, not the call's code.
-  for (const [k, v] of Object.entries(startAttributes ?? {})) if (k !== GRPC_CODE) keep(k, v);
+  for (const [k, v] of Object.entries(startAttributes ?? {})) if (k !== ATTR_GRPC_CODE) keep(k, v);
   const seen: unknown[] = [];
   let failure: { readonly error: unknown } | undefined;
   let dropped: string | undefined;
@@ -132,10 +154,10 @@ export function applyExceptionDetail(span: Span, server: ServerKind | undefined,
   let errored = false;
   let cancelled = false;
   let written = false;
+  let ended = false;
   try {
     const setStatus = span.setStatus.bind(span);
     const setAttribute = span.setAttribute.bind(span);
-    const setAttributes = span.setAttributes.bind(span);
     const addEvent = span.addEvent.bind(span);
     const end = span.end.bind(span);
 
@@ -148,8 +170,8 @@ export function applyExceptionDetail(span: Span, server: ServerKind | undefined,
     };
     const failed = (): boolean => {
       if (server === 'grpc') {
-        const code = int(known[GRPC_CODE]);
-        if (code !== undefined && code !== 0) return GRPC_SERVER_ERROR_CODES.has(code);
+        const status = call?.status();
+        if (status !== undefined) return GRPC_SERVER_ERROR_NAMES.has(status);
         return failure !== undefined || grpcMessage !== undefined || errored;
       }
       if (!errored) return false;
@@ -158,8 +180,8 @@ export function applyExceptionDetail(span: Span, server: ServerKind | undefined,
     };
     const recordErrorType = (): string => {
       if (server === 'grpc') {
-        const code = int(known[GRPC_CODE]);
-        return code !== undefined && code !== 0 ? grpcErrorType(code) : 'UNKNOWN';
+        const status = call?.status();
+        return status === undefined ? 'UNKNOWN' : grpcErrorType(status);
       }
       // Review N6: the 5xx status when known, else the span's error.type, else the exception's type.
       const status = httpStatus() ?? (failure === undefined ? undefined : errorStatus(failure.error));
@@ -169,10 +191,21 @@ export function applyExceptionDetail(span: Span, server: ServerKind | undefined,
       return failure === undefined ? '_OTHER' : errorTypeOf(failure.error);
     };
 
-    const write = (): void => {
-      if (written || server === undefined || cancelled || !failed()) return;
-      written = true;
+    /** The status of the call is a fact of the call: it replaces a value the application wrote. */
+    const writeStatus = (): void => {
       try {
+        const status = call?.status();
+        if (status !== undefined) setAttribute(ATTR_RPC_STATUS_CODE, status);
+      } catch (err) {
+        internalFailure('write rpc.status_code', err);
+      }
+    };
+
+    const write = (): void => {
+      if (written || server === undefined || cancelled) return;
+      try {
+        if (!failed()) return;
+        written = true;
         let body: string;
         let attributes: Record<string, Scalar>;
         if (failure !== undefined) {
@@ -183,6 +216,8 @@ export function applyExceptionDetail(span: Span, server: ServerKind | undefined,
           body = message;
           attributes = { 'exception.type': grpcName ?? 'Error', 'exception.message': message };
         }
+        const status = call?.status();
+        if (status !== undefined) known[ATTR_RPC_STATUS_CODE] = status;
         emitFailureRecord(FAILURE_LOGGER, body, { ...attributes, ...known, 'error.type': recordErrorType() }, trace.setSpan(apiContext.active(), span));
       } catch (err) {
         internalFailure('write an exception record', err);
@@ -210,20 +245,9 @@ export function applyExceptionDetail(span: Span, server: ServerKind | undefined,
         internalFailure('record an exception event', err);
       }
     };
-    span.setAttribute = (key: string, value: Parameters<Span['setAttribute']>[1]): Span => {
-      if (key === GRPC_ERROR_MESSAGE) {
-        const text = scalar(value);
-        if (text !== undefined) grpcMessage = String(text);
-        return span;
-      }
-      if (key === GRPC_ERROR_NAME && scalar(value) !== undefined) grpcName = String(value);
-      keep(key, value);
-      setAttribute(key, value);
-      return span;
-    };
-    span.setAttributes = (attributes: Attributes): Span => {
-      const out: Attributes = {};
-      for (const [key, value] of Object.entries(attributes)) {
+    // Attribute by attribute: the SDK's setAttributes would call the setAttribute assigned here again.
+    const record = (attributes: Attributes): Span => {
+      for (const [key, value] of Object.entries(rpcKeys(call, attributes))) {
         if (key === GRPC_ERROR_MESSAGE) {
           const text = scalar(value);
           if (text !== undefined) grpcMessage = String(text);
@@ -231,12 +255,15 @@ export function applyExceptionDetail(span: Span, server: ServerKind | undefined,
         }
         if (key === GRPC_ERROR_NAME && scalar(value) !== undefined) grpcName = String(value);
         keep(key, value);
-        out[key] = value;
+        if (value !== undefined) setAttribute(key, value);
       }
-      setAttributes(out);
       return span;
     };
+    span.setAttribute = (key: string, value: Parameters<Span['setAttribute']>[1]): Span => record({ [key]: value });
+    span.setAttributes = record;
     span.end = (endTime?: Parameters<Span['end']>[0]): void => {
+      if (!ended) writeStatus();
+      ended = true;
       write();
       seen.length = 0;
       failure = undefined;
@@ -262,15 +289,26 @@ export function forwardingProxy<T extends object>(target: T, own: Partial<T>): T
   });
 }
 
-function detailTracer(tracer: Tracer, role: ServerRole, kind: ServerKind): Tracer {
-  const serverOf = (options: SpanOptions | undefined): ServerKind | undefined => (role === 'always' || (role === 'kind' && options?.kind === SpanKind.SERVER) ? kind : undefined);
-  const startSpan = (name: string, options?: SpanOptions, ctx?: Parameters<Tracer['startSpan']>[2]): Span => applyExceptionDetail(tracer.startSpan(name, options, ctx), serverOf(options), options?.attributes);
+function detailTracer(tracer: Tracer, role: ServerRole, kind: ServerKind, mode: OptInMode): Tracer {
+  /** The options to start with, and the rule for the span they start. */
+  const prepare = (options: SpanOptions | undefined): readonly [SpanOptions | undefined, (span: Span) => Span] => {
+    const isServer = role === 'always' || (role === 'kind' && options?.kind === SpanKind.SERVER);
+    const call = kind === 'grpc' ? new GrpcCall(isServer, mode) : undefined;
+    const attributes = options?.attributes;
+    const start = call === undefined || attributes === undefined ? options : { ...options, attributes: rpcKeys(call, attributes, true) };
+    return [start, (span) => applyExceptionDetail(span, isServer ? kind : undefined, start?.attributes, call)];
+  };
+  const startSpan = (name: string, options?: SpanOptions, ctx?: Parameters<Tracer['startSpan']>[2]): Span => {
+    const [start, apply] = prepare(options);
+    return apply(tracer.startSpan(name, start, ctx));
+  };
   const startActiveSpan = (name: string, ...rest: unknown[]): unknown => {
     // (name, fn) | (name, options, fn) | (name, options, context, fn).
     const fn = rest.pop() as (span: Span) => unknown;
-    const options = rest[0] as SpanOptions | undefined;
-    const start = tracer as unknown as { startActiveSpan(...args: unknown[]): unknown };
-    return start.startActiveSpan(name, ...rest, (span: Span) => fn(applyExceptionDetail(span, serverOf(options), options?.attributes)));
+    const [start, apply] = prepare(rest[0] as SpanOptions | undefined);
+    const next = rest.length > 0 ? [start, ...rest.slice(1)] : [];
+    const target = tracer as unknown as { startActiveSpan(...args: unknown[]): unknown };
+    return target.startActiveSpan(name, ...next, (span: Span) => fn(apply(span)));
   };
   return forwardingProxy(tracer, { startSpan, startActiveSpan });
 }
@@ -278,12 +316,12 @@ function detailTracer(tracer: Tracer, role: ServerRole, kind: ServerKind): Trace
 /**
  * `provider` for one core instrumentation: the tracers of a covered
  * instrumentation (http, undici, express, grpc) apply the A37 rule; any
- * other name gets `provider` itself.
+ * other name gets `provider` itself. `mode`: the `rpc` mode of gRPC spans.
  */
-export function exceptionDetailTracerProvider(provider: TracerProvider, instrumentationName: string): TracerProvider {
+export function exceptionDetailTracerProvider(provider: TracerProvider, instrumentationName: string, mode: OptInMode = optInMode('rpc')): TracerProvider {
   const entry = Object.prototype.hasOwnProperty.call(ROLES, instrumentationName) ? ROLES[instrumentationName] : undefined;
   if (entry === undefined) return provider;
   const [role, kind] = entry;
-  const getTracer = (...args: Parameters<TracerProvider['getTracer']>): Tracer => detailTracer(provider.getTracer(...args), role, kind);
+  const getTracer = (...args: Parameters<TracerProvider['getTracer']>): Tracer => detailTracer(provider.getTracer(...args), role, kind, mode);
   return forwardingProxy(provider, { getTracer });
 }

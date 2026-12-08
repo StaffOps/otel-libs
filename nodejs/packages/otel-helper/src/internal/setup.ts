@@ -246,7 +246,7 @@ function tryEnableInstrumentations(
  * design D1 row "telemetry.sdk.* and the resource schema URL", 2026-10-29).
  * Bumping it is a contract change.
  */
-export const SCHEMA_URL = 'https://opentelemetry.io/schemas/1.43.0';
+export const SCHEMA_URL = 'https://opentelemetry.io/schemas/1.45.0';
 
 
 /**

@@ -227,13 +227,26 @@ export function dropPredicate(patterns: readonly string[]): DropPredicate | unde
   return (name) => patterns.some((pattern) => globMatch(pattern, name));
 }
 
-/** The collection without the dropped metrics (and without scopes left empty). */
-export function withoutDropped(resourceMetrics: ResourceMetrics, drop: DropPredicate | undefined): ResourceMetrics {
-  if (drop === undefined) return resourceMetrics;
+/**
+ * Upstream metric name → the semconv v1.45 name the helper records it under
+ * (specs/semconv-v1.45 SV4, SV-D5): instrumentation-pg's pool maximum.
+ */
+export const RENAMED_METRICS: ReadonlyMap<string, string> = new Map([['db.client.connection.max', 'db.client.connection.limit']]);
+const UPSTREAM_NAMES: ReadonlyMap<string, string> = new Map([...RENAMED_METRICS].map(([from, to]) => [to, from]));
+/** The scopes whose metrics are renamed: an application's own metric of the new name is not the renamed one. */
+const RENAMED_SCOPES: ReadonlySet<string> = new Set(['@opentelemetry/instrumentation-pg']);
+
+/** The collection without the dropped metrics (and without scopes left empty); a pattern on either name of a renamed metric drops it. */
+export function withoutDropped(resourceMetrics: ResourceMetrics, dropped: DropPredicate | undefined): ResourceMetrics {
+  if (dropped === undefined) return resourceMetrics;
+  const drop = (scope: string, name: string): boolean => {
+    const upstream = RENAMED_SCOPES.has(scope) ? UPSTREAM_NAMES.get(name) : undefined;
+    return dropped(name) || (upstream !== undefined && dropped(upstream));
+  };
   return {
     resource: resourceMetrics.resource,
     scopeMetrics: resourceMetrics.scopeMetrics
-      .map((sm) => ({ scope: sm.scope, metrics: sm.metrics.filter((m) => !drop(m.descriptor.name)) }))
+      .map((sm) => ({ scope: sm.scope, metrics: sm.metrics.filter((m) => !drop(sm.scope.name, m.descriptor.name)) }))
       .filter((sm) => sm.metrics.length > 0),
   };
 }
@@ -367,9 +380,10 @@ function labelName(key: string): string {
 
 /**
  * Attributes whose keys collide once sanitized (`a.b`, `a_b`) become one label
- * whose values, sorted as strings, are joined with `;` (contract D1 row
- * "Colliding label names", as Go's `slices.Sort(vals)`): Prometheus rejects a scrape with a
- * repeated label name. `extra` labels (the scope) are added only when no
+ * whose values are joined with `;` in the lexicographical order of the original
+ * keys (contract D1 row "Colliding label names"; a MUST of the OTel
+ * specification, `prometheus_and_openmetrics.md` "Metric Attributes"):
+ * Prometheus rejects a scrape with a repeated label name. `extra` labels (the scope) are added only when no
  * attribute already has their name.
  */
 export function mergedLabels(attributes: Readonly<Record<string, unknown>>, extra: Readonly<Record<string, string>> = {}): Record<string, string> {
@@ -383,7 +397,7 @@ export function mergedLabels(attributes: Readonly<Record<string, unknown>>, extr
     else values.push(value);
   }
   const out: Record<string, string> = Object.create(null) as Record<string, string>;
-  for (const [name, values] of groups) out[name] = values.sort().join(';');
+  for (const [name, values] of groups) out[name] = values.join(';');
   for (const [name, value] of Object.entries(extra)) if (!(name in out)) out[name] = value;
   return out;
 }

@@ -107,9 +107,8 @@ without effect; the code option `replaceGlobals`, not an env var) are in [`nodej
   same propagators (W3C TraceContext + Baggage), same export interval, same
   health-path filtering (every language shares one list and semantics — design
   D5, A7; .NET since task C11). Emitted attributes
-  are the target, not yet the fact: current gaps (Python and Node.js gRPC
-  legacy `rpc.*` attributes and no RPC metrics; .NET Redis status, AWS
-  attribute values and the `/metrics` exposition) are listed under "Known
+  are the target, not yet the fact: current gaps (no RPC metrics in
+  Python and Node.js; .NET Redis status and the `/metrics` exposition) are listed under "Known
   emitted-telemetry gaps" in
   [`docs/site/library/overview.md`](docs/site/library/overview.md#known-emitted-telemetry-gaps).
 - Parity is enforced by the shared fixture `parity/cases.json` (from `0.3.0`),

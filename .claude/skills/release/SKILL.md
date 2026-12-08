@@ -342,9 +342,18 @@ D-JS2) or the `@opentelemetry/api` peer range:
   integer `rpc.grpc.status_code` and still sets no status on a callback-form
   (unary, client-streaming) client error without a code (`clientUtils.cjs` `patchedCallback`); tests
   "D16 (A46)" in `otel-helper/test/instrumentation.test.cjs`. Re-check whether
-  instrumentation-grpc now writes `error.type` or the stable
-  `rpc.response.status_code` itself (then the helper's write is a no-op or
-  reads the wrong key).
+  instrumentation-grpc now writes `error.type` or `rpc.status_code` itself
+  (then the helper's write in `src/internal/grpc-call.ts` is a no-op or reads
+  the wrong key).
+- **gRPC trailers: a private seam (SM5).** `grpc-call.ts` patches
+  instrumentation-grpc's private `_patchServer`, because upstream drops the
+  trailing metadata of unary and client-streaming handlers. Its seam test fails
+  when the method changes; remove the patch when upstream passes the trailers.
+- **pg pool metric name (SM5):** `RENAMED_SCOPES` in `metrics-endpoint.ts` names
+  the pg scope; it must follow a scope rename (SM14).
+- **Known changes of the next generation** (measured 2026-12-08 with SDK 3.1.2,
+  experimental 0.302.0): the express handler span is `request handler`, without
+  the route, and pg writes `error.type` on the duration of failed promise queries.
 - **`InstrumentationBase` still enables in its constructor**
   (`@opentelemetry/instrumentation`), which the opt-in contrib registry
   relies on (B6 final review).

@@ -1,5 +1,5 @@
 'use strict';
-// A57 (2026-12-01): SQL query span names per semconv v1.43 (contract design D16
+// A57 (2026-12-01): SQL query span names per semconv v1.45 (contract design D16
 // amendment): querySummary / querySpanName against the shared vectors
 // (parity/sql-query-summary.json, read by every language's tests); only the
 // JavaScript-specific inputs (non-string values, typed ports) are tested here.

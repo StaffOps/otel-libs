@@ -149,7 +149,7 @@ test('D1 2026-10-29: telemetry.sdk.* come from the SDK (env and code ignored); s
     [a['telemetry.sdk.name'], a['telemetry.sdk.language'], a['telemetry.sdk.version'], a['telemetry.distro.name']],
     ['opentelemetry', 'nodejs', sdkVersion, 'd'],
   );
-  assert.equal(testing.getResource().schemaUrl, 'https://opentelemetry.io/schemas/1.43.0');
+  assert.equal(testing.getResource().schemaUrl, 'https://opentelemetry.io/schemas/1.45.0');
 });
 
 test('D1 2026-10-29: identity and parse warnings are written once per process, not per setup', async () => {

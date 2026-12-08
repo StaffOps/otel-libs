@@ -4733,7 +4733,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "pass",
-        "nodejs": "xfail:SM5"
+        "nodejs": "pass"
       }
     },
     {
@@ -11464,7 +11464,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "pass",
-        "nodejs": "xfail:SM2"
+        "nodejs": "pass"
       }
     },
     {
@@ -11501,7 +11501,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "pass",
-        "nodejs": "xfail:SM5"
+        "nodejs": "pass"
       }
     },
     {
@@ -11530,7 +11530,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "pass",
-        "nodejs": "xfail:SM5"
+        "nodejs": "pass"
       }
     },
     {
@@ -11588,7 +11588,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "pass",
-        "nodejs": "xfail:SM5"
+        "nodejs": "pass"
       }
     },
     {
@@ -11628,7 +11628,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "pass",
-        "nodejs": "xfail:SM5"
+        "nodejs": "pass"
       }
     },
     {

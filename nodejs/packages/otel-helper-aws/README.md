@@ -26,10 +26,13 @@ const { S3Client } = require('@aws-sdk/client-s3'); // every send() produces a s
   otherwise, with the legacy `rpc.system=aws-api`, `rpc.service`, `rpc.method`
   (`OTEL_SEMCONV_STABILITY_OPT_IN=http,rpc`: `rpc.system.name` and
   `rpc.method=<Service>/<Operation>`; `http,rpc/dup`: both),
-  `messaging.operation.name` = the AWS operation on SQS and SNS spans,
+  `messaging.system.name` (`aws.sqs`, `aws.sns`) and
+  `messaging.operation.name` = the AWS operation on SQS and SNS spans, with the
+  older `messaging.system` (`aws_sqs`, `aws.sns`) next to it unless the variable
+  holds `messaging` without `messaging/dup`, `aws.sqs.queue.url` on SQS,
   `cloud.region`, `aws.region`, `aws.request_id` and the service
   attributes (S3, DynamoDB, SQS, SNS, Lambda). DynamoDB spans carry
-  `db.system.name=aws.dynamodb` (semconv v1.43; the contrib writes
+  `db.system.name=aws.dynamodb` (semconv v1.45; the contrib writes
   `dynamodb`) and the legacy `db.system=dynamodb` unless
   `OTEL_SEMCONV_STABILITY_OPT_IN` holds `database` without `database/dup`.
   No `server.address`/`server.port`: the contrib does not see the endpoint.

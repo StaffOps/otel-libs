@@ -8,7 +8,9 @@ export const {
   LEGACY_DB_SYSTEM,
   dbMeterProvider,
   dbTracerProvider,
+  isRecording,
   legacyKeysEnabled,
   legacyKeysMode,
+  optInMode,
   withLegacyKey,
 } = cjs;

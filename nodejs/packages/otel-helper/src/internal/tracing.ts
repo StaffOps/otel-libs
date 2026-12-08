@@ -26,7 +26,7 @@ import {
   type Span,
   type SpanProcessor,
 } from '@opentelemetry/sdk-trace';
-import { truncateValue } from './diagnostics';
+import { reportOnce, truncateValue } from './diagnostics';
 import { asciiLower, envValue, PLAIN_DECIMAL, trimWS, typeName, type Warn } from './env';
 
 export const ENV_TRACES_SAMPLER = 'OTEL_TRACES_SAMPLER';
@@ -292,7 +292,7 @@ export function isGrpcHealthSpanName(name: string): boolean {
 
 /**
  * The semconv name of an instrumentation-grpc span (contract D1 "gRPC span
- * names", A30): semconv v1.43 names an RPC span `{rpc.method}`, the
+ * names", A30): semconv v1.45 names an RPC span `{rpc.method}`, the
  * fully-qualified `<package.Service>/<Method>` (`docs/rpc/rpc-spans.md`), as
  * Go otelgrpc and Python do. instrumentation-grpc names it `grpc.` + the
  * path without its leading `/`, so the prefix is removed when the rest is
@@ -429,18 +429,24 @@ export class DebugMarkerProcessor implements SpanProcessor {
   }
 }
 
-/**
- * gRPC status codes that make a SERVER span an error (UNKNOWN 2,
- * DEADLINE_EXCEEDED 4, UNIMPLEMENTED 12, INTERNAL 13, UNAVAILABLE 14,
- * DATA_LOSS 15): the RPC semconv server rule, as Go otelgrpc
- * (`serverStatus`) and Python (`_utilities.py`) apply it.
- */
-const GRPC_SERVER_ERROR_CODES: ReadonlySet<number> = new Set([2, 4, 12, 13, 14, 15]);
+/** The stable status key (semantic conventions v1.45): the canonical name of the code. */
+export const ATTR_RPC_STATUS_CODE = 'rpc.status_code';
+export const ATTR_RPC_SYSTEM_NAME = 'rpc.system.name';
+export const ATTR_RPC_SYSTEM = 'rpc.system';
+/** instrumentation-grpc's integer status key, deprecated. */
+export const ATTR_GRPC_CODE = 'rpc.grpc.status_code';
 
 /**
- * The canonical gRPC status code names, 1 to 16 (`error.type` of a failed
- * gRPC span, contract design D16, task A46; the names .NET emits). A static
- * table: `@grpc/grpc-js` is never required here (task A39).
+ * gRPC statuses that make a SERVER span an error: the RPC semconv server rule
+ * (v1.45 `docs/rpc/grpc.md`), as Go otelgrpc (`serverStatus`) and Python
+ * (`_utilities.py`) apply it.
+ */
+export const GRPC_SERVER_ERROR_NAMES: ReadonlySet<string> = new Set(['UNKNOWN', 'DEADLINE_EXCEEDED', 'UNIMPLEMENTED', 'INTERNAL', 'UNAVAILABLE', 'DATA_LOSS']);
+
+/**
+ * The canonical gRPC status code names by code, 0 to 16 (`rpc.status_code`, and
+ * `error.type` of a failed gRPC span, contract design D16, task A46; the names
+ * .NET emits). A static table: `@grpc/grpc-js` is never required here (task A39).
  */
 const GRPC_CODE_NAMES: readonly string[] = Object.freeze([
   'OK',
@@ -462,13 +468,27 @@ const GRPC_CODE_NAMES: readonly string[] = Object.freeze([
   'UNAUTHENTICATED',
 ]);
 
+/** The `rpc.status_code` of an integer code: the canonical name, a code above 16 as text (as Python and .NET); else undefined. */
+export function grpcStatusName(code: unknown): string | undefined {
+  return typeof code === 'number' && Number.isInteger(code) && code >= 0 ? (GRPC_CODE_NAMES[code] ?? String(code)) : undefined;
+}
+
+/** The `error.type` of a failed call from its status (the name or the code): the canonical name, `_OTHER` for none, `OK` or a code above 16. */
+export function grpcErrorType(status: unknown): string {
+  const name = typeof status === 'string' ? status : grpcStatusName(status);
+  return name !== undefined && name !== 'OK' && GRPC_CODE_NAMES.includes(name) ? name : '_OTHER';
+}
+
 /**
- * The `error.type` of a failed gRPC span from its `rpc.grpc.status_code`:
- * the canonical name for 1–16, `_OTHER` for no code, 0 or any other value
- * (a streaming error without a code; a code above 16).
+ * The status name of a gRPC span: `rpc.status_code`, else from the deprecated
+ * integer (SV2). Only a text the helper itself would write counts (a canonical
+ * name, a code above 16): an application's own spelling (`Internal`, `13`)
+ * says nothing about the status and must not clear its ERROR.
  */
-export function grpcErrorType(code: unknown): string {
-  return typeof code === 'number' && Number.isInteger(code) && code >= 1 && code <= 16 ? (GRPC_CODE_NAMES[code] ?? '_OTHER') : '_OTHER';
+function grpcSpanStatus(attributes: Attributes): string | undefined {
+  const name = attributes[ATTR_RPC_STATUS_CODE];
+  if (typeof name === 'string' && (GRPC_CODE_NAMES.includes(name) || (/^[1-9][0-9]*$/.test(name) && Number(name) >= GRPC_CODE_NAMES.length))) return name;
+  return grpcStatusName(attributes[ATTR_GRPC_CODE]);
 }
 
 /** The writable status of an SDK span in `onEnding` (`setStatus` refuses UNSET). */
@@ -479,21 +499,22 @@ interface MutableStatus {
 /**
  * Normalizes gRPC SERVER span status before the span ends (contract D1,
  * 2026-11-02): instrumentation-grpc 0.300 marks every non-OK status
- * ERROR, Go and Python only the six codes of {@link GRPC_SERVER_ERROR_CODES}.
- * A SERVER span with `rpc.system=grpc` and another `rpc.grpc.status_code`
+ * ERROR, Go and Python only the six of {@link GRPC_SERVER_ERROR_NAMES}.
+ * A gRPC SERVER span (`rpc.system` or `rpc.system.name`) with another status
  * (NOT_FOUND, INVALID_ARGUMENT, …: the client's fault) ends with status
- * UNSET. Runs in `onEnding`, so every later processor and exporter (the
+ * UNSET. The status is `rpc.status_code`, which the helper writes just before
+ * (`grpc-call.ts`), else the name of `rpc.grpc.status_code` (semconv v1.45
+ * SV2). Runs in `onEnding`, so every later processor and exporter (the
  * app's own `spanProcessors` too) sees the same status; an exporter wrapper
  * would leave those processors with the upstream ERROR. The span's
- * attributes (`rpc.grpc.status_code`, `grpc.error_*`) are kept.
+ * attributes are kept.
  *
- * Then a CLIENT or SERVER `rpc.system=grpc` span still ERROR gets `error.type`
- * = {@link grpcErrorType} of its `rpc.grpc.status_code`, only when it has none
- * (design D16, R12, task A46); a SERVER span without an integer code (a
- * server-stream or bidi handler that emitted an error without one) gets
- * `UNKNOWN`, the status grpc-js sends. instrumentation-grpc sets no status on a
+ * Then a gRPC CLIENT or SERVER span still ERROR gets `error.type`
+ * = {@link grpcErrorType} of that status, only when it has none
+ * (design D16, R12, task A46); a SERVER span without a status gets
+ * `UNKNOWN`, the status grpc-js sends, and keeps its ERROR. instrumentation-grpc sets no status on a
  * callback-form (unary, client-streaming) error without a code, on either
- * side, so those spans stay Unset and get nothing (documented gap).
+ * side, so those spans stay Unset, without `error.type` (documented gap).
  */
 export class GrpcServerStatusProcessor implements SpanProcessor {
   onStart(): void {
@@ -505,20 +526,24 @@ export class GrpcServerStatusProcessor implements SpanProcessor {
     try {
       if (span.status.code !== SpanStatusCode.ERROR || (span.kind !== SpanKind.SERVER && span.kind !== SpanKind.CLIENT)) return;
       const attrs = span.attributes;
-      if (attrs['rpc.system'] !== 'grpc') return;
-      const code = attrs['rpc.grpc.status_code'];
-      if (span.kind === SpanKind.SERVER && typeof code === 'number' && !GRPC_SERVER_ERROR_CODES.has(code)) {
+      if (attrs[ATTR_RPC_SYSTEM] !== 'grpc' && attrs[ATTR_RPC_SYSTEM_NAME] !== 'grpc') return;
+      const status = grpcSpanStatus(attrs);
+      const server = span.kind === SpanKind.SERVER;
+      if (server && status !== undefined && !GRPC_SERVER_ERROR_NAMES.has(status)) {
         // Also clears an app's own setStatus(ERROR) on such a span (contract D1 row "gRPC server span status").
         (span as unknown as MutableStatus).status = { code: SpanStatusCode.UNSET };
         return;
       }
       if (attrs['error.type'] !== undefined) return;
-      // A SERVER span still ERROR without an integer code: the handler failed without one, and
-      // grpc-js sends UNKNOWN (serverErrorToStatus), as Go records it.
-      const serverWithoutCode = span.kind === SpanKind.SERVER && !(typeof code === 'number' && Number.isInteger(code));
-      span.setAttribute('error.type', serverWithoutCode ? 'UNKNOWN' : grpcErrorType(code));
-    } catch {
+      // A SERVER span still ERROR without a status: the handler failed without a code, and
+      // grpc-js sends UNKNOWN (serverErrorToStatus), as Go records it. `_OTHER` for a status text that is none.
+      const codeless = server && status === undefined && attrs[ATTR_RPC_STATUS_CODE] === undefined;
+      span.setAttribute('error.type', codeless ? 'UNKNOWN' : grpcErrorType(status));
+    } catch (err) {
       // A frozen or exotic span keeps its status and attributes.
+      reportOnce('grpc:status-processor', 'the status and error.type of a gRPC span could not be set; such spans keep what the instrumentation wrote. The calls are not affected', {
+        reason: err instanceof Error ? err.name : typeof err,
+      });
     }
   }
 

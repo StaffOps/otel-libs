@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — design
 
-**Status**: r7.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 corrects it with what the Go part (SM2, SM3, SM17) measured, r6 with the .NET part, r7 with the Python part, r7.1 with its review. Requirements:
+**Status**: r7.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 corrects it with what the Go part (SM2, SM3, SM17) measured, r6 with the .NET part, r7 with the Python part, r7.1 with its review, r8 with the Node.js part, r8.1 with its review. Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Origin: A64,
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) R9, R10, R12, R13.
 
@@ -12,6 +12,36 @@ repository tags of contrib v0.72.0 / v0.73.0), XSAM otelsql v0.44.0,
 go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
+
+> *Corrected 2026-12-08 (r8.1, independent review of the Node.js change; owner answer on B49):*
+> 1. B51 was avoidable and is removed. It also hit the unsampled spans of the official SDK under a second
+>    copy of `@opentelemetry/api`. Any non-recording span the helper did not create is now used through
+>    an object of the call, so the record is written and the original is never changed (H1).
+> 2. SV-D3 read any text in `rpc.status_code`: an application's `Internal` or `13` cleared its own ERROR.
+>    Only a canonical name or a code above 16 counts, then the integer; without either the ERROR stays (M1).
+> 3. The status was read from attributes the application can write too. For unary and client-streaming
+>    handlers it is now the error the handler gave its callback; on a stream the last write of the
+>    instrumentation decides (M2, L2). A call that answered OK writes no record (L1).
+> 4. **Owner, 2026-12-08 (B49):** `messaging.destination` and `messaging.destination_kind` go in every mode
+>    in Node.js too; `messaging.system` stays by the SV-D3 rule.
+
+> *Corrected 2026-12-08 (r8, measured while implementing the Node.js part of SM2 and SM5; real
+> `@grpc/grpc-js` 1.14.7 calls and the same suite on SDK 3.0.0 / 0.300.0 and 3.1.2 / 0.302.0):*
+> 1. SV-D3 put the Node.js rule in `GrpcServerStatusProcessor.onEnding`, deleting keys from the span's
+>    attribute map. That rule knows a gRPC span by `rpc.system=grpc`, so the `rpc` mode would have
+>    stripped an application's own RPC spans. The keys are rewritten in the tracer wrapper of the
+>    helper's instrumentation instead (`grpc-call.ts`), which also covers a foreign TracerProvider; the
+>    processor keeps the status rule and reads `rpc.status_code` first.
+> 2. SV-D3 derived the name from the integer. instrumentation-grpc writes none for a callback error
+>    without a code and copies any value (`ENOENT`): on a server both are `UNKNOWN`, as grpc-js sends.
+> 3. SV3 and SV-D4 named the older AWS keys of Python and .NET only. instrumentation-aws-sdk writes
+>    `messaging.destination` and `messaging.destination_kind` on SNS, and the queue URL only as
+>    `url.full` (B49).
+> 4. "Identical at the latest releases" holds for grpc, aws-sdk and mysql2, not for pg 0.79.1
+>    (`error.type` on the duration of a failed promise query) and express 0.74.1 (another span name).
+>    The versions do not move here.
+> 5. B31 does not apply to Node.js ("Node.js effects", SV-D1).
+> 6. instrumentation-grpc drops the trailers of unary and client-streaming handlers (B50).
 
 > *Corrected 2026-12-07 (r7.1, independent review of the Python change):*
 > 1. SV-D3's Python rule took an explicit 0 as final: `OK` on a failed call (aio
@@ -219,7 +249,7 @@ k8s/container paging-fault metrics.
 Node.js versions are the repo's pinned ones (`~0.300.0` grpc/http, `~0.79.0`
 aws-sdk, `~0.77.0` pg, `~0.70.0` mysql2; M11); the r1 research found the
 cited behavior identical at the latest releases (0.302.0, 0.81.1, 0.79.1,
-0.72.1). A64 bumps no Node.js contrib, so the `@opentelemetry/api` peer range
+0.72.1; *r8: not pg's duration metric*). A64 bumps no Node.js contrib, so the `@opentelemetry/api` peer range
 (`>=1.10.0 <1.11.0`) is untouched (S-H4).
 
 | Item | Go | Python | Node.js | .NET |
@@ -405,6 +435,17 @@ cited behavior identical at the latest releases (0.302.0, 0.81.1, 0.79.1,
      were added, the helper's first. No change needed.
    - Passed through: B43–B47.
 
+   **Node.js effects** *(added 2026-12-08, r8, measured)*. Only the lock of
+   `@opentelemetry/semantic-conventions` moves (1.44.0 → 1.45.0, in the workspace and the custom-signals
+   example, nothing else in either lock; the demo lock already had it); the ranges stay, so consumers inherit no new minimum. The suite
+   was green with the lock alone.
+   - **Random flag (B31).** SDK 3.0.0 and 3.1.2 send `01` or `00`; a parent's `03` becomes `01`. With
+     traces disabled the inbound header goes out unchanged, `03` included.
+   - **The next generation** (SDK 3.1.2, experimental 0.302.0, express 0.74.1, pg 0.79.1; a copy with
+     raised ranges): installs and builds. Ten tests need a decision: nine on the express handler span,
+     named `request handler` without the route, one on pg's `error.type` (r8 note 4). A bump is its own
+     task; the gRPC, AWS, `/metrics` and header-masking tests pass unchanged.
+
 **Justification.** The literal is a tested contract value. ADR-018 lands A61–A65
 in one release, so ADR-004 phasing does not apply. On core 1.20.1 a 1.45.0
 helper would trigger C6 on every `AddService`; 1.21.0 declares 1.45.0. Go needs
@@ -535,6 +576,14 @@ Mechanisms:
   `rpc.system.name`, and in `rpc` mode deletes the 0.2.x keys from the span's
   attribute map (`setAttribute(k, undefined)` does not delete) and rewrites
   `rpc.method`. CLIENT spans too.
+  *Corrected 2026-12-08 (r8):* in the tracer wrapper (`exception-detail.ts`, `GrpcCall` in
+  `grpc-call.ts`), before the keys reach the span: nothing is deleted from it, the application's spans
+  are not touched, and the failure record uses the same status. `rpc.status_code` is written at
+  `end()` and replaces a value the application wrote. A client failure without a code has none, nor has a negative integer
+  code. *(r8.1)* On a unary or client-streaming server call the status is the error given to the
+  callback, not what the span's attributes say. The
+  span status of a callback error without a code stays Unset (D16, known gap). Where the client sees
+  another status: `nodejs/HOW-TO.md` section 3.
 - D16 and ADR-014 read `rpc.status_code` first (`ServerFailures.cs:54,59`,
   `_exception_detail.py:75-79`, `exception-detail.ts:59-64`).
 
@@ -604,7 +653,10 @@ there was no response (dropped); SQS spans get `server.port` from the queue URL.
 A30 except `S3.GetObjectMetadata`. **Kinds:** `SQS.SendMessage` and `SNS.Publish` are PRODUCER
 when the span's context went into the message, else CLIENT; `SendMessageBatch`,
 `PublishBatch` and `ReceiveMessage` are CLIENT where A30 says PRODUCER and CONSUMER. A
-processor cannot change the kind of an `Activity`: recorded gap.
+processor cannot change the kind of an `Activity`: recorded gap. *Added 2026-12-08 (r8):* Node.js adds
+`aws.sqs.queue.url` from the contrib's `url.full`. *Owner, 2026-12-08 (r8.1):* its `messaging.destination`
+and `messaging.destination_kind` (SNS) are removed in every mode, as in Python; where only the old key was
+written it gives `messaging.destination.name`, never over a current key (B49).
 
 **Justification.** Semconv says existing instrumentations SHOULD NOT change
 the default messaging version before the conventions are stable
@@ -1445,6 +1497,8 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B46 | *(r7)* contrib 0.67: an exception after the response started (a broken stream after a 200) gives `error.type` = the class name, on the span and as a label of `http.server.request.duration` (new series) | Python | `{error_type=""}` | `{error_type="ValueError"}` |
 | B47 | *(r7)* SDK 1.46: `from opentelemetry.sdk._logs import LoggingHandler` raises `ImportError`; `opentelemetry._logs`, `opentelemetry.sdk._logs` warn. The console log exporter adds `instrumentation_scope`. `Resource.merge` with another schema URL keeps all attributes and clears the URL (the other resource was dropped, with an ERROR) | Python | the SDK handler | `opentelemetry.instrumentation.logging.handler`, `opentelemetry.logs` |
 | B48 | *(r7.1, measured against `eac8a8f`)* Failure records of sync handlers that call `abort_with_status`: for a code that is no server error (`NOT_FOUND`) there is none (there was one, `error.type=UNKNOWN`, empty message); `INTERNAL` has `error.type=INTERNAL` and the details (was `UNKNOWN`, empty), also when the handler catches grpcio's exception (there was none) | Python | `error.type="UNKNOWN"` | `error.type="INTERNAL"` |
+| B49 | *(r8, r8.1)* SNS `Publish` spans lose `messaging.destination` and `messaging.destination_kind` in every mode, as in Python (owner, 2026-12-08); SQS spans gain `aws.sqs.queue.url` (next to `url.full`) | Node.js | `{span.messaging.destination="alerts"}`; `{span.url.full=~".*/orders"}` | `{span.messaging.destination.name=~".*:alerts"}`; `{span.aws.sqs.queue.url=~".*/orders"}` |
+| B50 | *(r8)* gRPC servers: trailing metadata passed to a unary or client-streaming callback now reaches the client (dropped in rc.1 and rc.2); failure records gain `rpc.status_code` and `rpc.system.name`; an error whose `code` is a number but no gRPC code (`5.5`, negative) is an ERROR SERVER span with `error.type=UNKNOWN` and a record (was Unset). *(r8.1)* A call that answered OK writes no record for an exception the handler recorded (rc.2 wrote one with `error.type=UNKNOWN`); the span-status rule also applies to an application's own SERVER span that names gRPC only by `rpc.system.name` | Node.js | — | — |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to

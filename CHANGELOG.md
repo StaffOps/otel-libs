@@ -5552,6 +5552,42 @@ Unsupported instrumentation versions, task A10 (P18):
   - `verify.py soak extras --rejudge` re-judges a saved run offline.
   - `testing/k8s/README.md` describes the soak modes and the
     `verify.py soak` actions.
+- **Node.js: semantic conventions v1.45 (2026-12-08, SM2 Node.js part, SM5).**
+  - No dependency range changes; the minimum versions stay.
+  - Traces started by Node.js do not carry the W3C random-trace-id flag, so
+    every Go OpenTelemetry version accepts them. With
+    `OTEL_HELPER_DISABLED_SIGNALS=traces` an inbound `traceparent` is passed on
+    unchanged, flag included.
+  - **BREAKING:**
+    - Resource schema URL `1.45.0`.
+    - gRPC spans gain `rpc.status_code` (`OK`, `NOT_FOUND`) and
+      `rpc.system.name`; failure records too. On a server it is the status the
+      handler answered with, `UNKNOWN` for an error without a numeric code.
+      After a deadline, a cancel or a response that does not serialize, the
+      client can have seen another one (HOW-TO section 3). The older keys stay;
+      `OTEL_SEMCONV_STABILITY_OPT_IN=http,rpc` removes them and makes
+      `rpc.method` `pkg.Service/Method`, `http,rpc/dup` keeps them.
+    - A gRPC handler error whose `code` is a number but no gRPC code (`5.5`,
+      negative) makes the SERVER span ERROR with `error.type=UNKNOWN`.
+    - A gRPC call that answers `OK` writes no failure record for an exception
+      the handler recorded on the span.
+    - An application's own SERVER span with `rpc.system.name=grpc` follows the
+      gRPC status rule: ERROR is cleared for a client-side status such as
+      `NOT_FOUND`.
+    - SQS and SNS spans gain `messaging.system.name` (`aws.sqs`, `aws.sns`)
+      next to `messaging.system` (`http,messaging` removes the old key), and
+      SQS `aws.sqs.queue.url`. SNS `messaging.destination` →
+      `messaging.destination.name`; `messaging.destination_kind` is gone.
+    - pg pool metric `db.client.connection.max` → `db.client.connection.limit`.
+      A disabled-metrics pattern on either name works.
+    - `/metrics`: attribute names that collide (`a.b`, `a_b`) are joined in the
+      order of the names, not of the values.
+  - **Fixed:** with an application TracerProvider that returns one shared no-op
+    span, instrumented calls failed or hung after some hundreds to thousands of
+    calls. `0.3.0-rc.1` (AWS, pg) and `0.3.0-rc.2` (also gRPC, HTTP) are affected.
+  - **Fixed:** trailing metadata that a unary or client-streaming gRPC handler
+    passes to its callback reaches the client; the upstream instrumentation
+    drops it. `0.3.0-rc.1` and `0.3.0-rc.2` are affected.
 - **Python: semantic conventions v1.45, OpenTelemetry 1.46 (2026-12-07, SM2 Python part, SM4).**
   - **Upgrade Go services that receive traces from Python.** Every supported
     Python SDK (1.42 and newer, so also the helper 0.2.0) starts traces with the

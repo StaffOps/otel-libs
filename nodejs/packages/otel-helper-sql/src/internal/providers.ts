@@ -22,7 +22,7 @@
  */
 import { context as apiContext, trace as apiTrace, type Attributes, type Context, type Span, type SpanOptions, type Tracer, type TracerProvider } from '@opentelemetry/api';
 import { reportOnce } from '@staffops/otel-helper/internal/contrib';
-import { ATTR_DB_SYSTEM_NAME, dbTracerProvider as coreDbTracerProvider } from '@staffops/otel-helper/internal/db';
+import { ATTR_DB_SYSTEM_NAME, dbTracerProvider as coreDbTracerProvider, isRecording } from '@staffops/otel-helper/internal/db';
 import { mysql2PendingError, mysql2PendingStatusCode, pgExceptionType, pgStatusCode } from './status-codes';
 import { querySpanName, querySummary } from './summary';
 
@@ -38,7 +38,7 @@ function queryName(requested: string, attributes: Attributes | undefined): { rea
 }
 
 /**
- * Names query spans per semconv v1.43 (contract design D16, amendment of
+ * Names query spans per semconv v1.45 (contract design D16, amendment of
  * 2026-12-01, task A57): `db.query.summary` (from `db.query.text`,
  * {@link querySummary}) as the name, else {@link querySpanName}. mysql2 starts
  * every span (all are queries) with the text; instrumentation-pg starts its
@@ -62,7 +62,8 @@ export function querySpanTracerProvider(provider: TracerProvider, spans: QuerySp
         return tracer.startSpan(name, options, context); // never into the instrumented call
       }
       const span = tracer.startSpan(named.name, start, context);
-      if (named.summary === '') watchText(span, spans === 'pg' ? 'postgresql' : 'mysql');
+      // An unsampled span has no name to change, and the object may be shared (core `internal/spans.ts`).
+      if (named.summary === '' && isRecording(span)) watchText(span, spans === 'pg' ? 'postgresql' : 'mysql');
       return span;
     };
     // (name, fn) | (name, options, fn) | (name, options, context, fn): started through startSpan, so named the same way.

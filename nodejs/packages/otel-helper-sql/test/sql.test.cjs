@@ -871,3 +871,18 @@ test('D16 (A44): real pg and mysql2 against a closed local port (no server): sys
   assert.ok(failed.some((s) => s.name === 'SELECT'), JSON.stringify(out.spans));
   for (const s of failed) assert.deepEqual([s.code, s.type], [undefined, '_OTHER'], s.name);
 });
+
+test('a non-recording span an application\'s provider shares is never changed by the query-name rule (20 000 calls)', () => {
+  const shared = api.trace.wrapSpanContext(api.INVALID_SPAN_CONTEXT);
+  const before = Object.getOwnPropertyNames(shared);
+  const provider = { getTracer: () => ({ startSpan: () => shared }) };
+  for (const library of ['pg', 'mysql2']) {
+    const tracer = providers.dbTracerProvider(provider, { legacyKeys: true, querySpans: library, statusCodes: library }).getTracer('t');
+    for (let i = 0; i < 20_000; i++) {
+      const span = tracer.startSpan('pg.query:SELECT db');
+      span.setAttribute('db.query.text', 'SELECT 1');
+      span.end();
+    }
+  }
+  assert.deepEqual(Object.getOwnPropertyNames(shared), before);
+});

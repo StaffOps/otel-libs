@@ -1,6 +1,6 @@
 # Semantic conventions v1.45 migration — requirements
 
-**Status**: r7.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 carries the corrections measured in the Go part, r6 those of the .NET part, r7 those of the Python part.
+**Status**: r7.1 — r4.2 was reviewed and the owner questions answered 2026-12-07; r5 carries the corrections measured in the Go part, r6 those of the .NET part, r7 those of the Python part, r8 those of the Node.js part, r8.1 those of its review.
 r1 (2026-12-04), r2 (2026-12-05), r3 and r4 (2026-12-07) were reviewed; every finding's disposition is in
 [tasks.md](tasks.md) ("Review r1 dispositions", "Review round 2 dispositions", "Review of r3").
 Origin: task A64 of
@@ -31,6 +31,13 @@ contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md)
 >    beyond gRPC (M13), the Go v1.48 bump effects (H6), version-dependent
 >    Python pool names (M2), the Collector span-metrics dimensions (found in
 >    r2), and the Python driver-instrumentation rules (S-H5).
+
+> *Corrected 2026-12-08 (r8.1, review of the Node.js change and owner answer on B49; design r8.1 note):*
+> SV3 removes the older destination keys of Node.js in every mode; B51 is gone.
+
+> *Corrected 2026-12-08 (r8, measured in the Node.js part; design r8 note):* SV10 missed B49 and B50. SV2's
+> "every gRPC span" does not hold for a Node.js client failure without a gRPC status. SV3 gains the
+> older messaging keys of Node.js.
 
 > *Corrected 2026-12-07 (r7.1, review of the Python change; design r7.1 note):* SV3 names
 > `aws.queue_url` and `http.status_code` for Python too; SV2 excepts a closed server stream whose
@@ -145,7 +152,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `rpc.status_code` = the canonical code name (`OK`, `NOT_FOUND`, …) and
   `rpc.system.name=grpc`, in every language, OK and failed calls alike (*r7*: not a Python
   client call that failed without a gRPC status, nor a Python server stream that grpcio closed
-  without a cancel: they carry no status key).
+  without a cancel, nor, *r8*, a Node.js client call that failed locally without a code or a Node.js call whose error has a negative code: they carry no status key).
 - WHEN Go or .NET export a gRPC span THEN it SHALL NOT carry
   `rpc.response.status_code` (a key only 0.3 release candidates carried).
 - WHEN Python or Node.js export a gRPC span THEN the 0.2.x keys
@@ -180,6 +187,9 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   Python botocore writes `http.status_code` / `aws.queue_url`, THEN the helper SHALL map them to their
   v1.45 keys (`aws.sqs.queue.url`, `messaging.destination.name`,
   `http.response.status_code`) or drop them where v1.45 has no key (M13).
+- *(r8.1; owner, 2026-12-08)* WHEN Node.js instrumentation-aws-sdk writes `messaging.destination` or
+  `messaging.destination_kind` THEN the helper SHALL remove them in every mode, mapping the first to
+  `messaging.destination.name` where that key is absent; the SQS queue URL SHALL be `aws.sqs.queue.url`.
 
 ### SV4 — Database connection-pool metric names
 
@@ -290,7 +300,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
 - WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B48) under "Breaking — telemetry output changes" and the
+  change (design B1–B50) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
   prerequisites"; the `url.query` exposure for applications that call otelhttp
   directly (B27) SHALL be the first Go line, marked as a security note. The upgrade order of B31 SHALL be a prominent note

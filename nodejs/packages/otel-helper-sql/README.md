@@ -38,8 +38,9 @@ const pg = require('pg'); // after setup()
   `db.client.operation.duration` keeps upstream's `error.type` (callback
   form only). mysql2 codes are read through a private method of
   instrumentation-mysql2; without it, `_OTHER` and one WARN line.
-- pg also records `db.client.operation.duration` and pool metrics; mysql2
-  records none.
+- pg also records `db.client.operation.duration` and pool metrics
+  (`db.client.connection.count`, `.limit`, `.pending_requests`; `.limit` was
+  `.max` before semconv v1.45); mysql2 records none.
 - One `sqlInstrumentation()` per process and per `setup()`; create it
   before loading the libraries (before or after requiring
   `@staffops/otel-helper`: its first call builds the core instrumentations

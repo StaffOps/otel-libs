@@ -56,6 +56,7 @@ import { getState } from './state';
 import type { OtlpPlan } from './otlp';
 import { grpcNamingTracerProvider, normalizeHealthPath } from './tracing';
 import { exceptionDetailTracerProvider } from './exception-detail';
+import { keepTrailers } from './grpc-call';
 
 /** `instrumentationName` of instrumentation-http. */
 const HTTP_INSTRUMENTATION = '@opentelemetry/instrumentation-http';
@@ -331,7 +332,7 @@ export function createInstrumentations(): HelperInstrumentations {
     // to every request (router spans have no duration of their own); the
     // request-handler spans stay.
     () => new ExpressInstrumentation({ ignoreLayersType: [ExpressLayerType.MIDDLEWARE, ExpressLayerType.ROUTER] }),
-    () => new GrpcInstrumentation(),
+    () => keepTrailers(new GrpcInstrumentation()),
   ];
   try {
     for (const make of factories) {
@@ -568,6 +569,7 @@ function reportUnpatchedBuiltins(holder: HelperInstrumentations, modules: Readon
 export function bindProviders(holder: HelperInstrumentations, tracerProvider: TracerProvider, meterProvider: MeterProvider): void {
   for (const instrumentation of holder.instrumentations) {
     // HTTP, gRPC and express spans keep exception.type only; server spans write a correlated record (A37).
+    // gRPC spans also get the semconv v1.45 RPC keys there (SM5).
     const detail = exceptionDetailTracerProvider(tracerProvider, instrumentation.instrumentationName);
     // instrumentation-grpc starts its spans under the semconv name (A30).
     instrumentation.setTracerProvider(instrumentation.instrumentationName === GRPC_INSTRUMENTATION ? grpcNamingTracerProvider(detail) : detail);

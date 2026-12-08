@@ -17,8 +17,8 @@ this request", after a metric has told you "how many" and "since when".
 | Database | CLIENT | the operation and table, per driver | `db.system.name`, `db.namespace`, `db.response.status_code` and `error.type` (the SQLSTATE, `23505`) |
 | Your own | INTERNAL (default) | the operation (`order.process`) | yours, and `error.type` on a failure |
 
-Python and Node.js gRPC spans still carry the legacy `rpc.system`,
-`rpc.service` and `rpc.grpc.status_code` keys. All the per-language
+Python and Node.js gRPC spans carry the older `rpc.system`, `rpc.service` and
+`rpc.grpc.status_code` keys next to the current ones by default. All the per-language
 differences are in the [library overview](../../library/overview.md#known-emitted-telemetry-gaps).
 
 ### Failed spans carry the type, not the text

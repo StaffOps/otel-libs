@@ -20,10 +20,11 @@
  *   (`-aws`); optionally (`-sql`, ADR-014, task A36) a type-only
  *   `exception` event and one correlated ERROR record on the helper's log
  *   channel per failed span.
- * - {@link dbMeterProvider}: the legacy key on synchronous measurements, and a
- *   generation guard (an instrument created before the latest bind records
- *   nothing; instrumentation-pg moves its pool max between instrument
- *   generations on every re-bind).
+ * - {@link dbMeterProvider}: the legacy key on synchronous measurements, the
+ *   semconv v1.45 name of a renamed pool metric, and a generation guard (an
+ *   instrument created before the latest bind records nothing;
+ *   instrumentation-pg moves its pool max between instrument generations on
+ *   every re-bind).
  * - {@link legacyKeysMode}: `OTEL_SEMCONV_STABILITY_OPT_IN` database mode,
  *   read once per process by the first DB instrumentation factory call.
  *
@@ -35,17 +36,23 @@
  */
 import { context as apiContext, SpanStatusCode, trace, type Attributes, type SpanKind, type Context, type Meter, type MeterProvider, type Span, type SpanOptions, type SpanStatus, type Tracer, type TracerProvider } from '@opentelemetry/api';
 import { errorTypeOf, exceptionRecord, FAILURE_LOGGER } from './internal/failure';
+import { reportOnce } from './internal/diagnostics';
 import { emitFailureRecord } from './internal/logging';
+import { RENAMED_METRICS } from './internal/metrics-endpoint';
+import { ENV_SEMCONV_OPT_IN } from './internal/semconv';
+import { originalSpan, ownSpan } from './internal/spans';
 
 /** @internal */
-export const ENV_SEMCONV_OPT_IN = 'OTEL_SEMCONV_STABILITY_OPT_IN';
+export { ENV_SEMCONV_OPT_IN, optInMode, type OptInMode } from './internal/semconv';
+/** @internal */
+export { isRecording } from './internal/spans';
 /** @internal */
 export const ATTR_DB_SYSTEM_NAME = 'db.system.name';
 /** @internal */
 export const ATTR_DB_SYSTEM = 'db.system';
 
 /**
- * `db.system.name` (semconv v1.43) → legacy `db.system` (v1.26) for the
+ * `db.system.name` (semconv v1.45) → legacy `db.system` (v1.26) for the
  * systems the opt-in packages instrument. The values are identical (Go maps
  * the same pairs: `ext/otelsql` `systemAttributes`, redisotel `db.system`);
  * an unknown value is copied as it is.
@@ -56,7 +63,7 @@ export const LEGACY_DB_SYSTEM: Readonly<Record<string, string>> = Object.freeze(
   postgresql: 'postgresql',
   mysql: 'mysql',
   redis: 'redis',
-  // A30: semconv v1.43 `db.system.name` aws.dynamodb is the legacy `db.system` dynamodb.
+  // A30: semconv v1.45 `db.system.name` aws.dynamodb is the legacy `db.system` dynamodb.
   'aws.dynamodb': 'dynamodb',
 });
 
@@ -192,10 +199,10 @@ export interface DbTracerOptions {
    * The attributes actually recorded (`-aws`): applied to
    * the span-start attributes (after the legacy key) and to every
    * `setAttribute`/`setAttributes`, so a value it removes never reaches the
-   * span, its processors or its exporter. Must be idempotent (the SDK's
-   * `setAttributes` calls `setAttribute`). Unset: attributes unchanged.
+   * span, its processors or its exporter. Applied once to each batch. `present`: the attributes already on
+   * the span, `undefined` at its start. Unset: attributes unchanged.
    */
-  readonly sanitizeAttributes?: ((attributes: Attributes) => Attributes) | undefined;
+  readonly sanitizeAttributes?: ((attributes: Attributes, present?: Attributes) => Attributes) | undefined;
   /**
    * ADR-014 (task A36, `-sql`): a recorded exception becomes an `exception`
    * event with `exception.type` only, and the first `setStatus(ERROR)` hands
@@ -241,8 +248,14 @@ function safeCode(read: () => string | undefined): string | undefined {
  * fallback value when no specific type is known), so the failure stays
  * classifiable (2026-11-03, N1).
  * With `sanitizeAttributes`, `setAttribute`/`setAttributes` record only what it returns.
+ * Returns the span to use: an unsampled one is left as it is (it may be shared,
+ * `internal/spans.ts`) or, with `exceptionRecords`, replaced by a span of this
+ * call with the same context.
  */
-function wrapSpan(span: Span, opts: DbTracerOptions, startSystem?: unknown): Span {
+function wrapSpan(started: Span, opts: DbTracerOptions, startSystem?: unknown): Span {
+  const own = ownSpan(started, opts.exceptionRecords === true);
+  if (own === undefined) return originalSpan(started);
+  const span = own;
   const original = span.setStatus.bind(span);
   const statusCode = opts.responseStatusCode;
   const exceptionCode = opts.exceptionStatusCode;
@@ -315,16 +328,15 @@ function wrapSpan(span: Span, opts: DbTracerOptions, startSystem?: unknown): Spa
         }
       };
     }
-    const sanitize = opts.sanitizeAttributes;
     const statement = opts.legacyKeys && opts.legacyStatement === true;
-    if (sanitize !== undefined || statement) {
+    if (opts.sanitizeAttributes !== undefined || statement) {
       const setAttribute = span.setAttribute.bind(span);
       const record = (attributes: Attributes): Span => {
         let batch = attributes;
         if (statement && batch[ATTR_DB_QUERY_TEXT] !== undefined && (span as { readonly attributes?: Attributes }).attributes?.[ATTR_DB_STATEMENT] === undefined) {
           batch = withLegacyStatement(batch);
         }
-        if (sanitize !== undefined) batch = sanitize(batch);
+        batch = sanitized(opts, batch, (span as { readonly attributes?: Attributes }).attributes);
         for (const [k, v] of Object.entries(batch)) if (v !== undefined) setAttribute(k, v);
         return span;
       };
@@ -336,6 +348,22 @@ function wrapSpan(span: Span, opts: DbTracerOptions, startSystem?: unknown): Spa
     // A frozen span: left as it is.
   }
   return span;
+}
+
+/** `rule()`; when it throws, `fallback` and one line per process and `what` (the error's type only): never into the instrumented call. */
+function contained<T>(what: string, fallback: T, rule: () => T): T {
+  try {
+    return rule();
+  } catch (err) {
+    reportOnce(`db:contained:${what}`, `a span rule failed on an instrumented call: ${what}. The calls are not affected`, { reason: err instanceof Error ? err.name : typeof err });
+    return fallback;
+  }
+}
+
+/** The sanitized batch; nothing when the rule fails: what it did not check may be data. */
+function sanitized(opts: DbTracerOptions, batch: Attributes, present?: Attributes): Attributes {
+  const sanitize = opts.sanitizeAttributes;
+  return sanitize === undefined ? batch : contained('span attributes are missing', {}, () => sanitize(batch, present));
 }
 
 /** The `exception.type` of a recorded exception: the hook's value, else the D15 rule. */
@@ -392,14 +420,17 @@ function spanOptions(options: SpanOptions | undefined, opts: DbTracerOptions): S
   if (options?.attributes === undefined) return options;
   let attributes = opts.legacyKeys ? withLegacyKey(options.attributes) : options.attributes;
   if (opts.legacyKeys && opts.legacyStatement === true) attributes = withLegacyStatement(attributes);
-  if (opts.sanitizeAttributes !== undefined) attributes = opts.sanitizeAttributes(attributes);
-  const kind = opts.spanKind === undefined ? options.kind : opts.spanKind(options.kind, options.attributes);
+  attributes = sanitized(opts, attributes);
+  const { spanKind } = opts;
+  const kind = spanKind === undefined ? options.kind : contained('the span kind is the instrumentation\'s', options.kind, () => spanKind(options.kind, options.attributes));
   if (attributes === options.attributes && kind === options.kind) return options;
   return { ...options, attributes, ...(kind === undefined ? {} : { kind }) };
 }
 
 function dbTracer(tracer: Tracer, opts: DbTracerOptions): Tracer {
-  const name = (requested: string, options: SpanOptions | undefined): string => (opts.spanName === undefined ? requested : opts.spanName(requested, options?.attributes));
+  const { spanName: rename } = opts;
+  const name = (requested: string, options: SpanOptions | undefined): string =>
+    rename === undefined ? requested : contained('the span name is the instrumentation\'s', requested, () => rename(requested, options?.attributes));
   const startSpan = (spanName: string, options?: SpanOptions, context?: Context): Span =>
     wrapSpan(tracer.startSpan(name(spanName, options), spanOptions(options, opts), context), opts, options?.attributes?.[ATTR_DB_SYSTEM_NAME]);
   const startActiveSpan = (spanName: string, ...rest: unknown[]): unknown => {
@@ -469,7 +500,7 @@ function dbMeter(meter: Meter, opts: DbMeterOptions): Meter {
   // registers itself: passed through (none of the wrapped contribs uses them).
   return forwarding(meter, {
     createCounter: (n, o) => sync(meter.createCounter(n, o), 'add', n),
-    createUpDownCounter: (n, o) => sync(meter.createUpDownCounter(n, o), 'add', n),
+    createUpDownCounter: (n, o) => sync(meter.createUpDownCounter(RENAMED_METRICS.get(n) ?? n, o), 'add', n),
     createHistogram: (n, o) => sync(meter.createHistogram(n, o), 'record', n),
     createGauge: (n, o) => sync(meter.createGauge(n, o), 'record', n),
   });

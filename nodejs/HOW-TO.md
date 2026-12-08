@@ -226,15 +226,15 @@ error object: a gRPC server record uses the dropped description or the
 `grpc.error_message` text as body, `grpc.error_name` as type, and has no
 stack. Failed means: http SERVER and express — the span was set ERROR, and
 for express the error carries no integer `status` / `statusCode` in 400–499
-(an `http-errors` 404 writes none); grpc SERVER — the code is `UNKNOWN`,
-`DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE` or
-`DATA_LOSS`, or the handler failed without a code. `NOT_FOUND`, other
+(an `http-errors` 404 writes none); grpc SERVER — the status is `UNKNOWN`
+(also a handler error without a code), `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`,
+`INTERNAL`, `UNAVAILABLE` or `DATA_LOSS`. `NOT_FOUND`, other
 client-side codes, an exception you record on a span that ends without
-ERROR, and a cancellation (`AbortError`, a gRPC `CANCELLED` status) write
+ERROR or in a gRPC call that answers `OK`, and a cancellation (`AbortError`, a gRPC `CANCELLED` status) write
 none. Every record carries `error.type`, the same sampled or not — HTTP the
 5xx status when known, else the span's `error.type` (an http SERVER failure:
 the error's `name`), else the error's type (an express error); gRPC the code
-name (`UNKNOWN` without a code) — and the span's `http.request.method`, `http.route`,
+name (`UNKNOWN` without a code), also as `rpc.status_code` — and the span's `http.request.method`, `http.route`,
 `http.response.status_code` and `rpc.*` keys (numbers stay numbers), never
 the URL. An express error gives one record, on its `request handler` span:
 the http SERVER span only sees the 500 it answered. A handler inside your own
@@ -271,15 +271,50 @@ server.addService(service, {
 });
 ```
 
-- **Return errors through the callback (or a rejected promise); never throw
-  synchronously in a handler.** A handler that throws leaves its SERVER span
-  unended, so it is never exported (upstream `@opentelemetry/instrumentation-grpc`);
-  Go and Python record the call as `UNKNOWN`.
+- **Return errors through the callback (or `call.emit('error', err)` on a
+  response stream); never throw in a handler.** A handler that throws
+  synchronously leaves its SERVER span unended, so it is never exported
+  (upstream `@opentelemetry/instrumentation-grpc`); Go and Python record the
+  call as `UNKNOWN`. A handler that returns a **rejected promise** is worse,
+  with or without the helper: grpc-js ignores the promise, the client waits for
+  its deadline and Node.js reports an unhandled rejection. Catch and call back.
 - Spans are named `<package.Service>/<Method>` (semconv `{rpc.method}`, as Go
   and Python; instrumentation-grpc's own `grpc.` prefix is removed since
-  contract task A30) and carry the legacy `rpc.system`, `rpc.service`,
-  `rpc.method`, `rpc.grpc.status_code`; error spans add `grpc.error_name` /
-  `grpc.error_message`. No RPC metrics are emitted.
+  contract task A30). Error spans add `grpc.error_name`. No RPC metrics are
+  emitted.
+- **Attributes** (semantic conventions v1.45, [README table](README.md#grpc-and-aws-keys-semantic-conventions-v145)):
+  `rpc.status_code` is the code name, on OK calls too (the exceptions are below), with
+  `rpc.system.name=grpc`. The older `rpc.system`, `rpc.service`, `rpc.method`
+  (the bare method) and `rpc.grpc.status_code` stay next to them.
+  `OTEL_SEMCONV_STABILITY_OPT_IN=http,rpc` removes the older keys and makes
+  `rpc.method` `pkg.Service/Method`; `http,rpc/dup` keeps them and changes
+  `rpc.method` only (one key cannot hold both values). Read by `setup()`.
+- **On a SERVER span `rpc.status_code` is the status the handler answered
+  with**: the error's integer `code` (above 16 as text, `17`), `UNKNOWN` for an
+  error whose `code` is missing, 0 or not an integer (`ENOENT`). A negative
+  integer is no gRPC code: the span has no `rpc.status_code`. On a CLIENT
+  span it is the status received; a local failure without a code has none. It
+  replaces a `rpc.status_code` your handler writes on the span. The client can
+  have seen another status than the SERVER span says:
+
+  | Case | SERVER span | Client |
+  |---|---|---|
+  | the deadline passes, or the client cancels, while a unary or client-streaming handler runs | what the handler answers later (`OK`) | `DEADLINE_EXCEEDED`, `CANCELLED` |
+  | the same on a response stream whose handler then calls `end()` | `OK` | `DEADLINE_EXCEEDED`, `CANCELLED` |
+  | the same on a response stream that is not ended | no span | `DEADLINE_EXCEEDED`, `CANCELLED` |
+  | a unary response that does not serialize | `OK` (the span ended before) | `INTERNAL` |
+  | a streamed response that does not serialize | no span | `INTERNAL` |
+  | a handler that throws | no span | `UNKNOWN` |
+  | `call.destroy(err)` on a response stream (grpc-js sends no status) | the error's code | `DEADLINE_EXCEEDED` |
+  | an error with code 0 | `UNKNOWN` | `UNIMPLEMENTED` (unary), `OK` (stream) |
+  | a method the server does not have | no span | `UNIMPLEMENTED` |
+
+  On a cancelled stream, listen to `cancelled` and end the call, so the span is
+  exported. To report it as cancelled, emit an error with code `CANCELLED`.
+- **Trailing metadata** a unary or client-streaming handler passes as the third
+  callback argument (`callback(null, reply, trailers)`) reaches the client.
+  `@opentelemetry/instrumentation-grpc` drops it; the helper hands it on
+  (`0.3.0-rc.1` and `0.3.0-rc.2` did not).
 - A failed call's span gets `error.type` = the canonical status code name
   (`FAILED_PRECONDITION`, `ALREADY_EXISTS`, `INTERNAL`, ...; contract design
   D16, R12), as in Go, Python and .NET: a CLIENT span for every non-OK code,
@@ -290,16 +325,13 @@ server.addService(service, {
   - **Callback-form calls** (unary and client-streaming): a handler that
     calls back with an error without a `code`, or a client callback error
     without a `code`, leaves that span Unset with no `error.type` (upstream
-    instrumentation-grpc sets no status then). The client still receives
-    `UNKNOWN` from the server, so the CLIENT span is `UNKNOWN`; a client error
+    instrumentation-grpc sets no status then); find the SERVER span with
+    `rpc.status_code` = `UNKNOWN`, which is what the client receives; a client error
     without a code is reached only by a local or interceptor error (grpc-js
     client errors always carry one).
   - **Server-stream and bidi handlers** that emit an error without a `code`:
     the SERVER span is ERROR with `error.type=UNKNOWN`, the status grpc-js
     sends (as Go), and the CLIENT span `UNKNOWN`.
-  - A unary handler that finishes after the client's deadline leaves its
-    SERVER span Unset (code 0), while the CLIENT span is
-    `DEADLINE_EXCEEDED` (upstream behavior).
   - A raw `client.makeClientStreamRequest(path, serialize, deserialize, callback)`
     without a `Metadata` argument produces a CLIENT span that never ends
     (instrumentation-grpc 0.300 inserts its metadata after the callback);
@@ -789,7 +821,9 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
   `db.system`. Redis keeps its command as `db.operation.name`.
 - Metrics: pg `db.client.operation.duration` and the pool instruments
   `db.client.connection.count` (`state` `used`/`idle`),
-  `db.client.connection.max`, `db.client.connection.pending_requests`,
+  `db.client.connection.limit` (the pool maximum; instrumentation-pg still
+  calls it `db.client.connection.max`, the name before semconv v1.45, and a
+  disabled-metrics pattern on either name drops it), `db.client.connection.pending_requests`,
   labelled by `db.client.connection.pool.name` (`host:port/database`). A pool
   built from a **`connectionString`** is named
   `unknown_host:unknown_port/unknown_database`, so two such pools merge into
@@ -882,8 +916,14 @@ const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
   Python (`OTEL_SEMCONV_STABILITY_OPT_IN=http,rpc`: `rpc.system.name` and
   `rpc.method=<Service>/<Operation>`; `http,rpc/dup`: both, `rpc.method`
   holding `<Service>/<Operation>`), `cloud.region`, `aws.region`,
-  `aws.request_id`, `messaging.operation.name` = the AWS operation on SQS and
-  SNS spans, and the service attributes. No
+  `aws.request_id`, and the service attributes. SQS and SNS spans carry
+  `messaging.system.name` (`aws.sqs`, `aws.sns`), `messaging.operation.name` =
+  the AWS operation and, on SQS, the queue URL as `aws.sqs.queue.url` (and
+  `url.full`); the older `messaging.system` (`aws_sqs`, `aws.sns`) stays next to
+  it unless `OTEL_SEMCONV_STABILITY_OPT_IN` holds `messaging` without
+  `messaging/dup` (`http,messaging`). The destination is
+  `messaging.destination.name` (the queue name, the topic ARN); the contrib's
+  `messaging.destination` and `messaging.destination_kind` are never written. No
   `server.address`/`server.port` on Node.js AWS spans (the contrib does not
   see the endpoint; a documented gap).
 - **No HTTP span under it**, and the SDK's own requests are not counted in
@@ -958,6 +998,11 @@ app.get('/metrics', metricsHandler()); // express; also (req, res) of node:http
 | Before `setup()`, after a failed one, after `shutdown()`, or the global MeterProvider is not the helper's | 503 |
 | Prometheus deliberately off (`OTEL_SDK_DISABLED=true`, or the exporters exclude `prometheus`) | 200, empty body |
 | Otherwise | 200, exposition format 0.0.4 |
+
+Attribute names that become the same label (`a.b` and `a_b`) are written as one
+label, the values joined with `;` in the order of the attribute names:
+`a.b="y"` and `a_b="x"` give `a_b="y;x"`, as in Go, Python and .NET. The same on
+`target_info`.
 
 A busy port does not fail `setup()`: the helper reports
 `the /metrics listener could not bind port <n>; …` and the mounted handler
@@ -1138,7 +1183,13 @@ otelhelper: a global TracerProvider is already registered; the helper does not r
   foreign LoggerProvider lists nothing: `createLogger()` still exports
   through the helper.
 - The instrumentations bind to the foreign provider, so the helper's health
-  drop and gRPC status rule do not apply to their spans.
+  drop and gRPC span-status rule do not apply to their spans (the RPC keys of
+  [§3](#3-grpc) do). A span of yours that does not record, such as the one
+  object a no-op provider returns for every call, is never modified: the helper
+  puts an object of the call in front of it, and a failed call still writes its
+  record. `trace.getActiveSpan()` then returns that object, not yours; its
+  members and `instanceof` work; `===` does not, nor does your own code reading
+  a private field (`#x`) of it.
 - `/metrics` answers 503 while the MeterProvider is foreign.
 - `setup({ replaceGlobals: true })` replaces the providers and the propagator
   (one INFO line each) — **never the context manager** (your asynchronous
@@ -1488,7 +1539,7 @@ Unset.
 | `<module> is not instrumented: it was loaded after another instrumentation was built …` | An instrumentation of your own was constructed before the helper's, and `node:http`, `node:https`, express or `@grpc/grpc-js` loaded in between. Require the helper first and construct it inside `setup({ instrumentations: [...] })`, or remove the other instrumentation preload (`--require`/`--import`) ([§9](#9-opt-in-instrumentation-packages)) |
 | `http.route` is `/api` instead of `/api/orders/:id` | The router was built before `setup()` |
 | No spans from an ioredis client in an ES module app | ioredis needs the loader hooks ([§9](#9-opt-in-instrumentation-packages)) |
-| A gRPC call has no SERVER span | The handler threw synchronously ([§3](#3-grpc)) |
+| A gRPC call has no SERVER span | The handler threw, or never ended a response stream the client cancelled ([§3](#3-grpc)) |
 | A worker cycle's root span never arrives | Its promise never settled ([§4](#4-workers-and-background-jobs)) |
 | Two `traceparent` headers; the callee starts a new trace | `propagation.inject()` into an instrumented `fetch` ([§2](#outbound-http-and-propagation)) |
 | `the /metrics listener could not bind port 9464` | Another process (or the `cluster` primary) owns it; set a per-process port or mount `metricsHandler()` with port `0` |

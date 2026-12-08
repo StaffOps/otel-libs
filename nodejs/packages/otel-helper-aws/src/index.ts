@@ -13,15 +13,15 @@
  * Wraps the official contrib instrumentation
  * `@opentelemetry/instrumentation-aws-sdk` (every `@aws-sdk/client-*` v3
  * client). One CLIENT (SQS send: PRODUCER, receive: CONSUMER; SNS Publish:
- * PRODUCER) span per `send()`, retries included, named `<Service>.<Operation>`
- * or the messaging/Lambda name (`<queue> send`, `<function> Invoke`). Spans
- * carry `rpc.system=aws-api`, `rpc.service`, `rpc.method`, `cloud.region`
+ * PRODUCER) span per `send()`, retries included, named `<Service>.<Operation>`.
+ * Spans carry `rpc.system=aws-api`, `rpc.service`, `rpc.method`, `cloud.region`
  * and `aws.region`, `aws.request_id` (and the contrib's `aws.request.id`),
  * `http.response.status_code`, plus the service attributes of S3 (bucket),
- * DynamoDB (`db.system.name=dynamodb` and, until 1.0, the legacy `db.system`;
- * table names, operation), SQS/SNS (messaging system, destination, message
- * id; trace context injected in message attributes), Lambda (`faas.*`). The
- * HTTP requests the SDK makes are not traced again (as Go and Python).
+ * DynamoDB (`db.system.name=aws.dynamodb` and, until 1.0, the legacy `db.system`;
+ * table names, operation), SQS/SNS (`messaging.system.name` and, unless
+ * `OTEL_SEMCONV_STABILITY_OPT_IN` holds `messaging` without `messaging/dup`,
+ * the older `messaging.system`; destination, message id; trace context
+ * injected in message attributes), Lambda (`faas.*`). The HTTP requests the SDK makes are not traced again (as Go and Python).
  *
  * Never recorded: credentials (access key, secret, session token, signature),
  * request and response bodies (object contents, item values, message bodies,

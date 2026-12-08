@@ -47,7 +47,7 @@ test('database URLs are configured (SQL_TEST_REQUIRE=1 makes them mandatory)', (
 // pools (max 3 and 2) after one query each — one series per pool name, the max
 // summed, the connection counts shared across pools (one counter state).
 const TWO_POOLS = [
-  'db_client_connection_max{db_client_connection_pool_name="unknown_host:unknown_port/unknown_database"} 5',
+  'db_client_connection_limit{db_client_connection_pool_name="unknown_host:unknown_port/unknown_database"} 5',
   'db_client_connection_count{db_client_connection_pool_name="unknown_host:unknown_port/unknown_database",db_client_connection_state="used"} 1',
   'db_client_connection_count{db_client_connection_pool_name="unknown_host:unknown_port/unknown_database",db_client_connection_state="idle"} 0',
   'db_client_connection_pending_requests{db_client_connection_pool_name="unknown_host:unknown_port/unknown_database"} 0',
@@ -181,13 +181,42 @@ test('pg: db.client.operation.duration and the pool metrics; the duration carrie
     // Owner ruling R1 (2026-12-01): no db.operation.name (instrumentation-pg's first word) on the metric.
     assert.ok(!duration.includes('db_operation_name='), duration);
     // Pool metrics (current semconv `db.client.connection.*`; Go: db.sql.connection.*, design D-JS14).
-    for (const name of ['db_client_connection_count', 'db_client_connection_max', 'db_client_connection_pending_requests']) {
+    for (const name of ['db_client_connection_count', 'db_client_connection_limit', 'db_client_connection_pending_requests']) {
       assert.match(text, new RegExp(`^${name}[_a-z]*\\{`, 'm'), name);
     }
     // Pool name from host:port/database in the Pool options; a connectionString
     // gives `unknown_host:unknown_port/unknown_database` (upstream getPoolName, D-JS14).
-    assert.match(text, /^db_client_connection_max\{[^}]*db_client_connection_pool_name="unknown_host:unknown_port\/unknown_database"[^}]*\} 3$/m);
+    assert.match(text, /^db_client_connection_limit\{[^}]*db_client_connection_pool_name="unknown_host:unknown_port\/unknown_database"[^}]*\} 3$/m);
     assert.match(text, /^db_client_connection_count\{[^}]*db_client_connection_state="used"/m);
+  } finally {
+    await pool.end();
+  }
+});
+
+test('SV4 pg: the pool maximum is db.client.connection.limit; a disabled-metrics pattern on either name drops it', pgOpts, async () => {
+  for (const [pattern, exported] of [['db.client.connection.none', true], ['db.client.connection.max', false], ['db.client.connection.limit', false]]) {
+    await helper.shutdown();
+    process.env.OTEL_HELPER_DISABLED_METRICS = pattern;
+    helper.setup({ instrumentations: [instrumentation] });
+    const pool = new pg.Pool({ connectionString: PG_URL, max: 4 });
+    try {
+      await pool.query('SELECT 1');
+      const text = await scrape();
+      assert.equal(/^db_client_connection_limit\{[^}]*\} 4$/m.test(text), exported, pattern);
+      assert.ok(!text.includes('db_client_connection_max'), pattern);
+      assert.match(text, /^db_client_connection_count\{/m, `the other pool metrics stay: ${pattern}`);
+    } finally {
+      await pool.end();
+    }
+  }
+});
+
+test('SV5 pg: db.client.operation.duration is in seconds with the v1.45 boundaries', pgOpts, async () => {
+  const pool = new pg.Pool({ connectionString: PG_URL });
+  try {
+    await pool.query('SELECT 1');
+    const bounds = [...(await scrape()).matchAll(/^db_client_operation_duration_seconds_bucket\{[^}]*le="([^"]+)"/gm)].map((m) => m[1]);
+    assert.deepEqual(bounds, ['0.001', '0.005', '0.01', '0.05', '0.1', '0.5', '1', '5', '10', '+Inf']);
   } finally {
     await pool.end();
   }
@@ -358,7 +387,7 @@ test('M1: the pool max survives a re-setup (shutdown then setup on the same forw
   const pool = new pg.Pool({ connectionString: PG_URL, max: 3 });
   try {
     await pool.query('SELECT 1');
-    const maxLine = (text) => text.split('\n').find((l) => l.startsWith('db_client_connection_max{'));
+    const maxLine = (text) => text.split('\n').find((l) => l.startsWith('db_client_connection_limit{'));
     assert.match(maxLine(await scrape()) ?? '', / 3$/);
     await helper.shutdown(); // also shuts the exporter down: a new one for the next setup
     const next = new InMemorySpanExporter();
@@ -377,7 +406,7 @@ test('obs M1: two pools from connection strings share one pool name; the upstrea
   try {
     await Promise.all([a.query('SELECT 1'), b.query('SELECT 1')]);
     const text = await scrape();
-    const series = text.split('\n').filter((l) => /^db_client_connection_(max|count|pending_requests)\{/.test(l)).map((l) => l.replace(/,otel_scope_[^}]*/, ''));
+    const series = text.split('\n').filter((l) => /^db_client_connection_(limit|count|pending_requests)\{/.test(l)).map((l) => l.replace(/,otel_scope_[^}]*/, ''));
     assert.deepEqual(series, TWO_POOLS, text);
   } finally {
     await a.end();

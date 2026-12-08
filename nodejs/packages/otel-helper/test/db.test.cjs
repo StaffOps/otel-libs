@@ -23,8 +23,10 @@ test('internal/db exports exactly what the opt-in DB packages use', () => {
     'LEGACY_DB_SYSTEM',
     'dbMeterProvider',
     'dbTracerProvider',
+    'isRecording',
     'legacyKeysEnabled',
     'legacyKeysMode',
+    'optInMode',
     'withLegacyKey',
   ]);
   assert.deepEqual({ ...db.LEGACY_DB_SYSTEM }, { postgresql: 'postgresql', mysql: 'mysql', redis: 'redis', 'aws.dynamodb': 'dynamodb' });

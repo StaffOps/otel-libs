@@ -1,6 +1,6 @@
 /**
  * Query summary and span name of SQL query spans (contract design D16,
- * amendment of 2026-12-01, task A57, rule QS; semantic conventions v1.43
+ * amendment of 2026-12-01, task A57, rule QS; semantic conventions v1.45
  * database spans): a query span is named `{db.query.summary}` — its
  * operations and targets in order, as written, at most 255 characters, never
  * cut inside a part; without a summary, the target, else `db.system.name`.
