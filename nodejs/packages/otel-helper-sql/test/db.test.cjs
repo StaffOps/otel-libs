@@ -274,10 +274,11 @@ test('mysql2: callback, promise and prepared statements; the statement as writte
   }
   assert.equal(spans[4].status.code, 2 /* ERROR */);
   assertNoSecrets(spans, MYSQL_URL, ['bound-secret-3', 'bound-secret-4', 'bound-secret-5', 'bound-secret-6', 'bound-secret-7']);
-  // The duration is the helper's (duration.test.cjs); there is no pool metric.
+  // The duration is the helper's (duration.test.cjs); mysql2 has no pool metric. A pg pool
+  // of an earlier test can still report its last connection here, under pg's scope.
   const text = await scrape();
   assert.match(text, /^db_client_operation_duration_seconds_count\{[^}]*db_system_name="mysql"/m);
-  assert.doesNotMatch(text, /^db_client_connection/m);
+  assert.doesNotMatch(text, /^db_client_connection(?![^\n]*otel_scope_name="@opentelemetry\/instrumentation-pg")/m);
 });
 
 test('R1 (A25): ERROR spans keep the code and drop the database error text (pg invalid input, mysql2 duplicate key and parse error)', { skip: pgOpts.skip || mysqlOpts.skip }, async () => {
