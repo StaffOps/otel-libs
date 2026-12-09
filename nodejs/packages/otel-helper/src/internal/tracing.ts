@@ -514,7 +514,9 @@ interface MutableStatus {
  * (design D16, R12, task A46); a SERVER span without a status gets
  * `UNKNOWN`, the status grpc-js sends, and keeps its ERROR. instrumentation-grpc sets no status on a
  * callback-form (unary, client-streaming) error without a code, on either
- * side, so those spans stay Unset, without `error.type` (documented gap).
+ * side: the helper makes the SERVER span ERROR before this runs
+ * (`exception-detail.ts`, task A68); the CLIENT span stays Unset, without
+ * `error.type` (documented gap).
  */
 export class GrpcServerStatusProcessor implements SpanProcessor {
   onStart(): void {

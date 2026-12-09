@@ -267,9 +267,9 @@ func TestServerTracerKeepsStartOptions(t *testing.T) {
 		trace.WithTimestamp(start), trace.WithLinks(link), trace.WithNewRoot(),
 	}
 	// Outside NewHTTPHandler (no provider in the context): the global one.
-	_, span := serverProvider{}.Tracer("scope", trace.WithInstrumentationVersion("9")).Start(ctx, "GET", opts...)
-	if _, ok := span.(sdktrace.ReadOnlySpan); !ok {
-		t.Errorf("span is %T, want the SDK span itself", span)
+	ctx, span := serverProvider{}.Tracer("scope", trace.WithInstrumentationVersion("9")).Start(ctx, "GET", opts...)
+	if _, ok := trace.SpanFromContext(ctx).(sdktrace.ReadOnlySpan); !ok {
+		t.Errorf("the context's span is %T, want the SDK span itself", trace.SpanFromContext(ctx))
 	}
 	span.End()
 	s := exp.GetSpans()[0]
@@ -300,39 +300,13 @@ func TestOwnOtelhttpHandlerStillExportsQueryValues(t *testing.T) {
 	}
 }
 
-// The documented exception of the sweep (SV14, README "limits"): a panic value
-// is the application's text. When a handler panics with an error that quotes the
-// request URL, the SDK writes it in the span's exception event, query included,
-// as before otelhttp v0.73.0. url.query itself stays redacted.
-func TestNewHTTPHandlerPanicTextIsNotRedacted(t *testing.T) {
-	exp, _ := httpErrorTracing(t)
-	h := NewHTTPHandler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		panic(fmt.Errorf("cannot serve %s", r.URL))
-	}), "")
-	func() {
-		defer func() { _ = recover() }()
-		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/o?token=s3cr3t", nil))
-	}()
-	s := serverSpans(exp)[0]
-	if q, _ := spanAttr(s, "url.query"); q != "token=REDACTED" {
-		t.Errorf("url.query = %q", q)
-	}
-	if len(s.Events) != 1 {
-		t.Fatalf("events = %v, want the SDK's exception event", s.Events)
-	}
-	set := attribute.NewSet(s.Events[0].Attributes...)
-	if v, _ := set.Value("exception.message"); v.AsString() != "cannot serve /o?token=s3cr3t" {
-		t.Errorf("exception.message = %q: if it is redacted now, update the README limits and SV14", v.AsString())
-	}
-}
-
-// TestRedactServerQueryBound: at most maxServerQuery bytes, cut between parts.
+// TestRedactServerQueryBound: at most maxQuery bytes, cut between parts.
 func TestRedactServerQueryBound(t *testing.T) {
 	long := strings.Repeat("n", maxQueryParamName)
 	for _, part := range []string{"&", "a&", "a=1&", "=&", "a==&", long + "=1&", "%zz=s3cr3t&", "a=s3cr3t&"} {
 		for _, repeat := range []int{1, 100, 1 << 20 / len(part)} {
 			got := redactServerQuery(strings.Repeat(part, repeat))
-			if len(got) > maxServerQuery {
+			if len(got) > maxQuery {
 				t.Fatalf("%q x %d: %d bytes", part, repeat, len(got))
 			}
 			name, _, _ := strings.Cut(strings.TrimSuffix(part, "&"), "=")
@@ -341,14 +315,14 @@ func TestRedactServerQueryBound(t *testing.T) {
 					t.Fatalf("%q x %d: part %q is neither whole nor hidden", part, repeat, p)
 				}
 			}
-			if repeat > 1000 && (len(got) < maxServerQuery-maxQueryParamName-20 || !strings.HasSuffix(got, "&REDACTED")) {
+			if repeat > 1000 && (len(got) < maxQuery-maxQueryParamName-20 || !strings.HasSuffix(got, "&REDACTED")) {
 				t.Errorf("%q x %d: %d bytes ending in %q", part, repeat, len(got), got[len(got)-12:])
 			}
 		}
 	}
 	// Every length around the cut, one long name moving through it.
 	for n := 1; n < 400; n++ {
-		if got := redactServerQuery(strings.Repeat("a=1&", n) + long + "=s3cr3t"); len(got) > maxServerQuery || strings.Contains(got, "s3cr3t") {
+		if got := redactServerQuery(strings.Repeat("a=1&", n) + long + "=s3cr3t"); len(got) > maxQuery || strings.Contains(got, "s3cr3t") {
 			t.Fatalf("n=%d: %d bytes: %s", n, len(got), got)
 		}
 	}
@@ -420,8 +394,8 @@ func TestNewHTTPHandlerLongQueryKeepsTheBatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			_ = res.Body.Close()
-			if res.StatusCode != http.StatusOK || size <= 0 || size > maxServerQuery {
-				t.Errorf("status %d, url.query of %d bytes, want 200 and at most %d", res.StatusCode, size, maxServerQuery)
+			if res.StatusCode != http.StatusOK || size <= 0 || size > maxQuery {
+				t.Errorf("status %d, url.query of %d bytes, want 200 and at most %d", res.StatusCode, size, maxQuery)
 			}
 			srv.Close()
 			if err := shutdown(context.Background()); err != nil {

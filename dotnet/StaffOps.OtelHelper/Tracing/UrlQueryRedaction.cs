@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace StaffOps.OtelHelper.Tracing
 {
@@ -18,7 +19,9 @@ namespace StaffOps.OtelHelper.Tracing
     /// Names match exactly (case-sensitive) after percent-decoding the name, as Go, Python and
     /// Node.js; a name without <c>=</c> has no value and is kept; every other byte of the value is
     /// kept as written. A value that already is upstream's <c>Redacted</c> is left alone, so the text
-    /// of an enabled upstream redaction is unchanged.
+    /// of an enabled upstream redaction is unchanged. The query has at most <see cref="MaxQuery"/> bytes
+    /// (contract design D1, amendment 2026-12-09, task A69): upstream turns <c>a=&amp;</c> into
+    /// <c>a=Redacted&amp;</c>, and the client chooses the query. Idempotent.
     /// </summary>
     internal static class UrlQueryRedaction
     {
@@ -33,6 +36,11 @@ namespace StaffOps.OtelHelper.Tracing
 
         /// <summary>The placeholder the contrib instrumentations write (kept as upstream wrote it, O3).</summary>
         internal const string UpstreamRedacted = "Redacted";
+
+        /// <summary>The bytes (UTF-8) of a query without its <c>?</c>, and of a fragment; the same in every language.</summary>
+        internal const int MaxQuery = 2048;
+
+        private const string Closing = "&" + Redacted;
 
         private static readonly HashSet<string> NameSet = new(Names, StringComparer.Ordinal);
 
@@ -72,13 +80,13 @@ namespace StaffOps.OtelHelper.Tracing
             _ => value.ToString(),
         };
 
-        /// <summary>A URL or target with its query rewritten (after the first <c>?</c>, up to <c>#</c> when <paramref name="keepFragment"/>); the same instance when nothing changes.</summary>
+        /// <summary>A URL or target with its query rewritten (after the first <c>?</c>, up to <c>#</c> when <paramref name="keepFragment"/>) and a fragment bounded; the same instance when nothing changes.</summary>
         internal static string RedactUrl(string url, bool keepFragment = true)
         {
             var question = url.IndexOf('?');
             if (question < 0)
             {
-                return url;
+                return keepFragment ? BoundFragment(url) : url;
             }
 
             var end = keepFragment ? url.IndexOf('#', question + 1) : -1;
@@ -89,7 +97,24 @@ namespace StaffOps.OtelHelper.Tracing
 
             var query = url.Substring(question + 1, end - question - 1);
             var redacted = RedactQuery(query);
-            return ReferenceEquals(redacted, query) ? url : string.Concat(url.AsSpan(0, question + 1), redacted, url.AsSpan(end));
+            var before = url[..question];
+            var fragment = url[end..];
+            var boundBefore = keepFragment ? BoundFragment(before) : before;
+            var boundFragment = BoundFragment(fragment);
+            return ReferenceEquals(redacted, query) && ReferenceEquals(boundBefore, before) && ReferenceEquals(boundFragment, fragment)
+                ? url
+                : string.Concat(boundBefore, "?", redacted, boundFragment);
+        }
+
+        /// <summary>
+        /// <paramref name="text"/> with a <c>#</c> fragment above <see cref="MaxQuery"/> bytes written as
+        /// <c>#REDACTED</c>: a raw <c>#</c> in a received query turns the rest into a fragment when a proxy
+        /// builds a URL from it. The same instance when nothing changes.
+        /// </summary>
+        private static string BoundFragment(string text)
+        {
+            var hash = text.IndexOf('#');
+            return hash < 0 || Encoding.UTF8.GetByteCount(text.AsSpan(hash + 1)) <= MaxQuery ? text : string.Concat(text.AsSpan(0, hash + 1), Redacted);
         }
 
         /// <summary>A <c>url.query</c> value: the query, with or without a leading <c>?</c> (ASP.NET Core writes one).</summary>
@@ -104,35 +129,62 @@ namespace StaffOps.OtelHelper.Tracing
             return RedactQuery(value);
         }
 
-        /// <summary><paramref name="query"/> (no <c>?</c>) with the listed values replaced; the same instance when nothing changes.</summary>
+        /// <summary>
+        /// <paramref name="query"/> (no <c>?</c>) with the listed values replaced, at most
+        /// <see cref="MaxQuery"/> bytes long: one last <c>REDACTED</c> stands for the parameters that do not
+        /// fit, which are not read, so the cut is never inside a parameter. The same instance when nothing changes.
+        /// </summary>
         internal static string RedactQuery(string query)
         {
-            if (query.Length == 0 || !MayHoldName(query))
+            if (Encoding.UTF8.GetByteCount(query) <= MaxQuery && !MayHoldName(query))
             {
                 return query;
             }
 
-            var parts = query.Split('&');
+            var text = new StringBuilder();
+            var size = -1; // the bytes of text
+            var kept = -1; // its length up to the last parameter that leaves room for Closing
             var changed = false;
-            for (var i = 0; i < parts.Length; i++)
+            for (var start = 0; start >= 0;)
             {
-                var part = parts[i];
-                var eq = part.IndexOf('=');
-                if (eq < 0)
+                var end = query.IndexOf('&', start);
+                var part = query.AsSpan(start..(end < 0 ? query.Length : end));
+                if (start > 0)
                 {
-                    continue;
+                    text.Append('&');
                 }
 
-                var name = part[..eq];
-                var value = part[(eq + 1)..];
-                if (value != UpstreamRedacted && value != Redacted && NameSet.Contains(Decode(name)))
+                start = end < 0 ? -1 : end + 1;
+                var listed = ListedLength(part);
+                size += 1 + Encoding.UTF8.GetByteCount(part[..(listed ?? part.Length)]) + (listed is null ? 0 : Redacted.Length);
+                if (size > MaxQuery)
                 {
-                    parts[i] = name + "=" + Redacted;
+                    return kept < 0 ? Redacted : text.ToString(0, kept) + Closing;
+                }
+
+                text.Append(part[..(listed ?? part.Length)]);
+                if (listed is not null)
+                {
+                    text.Append(Redacted);
                     changed = true;
+                }
+
+                if (size + Closing.Length <= MaxQuery)
+                {
+                    kept = text.Length;
                 }
             }
 
-            return changed ? string.Join('&', parts) : query;
+            return changed ? text.ToString() : query;
+        }
+
+        /// <summary>The length of <c>name=</c> when the value of <paramref name="part"/> must be replaced, else null.</summary>
+        private static int? ListedLength(ReadOnlySpan<char> part)
+        {
+            var eq = part.IndexOf('=');
+            return eq >= 0 && eq < MaxQuery && part[(eq + 1)..] is not (UpstreamRedacted or Redacted) && NameSet.Contains(Decode(part[..eq].ToString()))
+                ? eq + 1
+                : null;
         }
 
         /// <summary>

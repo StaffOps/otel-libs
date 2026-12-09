@@ -199,12 +199,35 @@ Client spans write `url.full`, server spans `url.path` and `url.query`:
   Python. Names are matched case-sensitively (`SIG` is kept);
 - every other value (`token`, `api_key`) is recorded as sent.
 
+A recorded query has at most **2048 bytes** (the same in Go, Python and .NET; task
+A69): one last `REDACTED` stands for the parameters that do not fit, so the cut is
+never inside a parameter. Without this a client could send a query that grows when it
+is percent-encoded, until the Collector refuses the export with other spans in it, or
+one that takes `URLSearchParams` seconds to parse. The path is not cut.
+
+`fetch` (undici) client spans carry `http.request.method_original` only when it
+differs from `http.request.method` (a method outside the standard ones, or not
+in upper case), as semconv says and as `node:http` spans do; instrumentation-undici
+0.34 writes it on every span.
+
 Do not put secrets in query strings. When a listed name is present, the
 recorded query is re-serialized through `URLSearchParams` for `node:http`
 clients (`url.full`: duplicates collapsed, names decoded, the fragment
 dropped) and for servers (`url.query`: also `;` and `=` encoded); a `fetch`
-client keeps the query as written apart from the redacted values. Go and
-Python rewrite only the listed values. The request itself is never changed.
+client keeps the query as written apart from the redacted values. Go, Python
+and .NET rewrite only the listed values. The request itself is never changed.
+So five inputs are written differently from the other languages:
+
+| Input | Node.js | Go, Python, .NET |
+|---|---|---|
+| a listed name without `=`: `sig&a=1` | `sig=REDACTED&a=1` | `sig&a=1` |
+| a percent-encoded listed name: `%73ig=x` | `sig=REDACTED` | `%73ig=REDACTED` |
+| a raw `#` in the query: `a=1#frag&sig=x` | `a=1%23frag&sig=REDACTED` | `a=1#frag&sig=REDACTED` |
+| `sig=&` repeated | `sig=REDACTED`, once | `sig=REDACTED` each time |
+| a listed name repeated: `sig=1&sig=2` | `sig=REDACTED` | `sig=REDACTED&sig=REDACTED` |
+
+If the bound itself fails, the span keeps the query the instrumentation wrote and
+one diagnostics line names the error's type; the request is not affected.
 
 ### Errors on HTTP, express and gRPC spans (task A37)
 
@@ -224,10 +247,10 @@ recorded error's `message`; `exception.type`: the `withSpan` type rule;
 `exception.stacktrace`: `err.stack`. instrumentation-grpc hands the span no
 error object: a gRPC server record uses the dropped description or the
 `grpc.error_message` text as body, `grpc.error_name` as type, and has no
-stack. Failed means: http SERVER and express — the span was set ERROR, and
+stack, except for a handler that throws, whose error the helper sees. Failed means: http SERVER and express — the span was set ERROR, and
 for express the error carries no integer `status` / `statusCode` in 400–499
 (an `http-errors` 404 writes none); grpc SERVER — the status is `UNKNOWN`
-(also a handler error without a code), `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`,
+(also a handler error without a code, or a throw), `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`,
 `INTERNAL`, `UNAVAILABLE` or `DATA_LOSS`. `NOT_FOUND`, other
 client-side codes, an exception you record on a span that ends without
 ERROR or in a gRPC call that answers `OK`, and a cancellation (`AbortError`, a gRPC `CANCELLED` status) write
@@ -272,10 +295,11 @@ server.addService(service, {
 ```
 
 - **Return errors through the callback (or `call.emit('error', err)` on a
-  response stream); never throw in a handler.** A handler that throws
-  synchronously leaves its SERVER span unended, so it is never exported
-  (upstream `@opentelemetry/instrumentation-grpc`); Go and Python record the
-  call as `UNKNOWN`. A handler that returns a **rejected promise** is worse,
+  response stream).** A handler that throws synchronously answers `UNKNOWN`
+  whatever the error's `code` (grpc-js): its SERVER span is ERROR with
+  `error.type=UNKNOWN` and the `exception.type`, and the message and stack are in
+  one log record (task A68; `@opentelemetry/instrumentation-grpc` alone exports no
+  span). A handler that returns a **rejected promise** is worse,
   with or without the helper: grpc-js ignores the promise, the client waits for
   its deadline and Node.js reports an unhandled rejection. Catch and call back.
 - Spans are named `<package.Service>/<Method>` (semconv `{rpc.method}`, as Go
@@ -304,7 +328,7 @@ server.addService(service, {
   | the same on a response stream that is not ended | no span | `DEADLINE_EXCEEDED`, `CANCELLED` |
   | a unary response that does not serialize | `OK` (the span ended before) | `INTERNAL` |
   | a streamed response that does not serialize | no span | `INTERNAL` |
-  | a handler that throws | no span | `UNKNOWN` |
+  | a unary handler that calls back and then throws | `OK` (the span ended before; no record) | `UNKNOWN` |
   | `call.destroy(err)` on a response stream (grpc-js sends no status) | the error's code | `DEADLINE_EXCEEDED` |
   | an error with code 0 | `UNKNOWN` | `UNIMPLEMENTED` (unary), `OK` (stream) |
   | a method the server does not have | no span | `UNIMPLEMENTED` |
@@ -322,16 +346,14 @@ server.addService(service, {
   call that fails without a code (an error emitted on the call by the app or
   a library) gets `_OTHER`, and so does a code above 16. A value you set
   yourself is kept. Gaps and edge cases:
-  - **Callback-form calls** (unary and client-streaming): a handler that
-    calls back with an error without a `code`, or a client callback error
-    without a `code`, leaves that span Unset with no `error.type` (upstream
-    instrumentation-grpc sets no status then); find the SERVER span with
-    `rpc.status_code` = `UNKNOWN`, which is what the client receives; a client error
-    without a code is reached only by a local or interceptor error (grpc-js
-    client errors always carry one).
-  - **Server-stream and bidi handlers** that emit an error without a `code`:
-    the SERVER span is ERROR with `error.type=UNKNOWN`, the status grpc-js
-    sends (as Go), and the CLIENT span `UNKNOWN`.
+  - **A handler that fails without a `code`** (its callback, an `error` on a
+    response stream, or a throw): the SERVER span is ERROR with
+    `error.type=UNKNOWN`, the status grpc-js sends (as Go), and the CLIENT span
+    `UNKNOWN`. Before task A68 the callback form stayed Unset.
+  - A **client callback error without a `code`** (unary and client-streaming) leaves
+    the CLIENT span Unset with no `error.type` (upstream instrumentation-grpc sets no
+    status then); only a local or interceptor error has none (grpc-js client errors
+    always carry one).
   - A raw `client.makeClientStreamRequest(path, serialize, deserialize, callback)`
     without a `Metadata` argument produces a CLIENT span that never ends
     (instrumentation-grpc 0.300 inserts its metadata after the callback);

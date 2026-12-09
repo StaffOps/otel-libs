@@ -1,7 +1,8 @@
 /**
  * The RPC keys of instrumentation-grpc's spans (semantic conventions v1.45;
- * specs/semconv-v1.45 SV2, SV-D3, task SM5), and the response trailers the
- * instrumentation drops.
+ * specs/semconv-v1.45 SV2, SV-D3, task SM5), the response trailers the
+ * instrumentation drops, and a handler that throws, which it does not see
+ * (contract task A68).
  *
  * instrumentation-grpc 0.300 (0.302 too) writes the keys of an old convention:
  * the integer `rpc.grpc.status_code`, `rpc.system`, `rpc.service` and the bare
@@ -40,6 +41,8 @@ export class GrpcCall {
   private failed = false;
   /** The handler's callback was called: the span's attributes no longer say anything about the status. */
   private answered = false;
+  /** Ends the span of a server call whose handler threw; set with the span's rules (`exception-detail.ts`). */
+  threw?: (error: unknown) => void;
 
   constructor(
     private readonly server: boolean,
@@ -108,6 +111,30 @@ type Register = (this: unknown, name: string, handler: Handler, serialize: unkno
 /** The handler shapes that answer through a callback. */
 const CALLBACK_TYPES: ReadonlySet<string> = new Set(['unary', 'clientStream', 'client_stream']);
 
+/** The {@link GrpcCall} of the helper's span a handler runs in. */
+function activeCall(): GrpcCall | undefined {
+  // The instrumentation runs the handler in the context of its span.
+  const span = trace.getActiveSpan();
+  return span === undefined ? undefined : CALLS.get(span);
+}
+
+/**
+ * `handler`, whose synchronous exception ends the span of the call:
+ * grpc-js answers `UNKNOWN` and the instrumentation never ends it. The exception
+ * goes on to grpc-js as it is.
+ */
+function endingOnThrow(handler: Handler): Handler {
+  return function endingOnThrow(this: unknown, call, callback) {
+    const grpcCall = activeCall();
+    try {
+      return handler.call(this, call, callback);
+    } catch (err) {
+      grpcCall?.threw?.(err);
+      throw err;
+    }
+  };
+}
+
 /**
  * Keeps the trailers of unary and client-streaming handlers.
  * instrumentation-grpc replaces the handler's `callback(err, value, trailer,
@@ -115,7 +142,8 @@ const CALLBACK_TYPES: ReadonlySet<string> = new Set(['unary', 'clientStream', 'c
  * trailing metadata (rich error details, for example) never reached the
  * client. Wraps the instance's private patch factory `_patchServer`: the
  * handler's other arguments are remembered by call and handed to grpc-js, and
- * the {@link GrpcCall} of the span is told the handler's answer.
+ * the {@link GrpcCall} of the span is told the handler's answer, or that it
+ * threw ({@link endingOnThrow}, every handler shape).
  * A registration grpc-js refuses (the method exists) leaves the existing
  * handler as it was: upstream would wrap it a second time.
  * Without that method (a later release) nothing changes and one line says so.
@@ -126,7 +154,7 @@ export function keepTrailers<I extends object>(instrumentation: I): I {
   if (typeof patchServer !== 'function') {
     reportOnce(
       'grpc:trailers',
-      '@opentelemetry/instrumentation-grpc has no _patchServer; trailing metadata that unary and client-streaming gRPC handlers pass to their callback may not reach the client',
+      '@opentelemetry/instrumentation-grpc has no _patchServer; trailing metadata that unary and client-streaming gRPC handlers pass to their callback may not reach the client, and a gRPC handler that throws gives no SERVER span',
     );
     return instrumentation;
   }
@@ -136,9 +164,7 @@ export function keepTrailers<I extends object>(instrumentation: I): I {
       const rest = new WeakMap<object, readonly unknown[]>();
       const traced = patch(function register(this: unknown, name, handler, serialize, deserialize, type) {
         const remembering: Handler = function remembering(this: unknown, call, callback) {
-          // The instrumentation runs the handler in the context of its span.
-          const span = trace.getActiveSpan();
-          const grpcCall = span === undefined ? undefined : CALLS.get(span);
+          const grpcCall = activeCall();
           return handler.call(this, call, (error, value, ...more) => {
             rest.set(call, more);
             try {
@@ -149,7 +175,7 @@ export function keepTrailers<I extends object>(instrumentation: I): I {
             return callback(error, value, ...more);
           });
         };
-        return original.call(this, name, CALLBACK_TYPES.has(type) ? remembering : handler, serialize, deserialize, type);
+        return original.call(this, name, endingOnThrow(CALLBACK_TYPES.has(type) ? remembering : handler), serialize, deserialize, type);
       });
       return function register(this: unknown, name, handler, serialize, deserialize, type) {
         const { handlers } = this as { handlers?: Map<string, { func: Handler }> };

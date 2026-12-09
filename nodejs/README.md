@@ -415,13 +415,12 @@ The ones you meet first:
 
 - gRPC spans carry the older `rpc.*` keys next to the v1.45 ones by default
   ([table](#grpc-and-aws-keys-semantic-conventions-v145)) and there are no RPC
-  metrics; a handler that throws synchronously, and a response stream the
-  client cancels and the handler never ends, leave the SERVER span unended. Failed gRPC and SQL spans carry the same `error.type` as Go
+  metrics; a response stream the client cancels and the handler never ends
+  leaves the SERVER span unended. Failed gRPC and SQL spans carry the same `error.type` as Go
   and Python (the status code name; the SQLSTATE or MySQL error number), except
-  callback-form gRPC calls (unary, client-streaming) whose handler or
-  callback fails without a code (that span Unset, without `error.type`; a
-  SERVER span still has `rpc.status_code=UNKNOWN`, what the client gets) and the mysql2 streaming form (`_OTHER`); a server-stream or
-  bidi handler error without a code is ERROR + `UNKNOWN`, as in Go
+  callback-form gRPC CLIENT calls (unary, client-streaming) that fail locally without
+  a code (that span Unset, without `error.type`) and the mysql2 streaming form (`_OTHER`); a
+  handler that fails without a code or throws is ERROR + `UNKNOWN`, as in Go
   ([HOW-TO §3](HOW-TO.md#3-grpc), [§9 SQL](HOW-TO.md#sql-staffopsotel-helper-sql)).
 - Only two HTTP metrics (the default in every language since A30; `OTEL_HELPER_HTTP_OPT_IN_METRICS` has nothing to add in Node.js); `http.route` only with express; `node:http2` is not
   instrumented.

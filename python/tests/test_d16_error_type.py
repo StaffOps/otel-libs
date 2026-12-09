@@ -561,13 +561,13 @@ class TestSyncGrpcErrorType:
         if request_ in (b"nf", b"fp", b"ae"):
             assert pair["SERVER"].status.status_code is StatusCode.UNSET
 
-    def test_server_handler_that_raises_is_the_documented_unknown_gap(self, env):
-        """D16 "Not done here": the peer gets UNKNOWN, the SERVER span stays Unset (code 0)."""
+    def test_server_handler_that_raises_is_unknown(self, env):
+        """A68: the peer gets UNKNOWN, and so does the SERVER span (contrib leaves it Unset)."""
         spans = self._unary(env, b"raise")
         pair = _pair(spans)
         assert pair["CLIENT"].attributes["error.type"] == "UNKNOWN"
-        assert pair["SERVER"].status.status_code is StatusCode.UNSET
-        assert "error.type" not in pair["SERVER"].attributes
+        assert pair["SERVER"].status.status_code is StatusCode.ERROR and pair["SERVER"].status.description is None
+        assert pair["SERVER"].attributes["error.type"] == "UNKNOWN"
 
     def test_future(self, env):
         grpc, channel, exporter = env

@@ -52,7 +52,8 @@ func setErrorTypeIfAbsent(span trace.Span, value string) {
 
 // httpErrorTypeHandler runs inside otelhttp's handler (so the request
 // context carries otelhttp's span and Labeler) and, after the application
-// handler returns, sets error.type for a 5xx or 600–999 response.
+// handler returns, sets error.type for a 5xx or 600–999 response. A handler
+// that panics: recordHandlerPanic.
 type httpErrorTypeHandler struct{ next http.Handler }
 
 func (h httpErrorTypeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +66,8 @@ func (h httpErrorTypeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		holder = &httpFailureHolder{server: sc}
 		inner = r.WithContext(context.WithValue(r.Context(), httpFailureKey{}, holder))
 	}
+	st := &responseStatus{code: http.StatusOK}
+	returned := false
 	defer func() {
 		// otelhttp reads the route (span name, http.route) and the multipart
 		// form (temp-file cleanup) from its own request copy: hand back what
@@ -75,8 +78,16 @@ func (h httpErrorTypeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		if inner.MultipartForm != nil {
 			r.MultipartForm = inner.MultipartForm
 		}
+		if returned {
+			return
+		}
+		// A panic, or runtime.Goexit (recover() is nil). The same value goes on.
+		v := recover()
+		recordHandlerPanic(r, v, st, holder)
+		if v != nil {
+			panic(v)
+		}
 	}()
-	st := &responseStatus{code: http.StatusOK}
 	write := func(b []byte) (int, error) {
 		st.implicitOK()
 		return w.Write(b)
@@ -115,6 +126,7 @@ func (h httpErrorTypeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		},
 	})
 	h.next.ServeHTTP(ww, inner)
+	returned = true
 	if code := st.get(); isHTTPServerError(code) {
 		noted := ""
 		if holder != nil {

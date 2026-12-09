@@ -30,13 +30,12 @@ span is ERROR and has none yet:
 - ``_OTHER`` for code 0 or no code on an ERROR span (a failure that is not an
   ``RpcError``: contrib starts every span with code 0) and for a code above 16.
 
-Client and server spans use the same rule: contrib sets ERROR on a server span
-only for the semconv server codes (``UNKNOWN``, ``DEADLINE_EXCEEDED``,
-``UNIMPLEMENTED``, ``INTERNAL``, ``UNAVAILABLE``, ``DATA_LOSS``), so a server
-``NOT_FOUND`` stays Unset and gets nothing. A value already on the span is
-never overwritten. Known gap: a server handler that raises, or calls
-``abort_with_status``, leaves the span Unset, without ``error.type``, next to
-the ``rpc.status_code`` of the failure.
+Client and server spans use the same rule: a server span is ERROR only for the
+semconv server codes (:data:`GRPC_SERVER_ERROR_NAMES`), so a server ``NOT_FOUND``
+stays Unset and gets nothing. contrib sets that ERROR for the codes it sees, but
+not for a handler that raises or calls ``abort_with_status``: the helper sets it
+from the status the call ended with (task A68). A value already on the span is
+never overwritten.
 """
 
 from __future__ import annotations
@@ -49,7 +48,7 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from opentelemetry import trace
-from opentelemetry.trace import Span, SpanKind, StatusCode
+from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from staffops_otel_helper._diag import warn_once_per_process
 from staffops_otel_helper._semconv import MODE_CURRENT, MODE_DEFAULT, opt_in_mode
@@ -59,6 +58,10 @@ _log = logging.getLogger("staffops_otel_helper._grpc_status")
 
 STATUS_CODE = "rpc.status_code"
 LEGACY_STATUS_CODE = "rpc.grpc.status_code"
+#: The gRPC codes the semantic conventions count as server errors (D16): only these make a server span ERROR
+#: and write a failure record.
+GRPC_SERVER_ERROR_NAMES = frozenset({"UNKNOWN", "DEADLINE_EXCEEDED", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE",
+                                     "DATA_LOSS"})
 #: contrib's start attributes that ``rpc`` mode leaves out (``net.peer.name`` has no v1.45 key:
 #: contrib invents ``localhost`` for a loopback peer).
 _LEGACY_START_KEYS = ("rpc.system", "rpc.service", LEGACY_STATUS_CODE, "rpc.user_agent",
@@ -224,7 +227,8 @@ def _escaping(frame: Any) -> BaseException | None:
     return exc if tb is not None and tb.tb_frame is frame else None
 
 
-def _set_error_type(span: Span) -> None:
+def _set_error_type(span: Span, name: str | None = None) -> None:
+    """``error.type`` of an ERROR span: ``name``, the status the call ended with, else what the attributes say."""
     if not span.is_recording():
         return
     status = getattr(span, "status", None)
@@ -233,7 +237,7 @@ def _set_error_type(span: Span) -> None:
     attributes = getattr(span, "attributes", None) or {}
     if "error.type" in attributes:
         return
-    name = attributes.get(STATUS_CODE)
+    name = name or attributes.get(STATUS_CODE)
     if name not in _names().values():
         name = grpc_error_type(attributes.get(LEGACY_STATUS_CODE))
     span.set_attribute("error.type", name)
@@ -273,19 +277,22 @@ def _set_error_type_at_end(span: Span, mode: str = MODE_DEFAULT, server: bool = 
             original_attribute(key, value)
 
     def end(*args: Any, **kwargs: Any) -> None:
+        name = None
         try:
-            if is_recording(span) and STATUS_CODE not in (getattr(span, "attributes", None) or {}):
+            if is_recording(span):
                 status = getattr(span, "status", None)
-                errored = status is not None and status.status_code is StatusCode.ERROR
-                name = call.status(_escaping(sys._getframe(1)), errored)
-                if name is not None:
+                code = status.status_code if status is not None else None
+                name = call.status(_escaping(sys._getframe(1)), code is StatusCode.ERROR)
+                if name is not None and STATUS_CODE not in (getattr(span, "attributes", None) or {}):
                     # The class method, not the patched one: _exception_detail takes an rpc.status_code
                     # it sees for the application's.
                     type(span).set_attributes(span, {STATUS_CODE: name})
+                if server and code is StatusCode.UNSET and name in GRPC_SERVER_ERROR_NAMES:
+                    span.set_status(Status(StatusCode.ERROR))  # a handler that raised (A68)
         except Exception as internal:  # noqa: BLE001 - never raise into the instrumented call
             _warn_contained("status", "rpc.status_code is missing on gRPC spans", internal)
         try:
-            _set_error_type(span)
+            _set_error_type(span, name)
         except Exception as internal:  # noqa: BLE001 - never raise into the instrumented call
             _warn_contained("error-type", "error.type is missing on failed gRPC spans", internal)
         original_end(*args, **kwargs)

@@ -225,12 +225,12 @@ message text never reaches these attributes.
 | Failed SQLAlchemy or driver span, MySQL / MariaDB | `db.response.status_code`, `error.type` | the server error number (`1062`) from `args[0]`; 1–65535 outside the client range 2000–2999 |
 | Failed SQLAlchemy or driver span, no accepted code (connection refused, a client error, an `OSError` errno, SQLite, another database) | `error.type` | `_OTHER`; an upstream `db.response.status_code` without `error.type` gives `error.type` = that value |
 | gRPC CLIENT span, status ERROR | `error.type` | the code name (`FAILED_PRECONDITION`); `_OTHER` for a code above 16 or a sync-channel failure that is not an `RpcError` |
-| gRPC SERVER span, status ERROR (contrib: `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` only) | `error.type` | the code name |
+| gRPC SERVER span, status ERROR (`UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` only; a handler that raises is `UNKNOWN`) | `error.type` | the code name |
 
-Limits: a gRPC server handler that **raises**, or calls
-`context.abort_with_status()`, leaves the SERVER span Unset (no `error.type`);
-`rpc.status_code` and the correlated record carry the status the server ended
-the call with; SQLite spans keep
+Query strings in `url.full` and `url.query` have the values of known signature and token
+parameters redacted and at most 2048 bytes ([HOW-TO](HOW-TO.md#query-strings-on-spans)).
+
+Limits: SQLite spans keep
 contrib's file path in `db.namespace` / `db.name` and the span name; Redis
 keeps its A26 rule and AWS spans are not covered; on a `grpc.aio` channel a
 unary-response call (unary-unary, stream-unary) whose failure is not an

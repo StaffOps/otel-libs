@@ -248,6 +248,12 @@ test('A22 undici URL attributes: userinfo and signature query values redacted as
     'url.query': undefined,
   }, 'kept as written without a redacted name (no flag= or + rewrite)');
   assert.deepEqual(instr.undiciUrlAttributes({ origin: 'not an origin', path: '/x' }), {}, 'never throws');
+  // SM16: http.request.method_original only when it differs from http.request.method.
+  for (const [method, dropped] of [['GET', true], ['QUERY', true], ['get', false], ['Post', false], ['PURGE', false], [undefined, false]]) {
+    const a = instr.undiciUrlAttributes({ origin: 'http://h', path: '/x', method });
+    assert.equal('http.request.method_original' in a, dropped, String(method));
+    if (dropped) assert.equal(a['http.request.method_original'], undefined);
+  }
 });
 
 test('A22 gRPC server status: only the six semconv codes stay ERROR; client spans and other systems untouched', () => {
@@ -667,6 +673,8 @@ test('A22 redaction: node:http and fetch clients redact userinfo and signature v
   const undici = clients.find((c) => c.instrumentationScope.name === '@opentelemetry/instrumentation-undici');
   const httpClient = clients.find((c) => c.instrumentationScope.name === '@opentelemetry/instrumentation-http');
   assert.equal('url.query' in undici.attributes, false, 'no url.query on client spans (as node:http and Go)');
+  assert.equal(undici.attributes['http.request.method'], 'GET');
+  assert.equal('http.request.method_original' in undici.attributes, false, 'SM16: only when it differs from http.request.method');
   assert.equal('url.query' in httpClient.attributes, false);
   assert.match(String(httpClient.attributes['url.full']), /^http:\/\/REDACTED:REDACTED@127\.0\.0\.1:\d+\/x\?sig=REDACTED&a=1$/);
   // Server side (instrumentation-http, recorded in D-JS14): only the signature list is redacted; `token` is kept.

@@ -26,6 +26,10 @@ REDACTED_QUERY_PARAMS = ("sig", "Signature", "AWSAccessKeyId", "X-Goog-Signature
                          "X-Amz-Signature", "X-Amz-Credential", "X-Amz-Security-Token",
                          "access_token", "X-Goog-Credential", "GoogleAccessId")
 _REDACTED_SET = frozenset(REDACTED_QUERY_PARAMS)
+#: Bytes (UTF-8) of a recorded query, and of a fragment (contract design D1, amendment of 2026-12-09, task A69;
+#: the same in every language). Redaction makes a short value longer, and a client chooses the query.
+MAX_QUERY = 2048
+_REDACTED = "REDACTED"
 #: ``url.full`` keeps a ``#fragment``; ASGI writes ``http.url``/``http.target``
 #: with the whole query unquoted, so everything after the first ``?`` is query.
 _URL_KEYS = ("url.full",)
@@ -39,33 +43,62 @@ _TEXT_PARAM = re.compile(r"(?<=[?&])([^=&\s'\"#)]+)(=[^&\s'\"#)]*)?")
 _log = logging.getLogger("staffops_otel_helper._url_redaction")
 
 
+def _size(text: str) -> int:
+    """Bytes of ``text`` in UTF-8."""
+    return len(text) if text.isascii() else len(text.encode("utf-8", "surrogatepass"))
+
+
 def redact_query(query: str) -> str:
-    """``query`` (no ``?``) with the listed values replaced; every other byte kept as written.
+    """``query`` (no ``?``) with the listed values replaced, at most :data:`MAX_QUERY` bytes long.
 
     Names are percent-decoded before the exact (case-sensitive) match; ``;``
     is not a separator, and a lower-case name is not a listed one (both kept
-    by design, D1 "URL query redaction").
+    by design, D1 "URL query redaction"). Every other byte is kept as written.
+    One last ``REDACTED`` stands for the parameters that do not fit, which are
+    not read: the cut is never inside a parameter, and a second pass changes nothing.
     """
-    if not query:
-        return query
-    parts = query.split("&")
-    changed = False
-    for i, part in enumerate(parts):
+    out: list[str] = []
+    size, start = -1, 0  # bytes of "&".join(out), and where the next part starts
+    kept = 0  # how many parts leave room for the closing one
+    while True:
+        end = query.find("&", start)
+        last = end < 0
+        part = query[start:] if last else query[start:end]
         key, eq, _ = part.partition("=")
-        if eq and unquote(key) in _REDACTED_SET:  # a name without "=" has no value: kept
-            parts[i] = f"{key}=REDACTED"
-            changed = True
-    return "&".join(parts) if changed else query
+        # A name without "=" has no value: kept. One that cannot fit is not decoded.
+        if eq and len(key) < MAX_QUERY and unquote(key) in _REDACTED_SET:
+            part = f"{key}={_REDACTED}"
+        size += 1 + _size(part)
+        if size > MAX_QUERY:
+            out[kept:] = [_REDACTED]
+            break
+        out.append(part)
+        if size + 1 + len(_REDACTED) <= MAX_QUERY:
+            kept = len(out)
+        if last:
+            break
+        start = end + 1
+    return "&".join(out)
+
+
+def _bound_fragment(text: str) -> str:
+    """``text`` with a ``#`` fragment above :data:`MAX_QUERY` bytes written as ``#REDACTED``.
+
+    A raw ``#`` in a received query turns the rest into a fragment when a proxy
+    builds a URL from it.
+    """
+    before, sep, fragment = text.partition("#")
+    return f"{before}#{_REDACTED}" if sep and _size(fragment) > MAX_QUERY else text
 
 
 def _redact_url(url: str, keep_fragment: bool = True) -> str:
     before, sep, rest = url.partition("?")
-    if not sep:
-        return url
     if not keep_fragment:
-        return f"{before}?{redact_query(rest)}"
+        return f"{before}?{redact_query(rest)}" if sep else url
+    if not sep:
+        return _bound_fragment(url)
     query, hash_sep, fragment = rest.partition("#")
-    return f"{before}?{redact_query(query)}{hash_sep}{fragment}"
+    return f"{_bound_fragment(before)}?{redact_query(query)}{_bound_fragment(hash_sep + fragment)}"
 
 
 def redact_attribute(key: str, value: Any) -> Any:

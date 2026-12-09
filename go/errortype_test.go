@@ -446,24 +446,6 @@ func TestHTTPHandlerPreservesFlusherAndHijacker(t *testing.T) {
 	}
 }
 
-// A panicking handler gets nothing (otelhttp re-panics; unchanged).
-func TestHTTPHandlerPanicGetsNoErrorType(t *testing.T) {
-	exp, _ := httpErrorTracing(t)
-	h := NewHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(500)
-		panic("boom")
-	}), "t")
-	func() {
-		defer func() { _ = recover() }()
-		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
-	}()
-	for _, s := range serverSpans(exp) {
-		if _, ok := spanAttr(s, "error.type"); ok {
-			t.Error("panicking handler span has error.type")
-		}
-	}
-}
-
 // Outside otelhttp (no Labeler, no span) the wrapper only passes through.
 func TestHTTPErrorTypeHandlerOutsideOtelhttp(t *testing.T) {
 	rec := httptest.NewRecorder()

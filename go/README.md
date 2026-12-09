@@ -316,13 +316,35 @@ longer than 64 characters or with a character outside `A-Za-z0-9._~%[]-` (so
 separator (`token%3Dabc=1`). The query is rewritten before the span starts, so a
 custom sampler or span processor never sees it either. The attribute has at most
 2048 bytes: one last `REDACTED` stands for the parameters that do not fit, so a
-very long query cannot make the batch too large for the Collector. Limits:
+very long query cannot make the batch too large for the Collector (the same limit
+in Python, Node.js and .NET). Limits:
 
 - a secret used as a well-formed parameter **name** that has a value is exported;
-- a secret in the **path** is in `url.path`, as before;
-- the text of a **panic** is yours: when a handler panics with an error that
-  quotes the URL, the SDK writes it, query included, in the span's exception
-  event (`exception.message`), as before.
+- a secret in the **path** is in `url.path`, as before, and the path has no limit
+  of its own.
+
+**A handler that panics** (A68) leaves the type on the span and the text in one log
+record, as the failures of `WithSpan` do. The same value goes on: a recovery
+middleware outside `NewHTTPHandler`, and net/http, see the panic as without the
+helper.
+
+| The handler | Server span | Log record |
+|---|---|---|
+| panics | ERROR, `error.type`, an `exception` event with `exception.type` only | one ERROR record in the span's trace, sampled or not |
+| panics with `http.ErrAbortHandler` or a cancellation (`context.Canceled`, gRPC `Canceled`) | Unset, the type-only event | none |
+| calls `runtime.Goexit` | Unset | none |
+
+- `error.type` is the status code when the handler had already sent a 5xx, else the
+  type of the value (`*errors.errorString`, or your `ErrorType()`); a value
+  `RecordFailure` put on the span stays. An abort after a 5xx is ERROR too.
+  net/http answers nothing to a panic: it closes the connection, so there is no 500.
+- The record has the text as message and `exception.message`, `exception.type`,
+  `exception.stacktrace` from the panic on, `error.type`, `http.request.method`,
+  `http.route` and, when a header was sent, `http.response.status_code`. The text is
+  yours: an error that quotes the request URL has the query in the **log**.
+- Such a request has no point in `http.server.request.duration` and its span is named
+  by the method only (otelhttp skips both). net/http writes its own line for the
+  panic on `Server.ErrorLog`, without a trace id.
 
 `http.server.request.duration` has `http.request.method`,
 `http.response.status_code`, `http.route`, `url.scheme` and
@@ -366,8 +388,7 @@ client spans only):
 - The handler's writer keeps the server writer's optional interfaces
   (`http.Flusher`, `http.Hijacker`, `io.ReaderFrom`, `http.Pusher`;
   `httpsnoop`, a direct dependency since 0.3.0) and gains none.
-- A panicking handler gets no `error.type` (otelhttp re-panics before the
-  helper runs).
+- A handler that panics: the table above.
 
 ### `NewHTTPTransport(base http.RoundTripper) http.RoundTripper`
 
@@ -387,7 +408,9 @@ and no `url.scheme` since otelhttp v0.73; set
 `OTEL_GO_X_HTTP_METRIC_ATTRIBUTES_OPTIN=url.scheme` to get it back. When you
 override `req.Host`, `server.address` and `server.port` follow it, on the span
 too. `url.full` keeps the query with the `RedactedQueryParams()` values
-`REDACTED`.
+`REDACTED`, at most 2048 bytes of it: one last `REDACTED` stands for the parameters
+that do not fit, and a fragment above 2048 bytes is `#REDACTED` (A69). The request
+itself is not changed.
 
 ### gRPC (stats handlers)
 
@@ -870,7 +893,8 @@ go/
 ├── httpclient.go      # the RoundTripper NewHTTPTransport returns
 ├── httpoptin.go       # HTTP opt-in metrics: order of the switches
 ├── parentprovider.go  # which TracerProvider starts an HTTP span (A67)
-├── urlredact.go       # query redaction of url.full and url.query
+├── urlredact.go       # query redaction of url.full and url.query, and their bound
+├── httppanic.go       # an HTTP handler that panics (A68)
 ├── diag.go            # stderr diagnostics logger, redaction, warn-once
 ├── instrumentation.go # pointer to the ext/ modules
 ├── doc.go             # package documentation

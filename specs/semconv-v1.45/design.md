@@ -1428,10 +1428,10 @@ unless they start with `go/`.
      that uses a secret as a well-formed parameter *name* with a value still
      exports that name. *Added 2026-12-07 (r5.1):* the text of a panic is not covered
      either: the SDK writes it in the span's exception event, and an error that quotes the
-     URL takes the query there (as before v0.73.0; a separate task). **Size:** the result
+     URL takes the query there (as before v0.73.0; a separate task). *Corrected 2026-12-09 (contract task A68):* the helper now recovers, keeps the type on the span and writes the text to a correlated record. **Size:** the result
      has at most 2048 bytes (`maxServerQuery`), cut only between two parts, with one last
      `REDACTED` for the rest, which is not read. Each part gives at least nine bytes, so
-     this bounds the work too. Client `url.full` is not bounded: the application chooses
+     this bounds the work too. Client `url.full` is not bounded *(corrected 2026-12-09, contract task A69: it is, at the same 2048 bytes, in every language)*: the application chooses
      the URL, and it was the same before (measured: 1 MB of `sig=&` gives 2.7 MB, by
      otelhttp's own redaction). Rewriting before the SDK's `Start` means samplers
      and processors never see the raw text either; adding a second attribute

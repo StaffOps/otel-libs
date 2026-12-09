@@ -78,14 +78,15 @@ type serverTracer struct {
 	opts []trace.TracerOption
 }
 
-// Start returns the provider's own span, so sdktrace.ReadOnlySpan assertions
-// hold. otelhttp v0.73.0 passes url.query as a start attribute (handler.go
-// serveHTTP, RequestTraceAttrs): it is rewritten before the SDK's Start, so
-// samplers and processors never see the raw query.
+// Start returns the provider's own span in the context, so sdktrace.ReadOnlySpan
+// assertions hold, and to otelhttp a serverSpan. otelhttp v0.73.0 passes url.query
+// as a start attribute (handler.go serveHTTP, RequestTraceAttrs): it is rewritten
+// before the SDK's Start, so samplers and processors never see the raw query.
 func (t serverTracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
 	tp, ok := ctx.Value(serverProviderKey{}).(trace.TracerProvider)
 	if !ok {
 		tp = otel.GetTracerProvider()
 	}
-	return tp.Tracer(t.name, t.opts...).Start(ctx, name, redactServerStart(opts)...)
+	ctx, span := tp.Tracer(t.name, t.opts...).Start(ctx, name, redactServerStart(opts)...)
+	return ctx, serverSpan{span}
 }

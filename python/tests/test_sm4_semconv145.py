@@ -288,8 +288,20 @@ def test_server_status_is_what_the_peer_receives(grpc_env, opt_in, request_, sta
     code, spans = grpc_env(opt_in).unary(request_)
     assert code == status
     assert spans["SERVER"].attributes["rpc.status_code"] == spans["CLIENT"].attributes["rpc.status_code"] == status
+    failed = status in _SERVER_ERRORS
+    assert (spans["SERVER"].status.status_code is StatusCode.ERROR) is failed
+    assert spans["SERVER"].attributes.get("error.type") == (status if failed else None)
 
 
+def test_server_error_follows_the_call_not_the_applications_attribute(grpc_env):
+    """A68: the handler wrote rpc.status_code=NOT_FOUND itself and raised: the call ended UNKNOWN."""
+    code, spans = grpc_env().unary(b"attribute_raise")
+    server = spans["SERVER"]
+    assert code == "UNKNOWN" and server.attributes["rpc.status_code"] == "NOT_FOUND"
+    assert server.status.status_code is StatusCode.ERROR and server.attributes["error.type"] == "UNKNOWN"
+
+
+_SERVER_ERRORS = ("UNKNOWN", "DEADLINE_EXCEEDED", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS")
 SHAPES = ("unary_unary", "stream_unary", "unary_stream", "stream_stream")
 
 
@@ -310,6 +322,11 @@ def _check_shape(exporter_spans, records, label, received, key):
     (server,) = [s for s in exporter_spans if s.kind is SpanKind.SERVER]
     want = received if key else None
     assert server.attributes.get("rpc.status_code") == want, (label, received)
+    # D16, A68: ERROR with the code name for a server-error code, however the handler failed.
+    failed = want in _SERVER_ERRORS
+    assert (server.status.status_code is StatusCode.ERROR) is failed, (label, received)
+    assert server.attributes.get("error.type") == (want if failed else None), (label, received)
+    assert server.status.description is None, label
     for record in records:
         assert vars(record)["rpc.status_code"] == want, label
 

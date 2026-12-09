@@ -57,7 +57,8 @@ from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from staffops_otel_helper._diag import warn_once_per_process
 from staffops_otel_helper._failure import emit_exception_record, error_type, exception_attributes, is_cancellation
-from staffops_otel_helper._grpc_status import CALL, LEGACY_STATUS_CODE, PREPARED, STATUS_CODE, grpc_status_name
+from staffops_otel_helper._grpc_status import (CALL, GRPC_SERVER_ERROR_NAMES, LEGACY_STATUS_CODE, PREPARED, STATUS_CODE,
+                                                grpc_status_name)
 from staffops_otel_helper._spans import own_span
 
 _log = logging.getLogger("staffops_otel_helper._exception_detail")
@@ -76,9 +77,6 @@ RECORD_KEYS = ("error.type", "http.request.method", "http.route", "http.response
                "http.status_code", "rpc.system", "rpc.system.name", "rpc.service", "rpc.method",
                STATUS_CODE, LEGACY_STATUS_CODE, "rpc.response.status_code")
 _RECORDED = frozenset(RECORD_KEYS)
-#: The gRPC codes the semantic conventions count as server errors (D16): a server record only for these.
-GRPC_SERVER_ERROR_NAMES = frozenset({"UNKNOWN", "DEADLINE_EXCEEDED", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE",
-                                     "DATA_LOSS"})
 _HTTP_STATUS_KEYS = ("http.response.status_code", "http.status_code")
 #: Instance attribute of an HTTP server span: called with the response status by the patched
 #: ``opentelemetry.instrumentation.asgi.set_status_code`` (also for an unsampled span).

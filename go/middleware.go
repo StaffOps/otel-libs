@@ -30,9 +30,14 @@ import (
 // it added to the otelhttp Labeler, then the status code. The status is read
 // as otelhttp reads it: the first WriteHeader (1xx other than 101 ignored),
 // an implicit 200 on the first Write or Flush, 200 when the handler writes
-// nothing; a ReadFrom (io.Copy) sends 200 with its first byte. A panicking
-// handler gets no error.type. The writer the handler receives keeps the optional interfaces
-// of the server's (http.Flusher, http.Hijacker, io.ReaderFrom, http.Pusher).
+// nothing; a ReadFrom (io.Copy) sends 200 with its first byte. The writer the
+// handler receives keeps the optional interfaces of the server's (http.Flusher,
+// http.Hijacker, io.ReaderFrom, http.Pusher).
+//
+// A handler that panics makes its span ERROR, with error.type and an exception
+// event that has the type only, and writes one ERROR record with the message and
+// the stack, sampled or not (A68). The panic goes on with the same value.
+// http.ErrAbortHandler and a cancellation are not failures.
 //
 // The server span comes from the TracerProvider of the span already in the
 // request context when it has a real one, else from the global provider. An
@@ -42,7 +47,8 @@ import (
 //
 // url.query holds the parameter names only: every value is written as
 // REDACTED, and a part that may hide a value in its name is REDACTED as a
-// whole, before a sampler or a span processor sees it (redactServerQuery).
+// whole, before a sampler or a span processor sees it (redactServerQuery). It has
+// at most 2048 bytes: one last REDACTED stands for the parameters that do not fit.
 // The server spans of an application's own otelhttp.NewHandler are not
 // covered: otelhttp v0.73.0 redacts five parameter names and exports every
 // other value.
@@ -61,8 +67,8 @@ func NewHTTPHandler(handler http.Handler, operation string) http.Handler {
 // ignored) get no client span and no client metric (otelhttp filter).
 // The values of the RedactedQueryParams() (request signatures, credentials,
 // session tokens: a presigned S3 URL) are written as REDACTED in url.full
-// (contract D1 "URL query redaction", A28). Server spans are stricter: see
-// NewHTTPHandler.
+// (contract D1 "URL query redaction", A28), and the query has at most 2048 bytes
+// there (A69). Server spans are stricter: see NewHTTPHandler.
 //
 // The client span comes from the TracerProvider of the span in the request
 // context when it has a real one, else from the global provider: a context

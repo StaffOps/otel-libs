@@ -1805,6 +1805,15 @@ OpenTelemetry HttpClient switch (`OTEL_DOTNET_EXPERIMENTAL_HTTPCLIENT_DISABLE_UR
 has no effect there: only the runtime's `DOTNET_SYSTEM_NET_HTTP_DISABLEURIREDACTION`
 (or the `System.Net.Http.DisableUriRedaction` switch) turns it off.
 
+A recorded query has at most **2048 bytes**, without its `?` (the same in Go, Python
+and Node.js; contract A69): one last `REDACTED` stands for the parameters that do not
+fit, so the cut is never inside a parameter: `?a=Redacted&b=Redacted&…&REDACTED`. A
+shorter one is recorded as before, and a fragment above 2048 bytes is `#REDACTED`.
+Without this, upstream's `Redacted` for each empty value lets a client make spans so large that
+the Collector refuses the export with other spans in it. The helper's processor cuts the
+text upstream wrote, so an exporter you add **before** `AddOtelHelper` still gets the
+long one. `HttpContext.Request.QueryString` is not changed, and the path is not cut.
+
 The redaction is on the span attributes `url.full`, `http.url`, `url.query`
 and `http.target` only, also when the value is a `Uri` or another object (its
 text is redacted and written back as a string; fix round 1). It is not a

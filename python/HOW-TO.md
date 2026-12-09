@@ -133,6 +133,21 @@ only, so the helper sets it for the duration of setup and restores it: clients
 instrumented later with `HTTPXClientInstrumentor.instrument_client()` do not get
 the health exclusion. Every other call carries `traceparent` automatically.
 
+### Query strings on spans
+
+The values of `sig`, `Signature`, `AWSAccessKeyId`, `X-Goog-Signature`,
+`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `access_token`,
+`X-Goog-Credential` and `GoogleAccessId` are written as `REDACTED` in `url.full` and
+`url.query` (and in `http.url` and `http.target` when the older keys are on). Every other
+value is recorded as sent: do not put secrets in query strings.
+
+A recorded query has at most **2048 bytes** (the same in Go, Node.js and .NET; task
+A69): one last `REDACTED` stands for the parameters that do not fit, so the cut is
+never inside a parameter. A shorter one is recorded as before. A fragment above 2048
+bytes is `#REDACTED`. Without this a client could send short values that redaction
+makes longer, until the Collector refuses the export with other spans in it. Your handler
+and the server you call get the whole query. The path is not cut.
+
 ### HTTP and gRPC exception detail (task A37)
 
 The spans of the instrumentations the helper turns on never carry an error's
@@ -338,19 +353,16 @@ add_MyServiceServicer_to_server(MyServicer(), server)
     read from contrib `_aio_client.py`, not covered by a test).
     aio **streaming-response** calls (unary-stream, stream-stream) end the
     span on any exception, so they get `_OTHER` as sync calls do.
-  - SERVER spans: contrib marks a server span ERROR only for `UNKNOWN`,
+  - SERVER spans: only `UNKNOWN`,
     `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE` and
-    `DATA_LOSS` (semconv server rule), so only those get `error.type`; a
+    `DATA_LOSS` are ERROR (semconv server rule), so only those get `error.type`.
+    A handler that **raises** is `UNKNOWN` and one that calls
+    `context.abort_with_status` has that code: contrib leaves both spans Unset, the
+    helper marks them (task A68; contrib's `rpc.grpc.status_code` stays `0`). A
     handler that aborts with `NOT_FOUND` leaves the SERVER span Unset with
     no `error.type` while the CLIENT span carries `NOT_FOUND`.
   - A value already on the span (your handler's
     `trace.get_current_span().set_attribute("error.type", ...)`) is kept.
-  - **Known gap:** a server handler that **raises** (instead of calling
-    `context.abort` / `set_code`), or calls `context.abort_with_status`, leaves
-    the SERVER span Unset (`rpc.grpc.status_code=0` after a raise, no
-    `error.type`); find it with `rpc.status_code` (`UNKNOWN`). Go marks the
-    server span ERROR + `UNKNOWN`. The exception event of a raising handler and
-    the correlated record are still written.
   - Only the helper's own instrumentation is covered: if other code
     instrumented gRPC before `setup_telemetry()`, its spans keep contrib's
     attributes (no `error.type`, no v1.45 keys).

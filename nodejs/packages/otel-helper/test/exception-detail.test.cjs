@@ -441,3 +441,139 @@ test('A37 real grpc-js: server error text leaves no description and no grpc.erro
   for (const s of ours.filter((x) => x.kind === CLIENT)) assert.equal(bySpan[s.spanContext().spanId], undefined, `client ${s.name}`);
   assert.equal(out.length, 1, JSON.stringify(out.map((r) => r.msg)));
 });
+
+// ── A68: a handler that throws (design D15, amendment 2026-12-09) ───────
+
+test('A68 real grpc-js: a handler that throws ends its span ERROR UNKNOWN with the type, one record has the message and stack, in the four shapes, sampled or not', async () => {
+  for (const sampler of [undefined, 'always_off']) {
+    const lines = [];
+    testing.setDiagnosticSink((line) => lines.push(line));
+    setup(sampler === undefined ? {} : { OTEL_TRACES_SAMPLER: sampler });
+    const grpc = require('@grpc/grpc-js');
+    const identity = (b) => b;
+    const thrown = [];
+    const raise = () => {
+      const err = Object.assign(new RangeError(`order ${SECRET}`), { code: grpc.status.NOT_FOUND }); // grpc-js sends UNKNOWN all the same
+      thrown.push(err);
+      throw err;
+    };
+    const late = [];
+    const handlers = {
+      Unary: [false, false, raise],
+      ClientStream: [true, false, raise],
+      ServerStream: [false, true, raise],
+      Bidi: [true, true, raise],
+      Late: [false, false, (_c, cb) => { late.push(() => cb(null, Buffer.from([1]))); raise(); }],
+      LateStream: [false, true, (c) => { late.push(() => c.end()); raise(); }],
+      Abort: [false, false, () => { throw new DOMException(SECRET, 'AbortError'); }],
+      Text: [false, false, () => { throw `text ${SECRET}`; }],
+      Answered: [false, false, (_c, cb) => { cb(null, Buffer.from([1])); raise(); }],
+    };
+    const service = {};
+    for (const [name, [requestStream, responseStream]] of Object.entries(handlers)) {
+      service[name] = { path: `/a68.v1.Svc/${name}`, requestStream, responseStream, requestSerialize: identity, requestDeserialize: identity, responseSerialize: identity, responseDeserialize: identity };
+    }
+    const server = new grpc.Server();
+    server.addService(service, Object.fromEntries(Object.entries(handlers).map(([name, [, , h]]) => [name, h])));
+    const port = await new Promise((resolve, reject) => server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (err, p) => (err ? reject(err) : resolve(p))));
+    const client = new (grpc.makeClientConstructor(service, 'Svc'))(`127.0.0.1:${port}`, grpc.credentials.createInsecure());
+    const call = (name) => new Promise((resolve) => {
+      const [requestStream, responseStream] = handlers[name];
+      const c = client[name](...(requestStream ? [] : [Buffer.alloc(0)]), ...(responseStream ? [] : [() => undefined]));
+      c.on('status', (s) => resolve(s.code));
+      if (responseStream) c.on('data', () => undefined).on('error', () => undefined);
+      if (requestStream) c.end();
+    });
+    try {
+      for (const name of Object.keys(handlers)) {
+        let code;
+        const written = await records(async () => {
+          code = await call(name);
+          for (const f of late.splice(0)) f(); // the handler goes on after it threw
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+        const answered = name === 'Answered';
+        assert.equal(code, grpc.status.UNKNOWN, name); // Answered: grpc-js sends UNKNOWN, but the span has ended (HOW-TO section 3)
+        const spans = exporter.getFinishedSpans().filter((s) => s.kind === SERVER && s.name === `a68.v1.Svc/${name}`);
+        assert.equal(spans.length, sampler === undefined ? 1 : 0, name);
+        const type = { Abort: 'AbortError', Text: 'Error' }[name] ?? 'RangeError';
+        for (const span of spans) {
+          assertNoDetail(span);
+          assert.deepEqual(span.status, { code: answered ? UNSET : ERROR }, name);
+          assert.equal(span.attributes['rpc.status_code'], answered ? 'OK' : 'UNKNOWN', name);
+          assert.equal(span.attributes['error.type'], answered ? undefined : 'UNKNOWN', name);
+          assert.deepEqual(span.events.map((e) => [e.name, e.attributes]), answered ? [] : [['exception', { 'exception.type': type }]], name);
+        }
+        if (answered || name === 'Abort') {
+          assert.deepEqual(written, [], name);
+          continue;
+        }
+        assert.equal(written.length, 1, name);
+        const [r] = written;
+        assert.deepEqual([r.msg, r['exception.message'], r['exception.type'], r['error.type'], r['rpc.status_code']], [...Array(2).fill(`${name === 'Text' ? 'text' : 'order'} ${SECRET}`), type, 'UNKNOWN', 'UNKNOWN'], name);
+        if (name !== 'Text') assert.equal(r['exception.stacktrace'], thrown.at(-1).stack, name);
+        for (const span of spans) assert.equal(r.span_id, span.spanContext().spanId, name);
+      }
+      assert.deepEqual(lines.filter((l) => /span/i.test(l)), [], 'nothing is written to a span that has ended');
+    } finally {
+      client.close();
+      server.forceShutdown();
+      await helper.shutdown();
+      testing.reset();
+      testing.setDiagnosticSink(() => undefined);
+      delete process.env.OTEL_TRACES_SAMPLER;
+    }
+  }
+});
+
+test('A68 a failure of the helper while it ends such a span never replaces the handler\'s exception', () => {
+  setup();
+  const lines = [];
+  testing.setDiagnosticSink((line) => lines.push(line));
+  const { GrpcCall, CALLS } = require('../dist/internal/grpc-call.js');
+  const provider = new TracerProvider({ spanProcessors: [] });
+  const span = detail.exceptionDetailTracerProvider(provider, '@opentelemetry/instrumentation-grpc').getTracer('t').startSpan('s/M', { kind: SERVER });
+  const call = CALLS.get(span);
+  assert.ok(call instanceof GrpcCall);
+  call.answer = () => { throw new RangeError(SECRET); };
+  call.threw(new Error(SECRET));
+  assert.ok(lines.some((l) => l.includes('a handler that threw') && l.includes('RangeError')), lines.join('\n'));
+  assert.ok(!lines.join('\n').includes(SECRET));
+  // ERROR only for the server-error codes, also without the helper's span processors (a foreign provider).
+  const ex = new InMemorySpanExporter();
+  const foreign = detail.exceptionDetailTracerProvider(new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: ex })] }), '@opentelemetry/instrumentation-grpc').getTracer('t');
+  for (const code of [5, 13]) {
+    const s = foreign.startSpan('s/M', { kind: SERVER });
+    CALLS.get(s).answer({ code });
+    s.end();
+  }
+  assert.deepEqual(ex.getFinishedSpans().map((s) => s.status.code), [UNSET, ERROR]);
+});
+
+test('A68 node:http: a request listener that throws keeps the type on the span and writes one record', async () => {
+  setup();
+  const boom = new TypeError(`listener ${SECRET}`);
+  const server = http.createServer(() => { throw boom; });
+  const caught = new Promise((resolve) => {
+    const others = process.listeners('uncaughtException');
+    process.removeAllListeners('uncaughtException');
+    process.once('uncaughtException', (err) => {
+      for (const l of others) process.on('uncaughtException', l);
+      resolve(err);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const written = await records(async () => {
+    const req = http.get({ host: '127.0.0.1', port: server.address().port, path: `/x?token=${SECRET}`, agent: false });
+    req.on('error', () => undefined);
+    assert.equal(await caught, boom, 'the same error goes on');
+    req.destroy();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  const [span] = exporter.getFinishedSpans().filter((s) => s.kind === SERVER);
+  assert.deepEqual(span.status, { code: ERROR });
+  assert.equal(span.attributes['error.type'], 'TypeError');
+  assert.deepEqual(span.events.map((e) => e.attributes), [{ 'exception.type': 'TypeError' }]);
+  assert.deepEqual(written.map((r) => [r.msg, r['exception.type'], r['error.type'], r['exception.stacktrace'], r.span_id]), [[boom.message, 'TypeError', 'TypeError', boom.stack, span.spanContext().spanId]]);
+});

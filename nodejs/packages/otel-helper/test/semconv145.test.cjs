@@ -227,12 +227,11 @@ for (const [value, method, older] of [[undefined, (m) => m, true], ['http,rpc', 
           else for (const key of OLDER) assert.ok(!(key in a), `${label} ${key}`);
           assert.equal(a['grpc.error_message'], undefined, label);
         }
-        // D16: the same status and error.type in every mode (a callback error without a code stays Unset, upstream).
+        // D16: the same status and error.type in every mode (a callback error without a code too, A68).
         const server = spans.server;
         const serverError = ['UNKNOWN', 'INTERNAL', 'UNAVAILABLE', 'DATA_LOSS'].includes(received);
-        const codeless = name === 'NoCode' || name === 'ClientStreamNoCode';
-        assert.equal(server.status.code, serverError && !codeless ? ERROR : UNSET, name);
-        assert.equal(server.attributes['error.type'], serverError && !codeless ? received : undefined, name);
+        assert.deepEqual(server.status, { code: serverError ? ERROR : UNSET }, name);
+        assert.equal(server.attributes['error.type'], serverError ? received : undefined, name);
         assert.equal(spans.client.status.code, received === 'OK' ? UNSET : ERROR, name);
         assert.equal(spans.client.attributes['error.type'], received === 'OK' ? undefined : received === '17' ? '_OTHER' : received, name);
         // ADR-014: one record per failed server call, with the status of the span; no detail lost, none twice.
@@ -245,7 +244,7 @@ for (const [value, method, older] of [[undefined, (m) => m, true], ['http,rpc', 
   });
 }
 
-test('SV2 documented differences (HOW-TO section 3): deadline, cancel, a response that does not serialize, a handler that throws', async () => {
+test('SV2 documented differences (HOW-TO section 3): deadline, cancel, a response that does not serialize', async () => {
   setup();
   // No step depends on the speed of the machine: the client cancels once the handler runs, and the handler answers once the client has its status.
   let entered;
@@ -265,7 +264,6 @@ test('SV2 documented differences (HOW-TO section 3): deadline, cancel, a respons
     StreamEndsOnCancel: [false, true, stream((c) => c.end())],
     StreamIgnoresCancel: [false, true, stream(() => undefined)],
     BadResponse: [false, false, (_c, cb) => cb(null, ONE), () => { throw new Error('cannot serialize'); }],
-    Throws: [false, false, () => { throw fail({ code: 13 }); }],
   });
   const want = {
     Slow: ['OK', 'DEADLINE_EXCEEDED'],
@@ -273,7 +271,6 @@ test('SV2 documented differences (HOW-TO section 3): deadline, cancel, a respons
     StreamEndsOnCancel: ['OK', 'CANCELLED'],
     StreamIgnoresCancel: ['no span', 'CANCELLED'],
     BadResponse: ['OK', 'INTERNAL'],
-    Throws: ['no span', 'UNKNOWN'],
   };
   /** One call; `reached`: whether its handler ran before the client had its status. */
   const run = async (name, deadline) => {

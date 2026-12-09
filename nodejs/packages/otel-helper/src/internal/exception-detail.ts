@@ -16,7 +16,8 @@
  *   span's context, **only for a failed span** (R1): HTTP and express — the
  *   span was set ERROR, and for express the error carries no 4xx
  *   `status` / `statusCode`; gRPC — the status is one of the six
- *   server-error ones, `UNKNOWN` for a handler that failed without a code.
+ *   server-error ones, `UNKNOWN` for a handler that failed without a code or
+ *   threw (task A68).
  *   The first recorded exception's message, type and stack
  *   (else the dropped description, or instrumentation-grpc's
  *   `grpc.error_message` / `grpc.error_name`, without a stack), a
@@ -155,6 +156,7 @@ export function applyExceptionDetail(started: Span, server: ServerKind | undefin
   let cancelled = false;
   let written = false;
   let ended = false;
+  let threw = false;
   try {
     const setStatus = span.setStatus.bind(span);
     const setAttribute = span.setAttribute.bind(span);
@@ -191,11 +193,16 @@ export function applyExceptionDetail(started: Span, server: ServerKind | undefin
       return failure === undefined ? '_OTHER' : errorTypeOf(failure.error);
     };
 
-    /** The status of the call is a fact of the call: it replaces a value the application wrote. */
+    /**
+     * The status of the call is a fact of the call: it replaces a value the application wrote, and makes a server
+     * span ERROR (D16) where instrumentation-grpc sets nothing: a callback error without a code, a handler that threw.
+     */
     const writeStatus = (): void => {
       try {
         const status = call?.status();
-        if (status !== undefined) setAttribute(ATTR_RPC_STATUS_CODE, status);
+        if (status === undefined) return;
+        setAttribute(ATTR_RPC_STATUS_CODE, status);
+        if (server === 'grpc' && !errored && GRPC_SERVER_ERROR_NAMES.has(status)) setStatus({ code: SpanStatusCode.ERROR });
       } catch (err) {
         internalFailure('write rpc.status_code', err);
       }
@@ -225,6 +232,7 @@ export function applyExceptionDetail(started: Span, server: ServerKind | undefin
     };
 
     span.setStatus = (status: SpanStatus): Span => {
+      if (threw) return span;
       if (status.code !== SpanStatusCode.ERROR) {
         setStatus(status);
         return span;
@@ -247,6 +255,7 @@ export function applyExceptionDetail(started: Span, server: ServerKind | undefin
     };
     // Attribute by attribute: the SDK's setAttributes would call the setAttribute assigned here again.
     const record = (attributes: Attributes): Span => {
+      if (threw) return span;
       for (const [key, value] of Object.entries(rpcKeys(call, attributes))) {
         if (key === GRPC_ERROR_MESSAGE) {
           const text = scalar(value);
@@ -262,6 +271,7 @@ export function applyExceptionDetail(started: Span, server: ServerKind | undefin
     span.setAttribute = (key: string, value: Parameters<Span['setAttribute']>[1]): Span => record({ [key]: value });
     span.setAttributes = record;
     span.end = (endTime?: Parameters<Span['end']>[0]): void => {
+      if (threw) return;
       if (!ended) writeStatus();
       ended = true;
       write();
@@ -269,6 +279,19 @@ export function applyExceptionDetail(started: Span, server: ServerKind | undefin
       failure = undefined;
       end(endTime);
     };
+    if (call !== undefined && server === 'grpc') {
+      call.threw = (error) => {
+        if (ended) return; // it had already answered
+        try {
+          call.answer({}); // an error without a code: UNKNOWN, what grpc-js sends whatever the error's own code
+          span.recordException(error as Parameters<Span['recordException']>[0]);
+          span.end();
+        } catch (err) {
+          internalFailure('end the span of a handler that threw', err);
+        }
+        threw = true; // what the handler still does with the call (a later callback or end()) comes after the span
+      };
+    }
   } catch {
     // A frozen span: left as it is.
   }

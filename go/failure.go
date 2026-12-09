@@ -142,16 +142,25 @@ type failure struct {
 // failSpan applies the rule to the span of a WithSpan call for a returned
 // error or a recovered panic value; a cancellation leaves the span alone.
 func failSpan(ctx context.Context, span trace.Span, value any) {
-	var f failure
-	if err, ok := value.(error); ok {
-		if guardedEqual(err, http.ErrAbortHandler) || isCancellation(err) {
-			return
-		}
-		f = describeError(err)
-	} else {
-		f = failure{typ: fmt.Sprintf("%T", value), message: fmt.Sprint(value)}
+	if !isAbort(value) {
+		applyFailure(ctx, span, describeValue(value))
 	}
-	applyFailure(ctx, span, f)
+}
+
+// isAbort reports whether a returned error or a panic value is a cancellation:
+// http.ErrAbortHandler itself, or isCancellation.
+func isAbort(value any) bool {
+	err, ok := value.(error)
+	return ok && (guardedEqual(err, http.ErrAbortHandler) || isCancellation(err))
+}
+
+// describeValue is describeError for an error, else the type and the text of a
+// panic value.
+func describeValue(value any) failure {
+	if err, ok := value.(error); ok {
+		return describeError(err)
+	}
+	return failure{typ: fmt.Sprintf("%T", value), message: fmt.Sprint(value)}
 }
 
 // applyFailure marks span and emits the record.
@@ -211,6 +220,8 @@ var helperFrames = map[string]bool{
 	helperFramePrefix + "WithSpan":          true,
 	// The instrumentation path (exclog.go): the hook and the span wrapper.
 	helperFramePrefix + "emitInstrumentationException": true,
+	// A panicking HTTP handler (httppanic.go).
+	helperFramePrefix + "recordHandlerPanic": true,
 }
 
 // maxFailureStackBytes caps exception.stacktrace. debug.Stack already keeps
@@ -233,8 +244,8 @@ func failureStack() string {
 //   - the leading run of marking frames (debug.Stack, failureStack, ...,
 //     RecordFailure, WithSpan and its closures): for a returned error the
 //     first frame is the caller of WithSpan or RecordFailure;
-//   - then, for a panic re-raised by inner WithSpan calls, each leading
-//     "panic(...)" + WithSpan-closure pair (the inner re-panic), so every
+//   - then, for a panic re-raised by inner WithSpan calls or HTTP handlers, each
+//     leading "panic(...)" + closure pair (the inner re-panic), so every
 //     layer's record starts at the original "panic(...)" frame followed by
 //     the panic site.
 //
@@ -331,10 +342,13 @@ func isHelperFrame(line string) bool {
 }
 
 // isHelperClosure reports whether a function line names a closure of
-// WithSpan, in any naming the compiler uses ("WithSpan.func1",
-// "WithSpan.func1.1", "WithSpan.1").
+// WithSpan or of the HTTP handler, in any naming the compiler uses
+// ("WithSpan.func1", "WithSpan.func1.1", "WithSpan.1"): the two that recover a
+// panic and raise it again.
 func isHelperClosure(line string) bool {
-	return strings.HasPrefix(frameName(line), helperFramePrefix+"WithSpan.")
+	name := frameName(line)
+	return strings.HasPrefix(name, helperFramePrefix+"WithSpan.") ||
+		strings.HasPrefix(name, helperFramePrefix+"httpErrorTypeHandler.ServeHTTP.")
 }
 
 // describeError returns the type and message of err.

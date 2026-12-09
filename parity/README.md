@@ -433,7 +433,8 @@ docker compose -f testing/docker-compose.yml run --rm -e PARITY_ONLY=export.grpc
 Redis span names and `db.operation.name`; AWS span names, kinds, RPC modes and
 attribute values (`messaging.system`, its v1.45 name `messaging.system.name`,
 `db.system.name`, `server.*`); URL query
-redaction. The fixture has no Redis, AWS or HTTP-client kind, so these stay
+redaction of client spans and the exact text on server spans (the bound of A69 is in
+`http.server_url_query_bounded`); a handler that panics or throws (A68). The fixture has no Redis, AWS or HTTP-client kind, so these stay
 unit- and opt-in-package tests per language (a future `aws_call` / `redis_call`
 kind backed by fakes would close it).
 

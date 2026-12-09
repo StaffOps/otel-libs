@@ -48,44 +48,89 @@ func isRedactedParam(name string) bool {
 	return false
 }
 
+// maxQuery bounds the query of a url.query or url.full attribute, in bytes
+// (contract design D1, amendment 2026-12-09, task A69; the same in every
+// language). Redaction makes a short value longer ("&" becomes "REDACTED&"), and
+// the query can come from a client: without a bound one request of net/http's
+// default 1 MB of headers gives a 9 MB attribute, which a receiver refuses
+// together with the whole batch.
+const maxQuery = 2048
+
+const redacted = "REDACTED"
+
+// boundQuery is raw with each part between "&" replaced by rewrite(part), at
+// most maxQuery bytes long: one last REDACTED stands for the parts that do not
+// fit, which are not read. A result that fits is written whole, so the cut is
+// never inside a parameter and a second pass changes nothing.
+func boundQuery(raw string, rewrite func(part string) string) string {
+	const closing = "&" + redacted
+	var b strings.Builder
+	cut := -1 // the length up to the last part that leaves room for closing
+	for first, more := true, true; more; first = false {
+		var part string
+		part, raw, more = strings.Cut(raw, "&")
+		part = rewrite(part)
+		if !first {
+			b.WriteByte('&')
+		}
+		if b.Len()+len(part) > maxQuery {
+			if cut < 0 {
+				return redacted
+			}
+			return b.String()[:cut] + closing
+		}
+		b.WriteString(part)
+		if b.Len()+len(closing) <= maxQuery {
+			cut = b.Len()
+		}
+	}
+	return b.String()
+}
+
 // redactQuery replaces the value of each redactedQueryParams parameter in a
 // raw query, keeping every other byte as written (no re-encoding, no
-// reordering); a listed name without "=" has no value and is kept as is.
+// reordering); a listed name without "=" has no value and is kept as is. The
+// result is bounded (boundQuery).
 func redactQuery(raw string) string {
-	if raw == "" {
-		return raw
-	}
-	parts := strings.Split(raw, "&")
-	changed := false
-	for i, part := range parts {
+	return boundQuery(raw, func(part string) string {
 		key, _, hasValue := strings.Cut(part, "=")
+		if !hasValue {
+			return part
+		}
 		name, err := url.QueryUnescape(key)
 		if err != nil {
 			name = key
 		}
-		if hasValue && isRedactedParam(name) {
-			parts[i] = key + "=REDACTED"
-			changed = true
+		if isRedactedParam(name) {
+			return key + "=" + redacted
 		}
-	}
-	if !changed {
-		return raw
-	}
-	return strings.Join(parts, "&")
+		return part
+	})
 }
 
-// redactURLQuery is u with the redactedQueryParams values redacted in its query.
+// redactURLQuery is u with the redactedQueryParams values redacted in its
+// query, which is bounded, and its fragment bounded (boundFragment).
 func redactURLQuery(u string) string {
 	before, query, ok := strings.Cut(u, "?")
 	if !ok {
-		return u
+		return boundFragment(u)
 	}
 	query, fragment, hasFragment := strings.Cut(query, "#")
-	out := before + "?" + redactQuery(query)
+	out := boundFragment(before) + "?" + redactQuery(query)
 	if hasFragment {
-		out += "#" + fragment
+		out += boundFragment("#" + fragment)
 	}
 	return out
+}
+
+// boundFragment is s with a "#" fragment longer than maxQuery replaced by
+// REDACTED as a whole: net/http keeps a raw "#" of a request in the query, and a
+// proxy's URL then shows what is behind it as a fragment.
+func boundFragment(s string) string {
+	if i := strings.IndexByte(s, '#'); i >= 0 && len(s)-i-1 > maxQuery {
+		return s[:i+1] + redacted
+	}
+	return s
 }
 
 // redactingProvider hands otelhttp tracers whose spans redact url.full. It
@@ -149,16 +194,8 @@ func (s redactingSpan) SetAttributes(kv ...attribute.KeyValue) {
 	s.Span.SetAttributes(redactAttrs(kv)...)
 }
 
-// maxServerQuery bounds the url.query of a SERVER span, in bytes. The caller
-// controls the query, and redaction makes it longer ("&" becomes "REDACTED&"):
-// without a bound one request of net/http's default 1 MB of headers gives a
-// 9 MB attribute, which a receiver refuses together with the whole batch.
-const maxServerQuery = 2048
-
 // maxQueryParamName is the longest parameter name a SERVER span shows.
 const maxQueryParamName = 64
-
-const redacted = "REDACTED"
 
 // redactServerQuery is a received query without any parameter value
 // (specs/semconv-v1.45 design SV-D14 item 3): each part between "&" becomes
@@ -167,32 +204,15 @@ const redacted = "REDACTED"
 // a name that isQueryParamName refuses. A well-formed name is shown as it is:
 // a service that puts a secret in a parameter's name still exports it.
 //
-// The result has at most maxServerQuery bytes: it ends, between two parts, with
-// one REDACTED for everything that does not fit, which is not read.
+// The result is bounded (boundQuery).
 func redactServerQuery(raw string) string {
-	var b strings.Builder
-	for more := true; more; {
-		var part string
-		part, raw, more = strings.Cut(raw, "&")
+	return boundQuery(raw, func(part string) string {
 		name, value, _ := strings.Cut(part, "=")
 		if strings.Trim(value, "=") == "" || !isQueryParamName(name) {
-			name = ""
+			return redacted
 		}
-		if b.Len() > 0 {
-			b.WriteByte('&')
-		}
-		// Room for this part and the closing "&REDACTED".
-		if b.Len()+len(name)+2*(len(redacted)+1) > maxServerQuery {
-			b.WriteString(redacted)
-			break
-		}
-		if name != "" {
-			b.WriteString(name)
-			b.WriteByte('=')
-		}
-		b.WriteString(redacted)
-	}
-	return b.String()
+		return name + "=" + redacted
+	})
 }
 
 // isQueryParamName reports whether name, as received, can be shown: 1 to

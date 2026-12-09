@@ -127,8 +127,21 @@ To search traces by a value that is safe to export, set it yourself:
 `trace.SpanFromContext(r.Context()).SetAttributes(attribute.Int("page", page))`.
 A handler you wrap with `otelhttp.NewHandler`, or an older helper with otelhttp
 v0.73.0 or newer, does not have this protection: it exports every value except
-five known signature parameters. Do not put the request URL in a panic value or
-an error you record: that text is exported as you wrote it.
+five known signature parameters.
+
+A handler that panics makes its server span ERROR with the type of the value, and
+writes one ERROR record with the text and the stack
+([rules](README.md#newhttphandlerhandler-httphandler-operation-string-httphandler)).
+The panic goes on, so keep your recovery middleware, outside `NewHTTPHandler`:
+
+```go
+srv := recoverer(otelhelper.NewHTTPHandler(mux, "")) // recoverer answers 500
+```
+
+With the recovery inside, the helper sees only the 500 it answers: the span has
+`error.type=500`, and the text is in no record unless you call `RecordFailure`.
+`panic(http.ErrAbortHandler)` is an abort, not a failure. Do not put the request URL
+in a panic value or an error you record: that text is logged as you wrote it.
 
 ---
 
@@ -156,6 +169,10 @@ you add them while the request runs. An `error.type` there does not win over
 otelhttp's on a failure (since v0.73; use another key). otelhttp never modifies
 your Labeler, so reusing one across requests carries no status code from one to
 the next.
+
+`url.full` shows at most 2048 bytes of the query, cut between two parameters, with
+one last `REDACTED` for the rest. A reverse proxy can forward any query without
+making its spans too large for the Collector.
 
 `NewHTTPTransport` returns an `http.RoundTripper` (otelhttp v0.73 no longer
 exports a `Transport` type); `client.CloseIdleConnections()` reaches the

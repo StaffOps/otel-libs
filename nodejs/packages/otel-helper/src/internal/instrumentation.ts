@@ -57,6 +57,9 @@ import type { OtlpPlan } from './otlp';
 import { grpcNamingTracerProvider, normalizeHealthPath } from './tracing';
 import { exceptionDetailTracerProvider } from './exception-detail';
 import { keepTrailers } from './grpc-call';
+import { boundTracerProvider, REDACTED, REDACTED_QUERY_PARAMS, redactQuery, takeLongQuery } from './url-query';
+
+export { REDACTED_QUERY_PARAMS } from './url-query';
 
 /** `instrumentationName` of instrumentation-http. */
 const HTTP_INSTRUMENTATION = '@opentelemetry/instrumentation-http';
@@ -179,7 +182,11 @@ export function ignoreOutgoing(options: http.RequestOptions, exclusions: ClientE
 export interface UndiciRequestLike {
   readonly origin: string;
   readonly path: string;
+  readonly method?: string;
 }
+
+/** The methods instrumentation-undici 0.34 writes as they are, upper-cased (`getRequestMethod`); any other is `_OTHER`. */
+const UNDICI_KNOWN_METHODS: ReadonlySet<string> = new Set(['CONNECT', 'OPTIONS', 'HEAD', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'TRACE', 'QUERY']);
 
 /** instrumentation-undici `ignoreRequestHook` (`fetch`, undici): same rules as {@link ignoreOutgoing}. */
 export function ignoreUndici(request: UndiciRequestLike, exclusions: ClientExclusions): boolean {
@@ -194,43 +201,6 @@ export function ignoreUndici(request: UndiciRequestLike, exclusions: ClientExclu
 }
 
 /**
- * Query parameters whose values are written as `REDACTED` (contract D1 "URL
- * query redaction"): instrumentation-http's default (`internal-types.cjs`
- * DEFAULT_QUERY_STRINGS_TO_REDACT, 0.300: the first seven) plus, since A30
- * (2026-11-05), the OAuth 2.0 bearer token in a query (`access_token`, RFC
- * 6750 section 2.3) and the Google Cloud Storage signed-URL credential
- * (`X-Goog-Credential`, V4; `GoogleAccessId`, V2) — the same list in Go and
- * Python. Passed to instrumentation-http as `redactedQueryParams` (clients)
- * and `redactedQueryParamsServer` (`url.query` of server spans), and used by
- * the undici hook.
- */
-export const REDACTED_QUERY_PARAMS: readonly string[] = Object.freeze([
-  'sig',
-  'Signature',
-  'AWSAccessKeyId',
-  'X-Goog-Signature',
-  'X-Amz-Signature',
-  'X-Amz-Credential',
-  'X-Amz-Security-Token',
-  'access_token',
-  'X-Goog-Credential',
-  'GoogleAccessId',
-]);
-const REDACTED = 'REDACTED';
-
-/** A query string (no leading `?`) with the {@link REDACTED_QUERY_PARAMS} values replaced, as instrumentation-http does. */
-/**
- * Returned unchanged unless one of the names is present: re-serializing
- * through `URLSearchParams` would rewrite it (`flag` → `flag=`, `%20` → `+`).
- */
-function redactQuery(search: string): string {
-  const params = new URLSearchParams(search);
-  if (!REDACTED_QUERY_PARAMS.some((name) => params.has(name))) return search;
-  for (const name of REDACTED_QUERY_PARAMS) if (params.has(name)) params.set(name, REDACTED);
-  return params.toString();
-}
-
-/**
  * instrumentation-undici `startSpanHook`: the URL attributes it would write
  * unredacted (`url.full` with userinfo and every query value, `url.query`
  * with its leading `?`), rewritten as instrumentation-http writes them for
@@ -240,8 +210,11 @@ function redactQuery(search: string): string {
  * spans only). The query
  * in `url.full` is kept as written unless a name is redacted (`node:http`
  * re-serializes it): intentional, nothing is rewritten that need not be.
- * The hook's attributes override the instrumentation's. Never throws (an
- * empty result keeps upstream's).
+ * The query is bounded (`url-query.ts`). `http.request.method_original`,
+ * which instrumentation-undici 0.34 writes on every span (`undici.cjs:103`), is
+ * dropped when it equals `http.request.method` (semconv: only when it differs).
+ * The hook's attributes override the instrumentation's. Never throws (an empty
+ * result keeps upstream's).
  */
 export function undiciUrlAttributes(request: UndiciRequestLike): Record<string, string | undefined> {
   try {
@@ -251,7 +224,9 @@ export function undiciUrlAttributes(request: UndiciRequestLike): Record<string, 
     const full = `${url.protocol}//${auth}${url.host}${url.pathname}${query === undefined ? '' : `?${query}`}`;
     // No url.query on client spans: instrumentation-http sets it only on
     // incoming requests (utils.cjs:387-390) and Go writes none.
-    return { 'url.full': full, 'url.query': undefined };
+    const out: Record<string, string | undefined> = { 'url.full': full, 'url.query': undefined };
+    if (typeof request.method === 'string' && UNDICI_KNOWN_METHODS.has(request.method)) out['http.request.method_original'] = undefined;
+    return out;
   } catch {
     return {};
   }
@@ -321,6 +296,15 @@ export function createInstrumentations(): HelperInstrumentations {
         // The helper's list, upstream's default plus three names (A30); copies, as upstream mutates nothing but takes `string[]`.
         redactedQueryParams: [...REDACTED_QUERY_PARAMS],
         redactedQueryParamsServer: [...REDACTED_QUERY_PARAMS],
+        // No attributes of their own: a long query is taken off the URL until the span starts (A69).
+        startIncomingSpanHook: (req) => {
+          takeLongQuery(req as { url?: string }, 'url');
+          return {};
+        },
+        startOutgoingSpanHook: (options) => {
+          takeLongQuery(options, 'path');
+          return {};
+        },
       }),
     () =>
       new UndiciInstrumentation({
@@ -570,9 +554,10 @@ export function bindProviders(holder: HelperInstrumentations, tracerProvider: Tr
   for (const instrumentation of holder.instrumentations) {
     // HTTP, gRPC and express spans keep exception.type only; server spans write a correlated record (A37).
     // gRPC spans also get the semconv v1.45 RPC keys there (SM5).
-    const detail = exceptionDetailTracerProvider(tracerProvider, instrumentation.instrumentationName);
-    // instrumentation-grpc starts its spans under the semconv name (A30).
-    instrumentation.setTracerProvider(instrumentation.instrumentationName === GRPC_INSTRUMENTATION ? grpcNamingTracerProvider(detail) : detail);
+    const name = instrumentation.instrumentationName;
+    const detail = exceptionDetailTracerProvider(tracerProvider, name);
+    // instrumentation-grpc starts its spans under the semconv name (A30); instrumentation-http with a bounded query (A69).
+    instrumentation.setTracerProvider(name === GRPC_INSTRUMENTATION ? grpcNamingTracerProvider(detail) : name === HTTP_INSTRUMENTATION ? boundTracerProvider(detail) : detail);
     instrumentation.setMeterProvider(meterProvider);
   }
 }

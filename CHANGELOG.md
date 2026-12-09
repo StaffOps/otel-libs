@@ -2929,6 +2929,33 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **A server handler that panics or throws (task A68, 2026-12-09; ADR-014).**
+  - **Go `NewHTTPHandler`:** the panic's text is no longer on the server
+    span. The span is ERROR with `error.type` (the panic's type when no
+    response was sent) and an `exception` event with the type only. The
+    message and stack are in one correlated ERROR log record, sampled or not.
+    The panic goes on with the same value. `http.ErrAbortHandler` and a
+    cancellation are not failures.
+  - **Python gRPC:** a handler that raises, or calls `abort_with_status` with
+    a server-error code, now makes its SERVER span ERROR with `error.type`.
+  - **Node.js gRPC:** a handler that throws now gives a SERVER span (ERROR,
+    `UNKNOWN`) and one record, where there was neither. A callback error
+    without a `code` makes the span ERROR.
+  - **Error rates read from spans can rise.**
+- **A recorded URL query has at most 2048 bytes, in all four languages (task
+  A69, 2026-12-09).**
+  - **What is cut:** the query in `url.full` and `url.query` (and `http.url`,
+    `http.target`), between two parameters, with one last `REDACTED` for
+    the rest. A fragment above 2048 bytes is `#REDACTED`. Shorter queries are
+    unchanged.
+  - **Why:** short values grew when they were redacted or encoded, and one
+    client could make an export so large that the Collector refused it
+    together with other spans.
+  - **Node.js:** a 1 MB query no longer takes seconds of CPU on Node.js 24 and
+    26. The query text differs from Go, Python and .NET in five cases, because
+    Node.js writes it again through `URLSearchParams`; see `nodejs/HOW-TO.md`.
+  - **Node.js `fetch`:** client spans carry `http.request.method_original`
+    only when it differs from `http.request.method`.
 - **Redis and AWS error text moves from spans to a correlated log (tasks A52,
   A53, 2026-12-08; ADR-014).** Go `ext/otelredis`, Python `[redis]` and
   `[aws]`, Node.js `-redis` and `-aws`.
@@ -5925,7 +5952,7 @@ Unsupported instrumentation versions, task A10 (P18):
 - **Parity groundwork for semconv v1.45 (2026-12-07, SM0, SM1).** No library
   behavior changes.
   - Expect keys `server_span_attrs`, `client_span_attrs` and
-    `resource_schema_url` in the four runners, and six cases (402 in total).
+    `resource_schema_url` in the four runners, and six cases (402 in total; 403 since A69).
     Five cover the 1.45.0 schema URL and the gRPC keys and are
     `xfail:SM2`–`xfail:SM6` until each language lands;
     `http.server_url_query_redacted` passes in all four.
