@@ -90,7 +90,7 @@ public class UrlQueryBoundTests
             ($"https://h/p#{hostile}?sig=s", "https://h/p#REDACTED?sig=REDACTED"),
             ("https://h/#/cb?access_token=t", "https://h/#/cb?access_token=REDACTED"),
             ($"https://h/p?a=1#{hostile[..Max]}", $"https://h/p?a=1#{hostile[..Max]}"),
-            ($"https://h/{hostile}?a=1", $"https://h/{hostile}?a=1"), // the path is not bounded
+            ($"https://h/{hostile}?a=1", "https://h/REDACTED?a=1"), // one path segment above 2048 bytes (A71)
             ($"https://h/p?{new string('a', 3000)}", "https://h/p?REDACTED"),
         })
         {

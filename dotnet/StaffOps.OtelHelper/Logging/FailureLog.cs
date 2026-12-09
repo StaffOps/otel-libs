@@ -42,6 +42,9 @@ namespace StaffOps.OtelHelper.Logging
                 state.AddRange(extra);
             }
 
+            // Every failure record of this category passes here (task A71): 4096 code units of text, 12 KiB of stack.
+            stackTrace = FailureText.Stack(stackTrace, message);
+            message = FailureText.Cut(message) ?? string.Empty;
             state.Add(new(Tracing.DbExceptionEvents.TypeKey, type));
             state.Add(new(Tracing.DbExceptionEvents.MessageKey, message));
             if (stackTrace is not null)

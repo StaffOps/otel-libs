@@ -265,7 +265,9 @@ message text never reaches these attributes.
 | gRPC SERVER span, status ERROR (`UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` only; a handler that raises is `UNKNOWN`) | `error.type` | the code name |
 
 Query strings in `url.full` and `url.query` have the values of known signature and token
-parameters redacted and at most 2048 bytes ([HOW-TO](HOW-TO.md#query-strings-on-spans)).
+parameters redacted and at most 2048 bytes; paths have at most 2048 bytes, cut between
+segments (task A71; [HOW-TO](HOW-TO.md#query-strings-on-spans)). The text of every failure
+record has at most 4096 characters and its stack 12 KiB (task A71).
 
 Limits: SQLite spans keep
 contrib's file path in `db.namespace` / `db.name` and the span name; Redis

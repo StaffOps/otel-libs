@@ -14,13 +14,12 @@ from __future__ import annotations
 import re
 from urllib.parse import unquote
 
+from staffops_otel_helper._text_bound import CUT_MARKER, MAX_SCAN, MAX_TEXT, cut_end
 from staffops_otel_helper._url_redaction import REDACTED_QUERY_PARAMS
 
-#: Characters of a text that are kept.
-MAX_TEXT = 4096
-#: Characters the rules read: the cut to :data:`MAX_TEXT` is after the masking.
-MAX_SCAN = 4 * MAX_TEXT
-CUT_MARKER = "... (cut by otel-helper)"
+# MAX_TEXT (characters kept), MAX_SCAN (characters the rules read: the cut to
+# MAX_TEXT is after the masking) and CUT_MARKER are the rule of every helper
+# failure text (:mod:`_text_bound`, task A71); the cut is never inside a percent escape.
 
 _ARGS_INTRO = "with args beginning with:"
 #: What Redis and its search module write before an argument they do not quote.
@@ -33,7 +32,7 @@ _COMMAND_NAME = re.compile(r"[A-Za-z0-9_.|-]{1,64}")
 
 def _without_arguments(text: str, cut: bool) -> str:
     marker = CUT_MARKER if cut or len(text) > MAX_TEXT else ""
-    text = text[:MAX_TEXT]
+    text = text[:cut_end(text, MAX_TEXT)]
     for intro, mark in ((_ARGS_INTRO, " ?"), *((intro, "?") for intro in _UNQUOTED_INTROS)):
         at = text.find(intro)
         if at >= 0:
@@ -118,4 +117,4 @@ def safe_aws_text(text: str) -> str:
     """
     cut = len(text) > MAX_SCAN
     masked = _mask_credentials(text[:MAX_SCAN], cut)
-    return masked[:MAX_TEXT] + (CUT_MARKER if cut or len(masked) > MAX_TEXT else "")
+    return masked[:cut_end(masked, MAX_TEXT)] + (CUT_MARKER if cut or len(masked) > MAX_TEXT else "")

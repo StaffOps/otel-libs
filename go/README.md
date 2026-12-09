@@ -320,8 +320,9 @@ very long query cannot make the batch too large for the Collector (the same limi
 in Python, Node.js and .NET). Limits:
 
 - a secret used as a well-formed parameter **name** that has a value is exported;
-- a secret in the **path** is in `url.path`, as before, and the path has no limit
-  of its own.
+- a secret in the **path** is in `url.path`, as before. The path has at most 2048
+  bytes (A71): a longer one keeps its first whole segments and ends with
+  `/REDACTED`; the span name and `http.route` come from the route and do not change.
 
 **A handler that panics** (A68) leaves the type on the span and the text in one log
 record, as the failures of `WithSpan` do. The same value goes on: a recovery
@@ -333,6 +334,19 @@ helper.
 | panics | ERROR, `error.type`, an `exception` event with `exception.type` only | one ERROR record in the span's trace, sampled or not |
 | panics with `http.ErrAbortHandler` or a cancellation (`context.Canceled`, gRPC `Canceled`) | Unset, the type-only event | none |
 | calls `runtime.Goexit` | Unset | none |
+
+Since A71 a handler that panics with a failure also gets its
+`http.server.request.duration` point, with `error.type` (as on the span) and the
+route, and `http.response.status_code` only when it sent a header; an abort, a
+cancellation and `runtime.Goexit` get none, as with otelhttp alone. The span of
+every handler that does not return is named `{method} {route}` when a pattern
+matched, like a request that returns.
+
+**Failure texts are bounded** (A71): the body and `exception.message` of every
+failure record the helper writes (`WithSpan`, `RecordFailure`, a panicking handler,
+the `ext/` modules) have at most 4096 bytes, then `... (cut by otel-helper)`; the cut
+is never inside a UTF-8 sequence or a percent escape. `exception.stacktrace` keeps
+its 12 KiB bound, cut in the middle.
 
 - `error.type` is the status code when the handler had already sent a 5xx, else the
   type of the value (`*errors.errorString`, or your `ErrorType()`); a value
@@ -409,7 +423,8 @@ and no `url.scheme` since otelhttp v0.73; set
 override `req.Host`, `server.address` and `server.port` follow it, on the span
 too. `url.full` keeps the query with the `RedactedQueryParams()` values
 `REDACTED`, at most 2048 bytes of it: one last `REDACTED` stands for the parameters
-that do not fit, and a fragment above 2048 bytes is `#REDACTED` (A69). The request
+that do not fit, and a fragment above 2048 bytes is `#REDACTED` (A69). The path
+has at most 2048 bytes too, whole segments and a closing `/REDACTED` (A71). The request
 itself is not changed.
 
 ### gRPC (stats handlers)

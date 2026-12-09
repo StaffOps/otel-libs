@@ -10,6 +10,7 @@ from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.trace import Span, SpanKind, Status
 
 from staffops_otel_helper._diag import warn_contained
+from staffops_otel_helper._text_bound import MAX_SCAN, cut_middle, cut_text, scan_window
 
 
 #: Query parameters whose values are written as ``REDACTED`` (contract design D1
@@ -36,7 +37,12 @@ _REDACTED = "REDACTED"
 #: with the whole query unquoted, so everything after the first ``?`` is query.
 _URL_KEYS = ("url.full",)
 _WHOLE_QUERY_KEYS = ("http.url", "http.target")
-_ATTRIBUTE_KEYS = frozenset({"url.full", "http.url", "http.target", "url.query"})
+_QUERY_KEYS = frozenset({"url.full", "http.url", "http.target", "url.query"})
+_ATTRIBUTE_KEYS = _QUERY_KEYS | {"url.path"}
+#: Bytes (UTF-8) of a recorded path (contract design D1, amendment of 2026-12-09, task A71; the
+#: same in every language and the same number as :data:`MAX_QUERY`). A client chooses the path.
+MAX_PATH = 2048
+_CLOSING_PATH = "/" + "REDACTED"
 #: A listed parameter inside free text (a status description, an exception
 #: message or stacktrace): ``?name=value`` / ``&name=value``. A name without
 #: ``=`` is matched too and kept: else the search starts again at every ``?``
@@ -93,14 +99,65 @@ def _bound_fragment(text: str) -> str:
     return f"{before}#{_REDACTED}" if sep and _size(fragment) > MAX_QUERY else text
 
 
-def _redact_url(url: str, keep_fragment: bool = True) -> str:
+def bound_path(path: str) -> str:
+    """``path`` with at most :data:`MAX_PATH` bytes: whole segments and a closing ``/REDACTED`` (task A71).
+
+    A path that fits is kept as it is. A longer one keeps its longest prefix
+    that ends just before a ``/`` and leaves room for ``/REDACTED``; with no
+    such ``/`` it is ``/REDACTED`` (``REDACTED`` when it did not start with
+    ``/``). The cut is never inside a segment, an escape or a character, and a
+    second pass changes nothing. Reads at most :data:`MAX_PATH` characters.
+    """
+    if len(path) <= MAX_PATH // 4 or _size(path) <= MAX_PATH:
+        return path
+    room = MAX_PATH - len(_CLOSING_PATH)
+    # kept: how many characters fit in room bytes; a "/" at an index up to kept can end the prefix.
+    size = kept = 0
+    for char in path[:room]:
+        size += 1 if char < "\x80" else _size(char)
+        if size > room:
+            break
+        kept += 1
+    at = path.rfind("/", 0, kept + 1)
+    return path[:at] + _CLOSING_PATH if at >= 0 else _REDACTED
+
+
+#: A scheme, only at the start of a value (review M1: a ``://`` inside a path is no scheme).
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def _bound_url_path(url: str, path_only: bool = False) -> str:
+    """``url`` (no query, no fragment) with its path bounded (:func:`bound_path`); scheme and authority kept.
+
+    A value that does not start with ``scheme://``, and every value with
+    ``path_only`` (``http.target``), is a path as a whole.
+    """
+    if len(url) <= MAX_PATH // 4 or _size(url) <= MAX_PATH:
+        return url
+    scheme = None if path_only else _SCHEME.match(url)
+    if scheme is None:
+        return bound_path(url)
+    slash = url.find("/", scheme.end())
+    if slash < 0:
+        return url  # no path: the authority is not cut
+    return url[:slash] + bound_path(url[slash:])
+
+
+def _bound_before_query(text: str) -> str:
+    """What comes before a URL's first ``?``: its path bounded, a ``#`` fragment in it bounded."""
+    base, sep, fragment = text.partition("#")
+    return f"{_bound_url_path(base)}{_bound_fragment(sep + fragment)}" if sep else _bound_url_path(text)
+
+
+def _redact_url(url: str, keep_fragment: bool = True, path_only: bool = False) -> str:
     before, sep, rest = url.partition("?")
     if not keep_fragment:
-        return f"{before}?{redact_query(rest)}" if sep else url
+        before = _bound_url_path(before, path_only)
+        return f"{before}?{redact_query(rest)}" if sep else before
     if not sep:
-        return _bound_fragment(url)
+        return _bound_before_query(url)
     query, hash_sep, fragment = rest.partition("#")
-    return f"{_bound_fragment(before)}?{redact_query(query)}{_bound_fragment(hash_sep + fragment)}"
+    return f"{_bound_before_query(before)}?{redact_query(query)}{_bound_fragment(hash_sep + fragment)}"
 
 
 def redact_attribute(key: str, value: Any) -> Any:
@@ -109,10 +166,12 @@ def redact_attribute(key: str, value: Any) -> Any:
         return value
     if key == "url.query":
         return redact_query(value)
+    if key == "url.path":
+        return bound_path(value)
     if key in _URL_KEYS:
         return _redact_url(value)
     if key in _WHOLE_QUERY_KEYS:
-        return _redact_url(value, keep_fragment=False)
+        return _redact_url(value, keep_fragment=False, path_only=key == "http.target")
     return value
 
 
@@ -132,6 +191,24 @@ def redact_text(text: str) -> str:
     return _TEXT_PARAM.sub(replace, text)
 
 
+def bounded_text(text: Any) -> Any:
+    """A failure text (a status description, an exception event's message): redacted, at most 4096 characters.
+
+    :func:`redact_text` reads only the first :data:`MAX_SCAN` characters; the
+    cut comes after it (task A71, :mod:`_text_bound`).
+    """
+    if not isinstance(text, str):
+        return text
+    return cut_text(redact_text(text[:MAX_SCAN]), cut=len(text) > MAX_SCAN)
+
+
+def bounded_stack(text: Any) -> Any:
+    """A stack of an exception event: its first and last :data:`MAX_SCAN` characters redacted, then cut to 12 KiB."""
+    if not isinstance(text, str):
+        return text
+    return cut_middle(redact_text(scan_window(text)))
+
+
 def _redact_attributes(attributes: Any) -> Any:
     if not attributes:
         return attributes
@@ -139,6 +216,10 @@ def _redact_attributes(attributes: Any) -> Any:
     for key, value in out.items():
         if key in _ATTRIBUTE_KEYS:
             out[key] = redact_attribute(key, value)
+        elif key == "exception.message":
+            out[key] = bounded_text(value)
+        elif key == "exception.stacktrace":
+            out[key] = bounded_stack(value)
         elif isinstance(value, str):
             out[key] = redact_text(value)
     return out
@@ -161,28 +242,37 @@ def _closed_attribute(key: str, value: Any) -> Any:
 
     ``url.query`` is ``REDACTED``; ``url.full`` and ``http.url`` keep scheme,
     host, port and path (no userinfo, no fragment), then ``?REDACTED`` when
-    they had a query; ``http.target`` keeps its path, then ``?REDACTED``.
-    Anything this cannot take apart is ``REDACTED`` as a whole. Uses none of
-    the redaction functions, which are what failed.
+    they had a query; ``http.target`` keeps its path, then ``?REDACTED``;
+    ``url.path`` is kept. A path above :data:`MAX_PATH` bytes is ``/REDACTED``
+    (task A71 review L1). Anything this cannot take apart is ``REDACTED`` as a
+    whole. Uses none of the redaction functions, which are what failed.
     """
     try:
         if not isinstance(value, str):
             return _REDACTED
         if key == "url.query":
             return _REDACTED
+        if key == "url.path":
+            return _closed_path(value)
         before, sep, _rest = value.partition("?")
         before = before.partition("#")[0]
         if key == "http.target":
-            return f"{before}?{_REDACTED}" if sep else before
+            return f"{_closed_path(before)}?{_REDACTED}" if sep else _closed_path(before)
         scheme, colon_slashes, after = before.partition("://")
         if not colon_slashes or not scheme.isascii() or not scheme.replace("+", "").replace("-", "").replace(
                 ".", "").isalnum():
             return _REDACTED
         authority, slash, path = after.partition("/")
         host = authority.rpartition("@")[2]
-        return f"{scheme}://{host}{slash}{path}" + (f"?{_REDACTED}" if sep else "")
+        path = _closed_path(slash + path)
+        return f"{scheme}://{host}{path}" + (f"?{_REDACTED}" if sep else "")
     except Exception:  # noqa: BLE001 - nothing left to take apart: the whole value
         return _REDACTED
+
+
+def _closed_path(path: str) -> str:
+    """A path in a fail-closed value: as it is up to :data:`MAX_PATH` bytes, else ``/REDACTED``."""
+    return path if len(path) <= MAX_PATH // 4 or _size(path) <= MAX_PATH else _CLOSING_PATH
 
 
 def _closed_text(value: Any) -> Any:
@@ -256,9 +346,9 @@ def _wrap_span(span: Span) -> None:
     def set_status(status: Any, description: str | None = None) -> Any:
         try:
             if isinstance(status, Status) and status.description:
-                status = Status(status.status_code, redact_text(status.description))
+                status = Status(status.status_code, bounded_text(status.description))
             if description:
-                description = redact_text(description)
+                description = bounded_text(description)
         except Exception as e:  # noqa: BLE001
             _not_redacted("status", e)
             if isinstance(status, Status) and status.description:
@@ -270,9 +360,12 @@ def _wrap_span(span: Span) -> None:
     def record_exception(exception: BaseException, attributes: Any = None, timestamp: int | None = None,
                          escaped: bool = False) -> Any:
         try:
-            stacktrace = "".join(traceback.format_exception(type(exception), exception, exception.__traceback__))
-            extra = {"exception.message": redact_text(str(exception)),
-                     "exception.stacktrace": redact_text(stacktrace),
+            printed = traceback.TracebackException(type(exception), exception, exception.__traceback__)
+            # The message line as the message: redacted and cut first, so the stack keeps its type line (A71).
+            printed._str = bounded_text(str(printed._str))  # noqa: SLF001 - the formatted message
+            stacktrace = "".join(printed.format())
+            extra = {"exception.message": bounded_text(str(exception)),
+                     "exception.stacktrace": bounded_stack(stacktrace),
                      **(_redact_attributes(attributes) or {})}
         except Exception as e:  # noqa: BLE001
             _not_redacted("exception-event", e)
@@ -338,16 +431,17 @@ class UrlQueryRedactionProcessor(SpanProcessor):
         has_url = False
         try:
             attributes = getattr(span, "attributes", None) or {}
-            for key in _ATTRIBUTE_KEYS:
+            for key in _ATTRIBUTE_KEYS:  # url.path too, bounded (review L1)
                 value = attributes.get(key)
                 if value is not None:
                     has_url = True
                     span.set_attribute(key, _closed_attribute(key, value))
         except Exception as e:  # noqa: BLE001 - not even that: say so, never raise
             _not_redacted("span-start-closed", e)
-            # The attributes cannot be read: every URL key is written REDACTED, unread.
+            # The attributes cannot be read: every URL key is written REDACTED, unread (url.path too: its
+            # length cannot be checked, review L1).
             has_url = True
-            for key in _ATTRIBUTE_KEYS:
+            for key in sorted(_ATTRIBUTE_KEYS):
                 try:
                     span.set_attribute(key, _REDACTED)
                 except Exception:  # noqa: BLE001 - the span refuses writes too: nothing more to do

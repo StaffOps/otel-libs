@@ -344,7 +344,9 @@ failures in every language. Details and recipes:
   the span's `trace_id` and `span_id` even when the span is not recording.
   Logger name and scope `otel-helper`. It follows the normal per-record rule:
   OTLP with a logs exporter, else one JSON line on stdout (no `eventName`
-  there). The span is marked even when the record cannot be written.
+  there). The span is marked even when the record cannot be written. The
+  text has at most 4096 characters and a stack above 12 KiB keeps its first
+  line and 8 KiB of frames (task A71), in every record the helper writes.
 - **Success** stays Unset. The helper never sets Ok; an Ok you set yourself
   stays (Ok is final), while `error.type` and the record are still added.
 - **Cancellation is not a failure**: `name === 'AbortError'`, or a grpc-js

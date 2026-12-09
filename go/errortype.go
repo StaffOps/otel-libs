@@ -11,12 +11,16 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/felixge/httpsnoop"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"go.opentelemetry.io/otel/semconv/v1.45.0/httpconv"
 	"go.opentelemetry.io/otel/trace"
 	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/stats"
@@ -53,10 +57,35 @@ func setErrorTypeIfAbsent(span trace.Span, value string) {
 // httpErrorTypeHandler runs inside otelhttp's handler (so the request
 // context carries otelhttp's span and Labeler) and, after the application
 // handler returns, sets error.type for a 5xx or 600–999 response. A handler
-// that panics: recordHandlerPanic.
-type httpErrorTypeHandler struct{ next http.Handler }
+// that panics: recordHandlerPanic, which records its duration point on point
+// (A71; zero: no point).
+type httpErrorTypeHandler struct {
+	next  http.Handler
+	point httpconv.ServerRequestDuration
+}
+
+// newHTTPErrorTypeHandler is the handler NewHTTPHandler puts inside otelhttp.
+// point is otelhttp's own http.server.request.duration: the same meter
+// (scope, version, the global provider when the handler is built, as
+// otelhttp.NewHandler takes it) and the same buckets
+// (internal/semconv.NewHTTPServer of v0.73.0), so the SDK returns the same
+// instrument.
+//
+// It takes the global MeterProvider because NewHTTPHandler passes otelhttp no
+// WithMeterProvider: a change there must pass the same provider here, or the
+// panic point goes to another instrument than otelhttp's own points.
+func newHTTPErrorTypeHandler(next http.Handler) httpErrorTypeHandler {
+	meter := otel.GetMeterProvider().Meter(otelhttp.ScopeName, metric.WithInstrumentationVersion(otelhttp.Version))
+	point, err := httpconv.NewServerRequestDuration(meter, metric.WithExplicitBucketBoundaries(
+		0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10))
+	if err != nil {
+		point = httpconv.ServerRequestDuration{} // otelhttp reports the same error for its own
+	}
+	return httpErrorTypeHandler{next: next, point: point}
+}
 
 func (h httpErrorTypeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
 	// The holder needs the server span's own identity. With traces off (a
 	// no-op TracerProvider) the context's span is the caller's remote
 	// context, shared with every span the handler starts: no holder then,
@@ -83,7 +112,7 @@ func (h httpErrorTypeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		// A panic, or runtime.Goexit (recover() is nil). The same value goes on.
 		v := recover()
-		recordHandlerPanic(r, v, st, holder)
+		recordHandlerPanic(r, v, st, holder, panicPoint{inst: h.point, start: start})
 		if v != nil {
 			panic(v)
 		}

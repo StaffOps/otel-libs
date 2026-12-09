@@ -278,7 +278,7 @@ def test_unreadable_start_attributes_are_written_redacted_unread(caplog: pytest.
             pass
 
     _url_redaction.UrlQueryRedactionProcessor().on_start(Unreadable())
-    assert written == {key: "REDACTED" for key in ("url.full", "http.url", "http.target", "url.query")}
+    assert written == {key: "REDACTED" for key in ("url.full", "http.url", "http.target", "url.query", "url.path")}
     assert any("(span-start-closed, OtherError)" in m for m in _warnings(caplog))
 
 

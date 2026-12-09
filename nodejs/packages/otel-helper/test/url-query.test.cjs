@@ -295,3 +295,93 @@ test('A70 options that cannot be copied after a failed bound pass no part of the
   tracer.startSpan('s', options);
   assert.deepEqual(started, [{ attributes: { 'url.full': 'REDACTED' } }]);
 });
+
+// ── A71: the path (design D1, amendment 2026-12-09) ─────────────────────
+
+const { boundPath, boundUrlPath, MAX_PATH } = require('../dist/internal/url-query.js');
+
+const SEG = '/abcdefghi';
+const CUT = `/orders${SEG.repeat(203)}/REDACTED`;
+
+test('A71 boundPath: whole segments, at most 2048 bytes, stable, an ordinary path as it is', () => {
+  const cases = [
+    ['/orders/1', '/orders/1'],
+    ['', ''],
+    [`/${'a'.repeat(MAX_PATH - 1)}`, `/${'a'.repeat(MAX_PATH - 1)}`],
+    [`/${'a'.repeat(MAX_PATH)}`, '/REDACTED'],
+    [`/orders${SEG.repeat(400)}`, CUT],
+    ['a'.repeat(3000), 'REDACTED'],
+    [`${'/a'.repeat(1019)}/${'b'.repeat(20)}`, `${'/a'.repeat(1019)}/REDACTED`],
+    [`/${'a'.repeat(2039)}/${'b'.repeat(10)}`, '/REDACTED'],
+    [`/${'a'.repeat(2038)}/${'b'.repeat(10)}`, `/${'a'.repeat(2038)}/REDACTED`],
+    [`/x${'/éé'.repeat(600)}`, `/x${'/éé'.repeat(407)}/REDACTED`],
+    [`/x${'/😀'.repeat(600)}`, `/x${'/😀'.repeat(407)}/REDACTED`],
+    ['/%E2%82%AC'.repeat(300), `${'/%E2%82%AC'.repeat(203)}/REDACTED`],
+  ];
+  for (const [path, want] of cases) {
+    const got = boundPath(path);
+    assert.equal(got, want, `${path.length} characters`);
+    assert.ok(Buffer.byteLength(got) <= MAX_PATH);
+    assert.equal(boundPath(got), got, 'a second pass changes nothing');
+  }
+  assert.ok(seconds(() => { boundPath('/'.repeat(1e6)); boundPath('é'.repeat(1e6)); boundPath('a'.repeat(1e7)); }) < 0.5);
+});
+
+test('A71 boundUrlPath: scheme, authority, query and fragment kept next to a cut path', () => {
+  const path = `/orders${SEG.repeat(400)}`;
+  assert.equal(boundUrlPath(`https://u@h${path}?sig=REDACTED&a=1#f`), `https://u@h${CUT}?sig=REDACTED&a=1#f`);
+  assert.equal(boundUrlPath(`http://h${path}#f?x`), `http://h${CUT}#f?x`);
+  assert.equal(boundUrlPath(`${path}?a=1`), `${CUT}?a=1`, 'http.target');
+  const host = `http://${'h'.repeat(3000)}`;
+  assert.equal(boundUrlPath(host), host, 'no path: the authority is not cut');
+  assert.equal(boundUrlPath(`${host}?${'a'.repeat(3000)}`), `${host}?${'a'.repeat(3000)}`);
+  const ordinary = 'http://h/a/b?c=1#d';
+  assert.equal(boundUrlPath(ordinary), ordinary);
+  // Review M1: a "://" inside a path is no scheme.
+  assert.equal(boundUrlPath(`/${'a/'.repeat(3000)}x://h/y?q=1`), `${'/a'.repeat(1019)}/REDACTED?q=1`);
+});
+
+test('A71 review L1: fail-closed values keep no path above 2048 bytes, and the older keys fail closed too', () => {
+  const path = `/orders${SEG.repeat(400)}`;
+  assert.equal(closedUrl(`https://u@h${path}?sig=s`), 'https://h/REDACTED?REDACTED');
+  assert.equal(closedUrl('http://h/a?b=1'), 'http://h/a?REDACTED');
+  assert.deepEqual(closedAttributes({ 'url.path': path, 'http.target': `${path}?sig=s`, 'http.url': `http://h${path}?sig=s`, n: 1 }),
+    { 'url.path': '/REDACTED', 'http.target': '/REDACTED?REDACTED', 'http.url': 'http://h/REDACTED?REDACTED', n: 1 });
+  assert.deepEqual(closedAttributes({ 'url.path': '/a', 'http.target': '/a' }), { 'url.path': '/a', 'http.target': '/a' });
+  const hostile = Object.defineProperty({}, 'url.path', { enumerable: true, get() { throw new Error('x'); } });
+  assert.deepEqual(closedAttributes(hostile), { 'url.path': 'REDACTED' });
+});
+
+test('A71 the start attributes: every URL key gets the bounded path, the query rule after it', () => {
+  const tracer = boundTracerProvider({ getTracer: () => ({ startSpan: (_n, o) => o, startActiveSpan: (_n, o) => o }) }).getTracer('t');
+  const path = `/orders${SEG.repeat(400)}`;
+  const got = tracer.startSpan('s', { attributes: { 'url.full': `http://h${path}?sig=s3cr3t`, 'url.path': path, 'http.target': `${path}?a=1`, 'http.url': `http://h${path}`, n: 1 } });
+  assert.deepEqual(got.attributes, { 'url.full': `http://h${CUT}?sig=REDACTED`, 'url.path': CUT, 'http.target': `${CUT}?a=1`, 'http.url': `http://h${CUT}`, n: 1 });
+  const plain = { 'url.full': 'http://h/a?b=1', 'url.path': '/a', n: 1 };
+  assert.deepEqual(tracer.startSpan('s', { attributes: plain }).attributes, plain);
+});
+
+test('A71 real server and clients: a long path is bounded on the span, whole for the handler; the span name stays', async () => {
+  exporter = new InMemorySpanExporter();
+  helper.setup({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+  const { server, got, port } = await listen();
+  const path = `/orders${SEG.repeat(400)}`;
+  try {
+    await raw(port, `${path}?a=1`);
+    await get(`http://127.0.0.1:${port}${path}?sig=s3cr3t`);
+    await (await fetch(`http://127.0.0.1:${port}${path}?sig=s3cr3t`)).text();
+  } finally {
+    await close(server);
+  }
+  assert.ok(got.length === 3 && got.every((u) => u.startsWith(`${path}?`)), 'the handler gets the whole path');
+  for (let i = 0; i < 100 && exporter.getFinishedSpans().length < 5; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  const servers = exporter.getFinishedSpans().filter((s) => s.kind === SERVER);
+  const clients = exporter.getFinishedSpans().filter((s) => s.kind === CLIENT);
+  assert.equal(servers.length, 3);
+  for (const s of servers) {
+    assert.equal(s.attributes['url.path'], CUT);
+    assert.equal(s.name, 'GET', 'the span name is not taken from the path');
+  }
+  assert.equal(clients.length, 2);
+  for (const s of clients) assert.equal(s.attributes['url.full'], `http://127.0.0.1:${port}${CUT}?sig=REDACTED`);
+});

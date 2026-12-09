@@ -33,6 +33,7 @@ var redactedQueryParams = []string{
 const (
 	urlFullKey  attribute.Key = "url.full"
 	urlQueryKey attribute.Key = "url.query"
+	urlPathKey  attribute.Key = "url.path"
 )
 
 // RedactedQueryParams returns a copy of the query parameter names whose
@@ -108,19 +109,89 @@ func redactQuery(raw string) string {
 	})
 }
 
-// redactURLQuery is u with the redactedQueryParams values redacted in its
-// query, which is bounded, and its fragment bounded (boundFragment).
+// maxPath bounds the path of a url.path or url.full attribute, in bytes
+// (contract design D1, amendment 2026-12-09, task A71; the same in every
+// language and the same number as maxQuery). A client chooses the path, and
+// net/http accepts about 1 MB of request line.
+const maxPath = 2048
+
+// boundPath is path when it has at most maxPath bytes, else its longest prefix
+// that ends just before a "/" and leaves room for a closing "/REDACTED", then
+// that closing part: the cut is between two segments, never inside one, an
+// escape or a character, and a second pass changes nothing. A path with no
+// such "/" is "/REDACTED" ("REDACTED" when it did not start with "/").
+func boundPath(path string) string {
+	const closing = "/" + redacted
+	if len(path) <= maxPath {
+		return path
+	}
+	if i := strings.LastIndexByte(path[:maxPath-len(closing)+1], '/'); i >= 0 {
+		return path[:i] + closing
+	}
+	return redacted
+}
+
+// schemeLen is the length of a leading "scheme://" of u ([A-Za-z][A-Za-z0-9+.-]*://),
+// 0 without one: a "://" further in is part of a path (task A71 review M1).
+func schemeLen(u string) int {
+	for i := 0; i < len(u); i++ {
+		switch c := u[i]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		case i > 0 && c == ':':
+			if strings.HasPrefix(u[i:], "://") {
+				return i + 3
+			}
+			return 0
+		default:
+			return 0
+		}
+	}
+	return 0
+}
+
+// boundURLPath is u (scheme://authority/path, without query or fragment) with
+// its path bounded (boundPath); the scheme and the authority are kept. A value
+// that does not start with a scheme is a path as a whole.
+func boundURLPath(u string) string {
+	if len(u) <= maxPath {
+		return u
+	}
+	start := 0
+	if i := schemeLen(u); i > 0 {
+		start = i
+		j := strings.IndexByte(u[start:], '/')
+		if j < 0 {
+			return u // no path: the authority is not cut
+		}
+		start += j
+	}
+	return u[:start] + boundPath(u[start:])
+}
+
+// redactURLQuery is u with its path bounded (boundURLPath), the
+// redactedQueryParams values redacted in its query, which is bounded, and its
+// fragment bounded (boundFragment).
 func redactURLQuery(u string) string {
 	before, query, ok := strings.Cut(u, "?")
 	if !ok {
-		return boundFragment(u)
+		return boundBeforeQuery(u)
 	}
 	query, fragment, hasFragment := strings.Cut(query, "#")
-	out := boundFragment(before) + "?" + redactQuery(query)
+	out := boundBeforeQuery(before) + "?" + redactQuery(query)
 	if hasFragment {
 		out += boundFragment("#" + fragment)
 	}
 	return out
+}
+
+// boundBeforeQuery is what comes before the first "?" of a URL with its path
+// bounded and a "#" fragment in it bounded.
+func boundBeforeQuery(s string) string {
+	if base, fragment, ok := strings.Cut(s, "#"); ok {
+		return boundURLPath(base) + boundFragment("#"+fragment)
+	}
+	return boundURLPath(s)
 }
 
 // boundFragment is s with a "#" fragment longer than maxQuery replaced by
@@ -242,18 +313,27 @@ func isQueryParamName(name string) bool {
 	return err == nil && !strings.ContainsAny(decoded, "=&;?#%")
 }
 
-// redactServerStart is opts with url.query redacted (opts itself without one).
+// redactServerStart is opts with url.query redacted and url.path bounded
+// (opts itself when neither changes).
 func redactServerStart(opts []trace.SpanStartOption) []trace.SpanStartOption {
 	cfg := trace.NewSpanStartConfig(opts...)
 	var attrs []attribute.KeyValue
 	for i, kv := range cfg.Attributes() {
-		if kv.Key != urlQueryKey {
+		var value string
+		switch kv.Key {
+		case urlQueryKey:
+			value = redactServerQuery(kv.Value.AsString())
+		case urlPathKey:
+			if value = boundPath(kv.Value.AsString()); value == kv.Value.AsString() {
+				continue
+			}
+		default:
 			continue
 		}
 		if attrs == nil {
 			attrs = append(attrs, cfg.Attributes()...)
 		}
-		attrs[i] = urlQueryKey.String(redactServerQuery(kv.Value.AsString()))
+		attrs[i] = attribute.String(string(kv.Key), value)
 	}
 	if attrs == nil {
 		return opts

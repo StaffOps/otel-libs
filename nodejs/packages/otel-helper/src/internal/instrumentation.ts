@@ -57,7 +57,7 @@ import type { OtlpPlan } from './otlp';
 import { grpcNamingTracerProvider, normalizeHealthPath } from './tracing';
 import { exceptionDetailTracerProvider } from './exception-detail';
 import { keepTrailers } from './grpc-call';
-import { boundTracerProvider, closedUrl, REDACTED, REDACTED_QUERY_PARAMS, redactQuery, takeLongQuery } from './url-query';
+import { boundPath, boundTracerProvider, closedUrl, REDACTED, REDACTED_QUERY_PARAMS, redactQuery, takeLongQuery } from './url-query';
 
 export { REDACTED_QUERY_PARAMS } from './url-query';
 
@@ -221,7 +221,7 @@ export function undiciUrlAttributes(request: UndiciRequestLike): Record<string, 
     const url = new URL(request.path, request.origin);
     const query = url.search === '' ? undefined : redactQuery(url.search.slice(1));
     const auth = url.username !== '' || url.password !== '' ? `${REDACTED}:${REDACTED}@` : '';
-    const full = `${url.protocol}//${auth}${url.host}${url.pathname}${query === undefined ? '' : `?${query}`}`;
+    const full = `${url.protocol}//${auth}${url.host}${boundPath(url.pathname)}${query === undefined ? '' : `?${query}`}`;
     // No url.query on client spans: instrumentation-http sets it only on
     // incoming requests (utils.cjs:387-390) and Go writes none.
     const out: Record<string, string | undefined> = { 'url.full': full, 'url.query': undefined };

@@ -2929,6 +2929,28 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **Failure texts and URL paths are bounded, in all four languages (task A71,
+  2026-12-09; design D1 and D15).**
+  - **Failure records:** the body and `exception.message` of every failure
+    record the helper writes have at most 4096 characters (Go: bytes), ending
+    with `... (cut by otel-helper)`. The text is masked first and cut after,
+    never inside a character or a percent escape (a `%%` at the cut is dropped
+    too). Stacks are at most 12 KiB (.NET: 12288 UTF-16 units), cut in the
+    middle by whole lines. Python's URL processor bounds the status
+    descriptions and exception events it passes on.
+  - **URL path:** the path in `url.full`, `url.path`, `http.url` and
+    `http.target` has at most 2048 bytes. A longer path keeps its first whole
+    segments and ends with `/REDACTED`. `http.route` and span names are
+    unchanged. Each language cuts the value it exports (Go and Python decode
+    `url.path`, Node.js keeps the raw text), so one request can be cut at
+    different segments. `http.target` is never read as a URL. A failed URL
+    redaction (A70) writes a long path as `/REDACTED`; Node.js now also closes
+    `http.url`, `http.target` and `url.path` there. New parity case
+    `http.server_url_path_bounded` (404 cases).
+  - **Go:** a handler that panics with a failure is now counted in
+    `http.server.request.duration`, with `error.type` and the route, and its
+    span is named by the route. An abort or a cancellation records no point,
+    as with otelhttp alone.
 - **Python system and process metrics follow semantic conventions v1.45
   (task SM16, 2026-12-09; specs/semconv-v1.45 B66-B69, B71).**
   - **Renamed:** `system_network_connections` → `system_network_connection_count`;

@@ -22,6 +22,7 @@ import { reportContained } from './diagnostics';
 import { typeName } from './env';
 import { LOG_LEVELS, type LogLevel } from './log-level';
 import { logDestination } from './setup';
+import { boundStack, cutText, MAX_STACK, MAX_TEXT } from './text-bound';
 
 /** Attribute values a record may carry; anything else is rendered as text. */
 export type LogAttributes = Readonly<Record<string, unknown>>;
@@ -283,7 +284,17 @@ export function spanIds(ctx: Context): StdoutSpanIds | undefined {
  */
 export function emitFailureRecord(name: string, body: string, attributes: Readonly<Record<string, string | number | boolean>>, ctx: Context): void {
   try {
-    write(name, undefined, 'error', undefined, { stdout: body, otel: body }, attributes, undefined, undefined, ctx, 'exception');
+    // Every failure record passes here: the body and exception.message have at most 4096 characters
+    // (design D15, amendment 2026-12-09, task A71); an A52 text is kept as it is.
+    const text = cutText(body);
+    const message = attributes['exception.message'];
+    const stack = attributes['exception.stacktrace'];
+    let bounded = attributes;
+    if (typeof message === 'string' && message.length > MAX_TEXT) bounded = { ...bounded, 'exception.message': cutText(message) };
+    // A stack an extension adds (recordAttributes, review L6); the helper's own are bounded already and
+    // stay below this ceiling (header of at most 4096 + marker, 8 KiB of frames).
+    if (typeof stack === 'string' && stack.length > MAX_STACK + MAX_TEXT) bounded = { ...bounded, 'exception.stacktrace': boundStack(stack, typeof message === 'string' ? message : '') };
+    write(name, undefined, 'error', undefined, { stdout: text, otel: text }, bounded, undefined, undefined, ctx, 'exception');
   } catch (err) {
     reportEmitFailed(err);
   }

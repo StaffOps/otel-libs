@@ -60,7 +60,9 @@ namespace StaffOps.OtelHelper.Logging
             }
 
             var type = Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.TypeKey);
-            var message = Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.MessageKey);
+            var fullMessage = Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.MessageKey);
+            // Every DB and AWS record passes here (task A71): 4096 code units of text, 12 KiB of stack.
+            var message = Diagnostics.FailureText.Cut(fullMessage);
             var state = new List<KeyValuePair<string, object?>>
             {
                 new(Tracing.DbExceptionEvents.TypeKey, type),
@@ -71,12 +73,12 @@ namespace StaffOps.OtelHelper.Logging
                 new(TraceFlagsKey, FlagsOf(span)),
             };
             // None for a MySqlConnector 3.0 failure (DbSpanRules.TakeDescription).
-            if (Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.StackTraceKey) is { } stackTrace)
+            if (Diagnostics.FailureText.Stack(Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.StackTraceKey), fullMessage) is { } stackTrace)
             {
                 state.Insert(2, new(Tracing.DbExceptionEvents.StackTraceKey, stackTrace));
             }
 
-            var body = message ?? type ?? fallbackBody;
+            var body = message ?? Diagnostics.FailureText.Cut(type) ?? fallbackBody;
 
             // Not under SuppressInstrumentation on the exporter path: the helper's exporters sanitize
             // before the OTLP exporter enters its suppression scope (OtlpTraceExporter.Export); pinned by

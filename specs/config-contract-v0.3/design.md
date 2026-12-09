@@ -441,6 +441,79 @@ the cut, whole parts only, the same text for a result that fits, twice the same,
 fragments, multi-byte text, a time limit on 1 MB; real requests (server and
 client); parity case `http.server_url_query_bounded`.
 
+### Amendment 2026-12-09 — a bound on exported URL paths (task A71, part 2)
+
+*Amends the amendment above ("The path is not bounded") and the D1 row "URL query
+redaction". Implemented, review open.* A client chooses the path as it chooses the
+query; the server's own limit on the request line (about 1 MB in Go, 16 KiB in
+Node.js, 8 KiB in Kestrel) is what reaches the span today.
+
+**Choice.** In every language the path in `url.full`, `url.path`, and in the older
+`http.url` and `http.target` where they are written, has at most **2048 bytes** of
+UTF-8 — the number of the query bound, for the same reasons and so that one number is
+documented and tested. The path is what lies between the authority (`scheme://host:port`)
+and the first `?` or `#` (`url.full`, `http.url`), the whole value (`url.path`), or what
+comes before the first `?` (`http.target`). One rule:
+
+1. A path of at most 2048 bytes is written as it is, byte for byte.
+2. A longer path keeps its longest prefix that ends just before a `/` and leaves room
+   for a closing `/REDACTED` within the 2048 bytes, and then that closing part. A path
+   that has no such `/` (one segment longer than the bound) becomes `/REDACTED`
+   (`REDACTED` when it did not start with `/`).
+
+So the cut is only ever between two segments, never inside a segment, a percent escape
+or a character; the result gives itself back when the rule runs twice; the scheme, the
+authority, the query (bounded and redacted by A69) and the fragment are written as
+before, so nothing that A28, A69 or A70 masked comes back. The rule runs on the text the
+language exports (after upstream's encoding), in the same functions as the query bound.
+`http.route` and the span name are taken by the instrumentation from the route, not from
+these attributes: the cut changes neither.
+
+*Review corrections (same date).* A scheme is recognised only at the start of a value
+(`[A-Za-z][A-Za-z0-9+.-]*://`), and `http.target` is never read as a URL: a `://` further in
+is part of the path (M1: `"/" + "a/"*3000 + "x://h/y"` passed the bound in Python and .NET).
+The fail-closed values of A70 bound their path too: a path above 2048 bytes is `/REDACTED`
+(Python `_closed_attribute`, `_close_start`, which now also writes `url.path`; Node.js
+`closedUrl` and `closedAttributes`, which now also closes `http.url`, `http.target` and
+`url.path`) (L1). **The text differs by language (L3):** the cut runs on the value each
+language exports, so one request can be cut at different segments: Go `url.path` and Python
+`url.path` are decoded (`%2F` is a `/`), Node.js keeps the raw request text, ASP.NET Core
+decodes all but `%2F`. **Order (L2):** Go bounds the server's start attributes before the
+sampler; Python and .NET bound in a span processor or exporter, after the sampler, and Go
+sets the client `url.full` after `Start`: a custom sampler that reads these attributes sees
+the unbounded values there.
+
+| Language | Where |
+|---|---|
+| Go | `urlredact.go` `boundPath`: the server start attributes (`url.path`, with the query rule) and the client `url.full` |
+| Python | `_url_redaction.py` `bound_path`, for `url.full`, `url.path`, `http.url` and `http.target` of the processor, at start and on later writes |
+| Node.js | `url-query.ts` `boundPath`: start attributes of instrumentation-http in the A37 tracer (`url.full`, `url.path`, `http.url`, `http.target`), `fetch` in the undici hook |
+| .NET | `UrlQueryRedaction.BoundPath`, in the sanitizing processor and the helper's exporters (`url.full`, `http.url`, `url.path`, `http.target`) |
+
+**Justification.** 2048 bytes holds every route of an ordinary API with room to spare;
+a path above it is a value the client chose (a scanner, an encoded payload). Cutting
+between segments as the query cuts between parameters keeps the segments that fit
+readable and never writes half of an identifier or a token. `REDACTED` as the closing
+part says that something was left out with the word the query already uses.
+
+**Trade-offs.** A legitimate path above 2048 bytes loses its last segments on the span.
+With the query and fragment bounds, `url.full` is at most about 6 KiB plus the authority.
+
+**When it would be wrong.** A consumer searches traces by the end of very long paths.
+
+**Reversal action.** Remove the `boundPath` calls named in the table.
+
+**Alternatives.** `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`: rejected for the reasons of
+the query bound. A cut at the byte limit (inside a segment): rejected, it writes part of
+an identifier and needs its own escape and UTF-8 rules. A different number: no reason
+was found for a second one.
+
+**Tests.** Per language: a path that fits is unchanged, every length around the cut,
+whole segments only, one long segment, multi-byte and percent-encoded segments, twice the
+same, the query and fragment unchanged next to a cut path, a time limit on 1 MB; real
+requests (server and client) whose span name and `http.route` stay; parity case
+`http.server_url_path_bounded`.
+
 ---
 
 ## D2 — Parity fixture ([ADR-008](../decisions/ADR-008-shared-parity-fixture.md))
@@ -1884,6 +1957,115 @@ status line in `exception-detail.ts`.
 processors a read-only span at the end. Recovering outside otelhttp:
 rejected, the SDK's event is already written and the span has ended. Recording and not panicking again:
 rejected, it changes the application.
+
+### Amended 2026-12-09 — bounded failure texts and the Go panic point (task A71, parts 1 and 3)
+
+*Implemented, review open.* Amends this section, its A37 and A68 amendments, the D16
+amendment of 2026-12-08 ("The text") and the A70 amendment.
+
+**Part 1 — one length rule for every helper failure text.** Before, only the Redis and AWS
+records (A52, A53) were bounded: an application error that quoted a 1 MB URL made a 1 MB
+record, in every language. Now, in Go, Python, Node.js and .NET:
+
+| Text | Bound |
+|---|---|
+| The body and `exception.message` of every failure record the helper writes (D15 `WithSpan` / `RecordFailure` / `record_failure` / `recordFailure` / `Failures`, the HTTP server records of A37 and A68, the DB, Redis and AWS records of A36, A52, A53, the gRPC records) | 4096 characters |
+| The status description the helper writes or passes on (Python: the URL processor passes an instrumentation's description, redacted; Go, Node.js, .NET and the rest of Python write none, unchanged) | 4096 characters |
+| `exception.message` of an exception event the helper keeps (Python: the URL processor, for instrumentations outside the A37 list) | 4096 characters |
+| `exception.stacktrace` of a record or of such an event | 12 KiB: Go and Python 12288 bytes of UTF-8, cut in the middle by whole lines (the A36/A52 rule, now also for D15 records in Python); .NET 12288 UTF-16 code units, the same cut (new); Node.js: a stack above 12288 characters keeps its header with the message cut by the text rule and at most 8 KiB of frames (the A52 frame bound) |
+
+*Characters* are what the language's strings count, as A52 counts them: Go bytes of
+UTF-8, Python code points, Node.js and .NET UTF-16 code units. **The rule:**
+
+1. **Mask first.** The text gets the masking that already applies to it, and only that:
+   the A52/A53 rules for Redis and AWS, Python `redact_text` (the ten A28 names) in the URL
+   processor. ADR-014 keeps the application's own text unmasked; that does not change.
+2. **Bound the work.** A rule that scans reads at most the first 16384 characters (Go
+   bytes); the rest is not read and counts as cut. A stack that is scanned
+   (Python `redact_text`; no other language masks a stack) is read as the whole lines
+   within its first and its last 16384 characters: a line that a window boundary cuts is
+   left out before the masking, because its piece can start inside a parameter name
+   (`nature=` of `X-Amz-Signature=`) or a value that no rule recognises; the two parts are
+   joined by an elided-marker line (corrected after the review, H1: the first text said the
+   joining line was always removed by the middle cut, which a value that masking shrinks
+   disproved).
+3. **Cut after.** A text longer than 4096 keeps its first 4096 characters and ends with
+   `... (cut by otel-helper)` (the A52 marker). The cut backs off so that it is never inside
+   a UTF-8 sequence (Go), a surrogate pair (Node.js, .NET) or a percent escape (a `%` or
+   `%X` left at the end is dropped, again until no `%` is among the last two characters:
+   `%%` leaves none; review L5). A text that already is the output of the rule (it
+   ends with the marker and has at most 4096 characters before it) is kept, so the rule
+   gives itself back when it runs twice (the A52 texts pass a second time at the record
+   channel).
+4. **Where.** One choke point per language, so no record path is missed: Go
+   `emitFailureRecord`; Python `emit_exception_record` and the URL processor's
+   `set_status`, `record_exception` and `add_event`; Node.js `emitFailureRecord` (text)
+   and `exceptionRecord` (stack); .NET `FailureLog.Write` and `DbExceptionLog.Write`. The A52
+   functions keep their own rules and now cut with the same back-off (Go `ext/otelredis`
+   `bound`, Python `cut_end`, Node.js `cutEnd`). Python and .NET also cut the message line
+   inside the stack first, so the middle cut keeps the type line.
+
+A cut keeps what an operator needs first (the start of the message, the innermost and
+outermost frames); the marker says that the record is not the whole text.
+
+**Part 3 — the point of a panicked Go HTTP request.** otelhttp records
+`http.server.request.duration` and names the span with the route only after the handler
+returned, so the A68 handler panic left no point and a span named by the method only. Now,
+when the handler panics with a failure (not `http.ErrAbortHandler`, not a cancellation,
+not `runtime.Goexit`: the A68 rules), `httpErrorTypeHandler` records **one** point before
+the panic goes on, sampled or not, on otelhttp's own instrument (same meter scope and
+version, `httpconv.NewServerRequestDuration` with otelhttp's buckets), with otelhttp's
+attributes for a request (`http.request.method`, `url.scheme`, the protocol name and
+version, `http.route` from the matched pattern, the Labeler's attributes) and:
+
+- `error.type` by the rule of a failed request: what `RecordFailure` gave the server span,
+  else the Labeler's, else the 5xx status the handler sent, else the D15 type of the panic
+  value — the value the span gets;
+- `http.response.status_code` only when the handler sent a header (net/http answers
+  nothing to a panic).
+
+The duration runs from the span's start (`otelhttp.StartTimeFromContext` when set, else the
+time the helper's handler was entered). The span is named `{method} {route}` as otelhttp
+names a request that returns, whenever a pattern matched — for every handler that does not
+return, as otelhttp would have named it. The panic goes on with the same value;
+`http.ErrAbortHandler`, a cancellation and `runtime.Goexit` keep the A68 rules and still
+record no point (otelhttp records none for them either).
+
+**Justification.** One number and one order (mask, then cut) in four languages; 4096 is
+A52's, 12 KiB is the stack bound Go and Python already had (Loki's 64 KiB structured
+metadata, containerd's 16 KiB line). A failed request that no metric counts is the gap A68
+closed on the span. *Review L4:* the .NET stack bound is 12288 UTF-16 code units, not bytes
+(up to three times that in UTF-8). Node.js and .NET look for the message only near the start
+of the stack (its first 256 characters within the first 1024) and compare once, so a long
+message that is not quoted costs linear work; when it is not found, the stack's first line
+is cut by the text rule, so the type line stays. Node.js also bounds an
+`exception.stacktrace` that an extension's `recordAttributes` adds, at the record channel,
+when it is longer than 12 KiB + 4096 characters (review L6).
+
+**Trade-offs.** A record of a longer text loses its end; an operator who needs it has the
+application's own logs. The Go point is recorded by the helper, not otelhttp: a new
+attribute of a later otelhttp release is missing on this one point until the helper adds it
+(`TestA71PanicPointMatchesOtelhttp`: a panic after a 503 and a 503 that returns share one
+data point).
+
+**When it would be wrong.** A backend accepts records of any size and the owner wants the
+whole text; an application uses panics as answers (A68).
+
+**Reversal action.** Part 1: remove the bound at the choke points listed in rule 4. Part 3:
+remove `recordPanicPoint` and the `SetName` in `recordHandlerPanic`.
+
+**Alternatives.** The SDK's `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` / log record limits:
+rejected, they cut inside a character or an escape, after the work, and apply to every
+attribute. Let otelhttp record the point (recover, return through otelhttp, panic again
+outside): rejected, otelhttp would record `http.response.status_code=200` for a request that
+was never answered.
+
+**Tests.** Per language: 1 MB texts in every record path (application, DB, HTTP), the cut
+at every length around 4096, a multi-byte character and a percent escape at the cut, a
+second pass, a time limit; Python status descriptions and exception events; Go: one point
+per panicked request with `error.type`, the route and no status, none for an abort, a
+cancellation and `Goexit`, the span name, sampled and unsampled. No parity case: the fixture
+has no failure-record kind and no panicking handler.
 
 ---
 

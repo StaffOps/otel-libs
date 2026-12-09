@@ -9,6 +9,10 @@
  */
 import { context, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
 import { emitFailureRecord } from './logging';
+import { boundStack, cutText, ELIDED, framesOf, MAX_FRAMES } from './text-bound';
+
+/** The text of a record whose own could not be cleaned (the same in Go and Python). */
+export const TEXT_FAILED = '(the error text could not be prepared)';
 
 /**
  * The override key of `error.type`: a non-empty string under this symbol
@@ -137,28 +141,14 @@ function messageOf(err: unknown): string {
  * (task A36).
  */
 export function exceptionRecord(err: unknown, type: string): { readonly body: string; readonly attributes: Record<string, string> } {
-  const body = messageOf(err);
+  const message = messageOf(err);
+  const body = cutText(message);
   const attributes: Record<string, string> = { 'exception.type': type, 'exception.message': body };
   if (isError(err)) {
     const stack = read(err, 'stack');
-    if (typeof stack === 'string') attributes['exception.stacktrace'] = stack;
+    if (typeof stack === 'string') attributes['exception.stacktrace'] = boundStack(stack, message);
   }
   return { body, attributes };
-}
-
-/** A frame of a V8 stack; a line of the message can only look like one. */
-const FRAME = /^\s+at .*(?::\d+:\d+\)?|<anonymous>\)?|native\)?|\(index \d+\))$/;
-/** Longest frames of {@link cleanedExceptionRecord} (characters); with the text it stays near the 12 KiB of Go and Python. */
-const MAX_FRAMES = 8 << 10;
-/** The text of a record whose own could not be cleaned (the same in Go and Python). */
-export const TEXT_FAILED = '(the error text could not be prepared)';
-
-/** The frames of `stack`, without its message. */
-function framesOf(stack: string, message: string): string[] {
-  const at = message === '' ? -1 : stack.indexOf(message);
-  const lines = (at < 0 ? stack : stack.slice(at + message.length)).split('\n').slice(1);
-  const first = lines.findLastIndex((line) => !FRAME.test(line) && line.trim() !== '') + 1;
-  return lines.slice(first).filter((line) => line.trim() !== '');
 }
 
 /**
@@ -188,7 +178,7 @@ export function cleanedExceptionRecord(err: unknown, type: string, clean: (text:
     for (const frame of framesOf(stack, message)) {
       size += frame.length + 1;
       if (size > MAX_FRAMES) {
-        kept.push('    ...frames elided by otel-helper...');
+        kept.push(ELIDED);
         break;
       }
       kept.push(frame);

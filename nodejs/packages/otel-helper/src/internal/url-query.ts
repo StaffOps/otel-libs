@@ -115,6 +115,61 @@ export function redactQuery(query: string): string {
 const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 
 /**
+ * Bytes (UTF-8) of a recorded path (contract design D1, amendment 2026-12-09,
+ * task A71; the same in every language and the same number as
+ * {@link MAX_QUERY}). A client chooses the path.
+ */
+export const MAX_PATH = 2048;
+const CLOSING_PATH = `/${REDACTED}`;
+
+/**
+ * `path` with at most {@link MAX_PATH} bytes: as it is when it fits, else its
+ * longest prefix that ends just before a `/` and leaves room for a closing
+ * `/REDACTED`, then that part; with no such `/`, `/REDACTED` (`REDACTED` when it
+ * did not start with `/`). The cut is between two segments, never inside one,
+ * an escape or a character, and a second pass changes nothing. Reads at most
+ * {@link MAX_PATH} characters (and the byte length of a longer path).
+ */
+export function boundPath(path: string): string {
+  if (path.length <= MAX_PATH / 3 || Buffer.byteLength(path) <= MAX_PATH) return path;
+  const room = MAX_PATH - CLOSING_PATH.length;
+  // kept: how many code units fit in room bytes; a "/" at an index up to kept can end the prefix.
+  let size = 0;
+  let kept = 0;
+  while (kept < path.length) {
+    const point = path.codePointAt(kept) ?? 0;
+    const bytes = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+    if (size + bytes > room) break;
+    size += bytes;
+    kept += point > 0xffff ? 2 : 1;
+  }
+  const at = path.lastIndexOf('/', kept);
+  return at >= 0 ? path.slice(0, at) + CLOSING_PATH : REDACTED;
+}
+
+/**
+ * `url` with the path of its `scheme://authority/path` part bounded
+ * ({@link boundPath}); what follows the first `?` or `#` and the authority are
+ * kept. A value without `scheme://` is a path (`http.target`).
+ */
+export function boundUrlPath(url: string): string {
+  if (url.length <= MAX_PATH / 3) return url;
+  const q = url.indexOf('?');
+  const h = url.indexOf('#');
+  const end = q < 0 ? (h < 0 ? url.length : h) : h < 0 ? q : Math.min(q, h);
+  const scheme = URL_SCHEME.exec(url);
+  let start = 0;
+  if (scheme !== null) {
+    const slash = url.indexOf('/', scheme[0].length);
+    if (slash < 0 || slash > end) return url; // no path: the authority is not cut
+    start = slash;
+  }
+  const path = url.slice(start, end);
+  const bounded = boundPath(path);
+  return bounded === path ? url : url.slice(0, start) + bounded + url.slice(end);
+}
+
+/**
  * What a URL records when its redaction failed (coordinator decision
  * 2026-12-09, task A70): nothing of its query. Scheme, host, port and path
  * (no userinfo, no fragment), then `?REDACTED` when it had a query. Anything this cannot take apart is
@@ -135,15 +190,35 @@ export function closedUrl(url: unknown): string {
     const slash = after.indexOf('/');
     const authority = slash < 0 ? after : after.slice(0, slash);
     const host = authority.slice(authority.lastIndexOf('@') + 1);
-    return `${scheme[0]}${host}${slash < 0 ? '' : after.slice(slash)}${suffix}`;
+    return `${scheme[0]}${host}${slash < 0 ? '' : closedPath(after.slice(slash))}${suffix}`;
   } catch {
     return REDACTED;
   }
 }
 
+/** A path in a fail-closed value: as it is up to 2048 bytes, else `/REDACTED` (task A71 review L1). Never throws. */
+function closedPath(path: string): string {
+  return path.length <= MAX_PATH / 3 || Buffer.byteLength(path) <= MAX_PATH ? path : CLOSING_PATH;
+}
+
+/** `http.target` after a failed redaction: its path (bounded), then `?REDACTED` when it had a query. Never throws. */
+function closedTarget(target: unknown): string {
+  try {
+    if (typeof target !== 'string') return REDACTED;
+    const q = target.indexOf('?');
+    return q < 0 ? closedPath(target) : `${closedPath(target.slice(0, q))}?${REDACTED}`;
+  } catch {
+    return REDACTED;
+  }
+}
+
+/** The keys a fail-closed start writes as REDACTED when they cannot be read. */
+const CLOSED_KEYS: ReadonlySet<string> = new Set(['url.full', 'url.query', 'http.url', 'http.target', 'url.path']);
+
 /**
- * Start attributes after a failed redaction: `url.full` through
- * {@link closedUrl}, `url.query` {@link REDACTED}; every other key as given.
+ * Start attributes after a failed redaction: `url.full` and `http.url` through
+ * {@link closedUrl}, `url.query` {@link REDACTED}, `http.target` its path and
+ * `?REDACTED`, `url.path` bounded (task A71 review L1); every other key as given.
  * Each key is read on its own: a URL key that cannot be read is
  * {@link REDACTED}, another key that cannot be read is left out. Never throws.
  */
@@ -160,11 +235,13 @@ export function closedAttributes(attributes: Attributes): Attributes {
     try {
       value = attributes[key];
     } catch {
-      if (key === 'url.full' || key === 'url.query') out[key] = REDACTED;
+      if (CLOSED_KEYS.has(key)) out[key] = REDACTED;
       continue;
     }
-    if (key === 'url.full') out[key] = closedUrl(value);
+    if (key === 'url.full' || key === 'http.url') out[key] = closedUrl(value);
     else if (key === 'url.query') out[key] = value === undefined ? undefined : REDACTED;
+    else if (key === 'http.target') out[key] = value === undefined ? undefined : closedTarget(value);
+    else if (key === 'url.path') out[key] = typeof value === 'string' ? closedPath(value) : value;
     else out[key] = value;
   }
   return out;
@@ -201,7 +278,10 @@ export function takeLongQuery<K extends string>(holder: Partial<Record<K, string
   };
 }
 
-/** The start attributes of an instrumentation-http span with a bounded query, after {@link takeLongQuery} is undone. */
+/** The keys whose path is bounded: the stable and the older ones instrumentation-http writes. */
+const PATH_KEYS = ['url.full', 'url.path', 'http.target', 'http.url'] as const;
+
+/** The start attributes of an instrumentation-http span with a bounded query and path, after {@link takeLongQuery} is undone. */
 function boundAttributes(attributes: Attributes | undefined): Attributes | undefined {
   const long = taken;
   taken = undefined;
@@ -209,9 +289,15 @@ function boundAttributes(attributes: Attributes | undefined): Attributes | undef
   if (attributes === undefined) return undefined;
   const out: Attributes = { ...attributes };
   const { 'url.full': full, 'url.query': query } = attributes;
+  // The path of every URL key (task A71); the query rule below sees the bounded path.
+  for (const key of PATH_KEYS) {
+    const value = out[key];
+    if (typeof value === 'string') out[key] = key === 'url.path' ? boundPath(value) : boundUrlPath(value);
+  }
   if (typeof full === 'string') {
-    const at = full.indexOf('?');
-    if (at >= 0) out['url.full'] = full.slice(0, at + 1) + (long?.query ?? redactQuery(full.slice(at + 1)));
+    const bounded = out['url.full'] as string;
+    const at = bounded.indexOf('?');
+    if (at >= 0) out['url.full'] = bounded.slice(0, at + 1) + (long?.query ?? redactQuery(bounded.slice(at + 1)));
   } else if (long !== undefined) {
     out['url.query'] = long.query;
   } else if (typeof query === 'string') {

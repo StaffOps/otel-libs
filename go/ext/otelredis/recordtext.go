@@ -87,11 +87,23 @@ func withoutArguments(text string, cut bool) string {
 }
 
 // bound is at most max bytes of text, valid UTF-8, and whether it was longer.
+// A cut is never inside a percent escape: a "%" or "%X" left at the end is
+// dropped (design D15, amendment 2026-12-09, task A71: the rule of every
+// helper failure text).
 func bound(text string, max int) (string, bool) {
 	if len(text) <= max {
 		return strings.ToValidUTF8(text, "\uFFFD"), false
 	}
-	return strings.ToValidUTF8(text[:max], ""), true
+	text = strings.ToValidUTF8(text[:max], "")
+	// Until no "%" is among the last two bytes ("%%" leaves none).
+	for n := len(text); n >= 1 && (text[n-1] == '%' || n >= 2 && text[n-2] == '%'); n = len(text) {
+		if text[n-1] == '%' {
+			text = text[:n-1]
+		} else {
+			text = text[:n-2]
+		}
+	}
+	return text, true
 }
 
 // redactedParams are the query parameters of the contract's URL redaction (A28).

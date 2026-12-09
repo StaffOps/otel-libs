@@ -154,7 +154,19 @@ A69): one last `REDACTED` stands for the parameters that do not fit, so the cut 
 never inside a parameter. A shorter one is recorded as before. A fragment above 2048
 bytes is `#REDACTED`. Without this a client could send short values that redaction
 makes longer, until the Collector refuses the export with other spans in it. Your handler
-and the server you call get the whole query. The path is not cut.
+and the server you call get the whole query.
+
+The path in `url.full`, `url.path` (and `http.url`, `http.target`) has at most **2048
+bytes** too (task A71): a longer one keeps its first whole segments and ends with
+`/REDACTED` (`/orders/…/REDACTED`). The span name and `http.route` come from the route
+and do not change; your handler gets the whole path. The bound runs in a span processor,
+after the sampler: a custom sampler that reads these attributes sees the whole values.
+The cut runs on the value each language exports, so one request can be cut at different segments in different languages: Go and Python `url.path` are decoded (`%2F` is a `/`), Node.js keeps the raw request text, ASP.NET Core decodes all but `%2F`.
+
+A status description and the `exception.message` of an exception event that an
+instrumentation writes on an HTTP span (one that task A37 does not cover, below) are redacted and then cut to
+4096 characters with `... (cut by otel-helper)`; the stack is cut in the middle to
+12 KiB.
 
 ### HTTP and gRPC exception detail (task A37)
 
@@ -558,6 +570,10 @@ What a failure gives:
   not in a Python traceback; the helper's frames are matched by module name). It is exported through
   OTLP with a logs exporter, written as stdout JSON without one, and never to
   stderr. The span is marked even when no log pipeline keeps the record.
+  The body and `exception.message` have at most 4096 characters, then
+  `... (cut by otel-helper)` (never inside a percent escape); the stack, whose
+  message line is cut the same way, is cut in the middle above 12 KiB (task A71,
+  the same rule for every record the helper writes, DB, Redis and AWS included).
 - **The exception** propagates unchanged (the same object).
 - **Success** leaves the status Unset. The helper never sets Ok.
 - **Cancellation is not a failure**: a `BaseException` that is not an

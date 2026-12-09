@@ -591,7 +591,7 @@ call with its correlated log record, the URL redaction and the warnings:
 | Messaging keys (SQS, SNS) | `messaging.system.name` (`aws.sqs`, `aws.sns`), `messaging.destination.name` (queue or topic name), `messaging.operation.name` (the AWS operation), `messaging.operation.type`, `messaging.message.id`, `messaging.batch.message_count`; `aws.sqs.queue.url`, `aws.sns.topic.arn`; SQS also `server.address` / `server.port` (from the queue URL). The older `messaging.system` (`aws_sqs`, `aws.sns`) is written next to the new key; `OTEL_SEMCONV_STABILITY_OPT_IN=messaging` removes it, `messaging/dup` keeps both |
 | RPC keys | `rpc.system=aws-api`, `rpc.service`, `rpc.method=<Operation>` by default; with `rpc` in `OTEL_SEMCONV_STABILITY_OPT_IN`: `rpc.system.name=aws-api` and `rpc.method=<Service>/<Operation>` only; with `rpc/dup`: all four, the method fully qualified (contract A30, as Go, Python and Node.js) |
 | Other keys | `aws.s3.bucket`, `aws.dynamodb.table_names`, `aws.request_id`; DynamoDB `db.system.name=aws.dynamodb` and, unless only `database` is opted in, `db.system=dynamodb`; on a failed call `http.response.status_code` (none without a response). No `server.address` / `server.port` except on SQS spans |
-| URL query (every HTTP span) | upstream text kept (`Redacted`; .NET 9+ client `?*`); with upstream redaction turned off the ten contract names (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `access_token`, …) are written `REDACTED` (span URL attributes only, also `Uri` values; not free text). At most 2048 bytes: one last `REDACTED` stands for the parameters that do not fit |
+| URL query (every HTTP span) | upstream text kept (`Redacted`; .NET 9+ client `?*`); with upstream redaction turned off the ten contract names (`X-Amz-Signature`, `X-Amz-Credential`, `X-Amz-Security-Token`, `access_token`, …) are written `REDACTED` (span URL attributes only, also `Uri` values; not free text). At most 2048 bytes: one last `REDACTED` stands for the parameters that do not fit. The path has at most 2048 bytes, cut between segments with a closing `/REDACTED` (A71) |
 
 Tests: `TESTS.md` "AWS and URL redaction (task C14c)". Gaps: root `README.md`,
 "Known emitted-telemetry gaps" (.NET AWS rows).
@@ -675,6 +675,10 @@ hold a parameter value); for an error of the server it is only the name of the
 code (`NoSuchTable`). The server's text and the stack trace are not available
 with 3.0: log the exception where you catch it when you need them
 (`Failures.RecordFailure`).
+
+Every failure record the helper writes (database, AWS, ASP.NET Core server,
+`Failures`) has at most 4096 characters of text and 12288 characters (UTF-16 code units) of stack (contract A71,
+[HOW-TO](HOW-TO.md)).
 
 SqlClient as measured on SQL Server 2022 (task C19, both semconv modes): the
 span name is `db.query.summary` — `SELECT [dbo].[probe_items]`,

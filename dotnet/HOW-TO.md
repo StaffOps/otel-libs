@@ -1230,8 +1230,8 @@ other non-detail attribute); the helper writes the detail as one log record:
 |---|---|
 | category | `StaffOps.OtelHelper.Database` (filter it like any category, e.g. `Logging:LogLevel:StaffOps.OtelHelper.Database`) |
 | level | Error (the helper's level rules apply; a level above Error drops it) |
-| body | the exception message |
-| attributes | `exception.type`, `exception.message`, `exception.stacktrace` |
+| body | the exception message, at most 4096 characters, then `... (cut by otel-helper)` (contract A71; never inside a surrogate pair or a percent escape) |
+| attributes | `exception.type`, `exception.message` (as the body), `exception.stacktrace` (at most 12288 characters — UTF-16 code units, not bytes — cut in the middle by whole lines after the message in it is cut as the body, or its first line when it does not quote the message; the same rule for every record the helper writes: failures, ASP.NET Core server, AWS) |
 | trace context | the span's `trace_id` / `span_id` on the OTLP record (Grafana: Tempo → Loki by trace id); on the stdout fallback line as the fields `trace_id` and `span_id` |
 
 MySqlConnector 3.0 records no `exception` event, and 2.6 none with
@@ -1812,7 +1812,14 @@ shorter one is recorded as before, and a fragment above 2048 bytes is `#REDACTED
 Without this, upstream's `Redacted` for each empty value lets a client make spans so large that
 the Collector refuses the export with other spans in it. The helper's processor cuts the
 text upstream wrote, so an exporter you add **before** `AddOtelHelper` still gets the
-long one. `HttpContext.Request.QueryString` is not changed, and the path is not cut.
+long one. `HttpContext.Request.QueryString` is not changed.
+
+The path in `url.full`, `url.path` (and `http.url`, `http.target`) has at most **2048
+bytes** too (contract A71): a longer one keeps its first whole segments and ends with
+`/REDACTED`. The span name and `http.route` come from the route and do not change, and
+`HttpContext.Request.Path` is the whole path. The bound runs in the helper's processor and
+exporters, after the sampler: a custom sampler that reads these attributes sees the whole
+values. The cut runs on the value each language exports, so one request can be cut at different segments in different languages: Go and Python `url.path` are decoded (`%2F` is a `/`), Node.js keeps the raw request text, ASP.NET Core decodes all but `%2F`.
 
 The redaction is on the span attributes `url.full`, `http.url`, `url.query`
 and `http.target` only, also when the value is a `Uri` or another object (its

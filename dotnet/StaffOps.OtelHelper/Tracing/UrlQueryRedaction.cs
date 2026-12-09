@@ -47,8 +47,18 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>The URL attributes: the full URL keys keep a fragment, the target and query keys are query up to their end.</summary>
         private static readonly (string Key, bool Fragment)[] Keys =
         {
-            ("url.full", true), ("http.url", true), ("http.target", false), ("url.query", false),
+            ("url.full", true), ("http.url", true), ("http.target", false), ("url.query", false), ("url.path", false),
         };
+
+        /// <summary>
+        /// The bytes (UTF-8) of a recorded path (contract design D1, amendment 2026-12-09, task A71); the same
+        /// in every language and the same number as <see cref="MaxQuery"/>. A client chooses the path.
+        /// </summary>
+        internal const int MaxPath = 2048;
+
+        private const string ClosingPath = "/" + Redacted;
+
+        private static readonly char[] PathEnd = { '?', '#' };
 
         /// <summary>
         /// Rewrites the URL attributes of <paramref name="activity"/>; a tag is written only when its
@@ -62,7 +72,12 @@ namespace StaffOps.OtelHelper.Tracing
             {
                 if (TextOf(activity.GetTagItem(key)) is { } value)
                 {
-                    var redacted = key == "url.query" ? RedactQueryValue(value) : RedactUrl(value, fragment);
+                    var redacted = key switch
+                    {
+                        "url.query" => RedactQueryValue(value),
+                        "url.path" => BoundPath(value),
+                        _ => RedactUrl(value, fragment),
+                    };
                     if (!ReferenceEquals(redacted, value))
                     {
                         activity.SetTag(key, redacted);
@@ -80,9 +95,101 @@ namespace StaffOps.OtelHelper.Tracing
             _ => value.ToString(),
         };
 
-        /// <summary>A URL or target with its query rewritten (after the first <c>?</c>, up to <c>#</c> when <paramref name="keepFragment"/>) and a fragment bounded; the same instance when nothing changes.</summary>
+        /// <summary>
+        /// <paramref name="path"/> with at most <see cref="MaxPath"/> bytes (task A71): as it is when it fits,
+        /// else its longest prefix that ends just before a <c>/</c> and leaves room for a closing
+        /// <c>/REDACTED</c>, then that part; with no such <c>/</c>, <c>/REDACTED</c> (<c>REDACTED</c> when it
+        /// did not start with <c>/</c>). The cut is between two segments, never inside one, an escape or a
+        /// character, and a second pass changes nothing. The same instance when nothing changes.
+        /// </summary>
+        internal static string BoundPath(string path)
+        {
+            if (path.Length <= MaxPath / 3 || Encoding.UTF8.GetByteCount(path) <= MaxPath)
+            {
+                return path;
+            }
+
+            var room = MaxPath - ClosingPath.Length;
+            // kept: how many code units fit in room bytes; a "/" at an index up to kept can end the prefix.
+            int size = 0, kept = 0;
+            while (kept < path.Length)
+            {
+                var c = path[kept];
+                var pair = char.IsHighSurrogate(c) && kept + 1 < path.Length && char.IsLowSurrogate(path[kept + 1]);
+                var bytes = pair ? 4 : c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+                if (size + bytes > room)
+                {
+                    break;
+                }
+
+                size += bytes;
+                kept += pair ? 2 : 1;
+            }
+
+            var at = path.LastIndexOf('/', Math.Min(kept, path.Length - 1));
+            return at >= 0 ? string.Concat(path.AsSpan(0, at), ClosingPath) : Redacted;
+        }
+
+        /// <summary>
+        /// <paramref name="url"/> with the path of its <c>scheme://authority/path</c> part bounded
+        /// (<see cref="BoundPath"/>); the authority and what follows the first <c>?</c> or <c>#</c> are kept.
+        /// A value that does not start with <c>scheme://</c>, and every value with <paramref name="pathOnly"/>
+        /// (<c>http.target</c>), is a path as a whole: a <c>://</c> further in is part of the path (review M1).
+        /// The same instance when nothing changes.
+        /// </summary>
+        internal static string BoundUrlPath(string url, bool pathOnly = false)
+        {
+            if (url.Length <= MaxPath / 3)
+            {
+                return url;
+            }
+
+            var end = url.IndexOfAny(PathEnd);
+            if (end < 0)
+            {
+                end = url.Length;
+            }
+
+            var start = 0;
+            var scheme = pathOnly ? 0 : SchemeLength(url);
+            if (scheme > 0 && scheme <= end)
+            {
+                var slash = url.IndexOf('/', scheme);
+                if (slash < 0 || slash > end)
+                {
+                    return url; // no path: the authority is not cut
+                }
+
+                start = slash;
+            }
+
+            var path = url[start..end];
+            var bounded = BoundPath(path);
+            return ReferenceEquals(bounded, path) ? url : string.Concat(url.AsSpan(0, start), bounded, url.AsSpan(end));
+        }
+
+        /// <summary>The length of a leading <c>scheme://</c> (<c>[A-Za-z][A-Za-z0-9+.-]*://</c>), 0 without one.</summary>
+        private static int SchemeLength(string url)
+        {
+            for (var i = 0; i < url.Length; i++)
+            {
+                var c = url[i];
+                if (char.IsAsciiLetter(c) || (i > 0 && (char.IsAsciiDigit(c) || c is '+' or '-' or '.')))
+                {
+                    continue;
+                }
+
+                return i > 0 && c == ':' && url.AsSpan(i).StartsWith("://", StringComparison.Ordinal) ? i + 3 : 0;
+            }
+
+            return 0;
+        }
+
+        /// <summary>A URL or target with its path bounded (<see cref="BoundUrlPath"/>), its query rewritten (after the first <c>?</c>, up to <c>#</c> when <paramref name="keepFragment"/>) and a fragment bounded; the same instance when nothing changes.</summary>
         internal static string RedactUrl(string url, bool keepFragment = true)
         {
+            // keepFragment false is http.target: a path, never parsed as a URL (review M1).
+            url = BoundUrlPath(url, pathOnly: !keepFragment);
             var question = url.IndexOf('?');
             if (question < 0)
             {

@@ -141,7 +141,10 @@ srv := recoverer(otelhelper.NewHTTPHandler(mux, "")) // recoverer answers 500
 With the recovery inside, the helper sees only the 500 it answers: the span has
 `error.type=500`, and the text is in no record unless you call `RecordFailure`.
 `panic(http.ErrAbortHandler)` is an abort, not a failure. Do not put the request URL
-in a panic value or an error you record: that text is logged as you wrote it.
+in a panic value or an error you record: that text is logged as you wrote it, up to
+4096 bytes (A71). Since A71 the panicking request is counted in
+`http.server.request.duration` with `error.type` and its route, and its span is named
+by the route, as a request that returns.
 
 ---
 
@@ -171,8 +174,11 @@ your Labeler, so reusing one across requests carries no status code from one to
 the next.
 
 `url.full` shows at most 2048 bytes of the query, cut between two parameters, with
-one last `REDACTED` for the rest. A reverse proxy can forward any query without
-making its spans too large for the Collector.
+one last `REDACTED` for the rest, and at most 2048 bytes of the path, cut between two
+segments, with a closing `/REDACTED` (A71). A reverse proxy can forward any URL without
+making its spans too large for the Collector. The client's `url.full` is set after the
+span starts, so a custom sampler that reads it sees the whole URL; the server's
+`url.path` and `url.query` are bounded before the sampler. The cut runs on the value each language exports, so one request can be cut at different segments in different languages: Go and Python `url.path` are decoded (`%2F` is a `/`), Node.js keeps the raw request text, ASP.NET Core decodes all but `%2F`.
 
 `NewHTTPTransport` returns an `http.RoundTripper` (otelhttp v0.73 no longer
 exports a `Transport` type); `client.CloseIdleConnections()` reaches the

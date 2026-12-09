@@ -203,7 +203,12 @@ A recorded query has at most **2048 bytes** (the same in Go, Python and .NET; ta
 A69): one last `REDACTED` stands for the parameters that do not fit, so the cut is
 never inside a parameter. Without this a client could send a query that grows when it
 is percent-encoded, until the Collector refuses the export with other spans in it, or
-one that takes `URLSearchParams` seconds to parse. The path is not cut.
+one that takes `URLSearchParams` seconds to parse.
+
+The path in `url.full`, `url.path` (and `http.url`, `http.target` with the older keys)
+has at most **2048 bytes** too (task A71): a longer one keeps its first whole segments
+and ends with `/REDACTED`. The span name and `http.route` do not come from it and do not
+change; your handler and the server you call get the whole path. The cut runs on the value each language exports, so one request can be cut at different segments in different languages: Go and Python `url.path` are decoded (`%2F` is a `/`), Node.js keeps the raw request text, ASP.NET Core decodes all but `%2F`.
 
 `fetch` (undici) client spans carry `http.request.method_original` only when it
 differs from `http.request.method` (a method outside the standard ones, or not
@@ -1578,7 +1583,11 @@ has no event name), logger name and scope `otel-helper`, body = the message
 (`err.message`; the string form of a non-`Error` value), attributes
 `exception.type` (= `error.type`), `exception.message` (= the body) and
 `exception.stacktrace` (`err.stack`, where the error was created; a primitive
-has none). V8 keeps only `Error.stackTraceLimit` frames (10 by default).
+has none). The body and `exception.message` have at most 4096 characters, then
+`... (cut by otel-helper)`, never inside a surrogate pair or a percent escape; a stack
+above 12 KiB keeps its first line, with the message cut the same way, and at most 8 KiB
+of frames (task A71: the same rule for every record the helper writes, DB, Redis, AWS
+and gRPC included). V8 keeps only `Error.stackTraceLimit` frames (10 by default).
 Measured on Node.js 22 after `setup()`: an error created synchronously in the
 `withSpan` callback (before its first `await`) spends 8 of the 10 on the
 helper and OpenTelemetry (an anonymous helper frame, `AsyncLocalStorage.run`,

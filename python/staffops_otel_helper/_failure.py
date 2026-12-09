@@ -24,6 +24,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
 from staffops_otel_helper._row_values import rejected_row_value
+from staffops_otel_helper._text_bound import MAX_STACK_BYTES, cut_middle, cut_text
 
 
 #: The logger of the failure records (design D15 "Channel").
@@ -149,9 +150,12 @@ def _skip_helper_frames(tb):
 
 
 def _stacktrace(exc: BaseException) -> str:
+    """The D15 record's stack: the message line cut by :func:`cut_text`, the whole cut to 12 KiB (task A71)."""
     try:
         tb = _skip_helper_frames(exc.__traceback__)
-        return "".join(traceback.format_exception(type(exc), exc, tb)).rstrip()
+        te = traceback.TracebackException(type(exc), exc, tb)
+        te._str = cut_text(str(te._str))  # noqa: SLF001 - the formatted message
+        return cut_middle("".join(te.format()).rstrip())
     except Exception:  # noqa: BLE001
         return ""
 
@@ -164,8 +168,17 @@ def emit_exception_record(span: Span, message: str, attributes: dict) -> None:
     ``extra=``. Shared by the failure rule and the DB client spans of
     ``ext.sql``, ``ext.redis`` and ``ext.aws`` (ADR-014, tasks A36, A52, A53). Never
     raises into the caller: an internal error is one diagnostics line.
+
+    The body and ``exception.message`` have at most 4096 characters, the stack
+    12 KiB (task A71, :mod:`_text_bound`): the one place every record passes.
     """
     try:
+        message = cut_text(message)
+        attributes = dict(attributes)
+        if isinstance(attributes.get("exception.message"), str):
+            attributes["exception.message"] = cut_text(attributes["exception.message"])
+        if isinstance(attributes.get("exception.stacktrace"), str):
+            attributes["exception.stacktrace"] = cut_middle(attributes["exception.stacktrace"])
         # The helper owns this logger: neither an app dictConfig(disable_existing_loggers=True) without a
         # logs exporter nor a level set on the staffops_otel_helper diagnostics logger may drop records (D15).
         if _log.disabled:
@@ -190,8 +203,8 @@ def exception_attributes(exc: BaseException, type_value: str) -> tuple[str, dict
 
 #: Module prefixes whose frames leave the DB record's stack: the helper and the OpenTelemetry instrumentations.
 _SKIPPED_MODULES = (_HELPER_PACKAGE, "opentelemetry")
-#: Cap of the DB record's stack, cut in the middle as Go does (Loki structured metadata, containerd lines).
-_MAX_STACK_BYTES = 12 << 10
+#: Cap of every record's stack, cut in the middle as Go does (Loki structured metadata, containerd lines).
+_MAX_STACK_BYTES = MAX_STACK_BYTES
 
 
 def _skipped_frame(frame) -> bool:
@@ -206,31 +219,8 @@ def _skipped_file(filename: str) -> bool:
 
 
 def _cut_middle(text: str, limit: int = _MAX_STACK_BYTES) -> str:
-    """``text`` cut in the middle above ``limit`` bytes (UTF-8), whole lines, one marker line."""
-    if len(text.encode("utf-8")) <= limit:
-        return text
-    lines = text.split("\n")
-    budget = limit - 64
-    head: list[str] = []
-    tail: list[str] = []
-    used = 0
-    lo, hi = 0, len(lines) - 1
-    while lo <= hi:
-        size = len(lines[hi].encode("utf-8")) + 1
-        if used + size > budget // 2:
-            break
-        tail.insert(0, lines[hi])
-        used += size
-        hi -= 1
-    while lo <= hi:
-        size = len(lines[lo].encode("utf-8")) + 1
-        if used + size > budget:
-            break
-        head.append(lines[lo])
-        used += size
-        lo += 1
-    elided = hi - lo + 1
-    return "\n".join([*head, f"  ...{elided} lines elided by otel-helper...", *tail])
+    """``text`` cut in the middle above ``limit`` bytes (UTF-8), whole lines, one marker line (:func:`cut_middle`)."""
+    return cut_middle(text, limit)
 
 
 def _frames_only(exc: BaseException) -> str:
@@ -329,6 +319,7 @@ def db_stacktrace(exc: BaseException, text: bool = True, clean: Callable[[str], 
         _drop_row_values(te, exc)
         if clean is not None:
             _clean_texts(te, clean)
+        te._str = cut_text(str(te._str))  # noqa: SLF001 - the message line, as the record's (task A71)
         return _cut_middle("".join(te.format()).rstrip())
     except Exception:  # noqa: BLE001 - the frames and the type (a message can hold a value), never a raise
         return _cut_middle(_frames_only(exc))

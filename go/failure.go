@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -184,16 +185,52 @@ func emitFailureRecord(ctx context.Context, f failure, extra ...slog.Attr) {
 	if !h.Enabled(ctx, slog.LevelError) {
 		return
 	}
-	r := slog.NewRecord(time.Now(), slog.LevelError, f.message, 0)
+	message := cutText(f.message)
+	r := slog.NewRecord(time.Now(), slog.LevelError, message, 0)
 	r.AddAttrs(
 		slog.String(attrExceptionType, f.typ),
-		slog.String(attrExceptionMessage, f.message),
+		slog.String(attrExceptionMessage, message),
 		slog.String(attrExceptionStacktrace, failureStack()),
 	)
 	r.AddAttrs(extra...)
 	if err := h.Handle(ctx, r); err != nil {
 		warnContained("failure-record-write", err, "otelhelper: a failure log record could not be written")
 	}
+}
+
+// maxFailureText bounds the body and exception.message of every failure
+// record, in bytes (contract design D15, amendment 2026-12-09, task A71; 4096
+// characters in Python, Node.js and .NET, as the A52 Redis and AWS texts). An
+// error that quotes a 1 MB URL made a 1 MB record.
+const maxFailureText = 4096
+
+// failureTextMarker ends a text cut by cutText (the A52 marker).
+const failureTextMarker = "... (cut by otel-helper)"
+
+// cutText is text when it has at most maxFailureText bytes, else its first
+// maxFailureText bytes and failureTextMarker. The cut backs off so that it is
+// never inside a UTF-8 sequence or a percent escape (a "%" or "%X" left at the
+// end is dropped, again until none is left). A text that already is the output of this rule (the marker
+// after at most maxFailureText bytes: an A52 Redis text) is kept, so a second
+// pass changes nothing. It reads at most maxFailureText+3 bytes.
+func cutText(text string) string {
+	if len(text) <= maxFailureText ||
+		len(text) <= maxFailureText+len(failureTextMarker) && strings.HasSuffix(text, failureTextMarker) {
+		return text
+	}
+	end := maxFailureText
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	// Until no "%" is among the last two bytes kept ("%%" leaves none; review L5).
+	for end >= 1 && (text[end-1] == '%' || end >= 2 && text[end-2] == '%') {
+		if text[end-1] == '%' {
+			end--
+		} else {
+			end -= 2
+		}
+	}
+	return text[:end] + failureTextMarker
 }
 
 // helperFramePrefix is how debug.Stack names a function of this package

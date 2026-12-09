@@ -52,7 +52,7 @@ def test_urls_and_fragments():
     assert _redact_url(f"https://h/p#{long}?sig=s") == "https://h/p#REDACTED?sig=REDACTED"
     assert _redact_url("https://h/#/cb?access_token=t") == "https://h/#/cb?access_token=REDACTED"
     assert _redact_url(f"https://h/p?a=1#{long[:MAX_QUERY]}") == f"https://h/p?a=1#{long[:MAX_QUERY]}"
-    assert _redact_url(f"https://h/{long}?a=1") == f"https://h/{long}?a=1", "the path is not bounded"
+    assert _redact_url(f"https://h/{long}?a=1") == "https://h/REDACTED?a=1", "one path segment above 2048 bytes (A71)"
     for key in ("url.query", "url.full", "http.url", "http.target"):
         value = long if key == "url.query" else f"/p?{long}"
         assert _size(redact_attribute(key, value)) <= MAX_QUERY + len("/p?"), key

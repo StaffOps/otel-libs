@@ -8,11 +8,10 @@
  * @internal
  */
 
-/** Characters of a record's text that are kept. */
-export const MAX_TEXT = 4096;
-/** Characters the rules read: the cut to {@link MAX_TEXT} is after the masking. */
-export const MAX_SCAN = 4 * MAX_TEXT;
-export const CUT_MARKER = '... (cut by otel-helper)';
+import { CUT_MARKER, cutEnd, MAX_SCAN, MAX_TEXT } from './text-bound';
+
+/** Characters kept, characters read, and the marker: the rule of every helper failure text (`text-bound.ts`, task A71). */
+export { CUT_MARKER, MAX_SCAN, MAX_TEXT };
 
 /** The query parameters of the contract's URL redaction (A28), which match after percent-decoding. */
 const QUERY_NAMES: ReadonlySet<string> = new Set([
@@ -67,5 +66,5 @@ export function safeText(text: string, clean: (masked: string, cut: boolean) => 
   if (first < last) out = `${out.slice(0, first)}"?${out.slice(last)}`; // a body V8 quotes, which may hold quotes
   for (const [pattern, replacement] of RULES) out = out.replace(pattern, replacement);
   if (cut) out = out.replace(CUT_AUTHORITY, '$1REDACTED');
-  return clean(out.slice(0, MAX_TEXT), cut || out.length > MAX_TEXT);
+  return clean(out.slice(0, cutEnd(out, MAX_TEXT)), cut || out.length > MAX_TEXT);
 }

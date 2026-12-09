@@ -37,7 +37,10 @@ import (
 // A handler that panics makes its span ERROR, with error.type and an exception
 // event that has the type only, and writes one ERROR record with the message and
 // the stack, sampled or not (A68). The panic goes on with the same value.
-// http.ErrAbortHandler and a cancellation are not failures.
+// http.ErrAbortHandler and a cancellation are not failures. A failure still gets
+// its http.server.request.duration point, with error.type and the route, and the
+// span of any handler that does not return is named by the route, as for one that
+// returns (A71; otelhttp records and names neither when the handler panics).
 //
 // The server span comes from the TracerProvider of the span already in the
 // request context when it has a real one, else from the global provider. An
@@ -57,7 +60,7 @@ import (
 // which opt-in metrics a handler records when the handler is built.
 func NewHTTPHandler(handler http.Handler, operation string) http.Handler {
 	otelhttpOptIn.prepare(otelhttpServerOptIn)
-	return contextParentHandler{next: otelhttp.NewHandler(httpErrorTypeHandler{next: handler}, operation,
+	return contextParentHandler{next: otelhttp.NewHandler(newHTTPErrorTypeHandler(handler), operation,
 		otelhttp.WithTracerProvider(serverProvider{}))}
 }
 
