@@ -5084,6 +5084,10 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Fixed
 
+- **Python: URL redaction in error texts takes linear time (2026-12-08).** A
+  status description, exception message or stacktrace with many `?` and no
+  `=` took quadratic time in `redact_text` (60 kB: more than 10 seconds). The
+  output is the same.
 - **Node.js: disabled traces are a no-op tracer (task A35, contract design D1
   row "Propagation with traces off", 2026-11-18).** With
   `OTEL_HELPER_DISABLED_SIGNALS=traces` (or `setup({ disabledSignals:

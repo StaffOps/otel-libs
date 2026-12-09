@@ -6,11 +6,14 @@ default) are written as ``REDACTED`` in ``url.full``, ``http.url``,
 starts; Go and Node.js redact the same list.
 """
 
+import itertools
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
+import time
 
 import pytest
 
@@ -249,3 +252,30 @@ def test_real_instrumentations_never_record_the_presigned_query(mode, opt_in):
     # Other parameters stay as written (a value without a query, e.g. a dup-mode path, is skipped).
     assert urls and all("keep=1" in u for u in urls if "=" in u), [u for u in urls if "keep=1" not in u]
     assert any("X-Amz-Signature=REDACTED" in u for u in urls), urls
+
+
+def test_redact_text_takes_linear_time():
+    """A text of names without ``=`` took quadratic time (60 kB: more than 10 seconds)."""
+    from staffops_otel_helper._url_redaction import redact_text
+
+    started = time.perf_counter()
+    for unit in ("?a", "?", "&", "&a", "?a=", "&amp;", "?%41"):
+        text = unit * 30_000
+        assert redact_text(text) == text
+    assert time.perf_counter() - started < 2
+
+
+def test_redact_text_is_what_the_simple_pattern_gives():
+    """The pattern before it was made linear, on every short text of the characters it knows."""
+    from staffops_otel_helper._url_redaction import redact_text
+
+    simple = re.compile(r"(?<=[?&])([^=&\s'\"#)]+)=[^&\s'\"#)]*")
+
+    def replace(match):
+        name = match.group(1)
+        return f"{name}=REDACTED" if name.removeprefix("amp;") in ("sig", "Signature") else match.group(0)
+
+    for length in range(1, 7):
+        for parts in itertools.product(("?", "&", "sig", "=", "x", "#", "amp;"), repeat=length):
+            text = "".join(parts)
+            assert redact_text(text) == simple.sub(replace, text), text

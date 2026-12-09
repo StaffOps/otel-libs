@@ -32,8 +32,10 @@ _URL_KEYS = ("url.full",)
 _WHOLE_QUERY_KEYS = ("http.url", "http.target")
 _ATTRIBUTE_KEYS = frozenset({"url.full", "http.url", "http.target", "url.query"})
 #: A listed parameter inside free text (a status description, an exception
-#: message or stacktrace): ``?name=value`` / ``&name=value``.
-_TEXT_PARAM = re.compile(r"(?<=[?&])([^=&\s'\"#)]+)=[^&\s'\"#)]*")
+#: message or stacktrace): ``?name=value`` / ``&name=value``. A name without
+#: ``=`` is matched too and kept: else the search starts again at every ``?``
+#: inside it, which takes quadratic time.
+_TEXT_PARAM = re.compile(r"(?<=[?&])([^=&\s'\"#)]+)(=[^&\s'\"#)]*)?")
 _log = logging.getLogger("staffops_otel_helper._url_redaction")
 
 
@@ -86,6 +88,8 @@ def redact_text(text: str) -> str:
 
     def replace(match: re.Match) -> str:
         name = match.group(1)
+        if match.group(2) is None:
+            return name
         # "&amp;name=" (an HTML-escaped "&"): the name is matched without "amp;".
         bare = name[4:] if name.startswith("amp;") else name
         return f"{name}=REDACTED" if unquote(bare) in _REDACTED_SET else match.group(0)
