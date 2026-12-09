@@ -399,7 +399,8 @@ jobs:
       - name: Receiver DNS names for the Node runner
         working-directory: .
         run: |
-          printf '127.0.0.2 fakeotlp\n127.0.0.3 fakeotlp-tls\n' | sudo tee -a /etc/hosts
+          # The receiver's addresses come from .github/actions/fakeotlp (not 127.0.0.2/.3 on CI).
+          printf '%s fakeotlp\n%s fakeotlp-tls\n' "$FAKEOTLP_HOST_IP" "$FAKEOTLP_HOST_TLS_IP" | sudo tee -a /etc/hosts
           getent hosts fakeotlp fakeotlp-tls
           { echo "FAKEOTLP_HOST=fakeotlp"; echo "FAKEOTLP_HOST_TLS=fakeotlp-tls"; } >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4

@@ -18,17 +18,24 @@ runs:
     - name: Run receiver
       shell: bash
       run: |
-        # Host network: 127.0.0.2/127.0.0.3/[::1] are loopback addresses on the runner.
+        # Host network: the receiver binds loopback addresses of the runner. Not 127.0.0.2/.3,
+        # the defaults of testing/fakeotlp: GitHub runners sometimes run an "outbound-proxy" on
+        # 127.0.0.2:443 (seen 2026-12-08/09), so CI passes its own addresses. The parity runners
+        # read them from the FAKEOTLP_* variables below; [::1] stays.
         # Runs as nobody; the binary carries cap_net_bind_service for 80/443.
-        # Default listen addresses = the case addresses (testing/README.md).
-        # A port of a case address was sometimes still taken on a fresh runner ("bind: address
-        # already in use" on 127.0.0.2:443, twice on 2026-12-08/09): name the holder, then retry.
+        host=127.0.42.2
+        tls=127.0.42.3
         up=false
         for attempt in 1 2 3; do
           docker rm -f fakeotlp >/dev/null 2>&1 || true
-          docker run -d --name fakeotlp --network host otel-libs/fakeotlp:ci >/dev/null
+          docker run -d --name fakeotlp --network host \
+            -e PLAIN="$host:4317,$host:4318,$host:80,$host:24318,[::1]:24318" \
+            -e TLS="$host:14317,$host:14318,$host:443,$tls:4317" \
+            -e ADMIN="$host:8888" \
+            -e TLS_HOSTS="localhost,127.0.0.1,$host,$tls,::1,fakeotlp,fakeotlp-tls" \
+            otel-libs/fakeotlp:ci >/dev/null
           for _ in $(seq 30); do
-            curl -sf http://127.0.0.2:8888/requests >/dev/null && { up=true; break; }
+            curl -sf "http://$host:8888/requests" >/dev/null && { up=true; break; }
             [ "$(docker inspect -f '{{.State.Running}}' fakeotlp 2>/dev/null)" = true ] || break
             sleep 1
           done
@@ -45,14 +52,16 @@ runs:
           echo "::error::no IPv6 loopback on this runner; the IPv6 parity cases cannot run"
           exit 1
         fi
-        curl -sf -X DELETE http://127.0.0.2:8888/requests >/dev/null
+        curl -sf -X DELETE "http://$host:8888/requests" >/dev/null
         docker cp fakeotlp:/out/ca.pem "$RUNNER_TEMP/fakeotlp-ca.pem"
         test -s "$RUNNER_TEMP/fakeotlp-ca.pem"
         {
-          echo "FAKEOTLP_HOST=127.0.0.2"
-          echo "FAKEOTLP_HOST_TLS=127.0.0.3"
+          echo "FAKEOTLP_HOST=$host"
+          echo "FAKEOTLP_HOST_TLS=$tls"
+          echo "FAKEOTLP_HOST_IP=$host"
+          echo "FAKEOTLP_HOST_TLS_IP=$tls"
           echo "FAKEOTLP_HOST_IPV6=[::1]"
-          echo "FAKEOTLP_ADMIN=http://127.0.0.2:8888"
+          echo "FAKEOTLP_ADMIN=http://$host:8888"
           echo "FAKEOTLP_CA=$RUNNER_TEMP/fakeotlp-ca.pem"
           echo "PARITY_REQUIRE_FAKEOTLP=1"
         } >> "$GITHUB_ENV"
