@@ -132,7 +132,9 @@ func TestA71CutTextTime(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		_ = cutText(huge)
 	}
-	if d := time.Since(start); d > 50*time.Millisecond {
+	// Reading 64 MB 100 times takes seconds; a bounded cut takes milliseconds even under -race
+	// on a busy CI runner (65 ms seen on Go 1.27 there), so the bound only has to tell the two apart.
+	if d := time.Since(start); d > time.Second {
 		t.Errorf("100 cuts of 64 MB took %v: the cut must not read the text", d)
 	}
 }

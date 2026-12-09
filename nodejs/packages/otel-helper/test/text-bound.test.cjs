@@ -8,8 +8,8 @@ const api = require('@opentelemetry/api');
 const { InMemorySpanExporter, SimpleSpanProcessor } = require('@opentelemetry/sdk-trace');
 const helper = require('@staffops/otel-helper');
 const testing = require('@staffops/otel-helper/testing');
-const { cutText, cutEnd, CUT_MARKER, MAX_TEXT } = require('../dist/internal/text-bound.js');
-const { boundStack, exceptionRecord } = require('../dist/internal/failure.js');
+const { cutText, cutEnd, CUT_MARKER, MAX_TEXT, boundStack } = require('../dist/internal/text-bound.js');
+const { exceptionRecord } = require('../dist/internal/failure.js');
 const { safeText } = require('../dist/internal/credentials.js');
 
 const X = (n) => 'x'.repeat(n);
