@@ -213,6 +213,43 @@ a deadline, a cancel or a response that does not serialize. A client failure
 without a gRPC status (a closed channel) has no `rpc.status_code`. Details and
 limits: HOW-TO §4 and §9.
 
+### System and process metrics (semantic conventions v1.45)
+
+The helper runs contrib's `SystemMetricsInstrumentor` with v1.45 names, units
+and attribute keys (specs/semconv-v1.45 SV-D13, 2026-12-09):
+
+| Before (`/metrics`) | Now |
+|---|---|
+| `system_network_connections` | `system_network_connection_count` |
+| `system_network_packets_total` | `system_network_packet_count_total` |
+| `system_network_dropped_packets_total` | `system_network_packet_dropped_total` |
+| `system_disk_time_seconds_total` | `system_disk_operation_time_seconds_total` |
+| `system_swap_usage_pages` (the values were bytes) | `system_paging_usage_bytes` |
+| `system_swap_utilization_ratio` | `system_paging_utilization_ratio` |
+| `process_open_file_descriptor_count` | `process_unix_file_descriptor_count` |
+
+Labels: `state` → `cpu_mode` (`irq` → `interrupt`), `system_memory_state`,
+`system_paging_state` or `network_connection_state` (`established`, `listen`, …);
+`cpu` → `cpu_logical_number`, now 0-based; `device` → `system_device_name` or
+`network_interface_name`; `direction` → `disk_io_direction` or
+`network_io_direction`; `type` → `cpu_mode` or `process_context_switch_type`;
+`protocol` → `network_transport`. The connection count has no `family` or
+`type` label any more (IPv4 and IPv6 are added up), and UDP sockets (psutil's
+`NONE`) have no `network_connection_state`. `cpython_gc_*` lose the `generation`
+label (`cpython_gc_generation` stays). The
+`process_runtime_cpython_*` metrics are gone: use `process_memory_usage_bytes`,
+`process_cpu_time_seconds_total`, `process_thread_count`,
+`process_context_switches_total`, `process_cpu_utilization_ratio`, and
+`cpython_gc_collections_total` as the closest to the GC count (it counts
+collections; the old metric was the current allocation count per generation).
+`OTEL_HELPER_DISABLED_METRICS` and
+`OTEL_PYTHON_SYSTEM_METRICS_EXCLUDED_METRICS` accept the old and the new names.
+Details, the memory states and the limits: HOW-TO §10.
+
+HTTPX and requests client spans carry `network.peer.address` and
+`network.peer.port` only when the URL's host is an IP address; a host name is in
+`server.address` only.
+
 ### Error attributes on protocol spans (contract D16)
 
 Written when the span ends with status ERROR and has no `error.type` yet;

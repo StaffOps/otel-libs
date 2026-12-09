@@ -13,6 +13,17 @@ go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
 
+> *Amended 2026-12-09 (r12, SM16; owner rulings of 2026-12-09; contrib system-metrics, httpx and
+> requests 0.63b0 and 0.67b1, psutil 7.2.2, semconv v1.45.0 model files):* SV-D13's Python paragraph
+> is replaced. Its views could not change a unit and left the attribute keys at their pre-v1.45
+> names; the helper now creates the system metrics through a meter-provider wrapper, with v1.45
+> names, units, keys and values, stops `process.runtime.*`, and writes `network.peer.*` on httpx and
+> requests client spans only for IP literals. The .NET thread-pool metrics changed type with
+> DiagnosticSource 11 (measured). New breaking rows B66–B71; B17 points to them.
+> *(r12.1, same day, independent review; the coordinator's decisions):* psutil's `NONE` writes no
+> connection state, `cpython.gc.*` lose `generation`, `system.paging.usage` is an UpDownCounter, an
+> unwrappable callback is warned, and the `gc_count` replacement is the closest, not the same measure.
+
 > *Corrected 2026-12-08 (r8.1, independent review of the Node.js change; owner answer on B49):*
 > 1. B51 was avoidable and is removed. It also hit the unsampled spans of the official SDK under a second
 >    copy of `@opentelemetry/api`. Any non-recording span the helper did not create is now used through
@@ -234,6 +245,7 @@ Sources: schema files `https://opentelemetry.io/schemas/1.44.0` and `/1.45.0`
 | Pool metric | `db.client.connection.max` (and older `db.client.connections.max`) | `db.client.connection.limit` | Node.js pg, .NET Npgsql; Go redisotel and MySqlConnector (`connections.max`) |
 | Pool attributes | `pool.name`, `state` | plus `db.system.name`, `db.namespace`, `server.address`, `server.port` | gap where upstream omits them |
 | `system.memory.state` | `used`, `free`, `buffers`, `cached` | `used`, `available`; others deprecated | Python system metrics (SV-D13) |
+| System and process metric names | `system.network.connections`, `system.network.packets`, `system.network.dropped`, `process.open_file_descriptor.count` | `system.network.connection.count`, `.packet.count`, `.packet.dropped`, `process.unix.file_descriptor.count` (the old names are `deprecated: renamed` in the v1.45 model) | Python system metrics (SV-D13, r12) |
 | DB `server.address` | host name | "the database address specified in the client configuration" | matches the helpers |
 | Peer service | `service.peer.name` | deprecated → `server.service.name` / `client.service.name` | not emitted |
 | URL redaction defaults | — | `AWSAccessKeyId`, `Signature` restored | helpers redact a superset (`go/urlredact.go:29`) |
@@ -1328,21 +1340,199 @@ connect and fetch for each package before it suppresses anything).
 
 ## SV-D13 — Other core-emitted keys (R10)
 
-**Choice.** SM16 inventories, per language, every semconv key and metric the
-core (not the opt-ins) emits, with its v1.45 status. Known items:
+> *Amended 2026-12-09 (r12, SM16; owner rulings of 2026-12-09).* The Python paragraph of r4–r11
+> is replaced below. Its "name renames: views in the helper (name-only, safe)" was wrong: a view
+> cannot change the unit, so `system.swap.usage` (bytes in a `pages` unit) would have kept a wrong
+> Prometheus suffix, and the attribute keys of the same metrics moved in v1.45 too. Its reversal
+> action ("remove the views") went with it. Measured against contrib system-metrics 0.63b0 and
+> 0.67b1 (the two ends of the supported range, identical apart from formatting), psutil 7.2.2, and
+> the semconv v1.45.0 model files `system/metrics.yaml`, `process/metrics.yaml`,
+> `cpython/metrics.yaml`, the `cpu`, `disk`, `network`, `process` and `system` registries and their
+> `deprecated/` files.
 
-- Python `SystemMetricsInstrumentor` (enabled by `instrumentation.py:64`; its
-  default config, 0.66b3 `_DEFAULT_CONFIG` `:116-148`): `system.network.connections`
-  (renamed `system.network.connection.count`, v1.35), `process.open_file_descriptor.count`
-  (renamed `process.unix.file_descriptor.count`, v1.39), and
-  `system.memory.state` values `free`/`buffers`/`cached` (deprecated in v1.45;
-  `available` new). Name renames: views in the helper (name-only, safe).
-  Deprecated state values: the helper keeps upstream's (`used`, `free`, `buffers`,
-  `cached`) and records the gap: a view cannot compute `available`, so that value is
-  not emitted (owner, Q12, 2026-12-07). `process.runtime.cpython.*` names
-  are inventoried against v1.45 `cpython.*` the same way.
+**Choice.** SM16 inventories, per language, every semconv key and metric the
+core (not the opt-ins) emits, with its v1.45 status.
+
+### Python system metrics (`SystemMetricsInstrumentor`, `instrumentation.py`)
+
+The helper passes upstream's instrumentor a thin meter-provider wrapper
+(`_system_metrics.py`). The wrapper returns the global provider's meter for the
+same scope, and each instrument upstream creates through it is created under the
+v1.45 name and unit, with a callback that rewrites the attribute keys and values
+of every observation. Only the instruments of that instrumentor go through it:
+an application's own metric of the same name is untouched. The scope stays
+upstream's (`opentelemetry.instrumentation.system_metrics`, its version, schema
+URL `https://opentelemetry.io/schemas/1.11.0`): the wrapper does not change the
+schema URL, which now names an older version than the names; SM14 owns scope
+names and schema URLs.
+
+**Names and units** (owner ruling 1). The first three are v1.45 renames; the
+other four were never in semconv under the upstream name, and the v1.45 metric
+is an exact equivalent. `system.swap.usage` values are bytes (psutil
+`swap_memory()`: "used swap memory in bytes"), so its unit becomes `By`.
+
+| Upstream (unit) | v1.45 (unit) | Old Prometheus name | New Prometheus name |
+|---|---|---|---|
+| `system.network.connections` (`connections`) | `system.network.connection.count` (`{connection}`) | `system_network_connections` | `system_network_connection_count` |
+| `system.network.packets` (`packets`) | `system.network.packet.count` (`{packet}`) | `system_network_packets_total` | `system_network_packet_count_total` |
+| `process.open_file_descriptor.count` (none) | `process.unix.file_descriptor.count` (`{file_descriptor}`) | `process_open_file_descriptor_count` | `process_unix_file_descriptor_count` |
+| `system.network.dropped_packets` (`packets`) | `system.network.packet.dropped` (`{packet}`) | `system_network_dropped_packets_total` | `system_network_packet_dropped_total` |
+| `system.disk.time` (`s`) | `system.disk.operation_time` (`s`) | `system_disk_time_seconds_total` | `system_disk_operation_time_seconds_total` |
+| `system.swap.utilization` (`1`) | `system.paging.utilization` (`1`) | `system_swap_utilization_ratio` | `system_paging_utilization_ratio` |
+| `system.swap.usage` (`pages`) | `system.paging.usage` (`By`) | `system_swap_usage_pages` | `system_paging_usage_bytes` |
+
+**Attribute keys and values** (owner ruling 2), on every observation of the
+helper's instrumentor:
+
+| Metrics (v1.45 names) | Upstream key → v1.45 key | Values |
+|---|---|---|
+| `system.cpu.time`, `system.cpu.utilization` | `state` → `cpu.mode`; `cpu` → `cpu.logical_number` | `irq` → `interrupt`; `cpu.logical_number` = upstream's `cpu` − 1 (0-based) |
+| `system.memory.usage`, `system.memory.utilization` | `state` → `system.memory.state` | kept (`used`, `free`, `cached`; Q12) |
+| `system.paging.usage`, `system.paging.utilization` | `state` → `system.paging.state` | kept (`used`, `free`) |
+| `system.disk.io`, `system.disk.operations`, `system.disk.operation_time` | `device` → `system.device.name`; `direction` → `disk.io.direction` | kept |
+| `system.network.packet.count` | `device` → `system.device.name` (the v1.45 key of this metric, not `network.interface.name`); `direction` → `network.io.direction` | kept |
+| `system.network.packet.dropped`, `system.network.errors`, `system.network.io` | `device` → `network.interface.name`; `direction` → `network.io.direction` | kept |
+| `system.network.connection.count` | `protocol` → `network.transport`; `state` → `network.connection.state`; `family` and `type` dropped | the eleven psutil TCP states → v1.45 values (below); counts of observations that become equal are summed |
+| `process.cpu.time` | `type` → `cpu.mode` | kept (`user`, `system`) |
+| `process.context_switches` | `type` → `process.context_switch.type` | kept |
+| `process.disk.io` | `direction` → `disk.io.direction` | kept |
+
+Decisions taken in SM16 (the owner rulings left them open):
+
+1. **`cpu.logical_number`.** Upstream writes `cpu` = the psutil index + 1 (`_get_system_cpu_time`,
+   `_get_system_cpu_utilization`, 0.63b0 and 0.67b1). The wrapper writes `cpu.logical_number` =
+   that value − 1, so 0-based as v1.45 asks ("in the range [0..n-1]"). The key changes anyway, so
+   the shift breaks nothing more. Only a positive integer is converted; any other value keeps the
+   `cpu` key as upstream wrote it, and a `cpu.logical_number` upstream already wrote is kept.
+2. **`family` and the socket `type`.** Dropped. `type` repeats `network.transport` (psutil's
+   default `inet` kind lists TCP and UDP only, which upstream maps from the socket type); `family`
+   (IPv4 / IPv6) has no key on `system.network.connection.count` in v1.45, and its Prometheus value
+   depends on the Python version (`10` on 3.11+, `AddressFamily.AF_INET6` on 3.10, an `IntEnum`'s
+   `str()`). An asynchronous instrument keeps one value per attribute set, so the counts of
+   connections that differ only in those keys are summed; without the sum the IPv4 count would
+   be lost behind the IPv6 one.
+3. **Connection states.** `ESTABLISHED`, `SYN_SENT`, `SYN_RECV`, `FIN_WAIT1`, `FIN_WAIT2`,
+   `TIME_WAIT`, `CLOSE`, `CLOSE_WAIT`, `LAST_ACK`, `LISTEN`, `CLOSING` map one to one to
+   `established`, `syn_sent`, `syn_received`, `fin_wait_1`, `fin_wait_2`, `time_wait`, `closed`,
+   `close_wait`, `last_ack`, `listen`, `closing`. The platform states with no v1.45 value
+   (`DELETE_TCB`, `IDLE`, `BOUND`) are written as psutil gives them. *(r12.1, coordinator after the
+   independent review, 2026-12-09)* psutil's `NONE` (every UDP socket) writes no
+   `network.connection.state`: the v1.45 states are TCP states (was `NONE` in r12).
+4. **Other upstream keys.** *(r12.1, coordinator, 2026-12-09)* `cpython.gc.*` lose upstream's extra
+   `generation` text label; `cpython.gc.generation` stays (upstream: "remove this a few releases
+   after 1.40.0"; the owner breaks consumers once). Were `cpython.gc.generation` missing, `generation`
+   would be renamed to it. An attribute key the tables do not name passes through.
+5. **Instrument kind.** *(r12.1)* `system.paging.usage` is created as an observable UpDownCounter, as
+   v1.45 defines it (upstream: a Gauge); `/metrics` is unchanged (`system_paging_usage_bytes`, type
+   `gauge`, measured).
+
+**Disabled metrics.** `RENAMED_METRICS` (`metrics.py`) lists each upstream and
+v1.45 name pair in the system-metrics scope: a pattern that matches either name
+adds a drop view for the other, in that scope only, and the unscoped view of the
+pattern itself drops the name it matches. Every view the helper registers is a
+drop view and an application cannot add one to the helper's provider, so no
+other stream can bring a dropped metric back. A pattern with `*` behaves the
+same; an upper-case pattern still matches nothing (A21).
+
+**`OTEL_PYTHON_SYSTEM_METRICS_EXCLUDED_METRICS`.** Upstream matches its globs
+against its configuration keys only (`system.network.dropped.packets`,
+`process.open_file_descriptor.count`). The helper builds the configuration
+itself from upstream's `_DEFAULT_CONFIG` and drops a key when a pattern matches
+the key, the name upstream creates for it, or its v1.45 name, with upstream's
+`fnmatch`. On macOS upstream has no connection metric (psutil issue 1219); the
+helper's configuration inherits that. When the module has no `_DEFAULT_CONFIG`
+dictionary (a future contrib), the helper lets upstream build its own, warned
+once: names and keys are still rewritten, but the `process.runtime.*` metrics
+may come back.
+
+**`process.runtime.<implementation>.*`** (owner ruling 3): not created by
+default. Replacements, all emitted by the same instrumentor:
+
+| Removed | Use |
+|---|---|
+| `process.runtime.cpython.memory` (`type=rss`, `vms`) | `process.memory.usage` (RSS), `process.memory.virtual` (VMS) |
+| `process.runtime.cpython.cpu_time` | `process.cpu.time` (`cpu.mode`) |
+| `process.runtime.cpython.thread_count` | `process.thread.count` |
+| `process.runtime.cpython.context_switches` | `process.context_switches` (`process.context_switch.type`) |
+| `process.runtime.cpython.cpu.utilization` | `process.cpu.utilization` (divided by the CPU count; the old one was not) |
+| `process.runtime.cpython.gc_count` (unit `By`, label `count`) | `cpython.gc.collections` (`cpython.gc.generation`): the closest, not the same measure. `gc_count` was `gc.get_count()`, the current allocation count per generation since its last collection; `cpython.gc.collections` counts collections (*r12.1*) |
+
+There is no helper switch to turn them back on (decision of SM16: a switch is a
+new env var or option, so a contract change). An application that needs them
+instruments `SystemMetricsInstrumentor` itself before `setup_telemetry()`, with
+its own `config`; it then gets every system metric under upstream's names, keys
+and units.
+
+**An application that instruments it first.** `SystemMetricsInstrumentor` is a
+singleton, and `cls()` runs `__init__` again on the running instance: up to r11
+`setup_telemetry()` reset that application's `config` and `labels`. The helper
+now leaves an instrumented instance alone and warns once per process that its
+metrics keep upstream's names and attributes. Setup called twice does nothing
+the second time (lifecycle rule); after `shutdown_telemetry()` the helper
+uninstruments, so the next setup builds the instrumentor again with the wrapper.
+
+**Failures.** The rewrite never raises into the SDK's collection: an
+observation it cannot rewrite is passed on unchanged and logged once per
+metric and exception type (helper logger, WARNING); the wrapper holds no state
+between collections (the connection sum lives in one callback call). *(r12.1)* A
+callback that is not a function (a generator object, which the SDK drives with
+`send`) cannot be wrapped: its observations keep upstream's keys, warned once per
+metric.
+
+### Python HTTP client spans (owner ruling 4)
+
+contrib httpx and requests write `network.peer.address` = the URL's host and
+`network.peer.port` = its explicit port on every client span (source of 0.63b0
+and 0.67b1). v1.45 defines
+`network.peer.address` as the peer's address (an IP or a socket path), not a
+host name. The helper passes both instrumentors a tracer-provider wrapper
+(`_http_peer.py`) that removes both keys from the start attributes unless the
+host is an IP literal (`ipaddress.ip_address`, IPv6 with or without brackets and
+zone). `server.address` keeps the host name. Only spans of the helper's
+instrumentation: `HTTPXClientInstrumentor.instrument_client(client)` called by
+the application, and an application's own spans, keep upstream's keys.
+
+### Documented, not changed (Python and .NET)
+
+- .NET `dotnet.gc.heap.generation`: the runtime's `System.Runtime` meter writes
+  the label `gc.heap.generation` where v1.45 says `dotnet.gc.heap.generation`;
+  the fix belongs to dotnet/runtime.
+- .NET thread pool, `System.Diagnostics.DiagnosticSource` 11.0.0 (required by
+  OpenTelemetry 1.21): `dotnet.thread_pool.thread.count` and
+  `dotnet.thread_pool.queue.length` are ObservableUpDownCounters (they were
+  ObservableCounters), as v1.45 defines them (`updowncounter`). The helper keeps
+  upstream's type, so their Prometheus names lose `_total`:
+  `dotnet_thread_pool_thread_count`, `dotnet_thread_pool_queue_length`, type
+  `gauge` (measured 2026-12-09, one scrape of a `net10.0` process on the helper of
+  this branch; `dotnet.thread_pool.work_item.count` stays a counter) (B70).
+- Python `system.thread_count`: `threading.active_count()` of the process, not
+  system-wide, and not in semconv; kept.
+- Python units without braces on metrics that v1.45 did not rename
+  (`system.disk.operations` `operations`, `system.network.errors` `errors`;
+  `process.context_switches` and `process.thread.count` without a unit). The
+  Prometheus names are unchanged by those units (the exporter adds no suffix a
+  name already ends with), so the units are left.
+- Python `system.memory.usage` stays a Gauge (v1.45: UpDownCounter): it is not
+  renamed, so the wrapper does not create it differently (*r12.1*; the renamed
+  `system.paging.usage` is an UpDownCounter, decision 5).
+- Python `server.port` is absent on httpx and requests client spans when the URL
+  has no explicit port (contrib writes the URL's port only).
+- HTTP method `QUERY` is recorded as `_OTHER`: Go, the .NET server metric, and
+  Python at the lower end of its contrib range.
+- Python writes `user_agent.synthetic.type` by default (contrib ASGI); not
+  changed here.
+- Short `exception.type` names (the class name without its module or namespace)
+  on application log records in Python and .NET, and on the .NET
+  `dotnet.exceptions` label (`error.type`); v1.45 asks for the fully qualified name.
+- Python scope schema URLs: `opentelemetry.instrumentation.system_metrics` says
+  1.11.0, the HTTP instrumentations 1.11.0 or 1.21.0 by version. Not changed
+  here (SM14).
+
+### Other languages
+
 - Go and .NET runtime metrics: unchanged between v1.43 and v1.45 (registry
-  diff); inventoried for completeness.
+  diff); inventoried for completeness. The .NET thread-pool type change above
+  is DiagnosticSource's, not semconv's.
 - Python gRPC SERVER spans: `net.peer.ip`, `net.peer.port`, `net.peer.name` and
   `rpc.user_agent` (M7), handled by the SV-D3 rule in SM4. Node.js gRPC writes
   none of them at the pinned 0.300.0 (checked in source 2026-12-07, against the
@@ -1352,18 +1542,28 @@ core (not the opt-ins) emits, with its v1.45 status. Known items:
   unchanged in semconv itself; what Go emits is not.
 
 **Justification.** R10 says "any core-emitted semconv keys"; the owner wants the
-migration complete (coordinator, 2026-12-05).
+migration complete (coordinator, 2026-12-05; rulings of 2026-12-09).
 
-**Trade-offs.** Renames change Python dashboards on system metrics (B17).
+**Trade-offs.** Every Python system-metric dashboard and alert changes (B17,
+B66–B69); the wrapper depends on upstream creating each instrument through the
+meter it is given, and on upstream's 1-based `cpu` (both checked at 0.63b0 and
+0.67b1, unit-tested on both CI legs).
 
 **When it would be wrong.** A consumer's dashboards depend on the old Python
-system-metric names and 0.3.0 cannot change them.
+system-metric names and 0.3.0 cannot change them; or upstream starts writing the
+v1.45 names itself (then the rename tables match nothing and upstream's output
+passes through, which is the goal).
 
-**Reversal action.** Remove the views (one line each).
+**Reversal action.** Instrument `SystemMetricsInstrumentor` with no
+`meter_provider` and no `config` (one branch in `configure_instrumentations`),
+remove the system-metric pairs from `RENAMED_METRICS`, and drop the
+`tracer_provider` of the httpx and requests instrumentors.
 
-**Alternatives.** Out-of-scope rows: rejected (owner intent). Dropping the deprecated
-memory states: rejected by the owner (Q12). Re-recording the memory metrics to add
-`available`: out of proportion.
+**Alternatives.** Out-of-scope rows: rejected (owner intent). Views: rejected
+(r12; cannot change the unit, and a renaming view next to a drop view leaves the
+renamed stream). Dropping the deprecated memory states: rejected by the owner
+(Q12). Re-recording the memory metrics to add `available`: out of proportion.
+A helper switch for `process.runtime.*`: rejected (a contract change).
 
 ## SV-D14 — Go HTTP on otelhttp v0.73.0: keep the contract, delete what upstream now does
 
@@ -1626,7 +1826,7 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B14 | Fewer DB CLIENT spans per call (row, connect, prepare, reset, skip, pre-ping); Go keeps the row, connect and prepare spans when they fail. *(r9, measured, Go)* one `QueryRow` with an argument: MySQL 5 → 1, PostgreSQL 3 → 1, SQLite 2 → 1 spans | per SM15 | span counts per `db.system.name` drop | one per call |
 | B15 | Go `console` exporters (otel v1.48.0), *measured 2026-12-07 (r5)*: attributes as `{"key":value}`; on the resource and metric points one object instead of a list; log `Body` a plain value; other field order. The stdout log fallback does not change | Go | `{"Key":"s","Value":{"Type":"STRING","Value":"x"}}`; `"Body":{"Type":"STRING","Value":"hello"}` | `{"s":"x"}`; `"Body":"hello"` |
 | B16 | Go MySQL: no span for the skipped `ErrSkip` attempt *(r9: with `interpolateParams` on too)*; a prepare span only when it fails, named by the statement summary, with a duration point *(r9, measured: every driver; a MySQL statement with arguments that the server rejected had **no** point, so error ratios rise to their real value)* | Go | `sql.conn.exec` + `sql.conn.prepare` + `sql.stmt.exec` | `sql.stmt.exec` only |
-| B17 | Python system metrics renamed (`system.network.connection.count`, `process.unix.file_descriptor.count`, …) | Python | old names | v1.45 names |
+| B17 | Python system metrics renamed (`system.network.connection.count`, `process.unix.file_descriptor.count`, …); *(r12)* the full list, the labels and the removed metrics: B66–B68 | Python | old names | v1.45 names |
 | B18 | .NET requires OpenTelemetry ≥ 1.21 (NU1605 for apps pinning 1.20.x) and `System.Diagnostics.DiagnosticSource` ≥ 11.0.0, also on net10.0 (NU1605 for apps pinning 10.x); Go consumers move to otel v1.48.0, contrib v0.73.0, grpc v1.85.0 and, with `ext/otelaws`, aws-sdk-go-v2 v1.49.0 (SV-D1); Go floor 1.26.0 unchanged | .NET, Go | — | — |
 | B19 | `http.server.request.duration` loses `server.address` and `server.port` | Go | `…{server_address="shop.example"}` | `service_name`, `http_route` |
 | B20 | `http.client.request.duration` loses `url.scheme` and gains `server.port` for default ports (80, 443); `server.address` / `server.port` (spans too) follow a `Host` the caller overrides; `error.type` = status code now wins over one in the client Labeler | Go | `…{url_scheme="https"}`; `…{server_port=""}` | `…{server_port="443"}` |
@@ -1675,6 +1875,12 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B63 | *(r11.1, owner ruling 2026-12-08)* pg: a row value a type parser rejects gives an Unset span without an event, a successful point and no record (were ERROR, `_OTHER` and a record with the error's text). When the server or the connection fails after it: ERROR, `_OTHER`, a record without the text. Not the native client | Node.js | `{span.db.system.name="postgresql" && span.error.type="_OTHER"}` counted them | log the conversion error where it is caught |
 | B64 | *(r11.1)* Unix sockets: `server.address` is the path of the socket and `server.port` is absent, on spans (pg connect spans too) and points. Was `localhost` and 3306 (mysql2), the directory and the port (pg) | Node.js | `{server_address="localhost",server_port="3306"}`; `{server_address="/var/run/postgresql"}` | `{server_address="/var/run/mysqld/mysqld.sock"}`; `{server_address="/var/run/postgresql/.s.PGSQL.5432"}` |
 | B65 | *(r11.1)* mysql2 pool and cluster `query` with a callback or promise and several statements: the span ends with the last result (was the first OK packet), so it is longer, and a later statement's failure is ERROR with its code and record (was a success) | Node.js | — | `{span.error.type="1064"}` |
+| B66 | *(r12, owner ruling 2026-12-09)* Python system metrics under the v1.45 name and unit (SV-D13): `system.network.connections` → `system.network.connection.count`, `system.network.packets` → `system.network.packet.count`, `system.network.dropped_packets` → `system.network.packet.dropped`, `system.disk.time` → `system.disk.operation_time`, `system.swap.usage` → `system.paging.usage` (unit `pages` → `By`; the values were always bytes; *r12.1* an UpDownCounter, `/metrics` type still `gauge`), `system.swap.utilization` → `system.paging.utilization`, `process.open_file_descriptor.count` → `process.unix.file_descriptor.count`. `OTEL_HELPER_DISABLED_METRICS` and `OTEL_PYTHON_SYSTEM_METRICS_EXCLUDED_METRICS` match the old and the new name | Python | `system_network_connections`; `system_network_packets_total`; `system_network_dropped_packets_total`; `system_disk_time_seconds_total`; `system_swap_usage_pages`; `system_swap_utilization_ratio`; `process_open_file_descriptor_count` | `system_network_connection_count`; `system_network_packet_count_total`; `system_network_packet_dropped_total`; `system_disk_operation_time_seconds_total`; `system_paging_usage_bytes`; `system_paging_utilization_ratio`; `process_unix_file_descriptor_count` |
+| B67 | *(r12, owner ruling 2026-12-09)* Python system-metric labels (SV-D13 table): `state` → `cpu.mode` (`irq` → `interrupt`), `system.memory.state`, `system.paging.state` or `network.connection.state` (lower-case v1.45 values: `ESTABLISHED` → `established`, `SYN_RECV` → `syn_received`, `CLOSE` → `closed`, …); `cpu` → `cpu.logical_number`, **0-based** (was 1-based); `device` → `system.device.name` (disk, `system.network.packet.count`) or `network.interface.name` (other network metrics); `direction` → `disk.io.direction` or `network.io.direction`; `type` → `cpu.mode` (`process.cpu.time`) or `process.context_switch.type`; `protocol` → `network.transport`; `family` and the socket `type` dropped from the connection count, whose IPv4 and IPv6 counts are summed; *(r12.1)* psutil's `NONE` (UDP) writes no `network.connection.state`; `cpython.gc.*` lose the `generation` label (`cpython.gc.generation` stays) | Python | `system_cpu_time_seconds_total{state="irq",cpu="1"}`; `system_network_io_bytes_total{device="eth0",direction="receive"}`; `system_network_connections{protocol="tcp",state="ESTABLISHED",family="2"}`; `process_cpu_time_seconds_total{type="user"}` | `system_cpu_time_seconds_total{cpu_mode="interrupt",cpu_logical_number="0"}`; `system_network_io_bytes_total{network_interface_name="eth0",network_io_direction="receive"}`; `system_network_connection_count{network_transport="tcp",network_connection_state="established"}`; `process_cpu_time_seconds_total{cpu_mode="user"}` |
+| B68 | *(r12, owner ruling 2026-12-09)* Python `process.runtime.cpython.*` (memory, CPU time, GC count, thread count, CPU utilization, context switches) are no longer emitted; no switch brings them back (SV-D13) | Python | `process_runtime_cpython_thread_count`; `process_runtime_cpython_memory_bytes{type="rss"}`; `process_runtime_cpython_cpu_time_seconds_total`; `process_runtime_cpython_context_switches_total`; `process_runtime_cpython_cpu_utilization_ratio`; `process_runtime_cpython_gc_count_bytes_total` | `process_thread_count`; `process_memory_usage_bytes` (`process_memory_virtual_bytes` for `vms`); `process_cpu_time_seconds_total`; `process_context_switches_total`; `process_cpu_utilization_ratio` × CPU count; `cpython_gc_collections_total` (*r12.1:* counts collections, not the allocation count `gc_count` was; the closest) |
+| B69 | *(r12, owner ruling 2026-12-09)* httpx and requests client spans: `network.peer.address` and `network.peer.port` only when the URL's host is an IP literal (IPv6 included); a host name stays in `server.address` | Python | `{span.network.peer.address="api.example"}` | `{span.server.address="api.example"}` |
+| B70 | *(r12, measured 2026-12-09)* `dotnet.thread_pool.thread.count` and `dotnet.thread_pool.queue.length` are UpDownCounters with `System.Diagnostics.DiagnosticSource` 11.0.0 (B18): Prometheus type `gauge`, no `_total`; `rate()` over them no longer applies | .NET | `dotnet_thread_pool_thread_count_total`; `dotnet_thread_pool_queue_length_total` | `dotnet_thread_pool_thread_count`; `dotnet_thread_pool_queue_length` |
+| B71 | *(r12)* An application that instruments `SystemMetricsInstrumentor` itself before `setup_telemetry()`: its `config` and `labels` are no longer reset by setup; its metrics keep upstream's names and keys, warned once | Python | — | — |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to

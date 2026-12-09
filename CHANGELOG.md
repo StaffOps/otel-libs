@@ -2929,6 +2929,43 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **Python system and process metrics follow semantic conventions v1.45
+  (task SM16, 2026-12-09; specs/semconv-v1.45 B66-B69, B71).**
+  - **Renamed:** `system_network_connections` → `system_network_connection_count`;
+    `system_network_packets_total` → `system_network_packet_count_total`;
+    `system_network_dropped_packets_total` → `system_network_packet_dropped_total`;
+    `system_disk_time_seconds_total` → `system_disk_operation_time_seconds_total`;
+    `system_swap_usage_pages` → `system_paging_usage_bytes` (the values were
+    always bytes; still a Prometheus gauge); `system_swap_utilization_ratio` →
+    `system_paging_utilization_ratio`; `process_open_file_descriptor_count` →
+    `process_unix_file_descriptor_count`.
+  - **Labels:** `state` → `cpu_mode` (`irq` → `interrupt`), `system_memory_state`,
+    `system_paging_state` or `network_connection_state` (lower-case:
+    `established`, `listen`, …; UDP sockets have none); `cpu` →
+    `cpu_logical_number`, now 0-based; `device` → `system_device_name` or
+    `network_interface_name`; `direction` → `disk_io_direction` or
+    `network_io_direction`; `type` → `cpu_mode` or `process_context_switch_type`;
+    `protocol` → `network_transport`. The connection count drops `family` and
+    `type` and adds IPv4 and IPv6 together. `cpython_gc_*` lose the `generation`
+    label (`cpython_gc_generation` stays).
+  - **Removed:** `process_runtime_cpython_*`. Use `process_memory_usage_bytes`
+    and `process_memory_virtual_bytes`, `process_cpu_time_seconds_total`,
+    `process_thread_count`, `process_context_switches_total`,
+    `process_cpu_utilization_ratio` (divided by the CPU count), and
+    `cpython_gc_collections_total`, the closest to the old GC count: it counts
+    collections, where the old metric was the current allocation count.
+  - **Filters:** `OTEL_HELPER_DISABLED_METRICS` and
+    `OTEL_PYTHON_SYSTEM_METRICS_EXCLUDED_METRICS` accept the old and the new names.
+  - **HTTP clients:** httpx and requests spans write `network.peer.address` and
+    `network.peer.port` only when the URL host is an IP address.
+  - **Fixed:** an application that instruments `SystemMetricsInstrumentor`
+    itself before `setup_telemetry()` keeps its config and labels; setup used to
+    reset them. A warning says its metrics keep upstream's names.
+- **.NET: the thread-pool metrics are gauges (specs/semconv-v1.45 B70).** With
+  System.Diagnostics.DiagnosticSource 11, which OpenTelemetry 1.21 requires,
+  `dotnet_thread_pool_thread_count_total` and `dotnet_thread_pool_queue_length_total`
+  become `dotnet_thread_pool_thread_count` and `dotnet_thread_pool_queue_length`.
+  Stop applying `rate()` to them.
 - **A server handler that panics or throws (task A68, 2026-12-09; ADR-014).**
   - **Go `NewHTTPHandler`:** the panic's text is no longer on the server
     span. The span is ERROR with `error.type` (the panic's type when no

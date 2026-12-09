@@ -160,7 +160,7 @@ Without any additional code, the lib instruments:
 | Signal | What is captured |
 |---|---|
 | **Traces** | Incoming HTTP requests (ASP.NET Core), outgoing HTTP requests (HttpClient), gRPC client calls (one CLIENT span per call), gRPC server calls (RPC spans only with the upstream key, below). SQL, AWS and Redis only through the opt-in subpackages (§14) |
-| **Metrics** | .NET Runtime (GC, thread pool), ASP.NET Core and HttpClient request durations; the active requests and connection metrics only with `OTEL_HELPER_HTTP_OPT_IN_METRICS=true` (§9) |
+| **Metrics** | .NET Runtime (GC, thread pool: `dotnet_thread_pool_thread_count` and `dotnet_thread_pool_queue_length` are gauges since DiagnosticSource 11, no `_total`; README "Metrics"), ASP.NET Core and HttpClient request durations; the active requests and connection metrics only with `OTEL_HELPER_HTTP_OPT_IN_METRICS=true` (§9) |
 | **Logs** | All logs via `ILogger` are exported via OTLP with automatic `traceId`/`spanId` |
 
 ### Extra Instrumentations

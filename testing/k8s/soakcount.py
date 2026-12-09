@@ -9,7 +9,7 @@ committed ``specs/soak-simulation/reports/<run>.md``):
            second half; the 1.10 ratio report-only) on RSS, working set,
            ``container_threads``, Go goroutines, the .NET thread pool, the FDs of
            the ``exec`` sweep (``guard.jsonl``, all four languages); restarts 0;
-           Python ``process_open_file_descriptor_count`` as a cross-check;
+           Python ``process_unix_file_descriptor_count`` as a cross-check;
            Node.js runtime state ``n/a`` (AG12). ``--gate`` is the coverage gate
            (span metrics flowing per demo job, runtime coverage >= 95 %).
   count    K8b: the fixed-family count per service from the copy's
@@ -90,19 +90,20 @@ FD_TIMEOUT_S = 10
 CADVISOR_SCRAPE_S = 15
 CADVISOR = {"job": "kubelet", "metrics_path": "/metrics/cadvisor", "namespace": sp.APP_NS,
             "container": ("!~", "|POD")}
-# K8a judged metrics: (rule id, metric, matchers, languages, key labels).
+# K8a judged metrics: (rule id, metric, matchers, languages, key labels). Names as of 2026-12-09
+# (specs/semconv-v1.45 B66, B70): .NET thread-pool gauges without `_total`, the Python v1.45 FD name.
 PASSIVE_METRICS = (
     ("rss", "container_memory_rss", CADVISOR, None, ("pod", "container")),
     ("working_set", "container_memory_working_set_bytes", CADVISOR, None, ("pod", "container")),
     ("threads", "container_threads", CADVISOR, None, ("pod", "container")),
     ("goroutines", "go_goroutine_count", {"job": ("=~", f"{sp.APP_NS}/demo-go-.*")}, ("go",),
      ("k8s_pod_name", "k8s_container_name")),
-    ("threadpool_threads", "dotnet_thread_pool_thread_count_total", {"job": ("=~", f"{sp.APP_NS}/demo-dotnet-.*")},
+    ("threadpool_threads", "dotnet_thread_pool_thread_count", {"job": ("=~", f"{sp.APP_NS}/demo-dotnet-.*")},
      ("dotnet",), ("k8s_pod_name", "k8s_container_name")),
-    ("threadpool_queue", "dotnet_thread_pool_queue_length_total", {"job": ("=~", f"{sp.APP_NS}/demo-dotnet-.*")},
+    ("threadpool_queue", "dotnet_thread_pool_queue_length", {"job": ("=~", f"{sp.APP_NS}/demo-dotnet-.*")},
      ("dotnet",), ("k8s_pod_name", "k8s_container_name")),
 )
-CROSSCHECK = ("python_fds", "process_open_file_descriptor_count", {"job": ("=~", f"{sp.APP_NS}/demo-python-.*")},
+CROSSCHECK = ("python_fds", "process_unix_file_descriptor_count", {"job": ("=~", f"{sp.APP_NS}/demo-python-.*")},
               ("python",), ("k8s_pod_name", "k8s_container_name"))
 RUNTIME_RULES = {"go": ("goroutines",), "dotnet": ("threadpool_threads", "threadpool_queue"),
                  "python": ("python_fds",), "node": ()}

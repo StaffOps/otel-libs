@@ -114,16 +114,18 @@ TELEMETRY_EDGES = (
 EDGE_LABELS = ("source_workload_namespace", "source_workload", "destination_workload_namespace",
                "destination_workload", "response_flags")
 
-# The K8a runtime-metric names (SR15 "Passive window evidence and gate", r6.2):
+# The K8a runtime-metric names (SR15 "Passive window evidence and gate", r6.2). 2026-12-09
+# (specs/semconv-v1.45 SM16, B66, B68, B70): the .NET thread-pool gauges lost `_total`; Python reads
+# process_unix_file_descriptor_count and process_thread_count.
 # (metric, matchers, the jobs or namespace that must carry it).
 RUNTIME_METRICS = (
     *((m, {"job": ("=~", f"{APP_NS}/demo-go-.*")}, 3)
       for m in ("go_goroutine_count", "go_memory_used_bytes")),
     *((m, {"job": ("=~", f"{APP_NS}/demo-dotnet-.*")}, 3)
-      for m in ("dotnet_thread_pool_thread_count_total", "dotnet_thread_pool_queue_length_total",
+      for m in ("dotnet_thread_pool_thread_count", "dotnet_thread_pool_queue_length",
                 "dotnet_gc_last_collection_heap_size_bytes")),
     *((m, {"job": ("=~", f"{APP_NS}/demo-python-.*")}, 3)
-      for m in ("process_open_file_descriptor_count", "process_runtime_cpython_thread_count",
+      for m in ("process_unix_file_descriptor_count", "process_thread_count",
                 "process_memory_usage_bytes")),
     *((m, {"job": "kubelet", "metrics_path": "/metrics/cadvisor", "namespace": APP_NS}, 12)
       for m in ("container_memory_rss", "container_memory_working_set_bytes", "container_threads",

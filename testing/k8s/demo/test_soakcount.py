@@ -1749,5 +1749,21 @@ class Cli(unittest.TestCase):
         self.assertEqual(m.call_args.args[1].action, "report")
 
 
+class RuntimeMetricNames(unittest.TestCase):
+    """specs/semconv-v1.45 SM16 (B66, B68, B70): the names the K8a readers query, 2026-12-09."""
+
+    def test_dotnet_thread_pool_gauges_and_python_v1_45_names(self):
+        passive = {rule: metric for rule, metric, *_ in sc.PASSIVE_METRICS}
+        self.assertEqual(passive["threadpool_threads"], "dotnet_thread_pool_thread_count")
+        self.assertEqual(passive["threadpool_queue"], "dotnet_thread_pool_queue_length")
+        self.assertEqual(sc.CROSSCHECK[1], "process_unix_file_descriptor_count")
+        runtime = {metric for metric, _, _ in sp.RUNTIME_METRICS}
+        self.assertLessEqual({"dotnet_thread_pool_thread_count", "dotnet_thread_pool_queue_length",
+                              "process_unix_file_descriptor_count", "process_thread_count"}, runtime)
+        for gone in ("dotnet_thread_pool_thread_count_total", "dotnet_thread_pool_queue_length_total",
+                     "process_open_file_descriptor_count", "process_runtime_cpython_thread_count"):
+            self.assertNotIn(gone, runtime | set(passive.values()) | {sc.CROSSCHECK[1]})
+
+
 if __name__ == "__main__":
     unittest.main()

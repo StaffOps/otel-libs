@@ -171,7 +171,8 @@ report-only. Owner ruling K0e-2: the Threads / FDs row has a cluster source
 again — `kubectl exec … sh -c 'ls /proc/1/fd | wc -l'` per demo container
 per sweep, a named read-only soak-run read (SR15 "Checker"), all four
 languages. **Reversal action**: drop the exec read and judge FDs from
-`process_open_file_descriptor_count` (Python) only.)*
+`process_open_file_descriptor_count` (Python) only; *2026-12-09, specs/semconv-v1.45
+SM16 (B66):* that metric is now `process_unix_file_descriptor_count`.)*
 *(Owner rulings 2026-11-24 and 2026-11-25, supersede the 30 h of K0e-1: K8a
 is **12 h = 90 min warm-up + 10 h 30 min judged**, same verdict rules. Run
 `k8a-20261124b` (2026-11-24T15:16:59Z → 2026-11-25T03:16:59Z) passed every

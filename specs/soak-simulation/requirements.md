@@ -818,6 +818,12 @@ form of SR3–SR7, SR10 and SR12.
   `process_runtime_cpython_thread_count`. Node.js is judged on the container
   metrics only (RSS, working set, `container_threads`, restarts). K1 re-reads
   the names each run and fails on a missing one.)*
+  *(2026-12-09, specs/semconv-v1.45 SM16, B66, B68, B70: the readers query
+  `dotnet_thread_pool_thread_count` and `dotnet_thread_pool_queue_length` (gauges,
+  no `_total`, with DiagnosticSource 11), Python `process_unix_file_descriptor_count`
+  and `process_thread_count` (was `process_runtime_cpython_thread_count`, no
+  longer emitted). Not yet read on the cluster: a soak on images built before
+  this change fails K1 on those names.)*
 - **Passive window evidence and gate (r6.2, 2026-11-23; pre-soak analysis).**
   Measured names (2026-11-23): `container_memory_rss`,
   `container_memory_working_set_bytes`, `container_threads`,
@@ -826,6 +832,8 @@ form of SR3–SR7, SR10 and SR12.
   `go_memory_used_bytes`, `dotnet_thread_pool_thread_count_total`,
   `dotnet_gc_last_collection_heap_size_bytes`,
   `process_open_file_descriptor_count`, `process_memory_usage_bytes`.
+  *(2026-12-09, SM16: now `dotnet_thread_pool_thread_count` and
+  `process_unix_file_descriptor_count`; see the note above.)*
   - *Judged span* (owner ruling K0e-1, 2026-11-23): K8a SHALL be 30 h = a
     12 h warm-up + 18 h judged; the verdict is the S-D5 slope rule over the
     judged span and over its second half; the 1.10 ratio is report-only

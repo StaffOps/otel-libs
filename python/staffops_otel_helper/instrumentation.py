@@ -16,7 +16,7 @@ import os
 import re
 from contextlib import contextmanager
 
-from staffops_otel_helper import _db_status, _grpc_status
+from staffops_otel_helper import _db_status, _grpc_status, _http_peer, _system_metrics
 from staffops_otel_helper._diag import warn_once_per_process
 from staffops_otel_helper._support import warn_if_unsupported
 from staffops_otel_helper.config import ENV_EXTRA_INSTRUMENTATION, TelemetryOptions
@@ -106,6 +106,24 @@ def _grpc_filter():
     return filters.negate(filters.any_of(*excluded))
 
 
+def _system_metrics_foreign(cls) -> bool:
+    """Whether other code already instrumented ``SystemMetricsInstrumentor`` (SV-D13, SM16).
+
+    The instrumentor is a singleton and ``cls()`` runs ``__init__`` again on the running
+    instance, which would reset that code's ``config`` and ``labels``: so it is not built
+    again, and its metrics keep upstream's names and keys (warned once per process).
+    """
+    existing = getattr(cls, "_instance", None)
+    if existing is None or not existing.is_instrumented_by_opentelemetry:
+        return False
+    warn_once_per_process(
+        _log, "system-metrics:foreign",
+        "[OtelHelper] SystemMetricsInstrumentor was instrumented before setup_telemetry() by other code: "
+        "its metrics keep upstream's names, units and attribute keys, not the semantic conventions v1.45 "
+        "ones the helper writes. Let setup_telemetry() instrument it instead.")
+    return True
+
+
 def health_url_pattern(paths) -> str:
     """One anchored regex matching full URLs whose path is a health path (D5 normalization).
 
@@ -142,10 +160,18 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
         if flag is not None and not options.has_instrumentation(flag):
             continue
         try:
-            cls = getattr(importlib.import_module(module_name), class_name)
+            module = importlib.import_module(module_name)
+            cls = getattr(module, class_name)
             env: dict = {}
             kwargs: dict = {}
-            if class_name in _GRPC:
+            ctor: dict = {}
+            if class_name == "SystemMetricsInstrumentor":
+                if _system_metrics_foreign(cls):
+                    continue
+                # v1.45 names, units and keys; no process.runtime.* (specs/semconv-v1.45 SV-D13, SM16).
+                ctor = {"config": _system_metrics.helper_config(module)}
+                kwargs = {"meter_provider": _system_metrics.RenamingMeterProvider()}
+            elif class_name in _GRPC:
                 env = {_ENV_GRPC_EXCLUDED_SERVICES: None}
                 # The semconv v1.45 keys (SM4) and error.type on failed spans (D16, A46).
                 kwargs = _grpc_status.grpc_instrument_kwargs()
@@ -153,8 +179,10 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
                 kwargs = _fastapi_kwargs(options.asgi_event_spans)
             elif class_name == "HTTPXClientInstrumentor":  # reads env only, no excluded_urls kwarg
                 env = {_ENV_HTTPX_EXCLUDED_URLS: _client_excluded_urls(_ENV_HTTPX_EXCLUDED_URLS, health)}
+                kwargs = _http_peer.instrument_kwargs()  # network.peer.* for IP literals only (SV-D13)
             elif class_name == "RequestsInstrumentor":
-                kwargs = {"excluded_urls": _client_excluded_urls(_ENV_REQUESTS_EXCLUDED_URLS, health)}
+                kwargs = {"excluded_urls": _client_excluded_urls(_ENV_REQUESTS_EXCLUDED_URLS, health),
+                          **_http_peer.instrument_kwargs()}
             elif class_name == "SQLAlchemyInstrumentor":
                 # The same wrapped tracer as ext.sql.instrument_sql() (A25 R1): ERROR keeps its code, no description.
                 from staffops_otel_helper.ext import sql as _sql_ext
@@ -170,7 +198,7 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
                 kwargs = aws_instrument_kwargs()
             grpc_filter = _grpc_filter() if class_name in _GRPC else None
             with _env_hidden_or_set(env):
-                instrumentor = cls(filter_=grpc_filter) if class_name in _GRPC else cls()
+                instrumentor = cls(filter_=grpc_filter) if class_name in _GRPC else cls(**ctor)
                 if instrumentor.is_instrumented_by_opentelemetry:
                     # Instrumented by other code without the status wrapper: kept, warned once (A26).
                     if class_name in _DB_EXT and not _db_status.is_wrapped(instrumentor):

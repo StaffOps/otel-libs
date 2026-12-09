@@ -47,6 +47,7 @@ def _labels(driver, **extra):
 
 @every_driver
 def test_a_statement_has_one_span_and_one_point(driver, start):
+    """SV7: a raw driver statement gives one CLIENT span and one duration point."""
     telemetry = start()
     connection = driver.connect()
     cursor = connection.cursor()

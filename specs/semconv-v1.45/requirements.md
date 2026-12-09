@@ -32,6 +32,11 @@ contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md)
 >    Python pool names (M2), the Collector span-metrics dimensions (found in
 >    r2), and the Python driver-instrumentation rules (S-H5).
 
+> *Amended 2026-12-09 (r12, SM16; owner rulings of 2026-12-09; design SV-D13 r12 note):* SV13
+> gains the units and attribute keys of the Python system metrics, the disabled-metric rule for
+> their old and new names, the removal of `process.runtime.*`, and the httpx / requests
+> `network.peer.*` rule; SV10 gains B66–B71.
+
 > *Corrected 2026-12-08 (r8.1, review of the Node.js change and owner answer on B49; design r8.1 note):*
 > SV3 removes the older destination keys of Node.js in every mode; B51 is gone.
 
@@ -307,7 +312,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
 - WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B65) under "Breaking — telemetry output changes" and the
+  change (design B1–B71) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
   prerequisites"; the `url.query` exposure for applications that call otelhttp
   directly (B27) SHALL be the first Go line, marked as a security note. The upgrade order of B31 SHALL be a prominent note
@@ -353,10 +358,22 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
 ### SV13 — Other core-emitted semantic-convention keys (R10, M13)
 
 - WHEN the Python helper enables `SystemMetricsInstrumentor` THEN metric names
-  that v1.45 renamed SHALL be exported under the v1.45 name, and deprecated
+  that v1.45 renamed, and the exact equivalents design SV-D13 lists, SHALL be
+  exported under the v1.45 name and with the v1.45 unit, and their attribute keys
+  and values SHALL follow the SV-D13 table (owner rulings 2026-12-09); deprecated
   attribute values (`system.memory.state` `free`, `buffers`, `cached`) SHALL be
   kept as upstream emits them, with the missing `available` a recorded gap (design
   SV-D13; owner, Q12, 2026-12-07).
+- WHEN `OTEL_HELPER_DISABLED_METRICS` (or `disabled_metrics`) matches the old or
+  the new name of a renamed system metric THEN that metric SHALL NOT be exported
+  (*r12*).
+- WHEN the Python helper enables `SystemMetricsInstrumentor` THEN it SHALL NOT
+  create the `process.runtime.<implementation>.*` metrics (owner ruling
+  2026-12-09; replacements in SV-D13).
+- WHEN contrib httpx or requests, instrumented by the Python helper, starts a
+  client span for a URL whose host is not an IP literal THEN the span SHALL carry
+  neither `network.peer.address` nor `network.peer.port`; `server.address` keeps
+  the host name (owner ruling 2026-12-09).
 - WHEN any helper's core emits another semconv key THEN SM16's inventory SHALL
   list it with its v1.45 status; a key that v1.45 renamed SHALL be migrated or
   recorded as an owner-ruled gap.

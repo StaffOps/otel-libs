@@ -133,6 +133,14 @@ only, so the helper sets it for the duration of setup and restores it: clients
 instrumented later with `HTTPXClientInstrumentor.instrument_client()` do not get
 the health exclusion. Every other call carries `traceparent` automatically.
 
+`network.peer.address` and `network.peer.port` are written only when the URL's
+host is an IP address (`127.0.0.1`, `::1`, `[fe80::1%eth0]`); for a host name the
+span has `server.address` (and `server.port` when the URL names a port) and no
+`network.peer.*` (semantic conventions v1.45: the peer address is an IP, not a
+name; 2026-12-09). Clients you instrument yourself with
+`HTTPXClientInstrumentor.instrument_client()` keep contrib's keys, and
+`server.port` is absent when the URL has no explicit port (contrib).
+
 ### Query strings on spans
 
 The values of `sig`, `Signature`, `AWSAccessKeyId`, `X-Goog-Signature`,
@@ -1137,6 +1145,76 @@ reaches it; an invalid value is warned and every interface is used. Neither
 variable turns the listener on (that still takes the `prometheus` exporter),
 and an address the host does not own makes `setup_telemetry()` raise like a
 busy port (A29).
+
+### System and process metrics
+
+`setup_telemetry()` runs contrib's `SystemMetricsInstrumentor` (psutil) through a
+wrapper that creates its metrics with the semantic conventions v1.45 names,
+units and attribute keys (2026-12-09, specs/semconv-v1.45 SV-D13). The scope
+stays contrib's, schema URL `1.11.0` included.
+
+| contrib name (unit) | Name now (unit) |
+|---|---|
+| `system.network.connections` (`connections`) | `system.network.connection.count` (`{connection}`) |
+| `system.network.packets` (`packets`) | `system.network.packet.count` (`{packet}`) |
+| `system.network.dropped_packets` (`packets`) | `system.network.packet.dropped` (`{packet}`) |
+| `system.disk.time` (`s`) | `system.disk.operation_time` (`s`) |
+| `system.swap.usage` (`pages`; the values are bytes) | `system.paging.usage` (`By`) |
+| `system.swap.utilization` | `system.paging.utilization` |
+| `process.open_file_descriptor.count` | `process.unix.file_descriptor.count` (`{file_descriptor}`) |
+
+Attribute keys: `state` → `cpu.mode` (CPU; `irq` is written `interrupt`),
+`system.memory.state`, `system.paging.state`, `network.connection.state`;
+`cpu` → `cpu.logical_number`, 0-based (contrib counts from 1); `device` →
+`system.device.name` (disk metrics and `system.network.packet.count`) or
+`network.interface.name` (the other network metrics); `direction` →
+`disk.io.direction` or `network.io.direction`; `type` → `cpu.mode`
+(`process.cpu.time`) or `process.context_switch.type`; `protocol` →
+`network.transport`. Connection states are the v1.45 values (`established`,
+`syn_received`, `closed`, …); states with no v1.45 value (`DELETE_TCB`, `BOUND`)
+are written as psutil gives them, and UDP sockets (psutil's `NONE`) have no
+`network.connection.state` (the v1.45 states are TCP states). The connection
+count drops `family` and the socket `type` and adds the IPv4 and IPv6 counts. Memory states stay contrib's
+(`used`, `free`, `cached`; v1.45 deprecates the last two and adds `available`,
+which a rename cannot compute). `cpython.gc.*` drop contrib's extra `generation`
+text label and keep `cpython.gc.generation`. `system.paging.usage` is an
+UpDownCounter, as v1.45 defines it (contrib: a Gauge); on `/metrics` it is still
+the gauge `system_paging_usage_bytes`.
+
+Not changed: `system.thread_count` (the threads of this process, despite the
+name; not in semconv), the units of metrics v1.45 did not rename
+(`system.disk.operations` in `operations`, `process.thread.count` without a unit),
+and `system.memory.usage` as a Gauge (v1.45: UpDownCounter; not renamed). A
+callback that is a generator object instead of a function cannot be rewritten:
+one warning, and its points keep contrib's keys. On macOS contrib has
+no connection metric.
+
+**`process.runtime.cpython.*` are not exported.** Use the standard metrics of the
+same instrumentor:
+
+| Removed | Use |
+|---|---|
+| `process.runtime.cpython.memory` (`type=rss` / `vms`) | `process.memory.usage` / `process.memory.virtual` |
+| `process.runtime.cpython.cpu_time` | `process.cpu.time` |
+| `process.runtime.cpython.thread_count` | `process.thread.count` |
+| `process.runtime.cpython.context_switches` | `process.context_switches` |
+| `process.runtime.cpython.cpu.utilization` | `process.cpu.utilization` (divided by the CPU count) |
+| `process.runtime.cpython.gc_count` | `cpython.gc.collections`, the closest: it counts collections per generation, while `gc_count` was `gc.get_count()`, the current allocation count since each generation's last collection |
+
+The helper has no switch for them. If you need them, instrument
+`SystemMetricsInstrumentor` yourself before `setup_telemetry()`, with your own
+`config`: the helper then leaves it alone (one warning) and every system metric
+keeps contrib's names, units and keys. Without that, an instance you instrumented
+first also keeps its `config` and `labels` (earlier versions reset them).
+
+**Turning metrics off.** `OTEL_HELPER_DISABLED_METRICS` /
+`disabled_metrics` drop a renamed metric when the pattern matches its old or its
+new name (`process.open_file_descriptor.count` and
+`process.unix.file_descriptor.count` both remove it); the old name only matches in
+contrib's scope, so your own metric of the new name stays.
+`OTEL_PYTHON_SYSTEM_METRICS_EXCLUDED_METRICS` (contrib's variable, globs) keeps
+its meaning, and the helper also matches it against the metric names, old and
+new: `system.paging.*` excludes the two swap metrics.
 
 ### Choosing exporters
 

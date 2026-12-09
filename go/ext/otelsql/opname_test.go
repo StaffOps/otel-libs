@@ -72,6 +72,7 @@ func TestDurationMetricHasNoOperationName(t *testing.T) {
 }
 
 // Task A43: the exemplar is the statement's own span, not its parent.
+// specs/semconv-v1.45 SV6: the duration point is recorded in the statement span's context.
 func TestDurationExemplarIsTheStatementSpan(t *testing.T) {
 	exp, reader := installProviders(t)
 	db, closeDB, err := Open("sqlite", ":memory:")
