@@ -18,8 +18,7 @@
  * returned as it is and the tests fail.
  */
 import { context } from '@opentelemetry/api';
-import { reportOnce } from '@staffops/otel-helper/internal/contrib';
-import { errorTypeOf } from '@staffops/otel-helper/internal/db';
+import { reportContained } from '@staffops/otel-helper/internal/contrib';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import { extendDefinition, wrapMethod, type Definition } from './definitions';
 
@@ -252,7 +251,7 @@ export function pipelineErrors(result: unknown): readonly unknown[] {
   try {
     return (result as readonly (readonly unknown[])[]).map((entry) => entry[0]);
   } catch (cause) {
-    reportOnce(`${RESULT_KEY}:${errorTypeOf(cause)}`, `@staffops/otel-helper-redis: the result of an ioredis Cluster pipeline could not be read; its log records may have an earlier error (${errorTypeOf(cause)})`);
+    reportContained(RESULT_KEY, cause, '@staffops/otel-helper-redis: the result of an ioredis Cluster pipeline could not be read; its log records may have an earlier error');
     return [];
   }
 }

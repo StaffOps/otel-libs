@@ -50,7 +50,7 @@ from typing import Any, Iterator
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
-from staffops_otel_helper._diag import warn_once_per_process
+from staffops_otel_helper._diag import warn_contained, warn_once_per_process
 from staffops_otel_helper._semconv import MODE_CURRENT, MODE_DEFAULT, opt_in_mode
 from staffops_otel_helper._spans import is_recording
 
@@ -81,12 +81,9 @@ def _warn_contained(site: str, missing: str, internal: BaseException) -> None:
 
     Only the type of ``internal`` is printed: its text may quote the call.
     """
-    try:
-        warn_once_per_process(_log, f"grpc:contained:{site}",
-                              "[OtelHelper] %s: the helper failed on a gRPC call (%s). The calls are not affected.",
-                              missing, type(internal).__name__)
-    except Exception:  # noqa: BLE001 - an application's log handler or filter raised: not into the call
-        pass
+    warn_contained(_log, f"grpc:{site}", internal,
+                   "[OtelHelper] %s: the helper failed on a gRPC call (%s). The calls are not affected.",
+                   missing, type(internal).__name__)
 
 
 def _names() -> dict[int, str]:
@@ -95,10 +92,14 @@ def _names() -> dict[int, str]:
     if _NAMES is None:
         try:
             import grpc
-
-            _NAMES = {sc.value[0]: sc.name for sc in grpc.StatusCode if 1 <= sc.value[0] <= 16}
-        except Exception:  # noqa: BLE001 - grpc missing or another layout: every code is _OTHER
+        except Exception:  # noqa: BLE001 - grpc missing: no gRPC span to name codes for
             _NAMES = {}
+            return _NAMES
+        try:
+            _NAMES = {sc.value[0]: sc.name for sc in grpc.StatusCode if 1 <= sc.value[0] <= 16}
+        except Exception as e:  # noqa: BLE001 - another grpcio layout: every code is _OTHER (A70)
+            _NAMES = {}
+            _warn_contained("status-names", "gRPC span status codes are written as _OTHER", e)
     return _NAMES
 
 
@@ -264,7 +265,8 @@ def _set_error_type_at_end(span: Span, mode: str = MODE_DEFAULT, server: bool = 
             if mode == MODE_CURRENT:
                 del attrs[LEGACY_STATUS_CODE]
             return attrs
-        except Exception:  # noqa: BLE001 - never raise into the instrumented call: written as given
+        except Exception as e:  # noqa: BLE001 - never raise into the instrumented call: written as given
+            _warn_contained("attributes", "a gRPC span keeps its attributes as the instrumentation wrote them", e)
             return attributes
 
     def set_attributes(attributes: Any) -> None:

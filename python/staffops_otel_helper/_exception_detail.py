@@ -55,7 +55,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
-from staffops_otel_helper._diag import warn_once_per_process
+from staffops_otel_helper._diag import warn_contained, warn_once_per_process
 from staffops_otel_helper._failure import emit_exception_record, error_type, exception_attributes, is_cancellation
 from staffops_otel_helper._grpc_status import (CALL, GRPC_SERVER_ERROR_NAMES, LEGACY_STATUS_CODE, PREPARED, STATUS_CODE,
                                                 grpc_status_name)
@@ -183,8 +183,8 @@ def _int(value: Any) -> int | None:
 
 
 def _internal_failure(what: str, internal: BaseException) -> None:
-    warn_once_per_process(_diag, f"a37:{what}", "[OtelHelper] Could not %s on an HTTP or gRPC span (%s).",
-                          what, type(internal).__name__)
+    warn_contained(_diag, f"a37:{what}", internal, "[OtelHelper] Could not %s on an HTTP or gRPC span (%s).",
+                   what, type(internal).__name__)
 
 
 def apply(span: Span, server: str | None, start_attributes: Any = None) -> Span:

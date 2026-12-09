@@ -10,7 +10,7 @@ const api = require('@opentelemetry/api');
 const { InMemorySpanExporter, SimpleSpanProcessor } = require('@opentelemetry/sdk-trace');
 const helper = require('@staffops/otel-helper');
 const testing = require('@staffops/otel-helper/testing');
-const { boundTracerProvider, MAX_QUERY, redactQuery, REDACTED_QUERY_PARAMS, takeLongQuery } = require('../dist/internal/url-query.js');
+const { boundTracerProvider, closedAttributes, closedUrl, MAX_QUERY, redactQuery, REDACTED_QUERY_PARAMS, takeLongQuery } = require('../dist/internal/url-query.js');
 
 const { SERVER, CLIENT } = api.SpanKind;
 
@@ -237,7 +237,8 @@ test('A69 a failure of the bound after a long query was taken: the URL is put ba
   const hostile = { get 'url.full'() { throw new RangeError('s3cr3t'); } };
   tracer.startSpan('s', { attributes: hostile });
   assert.equal(holder.path, whole);
-  assert.deepEqual(started[0], [{ attributes: hostile }, whole]);
+  // A70, coordinator decision 2026-12-09: the start attributes fail closed (an unreadable url.full is REDACTED).
+  assert.deepEqual(started[0], [{ attributes: { 'url.full': 'REDACTED' } }, whole]);
   const reported = lines.filter((l) => l.includes('could not be bounded'));
   assert.equal(reported.length, 1, lines.join('\n'));
   assert.ok(reported[0].includes('RangeError') && !reported[0].includes('s3cr3t'), reported[0]);
@@ -263,7 +264,34 @@ test('A69 a failure of the bound on a real server: the request is served with it
   assert.deepEqual(got, ['/f?fault=1&sig=x', '/f?fault=1&sig=x']);
   for (let i = 0; i < 100 && exporter.getFinishedSpans().length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(exporter.getFinishedSpans().length, 2, 'the requests are traced');
+  for (const span of exporter.getFinishedSpans()) {
+    assert.equal(span.attributes['url.query'], 'REDACTED', 'fail closed: no part of the query');
+    assert.ok(!JSON.stringify(span.attributes).includes('fault=1') && !JSON.stringify(span.attributes).includes('sig=x'));
+  }
   const reported = lines.filter((l) => l.includes('could not be bounded'));
   assert.equal(reported.length, 1, lines.join('\n'));
   assert.ok(reported[0].includes('TypeError') && !lines.join('\n').includes('s3cr3t'), reported[0]);
+});
+
+test('A70 closedUrl and closedAttributes keep no part of the query (coordinator decision 2026-12-09)', () => {
+  assert.equal(closedUrl('https://u:p@h.example:8443/a/b?sig=s&k=1#f'), 'https://h.example:8443/a/b?REDACTED');
+  assert.equal(closedUrl('https://h.example/a#f?x'), 'https://h.example/a');
+  assert.equal(closedUrl('http://h'), 'http://h');
+  assert.equal(closedUrl('http://h?sig=s'), 'http://h?REDACTED');
+  assert.equal(closedUrl('not a url?sig=s'), 'REDACTED');
+  assert.equal(closedUrl(42), 'REDACTED');
+  const hostile = Object.defineProperty({ 'http.request.method': 'GET', 'url.query': 'sig=s' }, 'url.full', { enumerable: true, get() { throw new Error('x'); } });
+  assert.deepEqual(closedAttributes(hostile), { 'http.request.method': 'GET', 'url.query': 'REDACTED', 'url.full': 'REDACTED' });
+  assert.deepEqual(closedAttributes({ 'url.full': 'http://h/p?q=1', n: 1 }), { 'url.full': 'http://h/p?REDACTED', n: 1 });
+  assert.deepEqual(closedAttributes(new Proxy({}, { ownKeys() { throw new Error('x'); } })), { 'url.full': 'REDACTED' });
+});
+
+test('A70 options that cannot be copied after a failed bound pass no part of the query (review LOW 4)', () => {
+  const started = [];
+  const tracer = boundTracerProvider({ getTracer: () => ({ startSpan: (name, options) => started.push(options) }) }).getTracer('t');
+  const options = new Proxy({ attributes: { 'url.query': 'sig=a70qs3cret', 'url.full': 'http://h/p?sig=a70qs3cret' } }, {
+    ownKeys() { throw new Error('no copy'); },
+  });
+  tracer.startSpan('s', options);
+  assert.deepEqual(started, [{ attributes: { 'url.full': 'REDACTED' } }]);
 });

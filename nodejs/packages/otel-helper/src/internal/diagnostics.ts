@@ -333,8 +333,61 @@ export function reportOnce(
   return true;
 }
 
+/**
+ * How many different (site, error type) pairs {@link reportContained} writes
+ * per copy of the helper: the sites are constants, but an error can be of any
+ * class. Past the bound one last line says so (design D16 amendment
+ * 2026-12-09, task A70).
+ */
+export const CONTAINED_MAX = 128;
+let containedCount = 0;
+
+/** The class name of a thrown value (`typeof` for a primitive); never throws, never the value's text. */
+export function thrownTypeName(err: unknown): string {
+  try {
+    if (err === null) return 'null';
+    if (typeof err !== 'object' && typeof err !== 'function') return typeof err;
+    const name: unknown = (err as { constructor?: { name?: unknown } }).constructor?.name;
+    return typeof name === 'string' && name !== '' ? truncateValue(name) : 'Object';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
+ * Principle 8, task A70: a failure of the helper's own code that it contained
+ * (never thrown into the application) is reported once per process for each
+ * `site` and type of `err`, at WARN, with `error_type` only: the error's text
+ * may quote the call. Keying on the type keeps a first failure from hiding a
+ * later, different one at the same site; the number of keys is bounded by
+ * {@link CONTAINED_MAX}. Never throws.
+ */
+export function reportContained(
+  site: string,
+  err: unknown,
+  message: string,
+  attrs?: Readonly<Record<string, DiagnosticValue>>,
+): void {
+  try {
+    const type = thrownTypeName(err);
+    const key = `contained:${site}:${type}`;
+    if (warnedSet().has(key)) return;
+    if (containedCount >= CONTAINED_MAX) {
+      reportOnce('contained:overflow', "further failures of the helper's own code are not reported in this process", {
+        limit: CONTAINED_MAX,
+      });
+      return;
+    }
+    containedCount += 1;
+    reportOnce(key, message, { ...attrs, error_type: type });
+  } catch {
+    // Never into the caller.
+  }
+}
+
 /** Forgets every "once" key (tests only, through `/testing` `reset()`). */
 export function clearReportedOnce(): void {
   warnedSet().clear();
   localWarned.clear();
+  containedCount = 0;
 }

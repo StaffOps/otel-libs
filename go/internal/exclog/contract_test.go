@@ -19,5 +19,6 @@ var (
 	_ func(func(error) string) Option                            = WithMessage
 	_ func(func(context.Context, error) bool) Option             = WithRecordFilter
 	_ func(context.Context, error, ...Option)                    = Record
+	_ func(string, any)                                          = Contained
 	_ func(*config)                                              = Option(nil)
 )

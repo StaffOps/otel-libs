@@ -9,6 +9,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using Microsoft.Extensions.Logging;
+using StaffOps.OtelHelper.Diagnostics;
 
 namespace StaffOps.OtelHelper.Logging
 {
@@ -32,23 +33,51 @@ namespace StaffOps.OtelHelper.Logging
 
         /// <summary>Active when the resolved state has no logs exporter (decided once per container).</summary>
         public JsonLineLoggerProvider(IServiceProvider services)
-            : this(() => ResolvedAccess.TryGet(services, out var resolved) && !LoggingSetup.LogsExporterActive(resolved))
+            : this(() => ResolvedAccess.TryGet(services, out var resolved) && !LoggingSetup.LogsExporterActive(resolved),
+                () => services.GetService(typeof(IOtelHelperDiagnostics)) as IOtelHelperDiagnostics)
         {
         }
 
-        internal JsonLineLoggerProvider(Func<bool> active)
+        internal JsonLineLoggerProvider(Func<bool> active, Func<IOtelHelperDiagnostics?>? diagnostics = null)
             => _active = new Lazy<bool>(() =>
             {
                 try
                 {
                     return active();
                 }
-                catch (Exception)
+                catch (Exception e)
                 {
-                    // Resolution failed in a way ResolvedAccess does not cover: write nothing.
+                    // Resolution failed in a way ResolvedAccess does not cover: write nothing, and say
+                    // so once, the type only (contract task A70, principle 8).
+                    ReportOff(diagnostics, e);
                     return false;
                 }
             }, LazyThreadSafetyMode.ExecutionAndPublication);
+
+        private static void ReportOff(Func<IOtelHelperDiagnostics?>? diagnostics, Exception e)
+        {
+            IOtelHelperDiagnostics? sink = null;
+            try
+            {
+                sink = diagnostics?.Invoke();
+            }
+            catch (Exception)
+            {
+                // The container's sink cannot be resolved (a disposed provider): the fallback sink.
+            }
+
+            try
+            {
+                (sink ?? OtelHelperDiagnostics.Fallback).ReportOnce(
+                    $"json-logger-off:{e.GetType().FullName}", DiagnosticLevel.Error,
+                    "the stdout JSON logger could not decide whether it is active and is off: application logs are not written",
+                    ("error_type", e.GetType().Name));
+            }
+            catch (Exception)
+            {
+                // The diagnostics channel failed too: nothing is left to report on.
+            }
+        }
 
         /// <summary>Where lines go: the current <see cref="Console.Out"/>, read per record (tests replace it).</summary>
         internal Func<TextWriter> Output { get; set; } = () => Console.Out;

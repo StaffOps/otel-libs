@@ -1,8 +1,10 @@
 package otelhelper
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
+	"reflect"
 	"sync"
 )
 
@@ -74,6 +76,71 @@ func warnOncePerProcess(key, msg string, args ...any) {
 		return
 	}
 	diagLogger.Warn(msg, args...)
+}
+
+// containedMax bounds how many different (site, type) pairs warnContained
+// reports per process: the sites are constants, but a panic or error value
+// can be of any type. Past the bound one last line says so (design D16
+// amendment 2026-12-09, task A70).
+const containedMax = 128
+
+var (
+	containedMu    sync.Mutex
+	containedCount int
+)
+
+// warnContained reports, once per process for each site and type of v, that
+// the helper's own code failed and the failure was contained (never passed to
+// the application), at WARN with the type only: the text of a panic or an
+// error may quote the call. Keying on the type keeps a first failure from
+// hiding a later, different one at the same site. args must be safe to print.
+func warnContained(site string, v any, msg string, args ...any) {
+	typ := fmt.Sprintf("%T", v)
+	key := "contained:" + site + ":" + containedKey(v)
+	containedMu.Lock()
+	if _, seen := deprecationsWarned.Load(key); seen {
+		containedMu.Unlock()
+		return
+	}
+	if containedCount >= containedMax {
+		_, seen := deprecationsWarned.LoadOrStore("contained:overflow", true)
+		containedMu.Unlock()
+		if !seen {
+			diagLogger.Warn("otelhelper: further failures of the helper's own code are not reported in this process",
+				"limit", containedMax)
+		}
+		return
+	}
+	containedCount++
+	deprecationsWarned.Store(key, true)
+	containedMu.Unlock()
+	diagLogger.Warn(msg, append(args, "error_type", typ)...)
+}
+
+// containedKey is the full name of v's type for a once-key: the package path,
+// not only the package name %T prints ("*rand.Rand" is both math/rand's and
+// math/rand/v2's), so two types never share a key.
+func containedKey(v any) string {
+	t := reflect.TypeOf(v)
+	if t == nil {
+		return "nil"
+	}
+	prefix := ""
+	for t.Kind() == reflect.Pointer {
+		prefix += "*"
+		t = t.Elem()
+	}
+	if t.Name() != "" && t.PkgPath() != "" {
+		return prefix + t.PkgPath() + "." + t.Name()
+	}
+	return fmt.Sprintf("%T", v)
+}
+
+// resetContained forgets the warnContained count (tests, with the map).
+func resetContained() {
+	containedMu.Lock()
+	containedCount = 0
+	containedMu.Unlock()
 }
 
 // infoOncePerProcess is diagLogger.Info deduplicated per process by key.

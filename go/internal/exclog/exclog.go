@@ -57,6 +57,23 @@ var Emit func(ctx context.Context, err error, attrs []attribute.KeyValue) string
 // Emit. While it is nil (the core is not linked) %T is used.
 var TypeOf func(err error) string
 
+// Contained reports, once per process for each site and type of v, that an
+// option callback of an instrumentation (WithErrorAttributes, WithMessage)
+// panicked and the record was written without what it would have added
+// (design D16 amendment 2026-12-09, task A70). Set by the core with Emit;
+// while it is nil nothing is reported. v is the recovered value: only its
+// type is printed.
+var Contained func(site string, v any)
+
+// contained calls Contained for a recovered value, never panicking itself.
+func contained(site string, v any) {
+	if Contained == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	Contained(site, v)
+}
+
 // Event and attribute names (semantic conventions, exceptions).
 const (
 	eventName        = "exception"
@@ -211,7 +228,9 @@ func (s *span) withMessage(err error) (out error) {
 	}
 	m := messageError{err: err, text: messageFailed}
 	defer func() {
-		_ = recover()
+		if p := recover(); p != nil {
+			contained("record-message", p)
+		}
 		out = m
 	}()
 	m.text = s.cfg.message(err)
@@ -240,8 +259,9 @@ func (s *span) recordAttributes(err error) (attrs []attribute.KeyValue) {
 		return attrs
 	}
 	defer func() {
-		if recover() != nil {
+		if p := recover(); p != nil {
 			attrs = append([]attribute.KeyValue(nil), s.cfg.static...)
+			contained("record-attributes", p)
 		}
 	}()
 	return append(attrs, s.cfg.errAttrs(err)...)

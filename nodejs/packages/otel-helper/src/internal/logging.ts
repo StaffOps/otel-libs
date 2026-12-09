@@ -18,7 +18,7 @@
  * paths drop records below the level (R4).
  */
 import { context as apiContext, isSpanContextValid, SeverityNumber, trace, type AnyValue, type Attributes, type Context, type SpanContext } from '@opentelemetry/api';
-import { reportOnce, truncateValue } from './diagnostics';
+import { reportContained } from './diagnostics';
 import { typeName } from './env';
 import { LOG_LEVELS, type LogLevel } from './log-level';
 import { logDestination } from './setup';
@@ -290,14 +290,30 @@ export function emitFailureRecord(name: string, body: string, attributes: Readon
 }
 
 /**
+ * The helper's own error for attributes that cannot be listed: its fixed text
+ * (written by the helper, never an application value) is the only reason an
+ * emit failure prints (task A70 rule 1).
+ */
+class UnlistableAttributes extends TypeError {
+  constructor() {
+    super('the attributes cannot be listed');
+    this.name = 'TypeError';
+  }
+}
+
+/**
  * Never into the caller: an attribute object that cannot even be listed (a
  * Proxy whose ownKeys trap throws), an SDK error, a synchronous write error.
- * Reported once with the reason only (R8: never the values).
+ * Reported once per error type, with `error_type`; never the error's own text
+ * (task A70 rule 1). The helper's fixed reason for unlistable attributes stays.
  */
 function reportEmitFailed(err: unknown): void {
-  reportOnce('logging:emit-failed', 'a helper log record could not be written and was dropped', {
-    reason: truncateValue(errorReason(err)),
-  });
+  reportContained(
+    'logging:emit-failed',
+    err,
+    'a helper log record could not be written and was dropped',
+    err instanceof UnlistableAttributes ? { reason: err.message } : undefined,
+  );
 }
 
 /** `typeName(value)`, `object` when even that throws (`Array.isArray` of a revoked Proxy). */
@@ -307,15 +323,6 @@ function safeTypeName(value: unknown): string {
   } catch {
     return 'object';
   }
-}
-
-/** The reason of an emit failure: its message when it is a readable string, else its type. */
-function errorReason(err: unknown): string {
-  if (isError(err)) {
-    const message = read(err, 'message');
-    if (typeof message === 'string') return message;
-  }
-  return safeTypeName(err);
 }
 
 /** `value instanceof Error`, false when the prototype lookup throws (a Proxy trap, a revoked Proxy). */
@@ -539,7 +546,7 @@ export function stdoutLine(
   let exception: string | undefined = leading === undefined ? undefined : errorText(leading);
   if (attributes !== undefined && attributes !== null) {
     const keys = keysOf(attributes);
-    if (keys === undefined) throw new TypeError('the attributes cannot be listed');
+    if (keys === undefined) throw new UnlistableAttributes();
     // Go: an attribute already named `exception` is kept and no error is renamed.
     const renameError = leading === undefined && !keys.includes(EXCEPTION);
     for (const key of keys) {
@@ -576,7 +583,7 @@ export function otelAttributes(attributes: LogAttributes | null | undefined, lea
   let exception: Error | undefined = leading;
   if (attributes === undefined || attributes === null) return { attrs, exception };
   const keys = keysOf(attributes);
-  if (keys === undefined) throw new TypeError('the attributes cannot be listed');
+  if (keys === undefined) throw new UnlistableAttributes();
   for (const key of keys) {
     // A leading error is the exception; an `exception` attribute is then left out (as on stdout).
     if (leading !== undefined && key === EXCEPTION) continue;

@@ -200,9 +200,15 @@ test('A25: an ERROR status keeps its code and drops the description; error.type 
   assert.equal(byName.ok.status.code, api.SpanStatusCode.OK);
   assert.equal(byName.ok.attributes['error.type'], undefined);
   assert.equal(byName.typed.attributes['error.type'], 'WRONGTYPE', 'an existing error.type is kept');
+  const records = [];
+  testing.reset();
+  testing.setDiagnosticSink((line) => records.push({ line }));
   const frozen = Object.freeze({ setStatus() {} });
   const tp = db.dbTracerProvider({ getTracer: () => ({ startSpan: () => frozen }) }, { legacyKeys: false });
   assert.equal(tp.getTracer('x').startSpan('y'), frozen, 'a frozen span is left as it is');
+  // A70: and the lost rules are reported once per error type, type only.
+  assert.equal(records.filter((r) => r.line.includes('the span could not be patched') && /error_type=TypeError$/.test(r.line)).length, 1);
+  testing.reset();
 });
 
 test('A26: responseStatusCode sets db.response.status_code and error.type from the dropped description; none -> _OTHER', () => {

@@ -199,6 +199,34 @@ public sealed class StdoutLoggingTests : IDisposable
         var failing = new JsonLineLoggerProvider(() => throw new InvalidOperationException("resolution"));
         Assert.False(failing.Active);
 
+        // Contract task A70: the logger turned off is reported once at ERROR, the type only.
+        var diagnostics = new TestDiagnostics();
+        var reported = new JsonLineLoggerProvider(() => throw new InvalidOperationException("a70-secret-text"), () => diagnostics.Sink);
+        Assert.False(reported.Active);
+        Assert.False(reported.Active);
+        var off = Assert.Single(diagnostics.Lines);
+        Assert.StartsWith("otelhelper: ERROR the stdout JSON logger could not decide whether it is active and is off", off);
+        Assert.EndsWith("error_type=InvalidOperationException", off);
+        Assert.DoesNotContain("a70-secret", off);
+
+        // Review LOW 7: a sink that cannot be resolved (disposed provider) falls back to the fallback sink.
+        var fallback = new TestDiagnostics();
+        var original = OtelHelperDiagnostics.Fallback;
+        OtelHelperDiagnostics.Fallback = fallback.Sink;
+        try
+        {
+            var disposed = new JsonLineLoggerProvider(
+                () => throw new InvalidOperationException("resolution"),
+                () => throw new ObjectDisposedException("services"));
+            Assert.False(disposed.Active);
+            var fell = Assert.Single(fallback.Lines);
+            Assert.StartsWith("otelhelper: ERROR the stdout JSON logger could not decide whether it is active and is off", fell);
+        }
+        finally
+        {
+            OtelHelperDiagnostics.Fallback = original;
+        }
+
         var active = new JsonLineLoggerProvider(() => true) { Output = () => throw new IOException("closed") };
         var activeLogger = active.CreateLogger("c");
         Assert.True(activeLogger.IsEnabled(LogLevel.Trace));

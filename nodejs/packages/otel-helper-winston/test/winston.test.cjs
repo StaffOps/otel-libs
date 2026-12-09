@@ -404,6 +404,10 @@ test('fix round: a frozen info or a frozen logger is written uncorrelated, never
   transport.emit('pipe', { add() {}, write: 1 });
   transport.emit('pipe', Object.freeze({ add() {}, write() {} }));
   transport.emit('unpipe', Object.freeze({ add() {}, write() {} }));
+  // A70: the uncorrelated logger is reported, once per error type, type only.
+  const wrapFailed = reports.filter((l) => l.includes('could not be wrapped'));
+  assert.ok(wrapFailed.length >= 1 && wrapFailed.every((l) => /error_type=\w+$/.test(l)), reports.join('\n'));
+  assert.equal(new Set(wrapFailed).size, wrapFailed.length, 'once per error type');
   // A format that leaves the info as it is (winston's default json format writes into it).
   const log = winston.createLogger({ format: { transform: (info) => info }, transports: [transport] });
   transport.emit('pipe', log); // a second pipe from the same logger: wrapped once

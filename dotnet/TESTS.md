@@ -480,7 +480,11 @@ OTLP wire protocol selection (grpc vs http/protobuf) — tracing and metrics. Cr
 escaping of control, separator and bidi characters, 64-code-point cut, once
 per sink, URL rendering, free-text redaction), the SDK `EventSource`
 forwarding (one listener per process, the latest sink, masked code and env
-secrets, response bodies dropped by payload position, noise rules), the
+secrets, response bodies dropped by payload position, noise rules, and a
+forwarding failure reported once per exception type, task A70:
+`Forwarder_Failure_Is_Reported_Once_Per_Exception_Type`; the stdout logger that
+cannot decide whether it is active reports it once at ERROR,
+`StdoutLoggingTests.Logger_Writes_Through_Output_Only_When_Active_And_Never_Throws`), the
 `IConfiguration` neutralization of the exporter options (DN2), bound options
 as code (DN4), keyed `ActivitySource`/`Meter` (DN5), env-warns / code-fails
 validation naming the option, `OTEL_SDK_DISABLED` from `IConfiguration`, the

@@ -22,7 +22,7 @@ import { defaultResource, resourceFromAttributes, type Resource } from '@opentel
 import { BatchLogRecordProcessor, ConsoleLogRecordExporter, LoggerProvider, type LogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { ConsoleMetricExporter, MeterProvider, PeriodicExportingMetricReader, type IMetricReader } from '@opentelemetry/sdk-metrics';
 import { BatchSpanProcessor, ConsoleSpanExporter, TracerProvider, type SpanProcessor } from '@opentelemetry/sdk-trace';
-import { clearReportedOnce, redactErrorText, report, reportOnce, truncateValue } from './diagnostics';
+import { clearReportedOnce, redactErrorText, report, reportContained, reportOnce, truncateValue } from './diagnostics';
 import { captureHeaderValues, installDiagLogger, resetCapturedHeaderValues } from './diag-logger';
 import { logExporter, metricExporter, spanExporter, tlsMaterial, withMaskedEnv, type ExporterInput, type FileCache } from './exporters';
 import { createForwarders, type Forwarders } from './forwarding';
@@ -1142,18 +1142,9 @@ async function runBridgeFlush(provider: LoggerProvider): Promise<void> {
     await provider.forceFlush();
   } catch (err) {
     // Redacted (an exporter error can carry an endpoint), read guarded: the flush never rejects.
-    reportOnce('logging:flush-failed', 'the helper logs pipeline could not be flushed', { reason: redactErrorText(flushFailureReason(err)) });
+    // The error's own text is never printed (task A70 rule 1): only its type.
+    reportContained('logging:flush-failed', err, 'the helper logs pipeline could not be flushed');
   }
-}
-
-/** The failure's message when it is a readable string, else its type; never throws. */
-function flushFailureReason(err: unknown): string {
-  try {
-    if (err instanceof Error && typeof err.message === 'string') return err.message;
-  } catch {
-    // A throwing `message` getter or prototype trap.
-  }
-  return typeof err;
 }
 
 /**

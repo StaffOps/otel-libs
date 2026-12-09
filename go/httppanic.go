@@ -5,7 +5,6 @@ package otelhelper
 // the message and the stack.
 
 import (
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -40,7 +39,7 @@ func (s serverSpan) End(opts ...trace.SpanEndOption) { s.Span.End(opts...) }
 func recordHandlerPanic(r *http.Request, value any, st *responseStatus, noted *httpFailureHolder) {
 	defer func() {
 		if p := recover(); p != nil {
-			warnOncePerProcess("http-panic", "otelhelper: the panic of an HTTP handler could not be recorded", "error_type", fmt.Sprintf("%T", p))
+			warnContained("http-panic", p, "otelhelper: the panic of an HTTP handler could not be recorded")
 		}
 	}()
 	ctx := r.Context()

@@ -490,7 +490,15 @@ protocol inferred from port 4318).
   followed by prose (`AuthenticationException: Cannot determine the frame
   size`) is kept. One listener serves the process; each event goes to the
   most recently started host that forwards. `ForwardSdkDiagnostics = false`
-  turns forwarding off.
+  turns forwarding off. If forwarding an event fails, that event is dropped
+  (never into the SDK thread) and one line per exception type says so:
+  `otelhelper: WARN an SDK diagnostic could not be forwarded and was dropped
+  error_type=<type>` (task A70).
+- If the stdout JSON logger cannot decide whether it is active (a failure
+  outside option validation), it stays off and one line says so, once per
+  exception type: `otelhelper: ERROR the stdout JSON logger could not decide
+  whether it is active and is off: application logs are not written
+  error_type=<type>` (task A70).
 - Not forwarded: the Prometheus listener's cancel at shutdown, View-drop
   notices, the "not subscribed" notices for the runtime's
   `Private.InternalDiagnostics.*` meters (32 `msquic.*` lines on .NET 10,

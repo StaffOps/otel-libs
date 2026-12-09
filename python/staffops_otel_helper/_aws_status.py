@@ -69,7 +69,7 @@ from opentelemetry.trace import Span, Status, StatusCode
 
 from staffops_otel_helper._call_failure import contained, write_call_record
 from staffops_otel_helper._db_status import _ErrorDescriptionDroppingTracer, _ErrorDescriptionDroppingTracerProvider
-from staffops_otel_helper._diag import warn_once_per_process
+from staffops_otel_helper._diag import warn_contained, warn_once_per_process
 from staffops_otel_helper._failure import error_type
 from staffops_otel_helper._record_text import safe_aws_text
 from staffops_otel_helper._semconv import MODE_BOTH, MODE_CURRENT, legacy_db_keys_enabled, opt_in_mode
@@ -414,8 +414,10 @@ class _AwsTracer(_ErrorDescriptionDroppingTracer):
                     kwargs["name"] = name
                 if kind is not None:
                     kwargs["kind"] = kind
-            except Exception:  # noqa: BLE001 - never raise into the instrumented call
-                pass
+            except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+                warn_contained(_log, "aws:span-start", e,
+                               "[OtelHelper] an AWS call span keeps the instrumentation's name, kind and "
+                               "attributes (%s).", type(e).__name__)
             # error.type at start is kept as before (contrib sets none there).
             start_error = {k: v for k, v in dict(attributes).items() if k == "error.type"}
             kwargs["attributes"] = {**map_aws_attributes(attributes, self._legacy_messaging), **start_error}

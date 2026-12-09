@@ -11,7 +11,7 @@
  * @internal
  */
 import type { Attributes, Tracer, TracerProvider } from '@opentelemetry/api';
-import { reportOnce } from './diagnostics';
+import { reportContained } from './diagnostics';
 import { forwardingProxy } from './exception-detail';
 
 /**
@@ -112,6 +112,64 @@ export function redactQuery(query: string): string {
   return bounded(query, false) ?? bounded(query, true) ?? REDACTED;
 }
 
+const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+
+/**
+ * What a URL records when its redaction failed (coordinator decision
+ * 2026-12-09, task A70): nothing of its query. Scheme, host, port and path
+ * (no userinfo, no fragment), then `?REDACTED` when it had a query. Anything this cannot take apart is
+ * {@link REDACTED} as a whole. Uses none of the redaction functions, which
+ * are what failed. Never throws.
+ */
+export function closedUrl(url: unknown): string {
+  try {
+    if (typeof url !== 'string') return REDACTED;
+    const q = url.indexOf('?');
+    const h = url.indexOf('#');
+    const cut = q < 0 ? h : h < 0 ? q : Math.min(q, h);
+    const before = cut < 0 ? url : url.slice(0, cut);
+    const suffix = q >= 0 && (h < 0 || q < h) ? `?${REDACTED}` : '';
+    const scheme = URL_SCHEME.exec(before);
+    if (scheme === null) return REDACTED;
+    const after = before.slice(scheme[0].length);
+    const slash = after.indexOf('/');
+    const authority = slash < 0 ? after : after.slice(0, slash);
+    const host = authority.slice(authority.lastIndexOf('@') + 1);
+    return `${scheme[0]}${host}${slash < 0 ? '' : after.slice(slash)}${suffix}`;
+  } catch {
+    return REDACTED;
+  }
+}
+
+/**
+ * Start attributes after a failed redaction: `url.full` through
+ * {@link closedUrl}, `url.query` {@link REDACTED}; every other key as given.
+ * Each key is read on its own: a URL key that cannot be read is
+ * {@link REDACTED}, another key that cannot be read is left out. Never throws.
+ */
+export function closedAttributes(attributes: Attributes): Attributes {
+  const out: Attributes = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(attributes);
+  } catch {
+    return { 'url.full': REDACTED };
+  }
+  for (const key of keys) {
+    let value: Attributes[string];
+    try {
+      value = attributes[key];
+    } catch {
+      if (key === 'url.full' || key === 'url.query') out[key] = REDACTED;
+      continue;
+    }
+    if (key === 'url.full') out[key] = closedUrl(value);
+    else if (key === 'url.query') out[key] = value === undefined ? undefined : REDACTED;
+    else out[key] = value;
+  }
+  return out;
+}
+
 /** A long query taken from what instrumentation-http reads, until its span starts. */
 let taken: { readonly query: string; readonly restore: () => void } | undefined;
 
@@ -178,14 +236,16 @@ export function boundTracerProvider(provider: TracerProvider): TracerProvider {
         // the URL is put back by boundAttributes before anything else; nothing more to do
       }
       taken = undefined;
-      let type = 'unknown';
+      // Fail closed (coordinator decision 2026-12-09, task A70): no part of the query is recorded.
+      reportContained('url-query:bound', err, 'the query of an HTTP span could not be bounded; it is recorded as REDACTED');
       try {
-        type = err instanceof Error ? err.name : typeof err;
+        const given = value as { attributes?: Attributes } | undefined;
+        const attributes = given?.attributes;
+        return attributes === undefined ? value : { ...value, attributes: closedAttributes(attributes) };
       } catch {
-        // a hostile value: its type stays unknown
+        // Options that cannot even be copied: none of theirs is passed on, only a closed url.full.
+        return { attributes: { 'url.full': REDACTED } } as T;
       }
-      reportOnce('url-query:bound', 'the query of an HTTP span could not be bounded; that span keeps the query the instrumentation wrote', { reason: type });
-      return value;
     }
   };
   const getTracer = (...args: Parameters<TracerProvider['getTracer']>): Tracer => {

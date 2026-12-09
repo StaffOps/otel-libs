@@ -10,10 +10,11 @@ import functools
 import importlib
 import logging
 import os
+import re
 from contextlib import contextmanager
 from collections.abc import Iterator
 
-from staffops_otel_helper._diag import error_once_per_process, warn_once_per_process
+from staffops_otel_helper._diag import error_once_per_process, warn_contained, warn_once_per_process
 from staffops_otel_helper._otel_logs import RENAMED, import_logs_module
 from staffops_otel_helper.config import PROTOCOL_HTTP, SignalExport
 
@@ -100,6 +101,81 @@ def _report_redirect(signal: str, status: int) -> None:
         "otelhelper: the OTLP endpoint for %s answered HTTP %d (a redirect); redirects are not followed, "
         "so these %s are not exported: configure the final endpoint URL signal=%s status=%d",
         signal, status, signal, signal, status)
+
+
+#: The status details grpcio (C-core) gives an answer whose HTTP/2 ``:status`` is
+#: not 200 and that is not gRPC, with code ``UNKNOWN`` for a ``3xx``
+#: (``grpc_http2_status_to_grpc_status``); measured on grpcio 1.63.2, 1.66.2 and
+#: 1.86.0 (design D1 row "OTLP export redirects", amendment (13), task A51). The
+#: ``Location`` is not part of it.
+_GRPC_REDIRECT_DETAILS = re.compile(r"Received http2 header with status: (3[0-9][0-9])\Z")
+
+
+def _grpc_redirect_status(error: BaseException) -> int | None:
+    """The ``3xx`` HTTP/2 status of a failed OTLP/gRPC export, or None (any other failure). Never raises."""
+    try:
+        import grpc
+
+        if not isinstance(error, grpc.RpcError) or error.code() != grpc.StatusCode.UNKNOWN:
+            return None
+        found = _GRPC_REDIRECT_DETAILS.match(error.details() or "")
+        return int(found.group(1)) if found else None
+    except Exception:  # noqa: BLE001 - not a grpcio error after all: not a redirect
+        return None
+
+
+class _RedirectReportingStub:
+    """An OTLP service stub whose ``Export`` writes the redirect ERROR for an HTTP/2 ``3xx`` answer (A51).
+
+    The failure itself is unchanged: the ``RpcError`` is raised again, so the
+    exporter fails the export as before (``UNKNOWN`` is not retryable).
+    """
+
+    def __init__(self, inner: object, signal: str) -> None:
+        self._inner = inner
+        self._signal = signal
+
+    def Export(self, *args: object, **kwargs: object) -> object:  # noqa: N802 - the generated stub's name
+        try:
+            return self._inner.Export(*args, **kwargs)  # type: ignore[attr-defined]
+        except Exception as error:
+            status = _grpc_redirect_status(error)
+            if status is not None:
+                try:
+                    _report_redirect(self._signal, status)
+                except Exception:  # noqa: BLE001 - an application's log handler raised: the export error wins
+                    pass
+            raise
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+
+def _report_grpc_redirects(exporter: object, signal: str) -> None:
+    """Make ``exporter`` (an SDK OTLP/gRPC exporter) report an HTTP/2 ``3xx`` answer (design D1, amendment (13)).
+
+    The exporters (1.42 to 1.46, the range is <1.47) build their stub as ``self._client =
+    self._stub(self._channel)`` at construction and again when they reconnect,
+    so ``_stub`` is wrapped and the stub already built is replaced. With
+    another layout nothing is wrapped and one warning names the signal.
+    """
+    try:
+        factory = exporter._stub  # type: ignore[attr-defined]
+        client = exporter._client  # type: ignore[attr-defined]
+        if not callable(factory):
+            raise TypeError("_stub")
+
+        def reporting_stub(channel: object) -> _RedirectReportingStub:
+            return _RedirectReportingStub(factory(channel), signal)
+
+        exporter._stub = reporting_stub  # type: ignore[attr-defined]
+        if client is not None:
+            exporter._client = _RedirectReportingStub(client, signal)  # type: ignore[attr-defined]
+    except Exception as e:  # noqa: BLE001 - another exporter layout: the export itself is unchanged
+        warn_contained(_log, f"grpc-redirect:{signal}", e,
+                       "[OtelHelper] an HTTP/2 redirect answer of the gRPC endpoint for %s will fail the export "
+                       "without the helper's redirect line: the OTLP/gRPC exporter has another layout (%s).",
+                       signal, type(e).__name__)
 
 
 @functools.cache
@@ -204,4 +280,7 @@ def build_otlp_exporter(plan: SignalExport):  # noqa: ANN201 - one of six SDK ex
         if session is not None:
             kwargs["session"] = session
     with _masked(plan.masked_env):
-        return cls(**kwargs)
+        exporter = cls(**kwargs)
+    if plan.protocol != PROTOCOL_HTTP:
+        _report_grpc_redirects(exporter, plan.signal)
+    return exporter

@@ -5183,6 +5183,30 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Fixed
 
+- **Go, Python, Node.js: an OTLP/gRPC redirect writes the helper's line (task
+  A51, 2026-12-09).** An export answered with an HTTP/2 `3xx` now writes the
+  redirect ERROR (`… redirects are not followed … signal=<signal>
+  status=<code>`), once per process, signal and status, as .NET does. The export
+  fails as before and the `Location` is never printed. **Go:** the response body
+  grpc-go appends to a non-gRPC status (`\ndata: "…"`, up to 1 KiB, where
+  redirectors repeat the `Location` with its user info and token) is now
+  replaced by `<response body omitted: N bytes>` in SDK errors, for any non-gRPC
+  answer. Parity case `export.grpc_redirect_status_warned` passes in all four
+  languages.
+- **All languages: contained helper failures are loud (task A70, 2026-12-09;
+  principle 8).** A failure of the helper's own code that it contains and that
+  costs telemetry now writes one WARNING per process, site and exception type,
+  naming what is missing and the type only, at most 128 pairs per process.
+  - **Go:** keys on the full type name; the handler-panic and failure-record
+    lines are keyed by type and carry `error_type` instead of the error text.
+  - **Node.js:** the logging emit and flush lines carry `error_type` and no
+    longer the error's text.
+  - **.NET:** a failed SDK diagnostic forward is reported (WARN); a stdout JSON
+    logger that turns itself off is reported at ERROR, through the process sink
+    when the container's is gone.
+  - **Python, Node.js: a failed URL redaction fails closed.** The query is
+    written as `REDACTED` (`url.full` keeps scheme, host, port and path), and
+    free text whose redaction failed becomes `REDACTED`.
 - **Python: a row value rejected by an asyncmy 0.3.0 converter stays out of
   telemetry (2026-12-09).** asyncmy 0.3.0, released that day, converts rows in
   new compiled parsers, which the row-value rule did not know, so a value that

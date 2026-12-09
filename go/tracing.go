@@ -206,6 +206,7 @@ func newOTLPTraceExporter(ctx context.Context, e *signalExport) (sdktrace.SpanEx
 		return otlptracehttp.New(ctx, o...)
 	}
 	var o []otlptracegrpc.Option
+	dial := []grpc.DialOption{grpc.WithChainUnaryInterceptor(grpcRedirectInterceptor(signalTraces))}
 	if e.endpointURL != "" {
 		o = append(o, otlptracegrpc.WithEndpointURL(e.endpointURL))
 	}
@@ -228,9 +229,11 @@ func newOTLPTraceExporter(ctx context.Context, e *signalExport) (sdktrace.SpanEx
 	if e.compression == CompressionNone {
 		// "none" is not an accepted compressor name here; force identity so
 		// an env gzip can't win over WithCompression("none").
-		o = append(o, otlptracegrpc.WithDialOption(grpc.WithDefaultCallOptions(grpc.UseCompressor(encoding.Identity))))
+		dial = append(dial, grpc.WithDefaultCallOptions(grpc.UseCompressor(encoding.Identity)))
 	} else {
 		o = append(o, otlptracegrpc.WithCompressor(CompressionGzip))
 	}
+	// One WithDialOption: each call replaces the dial options of the last.
+	o = append(o, otlptracegrpc.WithDialOption(dial...))
 	return otlptracegrpc.New(ctx, o...)
 }

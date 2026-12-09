@@ -9,6 +9,8 @@ from urllib.parse import unquote
 from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.trace import Span, SpanKind, Status
 
+from staffops_otel_helper._diag import warn_contained
+
 
 #: Query parameters whose values are written as ``REDACTED`` (contract design D1
 #: "URL query redaction", A28): request signatures and the credentials and
@@ -142,6 +144,77 @@ def _redact_attributes(attributes: Any) -> Any:
     return out
 
 
+def _not_redacted(site: str, error: BaseException) -> None:
+    """Warn once per process, ``site`` and exception type that a redaction step failed (A70). Never raises.
+
+    The value is then written fail-closed (:func:`_closed_attribute`,
+    :func:`_closed_text`; coordinator decision 2026-12-09). Only the exception
+    type is printed.
+    """
+    warn_contained(_log, f"url-redaction:{site}", error,
+                   "[OtelHelper] URL redaction failed on a span (%s, %s): the query and any free text it "
+                   "protects are written as REDACTED.", site, type(error).__name__)
+
+
+def _closed_attribute(key: str, value: Any) -> Any:
+    """What a URL attribute records when its redaction failed: nothing of its query (fail closed). Never raises.
+
+    ``url.query`` is ``REDACTED``; ``url.full`` and ``http.url`` keep scheme,
+    host, port and path (no userinfo, no fragment), then ``?REDACTED`` when
+    they had a query; ``http.target`` keeps its path, then ``?REDACTED``.
+    Anything this cannot take apart is ``REDACTED`` as a whole. Uses none of
+    the redaction functions, which are what failed.
+    """
+    try:
+        if not isinstance(value, str):
+            return _REDACTED
+        if key == "url.query":
+            return _REDACTED
+        before, sep, _rest = value.partition("?")
+        before = before.partition("#")[0]
+        if key == "http.target":
+            return f"{before}?{_REDACTED}" if sep else before
+        scheme, colon_slashes, after = before.partition("://")
+        if not colon_slashes or not scheme.isascii() or not scheme.replace("+", "").replace("-", "").replace(
+                ".", "").isalnum():
+            return _REDACTED
+        authority, slash, path = after.partition("/")
+        host = authority.rpartition("@")[2]
+        return f"{scheme}://{host}{slash}{path}" + (f"?{_REDACTED}" if sep else "")
+    except Exception:  # noqa: BLE001 - nothing left to take apart: the whole value
+        return _REDACTED
+
+
+def _closed_text(value: Any) -> Any:
+    """Free text whose redaction failed: ``REDACTED`` (fail closed); a non-string value is kept."""
+    return _REDACTED if isinstance(value, str) else value
+
+
+def _closed_attributes(attributes: Any, url_only: bool = False) -> Any:
+    """``attributes`` after a failed redaction: URL keys fail closed, other strings too unless ``url_only``.
+
+    ``exception.type`` is kept: the SDK's ``record_exception`` passes its event
+    through ``add_event``, and a class name holds no query.
+
+    Each item is taken on its own; a mapping that cannot be listed records
+    nothing (``None``). Never raises.
+    """
+    if not attributes:
+        return attributes
+    try:
+        out = {}
+        for key, value in dict(attributes).items():
+            if isinstance(key, str) and key in _ATTRIBUTE_KEYS:
+                out[key] = _closed_attribute(key, value)
+            elif url_only or key == "exception.type":  # a class name holds no query
+                out[key] = value
+            else:
+                out[key] = _closed_text(value)
+        return out
+    except Exception:  # noqa: BLE001 - not even listable: nothing of it is recorded
+        return None
+
+
 def _wrap_span(span: Span) -> None:
     """Patch the live span so every later URL attribute, status description and event is redacted.
 
@@ -149,7 +222,9 @@ def _wrap_span(span: Span) -> None:
     ``url.query``/``http.target`` again when the response starts), and a
     failed client call puts the URL in its status and exception (urllib3
     ``MaxRetryError``). The wrappers never raise: on an internal failure the
-    original call runs with the value as given.
+    original call runs with the value written fail-closed (coordinator
+    decision 2026-12-09, task A70): the query part ``REDACTED``, free text
+    ``REDACTED``, the rest kept.
     """
     original_attribute = span.set_attribute
     original_attributes = getattr(span, "set_attributes", None)
@@ -158,18 +233,24 @@ def _wrap_span(span: Span) -> None:
     original_event = getattr(span, "add_event", None)
 
     def set_attribute(key: str, value: Any) -> Any:
-        try:
-            value = redact_attribute(key, value) if key in _ATTRIBUTE_KEYS else value
-        except Exception:  # noqa: BLE001 - never raise into the instrumented call
-            _log.debug("url attribute not redacted", exc_info=False)
+        protected = isinstance(key, str) and key in _ATTRIBUTE_KEYS
+        if protected:
+            try:
+                value = redact_attribute(key, value)
+            except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+                _not_redacted("attribute", e)
+                value = _closed_attribute(key, value)
         return original_attribute(key, value)
 
     def set_attributes(attributes: Any) -> Any:
         try:
             attributes = {k: (redact_attribute(k, v) if k in _ATTRIBUTE_KEYS else v)
                           for k, v in dict(attributes).items()}
-        except Exception:  # noqa: BLE001
-            _log.debug("url attributes not redacted", exc_info=False)
+        except Exception as e:  # noqa: BLE001
+            _not_redacted("attributes", e)
+            attributes = _closed_attributes(attributes, url_only=True)
+            if attributes is None:
+                return None  # cannot be listed: nothing of it is recorded
         return original_attributes(attributes)
 
     def set_status(status: Any, description: str | None = None) -> Any:
@@ -178,27 +259,33 @@ def _wrap_span(span: Span) -> None:
                 status = Status(status.status_code, redact_text(status.description))
             if description:
                 description = redact_text(description)
-        except Exception:  # noqa: BLE001
-            _log.debug("status not redacted", exc_info=False)
+        except Exception as e:  # noqa: BLE001
+            _not_redacted("status", e)
+            if isinstance(status, Status) and status.description:
+                status = Status(status.status_code, _REDACTED)
+            if description:
+                description = _REDACTED
         return original_status(status, description)
 
     def record_exception(exception: BaseException, attributes: Any = None, timestamp: int | None = None,
                          escaped: bool = False) -> Any:
-        extra = attributes
         try:
             stacktrace = "".join(traceback.format_exception(type(exception), exception, exception.__traceback__))
             extra = {"exception.message": redact_text(str(exception)),
                      "exception.stacktrace": redact_text(stacktrace),
                      **(_redact_attributes(attributes) or {})}
-        except Exception:  # noqa: BLE001
-            _log.debug("exception event not redacted", exc_info=False)
+        except Exception as e:  # noqa: BLE001
+            _not_redacted("exception-event", e)
+            extra = {"exception.message": _REDACTED, "exception.stacktrace": _REDACTED,
+                     **(_closed_attributes(attributes) or {})}
         return original_record(exception, attributes=extra, timestamp=timestamp, escaped=escaped)
 
     def add_event(name: str, attributes: Any = None, timestamp: int | None = None) -> Any:
         try:
             attributes = _redact_attributes(attributes)
-        except Exception:  # noqa: BLE001
-            _log.debug("event not redacted", exc_info=False)
+        except Exception as e:  # noqa: BLE001
+            _not_redacted("event", e)
+            attributes = _closed_attributes(attributes)
         return original_event(name, attributes, timestamp)
 
     try:
@@ -241,8 +328,35 @@ class UrlQueryRedactionProcessor(SpanProcessor):
             # Only spans that carry or may later carry a URL: HTTP client/server spans.
             if has_url or getattr(span, "kind", None) in (SpanKind.CLIENT, SpanKind.SERVER):
                 _wrap_span(span)
-        except Exception:  # noqa: BLE001 - a processor never raises into the span start
-            _log.debug("span not redacted", exc_info=False)
+        except Exception as e:  # noqa: BLE001 - a processor never raises into the span start
+            _not_redacted("span-start", e)
+            self._close_start(span)
+
+    @staticmethod
+    def _close_start(span: Span) -> None:
+        """After a failed ``on_start``: the URL start attributes fail closed, and the span is still patched."""
+        has_url = False
+        try:
+            attributes = getattr(span, "attributes", None) or {}
+            for key in _ATTRIBUTE_KEYS:
+                value = attributes.get(key)
+                if value is not None:
+                    has_url = True
+                    span.set_attribute(key, _closed_attribute(key, value))
+        except Exception as e:  # noqa: BLE001 - not even that: say so, never raise
+            _not_redacted("span-start-closed", e)
+            # The attributes cannot be read: every URL key is written REDACTED, unread.
+            has_url = True
+            for key in _ATTRIBUTE_KEYS:
+                try:
+                    span.set_attribute(key, _REDACTED)
+                except Exception:  # noqa: BLE001 - the span refuses writes too: nothing more to do
+                    pass
+        try:
+            if has_url or getattr(span, "kind", None) in (SpanKind.CLIENT, SpanKind.SERVER):
+                _wrap_span(span)
+        except Exception as e:  # noqa: BLE001
+            _not_redacted("span-wrap", e)
 
     def on_end(self, span: ReadableSpan) -> None:
         pass

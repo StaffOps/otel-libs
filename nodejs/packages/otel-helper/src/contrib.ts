@@ -20,7 +20,7 @@
  *   the library detection and the load errors in the contract D14 words (a
  *   cause is named only when it is certain; an unresolved library is reported,
  *   never an error — a nested, non-hoisted copy is invisible to resolution).
- * - {@link report}, {@link reportOnce}: the helper's diagnostics sink, so the
+ * - {@link report}, {@link reportOnce}, {@link reportContained}: the helper's diagnostics sink, so the
  *   packages' warnings reach the same sink (and the parity `helper_log`) as
  *   the core's, with `origin: 'helper'`.
  *
@@ -39,7 +39,7 @@ import { redactText, report, type DiagnosticValue } from './internal/diagnostics
 import { debugEnabled } from './internal/diag-logger';
 import type * as Setup from './internal/setup';
 
-export { report, reportOnce } from './internal/diagnostics';
+export { report, reportContained, reportOnce } from './internal/diagnostics';
 export type { DiagnosticValue } from './internal/diagnostics';
 
 /**

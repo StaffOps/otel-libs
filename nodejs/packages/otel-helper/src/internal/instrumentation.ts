@@ -49,7 +49,7 @@ import type * as Express from '@opentelemetry/instrumentation-express';
 import type * as Grpc from '@opentelemetry/instrumentation-grpc';
 import type * as Http from '@opentelemetry/instrumentation-http';
 import type * as Undici from '@opentelemetry/instrumentation-undici';
-import { redactErrorText, report, reportOnce, truncateValue } from './diagnostics';
+import { redactErrorText, report, reportContained, reportOnce, truncateValue } from './diagnostics';
 import { debugEnabled } from './diag-logger';
 import { isHelperServer } from './metrics-endpoint';
 import { getState } from './state';
@@ -57,7 +57,7 @@ import type { OtlpPlan } from './otlp';
 import { grpcNamingTracerProvider, normalizeHealthPath } from './tracing';
 import { exceptionDetailTracerProvider } from './exception-detail';
 import { keepTrailers } from './grpc-call';
-import { boundTracerProvider, REDACTED, REDACTED_QUERY_PARAMS, redactQuery, takeLongQuery } from './url-query';
+import { boundTracerProvider, closedUrl, REDACTED, REDACTED_QUERY_PARAMS, redactQuery, takeLongQuery } from './url-query';
 
 export { REDACTED_QUERY_PARAMS } from './url-query';
 
@@ -227,8 +227,16 @@ export function undiciUrlAttributes(request: UndiciRequestLike): Record<string, 
     const out: Record<string, string | undefined> = { 'url.full': full, 'url.query': undefined };
     if (typeof request.method === 'string' && UNDICI_KNOWN_METHODS.has(request.method)) out['http.request.method_original'] = undefined;
     return out;
-  } catch {
-    return {};
+  } catch (err) {
+    // Fail closed (coordinator decision 2026-12-09, task A70): no part of the query, no userinfo.
+    reportContained('undici-url', err, 'the URL of a fetch/undici span could not be redacted: its query is recorded as REDACTED');
+    let full = REDACTED;
+    try {
+      full = closedUrl(`${request.origin}${request.path}`);
+    } catch {
+      // origin or path cannot even be read: the whole value
+    }
+    return { 'url.full': full, 'url.query': undefined };
   }
 }
 
@@ -514,8 +522,9 @@ export function neverSeen(holder: { readonly instrumentations: readonly Instrume
         { origin: 'helper', level: 'debug' },
       );
     }
-  } catch {
-    // A diagnostic only.
+  } catch (err) {
+    // A diagnostic only, but its loss is reported (task A70).
+    reportContained('unpatched-detection', err, 'unpatched-module detection failed: express or @grpc/grpc-js left unpatched would not be reported');
   }
   return false;
 }
@@ -538,8 +547,9 @@ function reportUnpatchedBuiltins(holder: HelperInstrumentations, modules: Readon
     for (const [module, exports] of Object.entries(modules)) {
       if (!isWrapped(exports.request)) reportUnpatched(module);
     }
-  } catch {
-    // A diagnostic only.
+  } catch (err) {
+    // A diagnostic only, but its loss is reported (task A70).
+    reportContained('unpatched-builtins', err, 'unpatched-module detection failed: node:http or node:https left unpatched would not be reported');
   }
 }
 

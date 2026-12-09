@@ -184,6 +184,7 @@ func (w *chainWalk) level(err error) (error, bool) {
 // that is not already an omitted body (a wrapper flattened the chain into
 // text) is replaced up to the end of the text.
 func dropResponseBodies(err error, text string) string {
+	text = dropGRPCData(text)
 	var bodies []string
 	collectBodies(err, &bodies)
 	for _, b := range bodies {
@@ -203,6 +204,48 @@ func dropResponseBodies(err error, text string) string {
 }
 
 const omittedPrefix = "<response body omitted: "
+
+// grpcDataPrefix starts the response body grpc-go appends to the status
+// message of a non-gRPC answer (an HTTP/2 3xx, a proxy's 4xx/5xx page):
+// internal/transport/client_stream.go finalizeNonGRPCStatus, v1.85.0,
+// fmt.Sprintf("%s\ndata: %q", msg, body), body up to 1024 bytes. A
+// redirector's body usually repeats the Location, userinfo and token
+// included (design D1 row "OTLP export redirects", amendment (13)).
+const grpcDataPrefix = "\ndata: "
+
+// dropGRPCData replaces every quoted body after grpcDataPrefix by its size.
+// A body that is not a whole quoted string (cut by a wrapper) is replaced up
+// to the end of the text.
+func dropGRPCData(text string) string {
+	if !strings.Contains(text, grpcDataPrefix) {
+		return text
+	}
+	var b strings.Builder
+	for i := 0; ; {
+		j := strings.Index(text[i:], grpcDataPrefix)
+		if j < 0 {
+			b.WriteString(text[i:])
+			return b.String()
+		}
+		at := i + j + len(grpcDataPrefix)
+		b.WriteString(text[i:at])
+		if strings.HasPrefix(text[at:], omittedPrefix) {
+			i = at
+			continue
+		}
+		quoted, err := strconv.QuotedPrefix(text[at:])
+		if err != nil {
+			b.WriteString(omittedPrefix + strconv.Itoa(len(text)-at) + " bytes>")
+			return b.String()
+		}
+		body, err := strconv.Unquote(quoted)
+		if err != nil {
+			body = quoted
+		}
+		b.WriteString(omittedPrefix + strconv.Itoa(len(body)) + " bytes>")
+		i = at + len(quoted)
+	}
+}
 
 // omittedBody is the placeholder for a body: its size in bytes. The
 // exporters write "(empty)" for an empty body: 0 bytes.

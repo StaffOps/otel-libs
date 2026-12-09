@@ -240,9 +240,20 @@ namespace StaffOps.OtelHelper.Diagnostics
                     sink.ReportSdk(level, source, text, SdkTextSanitizer.OnceKey(source, text), SdkTextSanitizer.Repeated(source, text));
                 }
             }
-            catch (Exception)
+            catch (Exception e)
             {
-                // Forwarding must never break the SDK thread that raised the event.
+                // Forwarding must never break the SDK thread that raised the event, but the loss is
+                // reported once per exception type, the type only (contract task A70, principle 8).
+                try
+                {
+                    sink.ReportOnce($"sdk-forward-failed:{e.GetType().FullName}", DiagnosticLevel.Warn,
+                        "an SDK diagnostic could not be forwarded and was dropped",
+                        ("error_type", e.GetType().Name));
+                }
+                catch (Exception)
+                {
+                    // The sink itself failed: nothing is left to report on.
+                }
             }
         }
 

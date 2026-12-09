@@ -192,7 +192,7 @@ func emitFailureRecord(ctx context.Context, f failure, extra ...slog.Attr) {
 	)
 	r.AddAttrs(extra...)
 	if err := h.Handle(ctx, r); err != nil {
-		warnOncePerProcess("failure-record-write", "otelhelper: a failure log record could not be written", "error", errorText(err))
+		warnContained("failure-record-write", err, "otelhelper: a failure log record could not be written")
 	}
 }
 

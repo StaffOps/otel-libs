@@ -831,6 +831,8 @@ _CONTAINED = {
     "context": "rpc.status_code of gRPC server spans may be wrong after abort_with_status()",
     "start": "rpc.system.name and the server peer keys are missing on gRPC spans",
     "wrap": "rpc.status_code and error.type are missing on gRPC spans",
+    # A70: the attribute mapping of a span reads grpc_status_name too.
+    "attributes": "a gRPC span keeps its attributes as the instrumentation wrote them",
 }
 
 
@@ -862,7 +864,8 @@ def test_a_failure_of_the_helper_does_not_fail_the_call(grpc_env, monkeypatch, c
     monkeypatch.setattr(_grpc_status, "_Call", lambda server: call_class(server))  # isinstance() raises TypeError
     for _ in range(2):
         assert three_calls() == ["OK", "UNKNOWN", "INTERNAL"]
-    first = [warning("status"), warning("error-type"), warning("start"), warning("context", "TypeError")]
+    first = [warning("status"), warning("error-type"), warning("start"), warning("context", "TypeError"),
+             warning("attributes")]
     assert sorted(lines()) == ([] if hostile_log else sorted(first))
     monkeypatch.setattr(_grpc_status, "_set_error_type_at_end", boom)
     for _ in range(2):

@@ -15,7 +15,8 @@ import (
 func resetDeprecationsForTest(t *testing.T) {
 	t.Helper()
 	deprecationsWarned.Clear()
-	t.Cleanup(func() { deprecationsWarned.Clear() })
+	resetContained()
+	t.Cleanup(func() { deprecationsWarned.Clear(); resetContained() })
 }
 
 // ── A9: deprecations (design D8, R8) ───────────────────────────────────────

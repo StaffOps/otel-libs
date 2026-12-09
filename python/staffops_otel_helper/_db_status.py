@@ -84,7 +84,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
 from staffops_otel_helper._call_failure import contained, write_call_record
-from staffops_otel_helper._diag import warn_once_per_process
+from staffops_otel_helper._diag import warn_contained, warn_once_per_process
 from staffops_otel_helper._failure import (
     db_exception_attributes,
     emit_exception_record,
@@ -244,8 +244,12 @@ def _class_codes() -> dict[type, str]:
             for cls in classes:
                 if isinstance(cls, type) and issubclass(cls, ResponseError) and cls is not ResponseError:
                     found.setdefault(cls, set()).add(code)
-    except Exception:  # noqa: BLE001 - another redis-py layout: no class mapping
+    except Exception as e:  # noqa: BLE001 - redis-py missing, or another layout: no class mapping (A70)
         found = {}
+        if not isinstance(e, ImportError) or sys.modules.get("redis") is not None:
+            warn_contained(_log, "redis:reply-classes", e,
+                           "[OtelHelper] redis-py's exception table could not be read (%s): Redis reply codes "
+                           "come only from the reply text.", type(e).__name__)
     _CLASS_CODES = {cls: next(iter(codes)) for cls, codes in found.items() if len(codes) == 1}
     return _CLASS_CODES
 
@@ -268,7 +272,11 @@ def redis_reply_code(exception: BaseException | None, text: str) -> str | None:
         return None
     try:
         from redis.exceptions import ResponseError
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - redis-py missing or another layout (A70)
+        if not isinstance(e, ImportError) or sys.modules.get("redis") is not None:
+            warn_contained(_log, "redis:response-error", e,
+                           "[OtelHelper] redis.exceptions.ResponseError could not be imported (%s): a plain "
+                           "Redis error reply gets no ERR code.", type(e).__name__)
         return None
     # redis-py < 8 strips ERR and leaves no trace of it: a plain ResponseError
     # without a known leading code was an ERR reply (or a Lua word, then ERR too).
@@ -598,8 +606,8 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
         try:
             _emit_sql_record(span, captured[0], failed[1], system[0], known[0])
         except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
-            warn_once_per_process(
-                _log, "sql:record",
+            warn_contained(
+                _log, "sql:record", e,
                 "[OtelHelper] the log record of a failed database call was not written (%s).", type(e).__name__)
         finally:
             captured[0] = None
@@ -675,7 +683,9 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
                 try:
                     captured[0] = reported(status, description)
                 except Exception:  # noqa: BLE001 - str() of a foreign exception may raise
-                    _log.debug("sql exception not captured", exc_info=False)
+                    # The application's value, not the helper's failure (design D16 amendment
+                    # 2026-12-09, rule 5): not reported; the record keeps the status text.
+                    pass
         original_status(Status(StatusCode.ERROR))
 
     def record_sql_exception(exception: BaseException, attributes: Any = None, timestamp: int | None = None,
@@ -685,15 +695,15 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
             captured[0] = exception
         try:
             original_add_event("exception", {"exception.type": error_type(exception)}, timestamp=timestamp)
-        except Exception:  # noqa: BLE001 - never the raw text, never a raise
-            _log.debug("sql exception event not recorded", exc_info=False)
+        except Exception as e:  # noqa: BLE001 - never the raw text, never a raise
+            contained("SQL", "its span has no exception event", e)
 
     def end_sql(*args: Any, **kwargs: Any) -> None:
         try:
             _set_sql_error_type(span, captured[0], known[0])
         except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
-            warn_once_per_process(
-                _log, "sql:error-type",
+            warn_contained(
+                _log, "sql:error-type", e,
                 "[OtelHelper] a failed database span has no error.type (%s).", type(e).__name__)
         if ended[0]:  # a second end() (contrib on a later fetch failure): the SDK ignores it
             original_end(*args, **kwargs)
@@ -704,8 +714,8 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
         try:
             _name_query_span(span)
         except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
-            warn_once_per_process(
-                _log, "sql:span-name",
+            warn_contained(
+                _log, "sql:span-name", e,
                 "[OtelHelper] a SQL query span could not be named from its statement (%s); it keeps "
                 "the instrumentation's name.", type(e).__name__,
             )
@@ -769,8 +779,8 @@ def _set_operation_name_at_end(span: Span, span_name: str) -> Span:
             attributes = getattr(span, "attributes", None) or {}
             if "db.redis.pipeline_length" not in attributes and "db.operation.name" not in attributes:
                 span.set_attribute("db.operation.name", operation)
-        except Exception:  # noqa: BLE001 - never raise into the instrumented call
-            _log.debug("redis db.operation.name not set", exc_info=False)
+        except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+            contained("Redis", "its span has no db.operation.name", e)
         original_end(end_time=end_time)
 
     try:
@@ -922,8 +932,8 @@ def _sql_handle_error(context: Any) -> None:
         arm(context.original_exception, dialect, code=code)
         _sql_metrics.handle_error(context, code[0])
     except Exception as e:  # noqa: BLE001 - a listener must not change the failing call
-        warn_once_per_process(
-            _log, "sql:handle-error",
+        warn_contained(
+            _log, "sql:handle-error", e,
             "[OtelHelper] a failed SQLAlchemy statement was not fully reported (%s): its log record or its "
             "db.client.operation.duration point may be missing.", type(e).__name__)
 

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	randv2 "math/rand/v2"
 	"strings"
 	"testing"
 
@@ -643,5 +644,54 @@ func TestOpenSQLiteFailure(t *testing.T) {
 		if _, ok := set.Value(k); ok {
 			t.Errorf("SQLite span carries %s", k)
 		}
+	}
+}
+
+// A70 (design D16 amendment 2026-12-09): a panic while reading the code of a
+// failed call is reported once per type, with the type only, and the state
+// stays bounded.
+type panickyCodeError struct{}
+
+func (panickyCodeError) Error() string { return "a70-secret-text" }
+func (panickyCodeError) As(any) bool   { panic("a70-secret-panic") }
+
+func TestSpanErrorAttributesPanicIsReported(t *testing.T) {
+	buf := captureDiag(t)
+	containedMu.Lock()
+	containedSeen = map[string]bool{}
+	containedMu.Unlock()
+	t.Cleanup(func() {
+		containedMu.Lock()
+		containedSeen = map[string]bool{}
+		containedMu.Unlock()
+	})
+	for i := 0; i < 2; i++ {
+		_ = spanErrorAttributes(panickyCodeError{})
+	}
+	out := buf.String()
+	if strings.Count(out, "could not be read") != 1 || !strings.Contains(out, "error_type=string") || strings.Contains(out, "a70-secret") {
+		t.Errorf("want one line, type only: %q", out)
+	}
+	for i := 0; i < containedMax+5; i++ {
+		warnContained(fmt.Sprintf("s%d", i), 1, "otelsql: lost")
+	}
+	out = buf.String()
+	if n := strings.Count(out, "otelsql: lost"); n > containedMax {
+		t.Errorf("bounded: %d lines", n)
+	}
+	if n := strings.Count(out, "further failures"); n != 1 {
+		t.Errorf("want one overflow line, got %d", n)
+	}
+	if len(containedSeen) > containedMax+1 {
+		t.Errorf("state must stay bounded: %d", len(containedSeen))
+	}
+}
+
+func TestContainedKeyHoldsThePackagePath(t *testing.T) {
+	if got := containedKey(&randv2.Rand{}); got != "*math/rand/v2.Rand" {
+		t.Errorf("containedKey = %q", got)
+	}
+	if containedKey(nil) != "nil" || containedKey(1) != "int" {
+		t.Errorf("builtin types fall back to the %%T form")
 	}
 }

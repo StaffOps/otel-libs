@@ -359,6 +359,7 @@ func newOTLPMetricExporter(ctx context.Context, e *signalExport) (sdkmetric.Expo
 		return otlpmetrichttp.New(ctx, o...)
 	}
 	var o []otlpmetricgrpc.Option
+	dial := []grpc.DialOption{grpc.WithChainUnaryInterceptor(grpcRedirectInterceptor(signalMetrics))}
 	if e.endpointURL != "" {
 		o = append(o, otlpmetricgrpc.WithEndpointURL(e.endpointURL))
 	}
@@ -381,10 +382,12 @@ func newOTLPMetricExporter(ctx context.Context, e *signalExport) (sdkmetric.Expo
 	if e.compression == CompressionNone {
 		// "none" is not an accepted compressor name here; force identity so
 		// an env gzip can't win over WithCompression("none").
-		o = append(o, otlpmetricgrpc.WithDialOption(grpc.WithDefaultCallOptions(grpc.UseCompressor(encoding.Identity))))
+		dial = append(dial, grpc.WithDefaultCallOptions(grpc.UseCompressor(encoding.Identity)))
 	} else {
 		o = append(o, otlpmetricgrpc.WithCompressor(CompressionGzip))
 	}
+	// One WithDialOption: each call replaces the dial options of the last.
+	o = append(o, otlpmetricgrpc.WithDialOption(dial...))
 	return otlpmetricgrpc.New(ctx, o...)
 }
 

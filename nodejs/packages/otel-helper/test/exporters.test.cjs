@@ -20,7 +20,7 @@ const helper = require('@staffops/otel-helper');
 const testing = require('@staffops/otel-helper/testing');
 const { parseHeaders, resolveHeaders, resolveTimeout, resolveCompression } = require('../dist/internal/otlp-settings.js');
 const { resolveSdkSettings } = require('../dist/internal/sdk-settings.js');
-const { grpcCredentials, maskedVariables, tlsMaterial, withMaskedEnv, withRedirectReport } = require('../dist/internal/exporters.js');
+const { grpcCredentials, grpcRedirectStatus, maskedVariables, tlsMaterial, withMaskedEnv, withRedirectReport } = require('../dist/internal/exporters.js');
 const { tryBuild } = require('../dist/internal/setup.js');
 const { runCjs, lastJson } = require('./helpers.cjs');
 
@@ -760,4 +760,90 @@ test('A31 the wrapper reports 3xx statuses only, and passes every result on (a 3
   assert.deepEqual(hits, [
     'otelhelper: the OTLP endpoint for logs answered HTTP 302 (a redirect); redirects are not followed, so these logs are not exported: configure the final endpoint URL signal=logs status=302',
   ]);
+});
+
+// ── A51 (design D1 row "OTLP export redirects", amendments (2), (8), (12), (13)) ──
+
+function spanStub() {
+  const { TracerProvider, InMemorySpanExporter: Mem, SimpleSpanProcessor: Simple } = require('@opentelemetry/sdk-trace');
+  const mem = new Mem();
+  const provider = new TracerProvider({ spanProcessors: [new Simple({ exporter: mem })] });
+  provider.getTracer('a51').startSpan('a51').end();
+  return mem.getFinishedSpans()[0];
+}
+
+const grpcStatusError = (code, details) => Object.assign(new Error(`${code} ${details}`), { code, details, metadata: {} });
+
+test('A51 grpcRedirectStatus: an HTTP/2 3xx only (grpc-js UNKNOWN, "Received HTTP status code <3xx>")', () => {
+  assert.equal(grpcRedirectStatus(grpcStatusError(2, 'Received HTTP status code 307')), 307);
+  assert.equal(grpcRedirectStatus(grpcStatusError(2, 'Received HTTP status code 300')), 300);
+  assert.equal(grpcRedirectStatus(grpcStatusError(2, 'Received HTTP status code 399')), 399);
+  for (const error of [
+    grpcStatusError(14, 'Received HTTP status code 503'), // UNAVAILABLE
+    grpcStatusError(14, 'No connection established'),
+    grpcStatusError(2, 'Received HTTP status code 200'),
+    grpcStatusError(2, 'Received HTTP status code 3070'),
+    grpcStatusError(2, 'server: Received HTTP status code 307'),
+    grpcStatusError('2', 'Received HTTP status code 307'),
+    Object.assign(new Error('x'), { code: 2 }),
+    { code: 2, details: 'Received HTTP status code 307' }, // not an Error
+    Object.assign(new Error('Found'), { code: 307 }), // the OTLP/HTTP shape: not gRPC
+    undefined,
+  ]) {
+    assert.equal(grpcRedirectStatus(error), undefined, String(error && error.details));
+  }
+});
+
+test('A51 the gRPC wrapper reports an HTTP/2 3xx once per signal and status, and passes every result on', () => {
+  const results = [
+    { code: 1, error: grpcStatusError(2, 'Received HTTP status code 307') },
+    { code: 1, error: grpcStatusError(2, 'Received HTTP status code 307') },
+    { code: 1, error: grpcStatusError(2, 'Received HTTP status code 308') },
+    { code: 1, error: grpcStatusError(14, 'connect ECONNREFUSED') },
+    { code: 1, error: Object.assign(new Error('Found'), { code: 302, data: 'kept' }) }, // HTTP shape: not read on gRPC
+    { code: 0 },
+  ];
+  let next = 0;
+  const seen = [];
+  const wrapped = withRedirectReport({ export: (_items, cb) => cb(results[next++]) }, 'traces', true);
+  for (let i = 0; i < results.length; i++) wrapped.export([], (r) => seen.push(r));
+  assert.deepEqual(seen, results);
+  assert.equal(results[4].error.data, 'kept');
+  assert.deepEqual(lines((r) => r.line.includes('redirects are not followed')), [
+    'otelhelper: the OTLP endpoint for traces answered HTTP 307 (a redirect); redirects are not followed, so these traces are not exported: configure the final endpoint URL signal=traces status=307',
+    'otelhelper: the OTLP endpoint for traces answered HTTP 308 (a redirect); redirects are not followed, so these traces are not exported: configure the final endpoint URL signal=traces status=308',
+  ]);
+  assert.ok(records.filter((r) => r.line.includes('redirects are not followed')).every((r) => r.level === 'error'));
+});
+
+test('A51 a real OTLP/gRPC exporter answered with :status 307 fails, writes the line, never the Location', async () => {
+  const http2 = require('node:http2');
+  const grpcBase = require('@opentelemetry/otlp-grpc-exporter-base');
+  const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-grpc');
+  const token = 'a51-redirect-token';
+  let hits = 0;
+  const server = http2.createServer();
+  server.on('stream', (stream, headers) => {
+    hits++;
+    stream.respond({ ':status': 307, location: `http://${headers[':authority']}/redirected${headers[':path']}?token=${token}` });
+    stream.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const exporter = withRedirectReport(new OTLPTraceExporter({
+      url: `http://127.0.0.1:${server.address().port}`,
+      credentials: grpcBase.createInsecureCredentials(),
+    }), 'traces', true);
+    const span = spanStub();
+    const result = await new Promise((resolve) => exporter.export([span], resolve));
+    await exporter.shutdown();
+    assert.equal(result.code, 1);
+    assert.equal(hits, 1);
+    const hit = lines((r) => r.line.includes('redirects are not followed'));
+    assert.equal(hit.length, 1);
+    assert.match(hit[0], /signal=traces status=307$/);
+    assert.ok(!records.some((r) => r.line.includes(token) || r.line.includes('/redirected')));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

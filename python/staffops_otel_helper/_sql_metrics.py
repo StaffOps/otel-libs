@@ -52,7 +52,7 @@ from typing import Any
 from opentelemetry import metrics, trace
 
 from staffops_otel_helper._db_status import _ARM, semconv_system
-from staffops_otel_helper._diag import warn_once_per_process
+from staffops_otel_helper._diag import warn_contained
 from staffops_otel_helper._semconv import legacy_db_keys_enabled
 
 _log = logging.getLogger("staffops_otel_helper._sql_metrics")
@@ -209,8 +209,8 @@ def record(attributes: dict, duration: float, span: Any, failed: bool, code: str
 
 
 def _lost(error: Exception) -> None:
-    warn_once_per_process(
-        _log, "sql:duration",
+    warn_contained(
+        _log, "sql:duration", error,
         "[OtelHelper] db.client.operation.duration was not recorded for a SQLAlchemy statement (%s).",
         type(error).__name__)
 

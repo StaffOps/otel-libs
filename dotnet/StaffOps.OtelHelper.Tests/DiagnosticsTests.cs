@@ -229,6 +229,67 @@ public class DiagnosticsTests
         Assert.DoesNotContain(diagnostics.Lines, l => l.Contains("parity-secret") || l.Contains("not forwarded") || l.Contains("Other-StaffOps-Test"));
     }
 
+    /// <summary>
+    /// Contract task A70 (design D16 amendment 2026-12-09): a failure while forwarding is
+    /// contained (never into the SDK thread) and reported once per exception type, the type only.
+    /// </summary>
+    [Fact]
+    public void Forwarder_Failure_Is_Reported_Once_Per_Exception_Type()
+    {
+        var sink = new ThrowingSdkSink();
+        using (new SdkDiagnosticsForwarder(sink))
+        {
+            sink.Next = new InvalidOperationException("a70-secret-text");
+            TestOtelEventSource.Log.Boom("one");
+            TestOtelEventSource.Log.Boom("two");
+            sink.Next = new FormatException("a70-secret-text");
+            TestOtelEventSource.Log.Boom("three");
+        }
+
+        Assert.Equal(
+            new[]
+            {
+                "sdk-forward-failed:System.InvalidOperationException|an SDK diagnostic could not be forwarded and was dropped|error_type=InvalidOperationException",
+                "sdk-forward-failed:System.FormatException|an SDK diagnostic could not be forwarded and was dropped|error_type=FormatException",
+            },
+            sink.Once.Distinct().ToArray());
+        Assert.DoesNotContain(sink.Once, l => l.Contains("a70-secret"));
+    }
+
+    private sealed class ThrowingSdkSink : IOtelHelperDiagnostics
+    {
+        public Exception? Next { get; set; }
+
+        public List<string> Once { get; } = new();
+
+        public void Report(DiagnosticLevel level, string message, params (string Key, string Value)[] attributes)
+        {
+        }
+
+        public bool ReportOnce(string onceKey, DiagnosticLevel level, string message, params (string Key, string Value)[] attributes)
+        {
+            var line = $"{onceKey}|{message}|{string.Join(",", attributes.Select(a => $"{a.Key}={a.Value}"))}";
+            if (Once.Contains(line))
+            {
+                return false;
+            }
+
+            Once.Add(line);
+            return true;
+        }
+
+        public bool ReportOnceWithConstants(string onceKey, DiagnosticLevel level, string message, (string Key, string Value)[] attributes, (string Key, string Value)[] constants)
+            => ReportOnce(onceKey, level, message, attributes);
+
+        public void ReportSdk(DiagnosticLevel level, string source, string text, string? onceKey = null, RepeatedLine? repeated = null)
+        {
+            if (source.Contains("StaffOps-Test", StringComparison.Ordinal) && Next is { } e)
+            {
+                throw e;
+            }
+        }
+    }
+
     [Fact]
     public void Forwarder_Is_Off_With_ForwardSdkDiagnostics_False()
     {

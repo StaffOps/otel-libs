@@ -247,7 +247,13 @@ test('A22 undici URL attributes: userinfo and signature query values redacted as
     'url.full': 'http://h/x?a%20b&flag',
     'url.query': undefined,
   }, 'kept as written without a redacted name (no flag= or + rewrite)');
-  assert.deepEqual(instr.undiciUrlAttributes({ origin: 'not an origin', path: '/x' }), {}, 'never throws');
+  // A70, coordinator decision 2026-12-09: a failed redaction fails closed (no query, no userinfo), loud.
+  assert.deepEqual(instr.undiciUrlAttributes({ origin: 'not an origin', path: '/x' }), { 'url.full': 'REDACTED', 'url.query': undefined }, 'never throws');
+  instr.undiciUrlAttributes({ origin: 'not an origin', path: '/x?sig=a70-secret' });
+  const lost = records.filter((r) => r.line.includes('could not be redacted'));
+  assert.equal(lost.length, 1);
+  assert.match(lost[0].line, /error_type=TypeError$/);
+  assert.ok(!lost[0].line.includes('a70-secret') && !lost[0].line.includes('not an origin'));
   // SM16: http.request.method_original only when it differs from http.request.method.
   for (const [method, dropped] of [['GET', true], ['QUERY', true], ['get', false], ['Post', false], ['PURGE', false], [undefined, false]]) {
     const a = instr.undiciUrlAttributes({ origin: 'http://h', path: '/x', method });
@@ -681,6 +687,48 @@ test('A22 redaction: node:http and fetch clients redact userinfo and signature v
   const z = spans.find((s) => s.kind === SERVER && s.attributes['url.path'] === '/z');
   assert.equal(z.attributes['url.query'], 'token=s&sig=REDACTED');
   assert.ok(!records.some((r) => r.level === 'warn' || r.level === 'error'), JSON.stringify(records));
+});
+
+test('A70 a failed query redaction fails closed: node:http, fetch and the server record no part of the query, the requests still work', async () => {
+  const rec = recorder();
+  helper.setup({ spanProcessors: rec.spanProcessors });
+  const { server, port } = await appServer();
+  const byteLength = Buffer.byteLength;
+  // The redaction of a query holding "fault" fails (coordinator decision 2026-12-09: fail closed).
+  Buffer.byteLength = (text, ...rest) => {
+    if (String(text).includes('fault')) throw new TypeError('a70-secret-text');
+    return byteLength(text, ...rest);
+  };
+  const query = 'fault=1&sig=a70qs3cret&a=keep1';
+  let answers;
+  try {
+    answers = [
+      await new Promise((resolve, reject) => {
+        const req = http.request(`http://user:pass@127.0.0.1:${port}/x?${query}`, { agent: false }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode));
+        });
+        req.on('error', reject);
+        req.end();
+      }),
+      (await fetch(`http://127.0.0.1:${port}/y?${query}`)).status,
+    ];
+    assert.match(await rawGet(port, `/z?${query}`), /^HTTP\/1\.1 200/);
+  } finally {
+    Buffer.byteLength = byteLength;
+    await close(server);
+  }
+  assert.deepEqual(answers, [200, 200], 'the requests still work');
+  const spans = rec.exporter.getFinishedSpans();
+  const text = JSON.stringify(spans.map((s) => ({ a: s.attributes, e: s.events, st: s.status })));
+  for (const part of ['fault', 'a70qs3cret', 'keep1', 'user:pass', 'a70-secret-text']) assert.ok(!text.includes(part), `${part}: ${text}`);
+  const clients = spans.filter((s) => s.kind === CLIENT).map((s) => String(s.attributes['url.full']));
+  assert.equal(clients.length, 2);
+  for (const full of clients) assert.match(full, /^http:\/\/(REDACTED:REDACTED@)?127\.0\.0\.1:\d+\/[xy]\?REDACTED$/);
+  const servers = spans.filter((s) => s.kind === SERVER);
+  assert.ok(servers.length >= 3 && servers.every((s) => s.attributes['url.query'] === 'REDACTED'), JSON.stringify(servers.map((s) => s.attributes)));
+  const lost = records.filter((r) => r.line.includes('recorded as REDACTED'));
+  assert.ok(lost.length >= 1 && lost.every((r) => /error_type=TypeError$/.test(r.line)), JSON.stringify(records));
 });
 
 test('A30 redaction: access_token, X-Goog-Credential and GoogleAccessId on node:http, fetch and server url.query', async () => {

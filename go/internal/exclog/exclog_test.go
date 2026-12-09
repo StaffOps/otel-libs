@@ -201,3 +201,31 @@ func TestRecordWritesWithoutASpan(t *testing.T) {
 		t.Errorf("records = %v, want one with the options' text and attributes", *calls)
 	}
 }
+
+// A70 (design D16 amendment 2026-12-09): a panic in a callback is reported
+// through Contained with its site and the recovered value; a panicking
+// Contained never reaches the instrumentation.
+func TestCallbackPanicsAreReportedThroughContained(t *testing.T) {
+	stubEmit(t, "")
+	var sites []string
+	prev := Contained
+	Contained = func(site string, v any) { sites = append(sites, fmt.Sprintf("%s:%T", site, v)) }
+	t.Cleanup(func() { Contained = prev })
+	_, tr := provider(t, sdktrace.AlwaysSample(),
+		WithMessage(func(error) string { panic("message") }),
+		WithErrorAttributes(func(error) []attribute.KeyValue { panic(errors.New("attrs")) }))
+	_, span := tr.Start(context.Background(), "op")
+	span.RecordError(errors.New("x"))
+	span.End()
+	if fmt.Sprint(sites) != "[record-message:string record-attributes:*errors.errorString]" {
+		t.Errorf("sites = %v", sites)
+	}
+	Contained = func(string, any) { panic("reporter") }
+	_, span = tr.Start(context.Background(), "op2")
+	span.RecordError(errors.New("y")) // must not panic
+	span.End()
+	Contained = nil
+	_, span = tr.Start(context.Background(), "op3")
+	span.RecordError(errors.New("z")) // nil hook: silent
+	span.End()
+}

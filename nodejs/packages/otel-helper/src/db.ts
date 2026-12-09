@@ -36,7 +36,7 @@
  */
 import { context as apiContext, SpanStatusCode, trace, type Attributes, type SpanKind, type Context, type Meter, type MeterProvider, type Span, type SpanOptions, type SpanStatus, type Tracer, type TracerProvider } from '@opentelemetry/api';
 import { cleanedExceptionRecord, errorTypeOf, exceptionRecord, FAILURE_LOGGER, TEXT_FAILED } from './internal/failure';
-import { reportOnce } from './internal/diagnostics';
+import { reportContained } from './internal/diagnostics';
 import { emitFailureRecord } from './internal/logging';
 import { RENAMED_METRICS } from './internal/metrics-endpoint';
 import { ENV_SEMCONV_OPT_IN } from './internal/semconv';
@@ -393,16 +393,16 @@ function wrapSpan(started: Span, opts: DbTracerOptions, start: Attributes = {}):
       // The sanitized batch, attribute by attribute (each once, through the original setAttribute).
       span.setAttributes = record;
     }
-  } catch {
-    // A frozen span: left as it is.
+  } catch (err) {
+    // A frozen span: left as it is, and reported (task A70).
+    ruleFailed('the span could not be patched, so its error attributes, failure record and attribute rules are missing', err);
   }
   return span;
 }
 
-/** One line per process, `what` and error type, without the error's text. */
+/** One line per process, `what` and error type (bounded, task A70), without the error's text. */
 function ruleFailed(what: string, err: unknown): void {
-  const reason = errorTypeOf(err);
-  reportOnce(`db:contained:${what}:${reason}`, `a span rule failed on an instrumented call: ${what}. The calls are not affected`, { reason });
+  reportContained(`db:${what}`, err, `a span rule failed on an instrumented call: ${what}. The calls are not affected`);
 }
 
 /** The response status code in a description (`responseStatusCode`). */

@@ -17,6 +17,11 @@ import (
 func init() {
 	exclog.Emit = emitInstrumentationException
 	exclog.TypeOf = errorTypeOf
+	exclog.Contained = func(site string, v any) {
+		warnContained("exclog:"+site, v,
+			"otelhelper: an instrumentation's exception record was written without part of its detail (a panic in the helper's callback)",
+			"site", site)
+	}
 }
 
 // emitInstrumentationException emits one ERROR record for err in ctx (the

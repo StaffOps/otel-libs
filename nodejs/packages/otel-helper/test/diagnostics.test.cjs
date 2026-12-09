@@ -276,3 +276,49 @@ test('redactText fourth round: status words keep only their own text, unbounded 
   assert.equal(r('token: abc: def'), 'token: <redacted> def');
   assert.equal(r('Cookie: x-api-key: SECRET'), 'Cookie: <redacted>');
 });
+
+// ── A70: contained helper failures are loud (design D16 amendment 2026-12-09) ──
+
+test('A70 reportContained: once per site and error type, type only, bounded, never throws', () => {
+  const lines = [];
+  setDiagnosticSink((l, meta) => lines.push({ l, meta }));
+  diag.clearReportedOnce();
+  try {
+    class OneError extends Error {}
+    diag.reportContained('a', new Error('a70-secret-text'), 'lost a');
+    diag.reportContained('a', new Error('other text'), 'lost a');
+    diag.reportContained('a', new OneError('a70-secret-text'), 'lost a');
+    diag.reportContained('b', new OneError('x'), 'lost b');
+    diag.reportContained('a', 'a thrown string', 'lost a');
+    diag.reportContained('a', null, 'lost a');
+    assert.deepEqual(lines.map((x) => x.l), [
+      'otelhelper: lost a error_type=Error',
+      'otelhelper: lost a error_type=OneError',
+      'otelhelper: lost b error_type=OneError',
+      'otelhelper: lost a error_type=string',
+      'otelhelper: lost a error_type=null',
+    ]);
+    assert.ok(lines.every((x) => x.meta.level === 'warn' && !x.l.includes('a70-secret')));
+    const hostile = new Proxy({}, { get() { throw new Error('a70-secret-getter'); } });
+    diag.reportContained('c', hostile, 'lost c'); // never throws
+    assert.match(lines.at(-1).l, /^otelhelper: lost c error_type=unknown$/);
+
+    lines.length = 0;
+    diag.clearReportedOnce();
+    for (let i = 0; i < diag.CONTAINED_MAX + 10; i++) {
+      const Cls = { [`E${i}`]: class extends Error {} }[`E${i}`];
+      diag.reportContained('bound', new Cls(), 'lost');
+    }
+    assert.equal(lines.filter((x) => x.l.startsWith('otelhelper: lost ')).length, diag.CONTAINED_MAX);
+    assert.equal(lines.filter((x) => x.l.includes('further failures of the helper')).length, 1);
+    lines.length = 0;
+    diag.clearReportedOnce();
+    diag.reportContained('bound', new Error('x'), 'lost again'); // the reset forgets the count
+    assert.equal(lines.length, 1);
+    setDiagnosticSink(() => { throw new Error('sink'); });
+    diag.reportContained('d', new Error('x'), 'lost d'); // a throwing sink never reaches the caller
+  } finally {
+    setDiagnosticSink(undefined);
+    diag.clearReportedOnce();
+  }
+});

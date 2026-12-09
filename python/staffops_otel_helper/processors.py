@@ -1,7 +1,13 @@
 """Custom span processors: the debug marker (R9, ADR-006) and gRPC span names (A30)."""
 
+import logging
+
 from opentelemetry.sdk.trace import SpanProcessor, ReadableSpan
 from opentelemetry.trace import Span
+
+from staffops_otel_helper._diag import warn_contained
+
+_log = logging.getLogger("staffops_otel_helper.tracing")
 
 
 class DebugProcessor(SpanProcessor):
@@ -66,8 +72,10 @@ class GrpcSpanNameProcessor(SpanProcessor):
             name = next((n for n in (full, method if "/" in method else None) if n and span.name == f"/{n}"), None)
             if name is not None:
                 span.update_name(name)
-        except Exception:  # noqa: BLE001 - a span processor never raises into the instrumented call
-            pass
+        except Exception as e:  # noqa: BLE001 - a span processor never raises into the instrumented call
+            warn_contained(_log, "grpc-span-name", e,
+                           "[OtelHelper] a gRPC span could not be renamed to its semantic-conventions name (%s); "
+                           "it keeps the instrumentation's name.", type(e).__name__)
 
     def on_end(self, span: ReadableSpan) -> None:
         pass

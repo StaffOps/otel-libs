@@ -13,7 +13,7 @@ from typing import Callable
 
 from opentelemetry.trace import Span
 
-from staffops_otel_helper._diag import warn_once_per_process
+from staffops_otel_helper._diag import warn_contained
 from staffops_otel_helper._failure import (
     _message,
     db_stacktrace,
@@ -30,9 +30,8 @@ TEXT_FAILED = "(the error text could not be prepared)"
 
 def contained(kind: str, what: str, error: BaseException) -> None:
     """One warning per process for each ``what`` and error type: never into the call, never the error's text."""
-    warn_once_per_process(
-        _log, f"{kind}:{what}:{type(error).__name__}",
-        "[OtelHelper] a failed %s call was not fully reported: %s (%s).", kind, what, type(error).__name__)
+    warn_contained(_log, f"{kind}:{what}", error,
+                   "[OtelHelper] a failed %s call was not fully reported: %s (%s).", kind, what, type(error).__name__)
 
 
 def write_call_record(kind: str, span: Span, exception: BaseException, attributes: Callable[[], dict],

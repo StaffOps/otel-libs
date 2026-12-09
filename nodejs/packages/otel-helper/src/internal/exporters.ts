@@ -330,6 +330,26 @@ function redirectStatus(error: unknown): number | undefined {
 }
 
 /**
+ * The status details `@grpc/grpc-js` gives an answer whose HTTP/2 `:status` is
+ * not 200 (`subchannel-call.js` `mapHttpStatusCode`, 1.14.7): code `UNKNOWN`
+ * (2) for a `3xx`, details `Received HTTP status code <code>`. The OTLP/gRPC
+ * transport of `@opentelemetry/otlp-grpc-exporter-base` passes that
+ * `ServiceError` to the result as is (design D1 row "OTLP export redirects",
+ * amendment (13), task A51). The `Location` is not part of it.
+ */
+const GRPC_REDIRECT_DETAILS = /^Received HTTP status code (3[0-9][0-9])$/;
+const GRPC_UNKNOWN = 2;
+
+/** The `3xx` HTTP/2 status of a failed OTLP/gRPC export, or `undefined` (any other failure). */
+export function grpcRedirectStatus(error: unknown): number | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const { code, details } = error as { code?: unknown; details?: unknown };
+  if (code !== GRPC_UNKNOWN || typeof details !== 'string') return undefined;
+  const found = GRPC_REDIRECT_DETAILS.exec(details);
+  return found === null ? undefined : Number(found[1]);
+}
+
+/**
  * The redirect ERROR of task A31 (design D1 row "OTLP export redirects"), once
  * per process for each signal and status. The wording is shared with the
  * other languages (contract fragment `redirects are not followed`, then
@@ -357,16 +377,16 @@ interface CallbackExporter {
  * `<response body omitted: N characters>`, so neither the processor, the
  * `AggregateError` of a failed `shutdown()` nor any logger receives it.
  */
-export function withRedirectReport<E extends object>(exporter: E, signal: Signal): E {
+export function withRedirectReport<E extends object>(exporter: E, signal: Signal, grpc = false): E {
   const target = exporter as unknown as CallbackExporter;
   const original = target.export.bind(target);
   target.export = (items, resultCallback) => {
     original(items, (result) => {
-      const status = redirectStatus(result.error);
+      const status = grpc ? grpcRedirectStatus(result.error) : redirectStatus(result.error);
       if (status !== undefined) {
         reportRedirect(signal, status);
         const error = result.error as Error & { data?: unknown };
-        if (error.data != null) error.data = omittedBody(error.data);
+        if (!grpc && error.data != null) error.data = omittedBody(error.data);
       }
       resultCallback(result);
     });
@@ -376,7 +396,9 @@ export function withRedirectReport<E extends object>(exporter: E, signal: Signal
 
 /** The OTLP span exporter of a configured traces endpoint. */
 export function spanExporter(input: ExporterInput): SpanExporter {
-  return isGrpc(input) ? new (grpcTraces().OTLPTraceExporter)(grpcConfig(input)) : withRedirectReport(new HttpTraceExporter(httpConfig(input)), input.signal);
+  return isGrpc(input)
+    ? withRedirectReport(new (grpcTraces().OTLPTraceExporter)(grpcConfig(input)), input.signal, true)
+    : withRedirectReport(new HttpTraceExporter(httpConfig(input)), input.signal);
 }
 
 /**
@@ -386,10 +408,14 @@ export function spanExporter(input: ExporterInput): SpanExporter {
  * variable is not helper-owned and stays visible).
  */
 export function metricExporter(input: ExporterInput): PushMetricExporter {
-  return isGrpc(input) ? new (grpcMetrics().OTLPMetricExporter)(grpcConfig(input)) : withRedirectReport(new HttpMetricExporter(httpConfig(input)), input.signal);
+  return isGrpc(input)
+    ? withRedirectReport(new (grpcMetrics().OTLPMetricExporter)(grpcConfig(input)), input.signal, true)
+    : withRedirectReport(new HttpMetricExporter(httpConfig(input)), input.signal);
 }
 
 /** The OTLP log record exporter of a configured logs endpoint. */
 export function logExporter(input: ExporterInput): LogRecordExporter {
-  return isGrpc(input) ? new (grpcLogs().OTLPLogExporter)(grpcConfig(input)) : withRedirectReport(new HttpLogExporter(httpConfig(input)), input.signal);
+  return isGrpc(input)
+    ? withRedirectReport(new (grpcLogs().OTLPLogExporter)(grpcConfig(input)), input.signal, true)
+    : withRedirectReport(new HttpLogExporter(httpConfig(input)), input.signal);
 }

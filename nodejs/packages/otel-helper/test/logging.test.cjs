@@ -208,7 +208,8 @@ test('emitRecord never throws: a hostile message, a throwing stdout', () => {
   }
   // Reported once on the diagnostics sink, the reason only (R8: no values).
   const failed = records.filter((r) => r.line.includes('a helper log record could not be written'));
-  assert.deepEqual(failed.map((r) => r.line), ['otelhelper: a helper log record could not be written and was dropped reason=EPIPE']);
+  // Keyed by site and error type (A70): one line, with error_type.
+  assert.deepEqual(failed.map((r) => r.line), ['otelhelper: a helper log record could not be written and was dropped error_type=Error'], 'never the error text (A70 rule 1)');
 });
 
 test('N1 unreadable attributes: a throwing getter or Proxy trap is a marker, never a lost record; an unlistable object is reported', () => {
@@ -232,7 +233,8 @@ test('N1 unreadable attributes: a throwing getter or Proxy trap is a marker, nev
   assert.throws(() => otelAttributes(unlistable), /the attributes cannot be listed/);
   assert.deepEqual(captureStdout(() => helper.createLogger({ name: 'a' }).warn('lost', unlistable)), []);
   const failed = records.filter((r) => r.line.includes('could not be written'));
-  assert.deepEqual(failed.map((r) => r.line), ['otelhelper: a helper log record could not be written and was dropped reason="the attributes cannot be listed"']);
+  assert.equal(failed.length, 1);
+  assert.match(failed[0].line, /^otelhelper: a helper log record could not be written and was dropped reason="the attributes cannot be listed" error_type=\w+$/);
   assert.ok(!records.some((r) => r.line.includes('secret-value')));
 });
 
@@ -619,13 +621,15 @@ test('B10d fix round: flushBridgeRecords() resolves on stdout, flushes the OTLP 
     loggerProvider.forceFlush = () => Promise.reject(new Error('flush-broke'));
     try {
       await bridge.flushBridgeRecords();
-      // A rejection that is not an Error: still resolves (reported once already).
+      // A rejection that is not an Error: still resolves (another type: its own line, A70).
       loggerProvider.forceFlush = () => Promise.reject('not-an-error');
       await bridge.flushBridgeRecords();
     } finally {
       loggerProvider.forceFlush = original;
     }
-    assert.ok(records.some((r) => r.line.includes('the helper logs pipeline could not be flushed') && JSON.stringify(r).includes('flush-broke')), JSON.stringify(records));
+    const flushed = records.filter((r) => r.line.includes('the helper logs pipeline could not be flushed'));
+    assert.deepEqual(flushed.map((r) => r.line.split(' ').pop()), ['error_type=Error', 'error_type=string'], JSON.stringify(records));
+    assert.ok(!JSON.stringify(records).includes('flush-broke') && !JSON.stringify(records).includes('not-an-error'), 'never the error text (A70 rule 1)');
     await helper.shutdown();
   } finally {
     await receiver.close();
@@ -756,8 +760,9 @@ test('B10d final round: a flush failure is reported redacted, and read guarded â
       loggerProvider.forceFlush = original;
     }
     const report = JSON.stringify(records.filter((r) => r.line.includes('could not be flushed')));
-    assert.match(report, /collector\.example\.com/);
-    assert.doesNotMatch(report, /hunter2|token=abc/);
+    // A70 rule 1: only the type, never the error text (not even its redacted form).
+    assert.match(report, /error_type=Error/);
+    assert.doesNotMatch(report, /hunter2|token=abc|collector\.example\.com/);
     await helper.shutdown();
   } finally {
     await receiver.close();
@@ -782,8 +787,8 @@ test('B10d final round: a failure whose message cannot be read is reported by it
       loggerProvider.forceFlush = original;
     }
     const report = JSON.stringify(records.filter((r) => r.line.includes('could not be flushed')));
-    assert.match(report, /object/);
-    assert.doesNotMatch(report, /secret-token/);
+    assert.match(report, /error_type=Error/);
+    assert.doesNotMatch(report, /secret-token|42/);
     await helper.shutdown();
   } finally {
     await receiver.close();

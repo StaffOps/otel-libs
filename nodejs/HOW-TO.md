@@ -1181,8 +1181,12 @@ setup({
   `Location` there, `Redirecting to <url>`) never reaches a caller: the
   helper replaces the error's `data` with `<response body omitted: N characters>`
   before the processor, `shutdown()` or a logger sees it.
-  gRPC never follows a redirect either; no helper line is written for it yet
-  (task A51).
+  gRPC (task A51): `@grpc/grpc-js` never follows a redirect either; an
+  HTTP/2 `3xx` answer fails the export with code 2 `UNKNOWN`
+  (`Received HTTP status code 307`), not retried, and the same wrapper
+  writes the same ERROR line once per process, signal and status. The
+  `Location` is not in grpc-js's text and is never written. An `UNAVAILABLE`
+  or any other status writes no line.
 
 ---
 
@@ -1434,6 +1438,7 @@ repository. pm2 signals the workers itself (`SIGINT`, then `SIGKILL` after
 | A `setup()` option (wrong type, `sampleRatio` outside [0, 1], port outside [0, 65535], unknown exporter or signal, `insecure` contradicting a code URL, `http/json`) | `TypeError` naming the option; nothing is installed |
 | An environment variable | one line on stderr naming the variable, fallback to the next level |
 | A deprecated variable | one line per process naming the replacement |
+| A failure of the helper's own code that it contains (task A70): the undici URL redaction, the unpatched-module detectors, a span it cannot patch, a record it cannot write, a winston logger it cannot wrap | one WARN line per process, site and error type, `error_type=<class name>` only (never the error's text); at most 128 pairs per copy of the helper, then one line saying further ones are not reported. The application's call is unaffected. A failed URL redaction (the undici hook, or the query bound of instrumentation-http) fails closed (coordinator decision 2026-12-09): `url.full` keeps scheme, host, port and path then `?REDACTED`, `url.query` is `REDACTED`, an unreadable value `REDACTED`; the request itself is unaffected |
 | An OpenTelemetry SDK message | stderr through the helper's `DiagLogger`, level `OTEL_LOG_LEVEL` (default WARN), with the redaction described below |
 | An opt-in package report (`setConfig()` ignored, a library that does not load or resolve) or a `/metrics` collection error | one helper line on stderr (WARN, or ERROR for a collection error); the debug-level ones only with `OTEL_LOG_LEVEL=debug` |
 

@@ -36,7 +36,7 @@
  */
 
 import { context as apiContext, SpanKind, SpanStatusCode, trace, type Attributes, type Span, type SpanOptions, type SpanStatus, type Tracer, type TracerProvider } from '@opentelemetry/api';
-import { reportOnce } from './diagnostics';
+import { reportContained, reportOnce } from './diagnostics';
 import { errorTypeOf, exceptionRecord, FAILURE_LOGGER, isCancellation } from './failure';
 import { emitFailureRecord } from './logging';
 import { CALLS, GRPC_ERROR_MESSAGE, GRPC_ERROR_NAME, GrpcCall } from './grpc-call';
@@ -292,8 +292,9 @@ export function applyExceptionDetail(started: Span, server: ServerKind | undefin
         threw = true; // what the handler still does with the call (a later callback or end()) comes after the span
       };
     }
-  } catch {
-    // A frozen span: left as it is.
+  } catch (err) {
+    // A frozen span: left as it is, and reported (task A70).
+    reportContained('a37:patch', err, 'an HTTP or gRPC span could not be patched: its status code, ERROR status and exception record follow the instrumentation alone');
   }
   return span;
 }

@@ -14,6 +14,7 @@ import (
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -725,5 +726,6 @@ func newOTLPLogExporter(ctx context.Context, e *signalExport) (sdklog.Exporter, 
 		o = append(o, otlploggrpc.WithTLSCredentials(insecure.NewCredentials()))
 	}
 	o = append(o, otlploggrpc.WithCompressor(e.compression)) // accepts gzip and none
+	o = append(o, otlploggrpc.WithDialOption(grpc.WithChainUnaryInterceptor(grpcRedirectInterceptor(signalLogs))))
 	return otlploggrpc.New(ctx, o...)
 }

@@ -36,6 +36,7 @@ import {
   type BridgeRecord,
   type RecordLevel,
 } from '@staffops/otel-helper/internal/bridge';
+import { reportContained } from '@staffops/otel-helper/internal/contrib';
 
 export { VERSION } from './version';
 
@@ -263,8 +264,13 @@ function attach(logger: { write: unknown }): boolean {
       defineMethod(target, name, wrapped);
       methods.push({ name, original, hadOwn, wrapped });
     }
-  } catch {
+  } catch (err) {
     restore(target, methods);
+    reportContained(
+      '@staffops/otel-helper-winston:attach',
+      err,
+      '@staffops/otel-helper-winston: a winston logger could not be wrapped; its records are exported without trace context',
+    );
     return false;
   }
   REGISTRY.loggers.set(logger, { methods, count: 1 });

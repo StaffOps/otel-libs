@@ -285,8 +285,10 @@ func (q querySpanNames) attributes(_ context.Context, method otelsql.Method, que
 // as one without a code.
 func spanErrorAttributes(err error) (attrs []attribute.KeyValue) {
 	defer func() {
-		if recover() != nil {
+		if p := recover(); p != nil {
 			attrs = []attribute.KeyValue{semconv.ErrorTypeOther}
+			warnContained("error-attributes", p,
+				"otelsql: the code of a failed database call could not be read (a panic in the error's methods or the helper): error.type is _OTHER")
 		}
 	}()
 	if code, ok := responseStatusCode(err); ok {
