@@ -20,7 +20,8 @@ def instrument_aws() -> bool:
     A failed call's span keeps the ERROR status code without its description
     (the AWS error text can quote request values; A27, contract design D1 "AWS
     error status"); ``error.type`` is the AWS error code (``NoSuchKey``) or
-    ``_OTHER``. ``aws.dynamodb.item_collection_metrics`` (a partition-key
+    ``_OTHER``. The exception event keeps the type only; the text and the stack
+    go to one ERROR log record in the span's context (ADR-014, A53). ``aws.dynamodb.item_collection_metrics`` (a partition-key
     value) is never recorded. Already instrumented by ``setup_telemetry()``
     (the deprecated ``AWS`` flag, same wrapper): True. Already instrumented by
     someone else without the wrapper: kept as it is and warned once.

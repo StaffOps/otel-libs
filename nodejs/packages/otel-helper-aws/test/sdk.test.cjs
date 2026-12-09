@@ -18,7 +18,7 @@ const helper = require('@staffops/otel-helper');
 const testing = require('@staffops/otel-helper/testing');
 const { awsInstrumentation } = require('@staffops/otel-helper-aws');
 const { startAwsFake, CREDENTIALS, clientConfig } = require('./fixtures/aws-fake.cjs');
-const { RESIDUAL, SECRETS, runScenario, spansOf, view } = require('./fixtures/scenario.cjs');
+const { QUOTED, SECRETS, runScenario, spansOf, view } = require('./fixtures/scenario.cjs');
 const scrape = require('./fixtures/scrape.cjs');
 
 const PKG_DIR = path.resolve(__dirname, '..');
@@ -116,7 +116,7 @@ test('JS8 every service: one span per send(), the contrib semconv plus aws.regio
       assert.deepEqual(span.status, { code: SpanStatusCode.ERROR }, `${code}: no description (A25)`);
       assertHas(span, { 'error.type': code, 'http.response.status_code': status });
       assert.match(span.attributes['aws.request_id'], /^req-\d+$/);
-      assert.equal(span.events.filter((e) => e.name === 'exception').length, 1, 'the semconv exception event is kept');
+      assert.deepEqual(span.events.map((e) => [e.name, Object.keys(e.attributes)]), [['exception', ['exception.type']]], 'the type only (A53)');
     }
     const ddb = byOrder('DynamoDB.PutItem').concat(byOrder('DynamoDB.GetItem'));
     const [ddbPut, ddbQuoting, ddbGet, ddbMissing, ddbThrottled, ddbOnce] = ddb;
@@ -134,11 +134,10 @@ test('JS8 every service: one span per send(), the contrib semconv plus aws.regio
     const tables = (name) => fake.requests.filter((r) => r.body.includes(`"TableName":"${name}"`)).length;
     assert.equal(tables('Throttled'), 2, 'maxAttempts 2: two requests, one span');
     assert.equal(tables('ThrottledOnce'), 2);
-    // A25 residual (as SQL and Redis): an error text that quotes a request value stays in the exception event only.
+    // An error text that quotes a request value is in the failure record only (A53).
     assert.deepEqual(ddbQuoting.status, { code: SpanStatusCode.ERROR });
     assert.equal(ddbQuoting.attributes['error.type'], 'ValidationException');
-    assert.ok(ddbQuoting.events[0].attributes['exception.message'].includes('quoted-in-error'));
-    assert.ok(!JSON.stringify({ ...ddbQuoting, events: [] }).includes('quoted-in-error'), 'never in the status or the attributes');
+    assert.ok(!JSON.stringify(ddbQuoting).includes('quoted-in-error'), 'never on the span');
     // A30: every AWS call span is named `<Service>.<Operation>`; SQS/SNS keep PRODUCER on send/publish and CONSUMER on receive (owner amendment 2026-11-08).
     const by = (name, key, value) => byOrder(name).filter((s) => s.attributes[key] === value);
     const [send] = by('SQS.SendMessage', 'messaging.destination.name', 'orders');
@@ -158,10 +157,9 @@ test('JS8 every service: one span per send(), the contrib semconv plus aws.regio
     assertHas(phone, { 'messaging.destination.name': 'phone_number:**' });
     for (const s of byOrder('SNS.Publish')) for (const key of ['messaging.destination', 'messaging.destination_kind']) assert.ok(!(key in s.attributes), `${key}: replaced in every mode (B49)`);
     assertHas(snsMissing, { 'error.type': 'NotFoundException' });
-    // M2: SNS quotes an invalid number in its error message: attributes, name and status never carry it; the exception event does (the A25 residual).
+    // M2: SNS quotes an invalid number in its error message: the span never carries it.
     assertHas(invalidPhone, { 'error.type': 'InvalidParameterException', 'messaging.destination.name': 'phone_number:**' });
-    assert.ok(invalidPhone.events[0].attributes['exception.message'].includes('+15555550000'));
-    assert.ok(!JSON.stringify({ ...invalidPhone, events: [] }).includes('+15555550000'));
+    assert.ok(!JSON.stringify(invalidPhone).includes('+15555550000'));
     const [invoke] = by('Lambda.Invoke', 'faas.invoked_name', 'resize');
     const [lambdaError] = by('Lambda.Invoke', 'faas.invoked_name', 'boom');
     // L5: a function that threw (200 + X-Amz-Function-Error: Unhandled) is a successful AWS call: not an
@@ -223,11 +221,6 @@ test('JS8 secrets sweep: no credential, signature, presigned query value or body
     const metrics = await scrape(helper);
     assert.match(metrics, /http_server_request_duration_seconds/, 'the scrape works (the fake server is instrumented)');
     const telemetry = JSON.stringify(spans) + diagnostics.join('\n') + metrics;
-    const withoutExceptionEvents = JSON.stringify(spans.map((s) => ({ ...s, events: s.events.filter((e) => e.name !== 'exception') }))) + diagnostics.join('\n') + metrics;
-    for (const value of RESIDUAL) {
-      assert.ok(!withoutExceptionEvents.includes(value), `only in an exception event: ${value}`);
-      assert.ok(spans.some((s) => s.events.some((e) => String(e.attributes['exception.message']).includes(value))), `the A25 residual: ${value}`);
-    }
     const forbidden = [
       CREDENTIALS.accessKeyId,
       CREDENTIALS.secretAccessKey,
@@ -236,6 +229,7 @@ test('JS8 secrets sweep: no credential, signature, presigned query value or body
       signature,
       ...new Set(signatures),
       ...SECRETS,
+      ...QUOTED,
     ];
     for (const value of forbidden) assert.ok(!telemetry.includes(value), `never recorded: ${value.slice(0, 12)}…`);
   } finally {

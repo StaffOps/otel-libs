@@ -21,7 +21,7 @@ const { redisInstrumentation } = require('@staffops/otel-helper-redis');
 const libraries = require('../dist/internal/libraries.js');
 const statement = require('../dist/internal/statement.js');
 const { childrenForTests } = require('../dist/internal/redis-instrumentation.js');
-const { startRespFake } = require('./fixtures/resp-fake.cjs');
+const { startClusterFake, startRespFake } = require('./fixtures/resp-fake.cjs');
 const { runScenario, assertScenario } = require('./fixtures/scenario.cjs');
 
 const ENTRY = require.resolve('@staffops/otel-helper-redis');
@@ -501,13 +501,17 @@ test('OTEL_SEMCONV_STABILITY_OPT_IN=database: only db.system.name', async () => 
 
 test('D-JS11: an ESM app with a custom preload (hooks + setup({ instrumentations })) gets redis and ioredis spans; without the hooks only redis', async () => {
   const fake = await startRespFake();
+  const cluster = await startClusterFake({ replies: [(port) => `MOVED 7629 127.0.0.1:${port}`] });
   try {
     for (const noHooks of ['', '1']) {
-      const out = await runNode(['--import', path.join(FIXTURES, 'esm-preload.mjs'), path.join(FIXTURES, 'esm-app.mjs')], { env: { REDIS_FAKE_URL: fake.url, FIXTURE_NO_HOOKS: noHooks } });
+      const out = await runNode(['--import', path.join(FIXTURES, 'esm-preload.mjs'), path.join(FIXTURES, 'esm-app.mjs')], { env: { REDIS_FAKE_URL: fake.url, FIXTURE_NO_HOOKS: noHooks, REDIS_CLUSTER_PORT: noHooks === '' ? String(cluster.port) : '' } });
       assert.equal(out.status, 0, out.stderr);
       if (noHooks === '') {
         assert.ok(out.hooks === 'sync' || out.hooks === 'async', `hooks mode ${out.hooks}`);
         assert.doesNotMatch(out.stderr, /without the module hooks/);
+        // A52: ioredis's Cluster class of an ES module import is patched too: a followed redirect is no failure.
+        assert.deepEqual(out.spans.filter((s) => s.name === 'GET').map((s) => s.status), [0]);
+        assert.ok(cluster.first.commands.some((c) => /^get$/i.test(c[0])), 'the first node answered MOVED');
       } else {
         assert.equal(out.hooks, null);
         assert.match(out.stderr, /without the module hooks; packages imported after setup\(\) \(express, @grpc\/grpc-js, ioredis\)/);
@@ -520,24 +524,46 @@ test('D-JS11: an ESM app with a custom preload (hooks + setup({ instrumentations
       assert.deepEqual(out.spans.filter((s) => s.name === 'SET' && s.attributes['db.query.text'] === 'SET ? ?').map((s) => s.scope).sort(), want, `hooks=${noHooks === '' ? 'on' : 'off'}`);
     }
   } finally {
+    await cluster.close();
     await fake.close();
   }
 });
 
-test('oneSpanPerCommand: the contrib still has _traceSendCommand; a command object seen once goes straight to ioredis (B14 re-probe M2)', () => {
+test('oneSpanPerCommand: the contrib still has _traceSendCommand; one span per command object, ended by its first result (B14 re-probe M2, A52)', () => {
   const { IORedisInstrumentation } = require('@opentelemetry/instrumentation-ioredis');
   // The private patch factory the wrapper relies on (instrumentation-ioredis 0.72).
   assert.equal(typeof new IORedisInstrumentation({ enabled: false })._traceSendCommand, 'function');
-  const { oneSpanPerCommand } = require('../dist/internal/redis-instrumentation.js');
+  const { oneSpanPerCommand } = require('../dist/internal/ioredis.js');
   const calls = [];
-  const fake = { _traceSendCommand: (original) => function traced(...args) { calls.push('traced'); return original.apply(this, args); } };
+  // As the contrib: starts a span, and ends it in the command's resolve and reject.
+  const fake = {
+    _traceSendCommand: (original) => function traced(command) {
+      calls.push('start');
+      const { resolve, reject } = command;
+      command.resolve = (value) => (calls.push('end'), resolve(value));
+      command.reject = (err) => (calls.push(`error ${err.message}`), reject(err));
+      return original.call(this, command);
+    },
+  };
   assert.equal(oneSpanPerCommand(fake), fake);
-  const send = fake._traceSendCommand(function original() { calls.push('original'); return 'r'; }, '6.0.0');
-  const command = { name: 'set', args: ['k', 'v'] };
-  assert.equal(send.call({}, command), 'r');
-  assert.equal(send.call({}, command), 'r', 'the offline-queue replay of the same object');
+  let result = () => 'r';
+  const send = fake._traceSendCommand(function original(command) { calls.push('original'); return result(command); }, '6.0.0');
+  const command = () => ({ name: 'set', args: ['k', 'v'], resolve: () => calls.push('application'), reject: (err) => calls.push(`application ${err.message}`) });
+  const queued = command();
+  assert.equal(send.call({}, queued), 'r');
+  assert.equal(send.call({}, queued), 'r', 'the offline-queue replay of the same object');
+  queued.resolve('OK');
+  assert.deepEqual(calls.splice(0), ['start', 'original', 'original', 'end', 'application']);
+  // Rejected inside sendCommand, and thrown by it.
+  result = (c) => c.reject(new Error('closed'));
+  send.call({}, command());
+  assert.deepEqual(calls.splice(0), ['start', 'original', 'error closed', 'application closed']);
+  result = () => { throw new Error('thrown'); };
+  assert.throws(() => send.call({}, command()), /thrown/);
+  assert.deepEqual(calls.splice(0), ['start', 'original', 'error thrown']);
+  result = () => 'r';
   assert.equal(send.call({}, 'not-a-command'), 'r');
-  assert.deepEqual(calls, ['traced', 'original', 'original', 'traced', 'original']);
+  assert.deepEqual(calls.splice(0), ['original']);
   const without = {};
   assert.equal(oneSpanPerCommand(without), without, 'no patch factory: returned unchanged');
   assert.equal(without._traceSendCommand, undefined);

@@ -142,3 +142,62 @@ func TestRecordAttributesAndSameErrorSkipped(t *testing.T) {
 		t.Errorf("events = %d, want 5", n)
 	}
 }
+
+// A52: WithMessage changes the record's text only; WithRecordFilter keeps the
+// event and writes no record.
+func TestMessageAndFilter(t *testing.T) {
+	calls := stubEmit(t, "")
+	prev := TypeOf
+	TypeOf = func(err error) string { return "type of " + err.Error() }
+	t.Cleanup(func() { TypeOf = prev })
+	errQuiet, errCause := errors.New("quiet"), errors.New("cause")
+	exp, tr := provider(t, sdktrace.AlwaysSample(),
+		WithMessage(func(err error) string {
+			if errors.Is(err, errCause) {
+				panic("no text")
+			}
+			return "safe"
+		}),
+		WithRecordFilter(func(ctx context.Context, err error) bool {
+			if !trace.SpanFromContext(ctx).SpanContext().IsValid() {
+				t.Error("the filter did not get the span's context")
+			}
+			if err.Error() == "filter panics" {
+				panic(err)
+			}
+			return err != errQuiet
+		}))
+	_, span := tr.Start(context.Background(), "op")
+	for _, err := range []error{errors.New("secret"), errQuiet, errCause, errors.New("filter panics")} {
+		span.RecordError(err)
+	}
+	span.End()
+	var texts []string
+	for _, c := range *calls {
+		texts = append(texts, c.err.Error())
+		if got := c.err.(interface{ ErrorType() string }).ErrorType(); got == "type of "+c.err.Error() {
+			t.Errorf("ErrorType = %q, want the original error's", got)
+		}
+	}
+	if want := []string{"safe", messageFailed, "safe"}; fmt.Sprint(texts) != fmt.Sprint(want) {
+		t.Errorf("records = %q, want %q", texts, want)
+	}
+	if !errors.Is((*calls)[1].err, errCause) {
+		t.Error("the record's error must unwrap to the original (the cancellation rule)")
+	}
+	events := exp.GetSpans()[0].Events
+	if len(events) != 4 || events[1].Attributes[0].Value.AsString() != "type of quiet" {
+		t.Errorf("events = %v, want four, the quiet one with its type", events)
+	}
+}
+
+func TestRecordWritesWithoutASpan(t *testing.T) {
+	calls := stubEmit(t, "")
+	opts := []Option{WithRecordAttributes(attribute.String("k", "v")), WithMessage(func(error) string { return "safe" }),
+		WithRecordFilter(func(context.Context, error) bool { return false })}
+	Record(context.Background(), nil, opts...)
+	Record(context.Background(), errors.New("secret"), opts...)
+	if len(*calls) != 1 || (*calls)[0].err.Error() != "safe" || len((*calls)[0].attrs) != 1 {
+		t.Errorf("records = %v, want one with the options' text and attributes", *calls)
+	}
+}

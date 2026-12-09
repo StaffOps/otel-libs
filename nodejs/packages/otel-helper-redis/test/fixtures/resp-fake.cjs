@@ -41,10 +41,11 @@ function parse(buf, at) {
 }
 
 /**
- * Starts the fake on 127.0.0.1 (a free port). `password`: AUTH required.
+ * Starts the fake on 127.0.0.1 (a free port). `password`: AUTH required. `old`: no HELLO and no CLIENT SETINFO (Redis 5).
+ * `script(args)`: the raw reply to a command, before the rules below; undefined: they apply.
  * Resolves `{ port, url, commands, close() }`.
  */
-async function startRespFake({ password } = {}) {
+async function startRespFake({ password, old = false, script } = {}) {
   const store = new Map();
   const subscribers = new Map(); // channel -> Map<socket, connection state>
   const commands = [];
@@ -54,6 +55,10 @@ async function startRespFake({ password } = {}) {
     const name = String(args[0] ?? '').toUpperCase();
     const rest = args.slice(1);
     const bulk = (v) => (v !== null ? bulkString(v) : state.proto === 3 ? `_${CRLF}` : `$-1${CRLF}`);
+    const scripted = script?.(args, socket);
+    if (scripted !== undefined) return scripted;
+    if (old && name === 'HELLO') return error('ERR unknown command `HELLO`, with args beginning with: `3`, ');
+    if (old && name === 'CLIENT') return error("ERR Unknown subcommand or wrong number of arguments for 'SETINFO'. Try CLIENT HELP");
     if (name === 'HELLO') {
       const proto = rest[0] === undefined ? state.proto : Number(rest[0]);
       if (proto !== 2 && proto !== 3) return error('NOPROTO unsupported protocol version');
@@ -195,4 +200,55 @@ async function startRespFake({ password } = {}) {
   };
 }
 
-module.exports = { startRespFake };
+/**
+ * A cluster of two fakes. The first has every slot but the last one, until it
+ * answers MOVED: then CLUSTER SLOTS gives all to the second. `replies`: the
+ * error texts (functions of the second's port) the first answers to the next
+ * GET and LPUSH; with `repeat` both nodes always answer the first text.
+ * `slots`: the raw reply to every CLUSTER command instead.
+ */
+async function startClusterFake({ replies = [], repeat = false, slots } = {}) {
+  const queue = [...replies];
+  const ports = [];
+  let moved = false;
+  const script = (index) => (args) => {
+    const name = String(args[0]).toUpperCase();
+    if (name === 'INFO') return bulkString('redis_version:7.4.0\r\nloading:0\r\ncluster_enabled:1');
+    if (name === 'ASKING' || name === 'READONLY') return simple('OK');
+    if (name === 'CLUSTER') {
+      if (slots !== undefined) return slots(args);
+      if (String(args[1]).toUpperCase() === 'INFO') return bulkString('cluster_state:ok');
+      const range = (from, to, i) => array([integer(from), integer(to), array([bulkString('127.0.0.1'), integer(ports[i]), bulkString(String(i).repeat(40))])]);
+      return array([range(0, 16382, moved ? 1 : 0), range(16383, 16383, 1)]);
+    }
+    if ((name !== 'GET' && name !== 'LPUSH') || (index === 1 && !repeat)) return undefined;
+    const reply = repeat ? queue[0] : queue.shift();
+    if (reply === undefined) return undefined;
+    const text = reply(ports[1]);
+    if (text.startsWith('MOVED')) moved = !repeat;
+    return error(text);
+  };
+  const first = await startRespFake({ script: script(0) });
+  const second = await startRespFake({ script: script(1) });
+  ports.push(first.port, second.port);
+  return { port: first.port, url: first.url, first, second, close: () => Promise.all([first.close(), second.close()]) };
+}
+
+/** A cluster of `count` masters; `answer(index, args, socket)`: a raw reply, '' for one written later, undefined for the fake's own. */
+async function startShards(count, answer) {
+  const nodes = [];
+  const size = Math.ceil(16384 / count);
+  const script = (index) => (args, socket) => {
+    const name = String(args[0]).toUpperCase();
+    if (name === 'INFO') return bulkString('redis_version:8.0.0\r\nloading:0\r\ncluster_enabled:1');
+    if (name === 'CLUSTER' && String(args[1]).toUpperCase() === 'INFO') return bulkString('cluster_state:ok');
+    if (name === 'CLUSTER') {
+      return array(nodes.map((n, i) => array([integer(i * size), integer(Math.min((i + 1) * size, 16384) - 1), array([bulkString('127.0.0.1'), integer(n.port), bulkString(String(i).repeat(40))])])));
+    }
+    return answer(index, args, socket);
+  };
+  for (let i = 0; i < count; i++) nodes.push(await startRespFake({ script: script(i) }));
+  return { port: nodes[0].port, nodes, close: () => Promise.all(nodes.map((n) => n.close())) };
+}
+
+module.exports = { startClusterFake, startRespFake, startShards };

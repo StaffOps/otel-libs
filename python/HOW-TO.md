@@ -797,6 +797,40 @@ setup_telemetry()
   if the extra is already installed, the missing package is the library itself
   (`sqlalchemy`, `redis`, `botocore`). `instrument_sql()` raises none when a
   supported driver is installed.
+- **Failed Redis and AWS calls (ADR-014, A52, A53):** the span has status ERROR
+  without a description and an `exception` event with `exception.type` only. The
+  text and the stack go to one ERROR record on the
+  `staffops_otel_helper.failure` logger, in the span's context, sampled or not,
+  retries included (the channel of SQL, below). Redis records have
+  `db.system.name=redis`, `error.type` and `db.response.status_code`; AWS
+  records `error.type`, the RPC keys of the span, `db.system.name` on DynamoDB,
+  `http.response.status_code` and `aws.request_id`.
+  - The Redis text is the server's without the arguments it quotes
+    (`unknown command 'X', with args beginning with: ?`); a pipeline error keeps
+    the command name (`Command # 2 (LPUSH ? ?) of pipeline caused error: …`). In
+    an AWS text, credentials, signatures, tokens and signed URL parameters are
+    `REDACTED` (also in XML and escaped JSON), and a response body botocore
+    quotes in a parser error is dropped; a request value the service quotes
+    stays, so treat the log pipeline as sensitive. At most 4096 characters. A
+    linked exception (`__cause__`, `__context__`, a group member) is in the stack
+    with its type and frames, without its text.
+  - No record for a missing key, a `WatchError`, an `asyncio` cancellation, the
+    errors `execute(raise_on_error=False)` returns, and an S3 `304`. Any other `3xx`
+    error (S3 `301 PermanentRedirect`) is a failure.
+  - `RedisCluster`: one record when your call fails, with the error it raises;
+    none when redis-py follows a `MOVED`, `ASK` or `TRYAGAIN` and the call
+    succeeds. A cluster pipeline sends a redirected command again on its own: a
+    span inside the pipeline's, without a record.
+  - A reply that your response callback or the decoder rejects is not a Redis
+    failure: the span stays Unset and there is no record. A reply redis-py cannot
+    parse (a corrupt length) is a failure. In a pipeline it stops
+    the call: a failure, with a record without the error's text (not with the
+    asyncio `RedisCluster`, which reads every reply first).
+  - A script that is not loaded yet (`register_script`): redis-py sends
+    `EVALSHA`, gets `NOSCRIPT`, loads the script and sends it again. Your call
+    returns the value, but the first command failed: one ERROR span and one
+    record per first use after a server restart or a failover. Recognise it by
+    `db.response.status_code=NOSCRIPT`.
 - **Redis and AWS values (A30):** Redis command spans carry
   `db.operation.name` (the command, `SET`; none on pipeline spans), as Go and
   Node.js. botocore SQS and SNS spans carry `messaging.system.name`

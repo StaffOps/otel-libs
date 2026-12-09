@@ -23,8 +23,8 @@ const SECRETS = Object.freeze([
   '+15555550123',
 ]);
 
-/** Values an AWS error message quotes: only in the exception event (the A25 residual), never elsewhere. */
-const RESIDUAL = Object.freeze(['+15555550000', 'quoted-in-error']);
+/** Values an AWS error message quotes: only in the failure record (ADR-014, A53), never on a span. */
+const QUOTED = Object.freeze(['+15555550000', 'quoted-in-error']);
 
 /** Runs the calls; resolves `{ errors }`: the error name of each call that failed, by label. */
 async function runScenario(fake) {
@@ -91,4 +91,4 @@ function view(span) {
   };
 }
 
-module.exports = { RESIDUAL, SECRETS, runScenario, spansOf, view };
+module.exports = { QUOTED, SECRETS, runScenario, spansOf, view };

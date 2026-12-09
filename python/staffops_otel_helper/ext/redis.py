@@ -19,8 +19,9 @@ def instrument_redis() -> bool:
     A failed command's span keeps the ERROR status code without its
     description, which is the server's error text and can quote a command
     argument (A26; contract design D1 "DB error status"); the reply's code is
-    ``db.response.status_code`` and ``error.type``, and a pipeline error's
-    exception event keeps the command names only. Already instrumented
+    ``db.response.status_code`` and ``error.type``. The exception event keeps
+    the type only; the text, without the arguments it quotes, and the stack go
+    to one ERROR log record in the span's context (ADR-014, A52). Already instrumented
     by ``setup_telemetry()`` (the deprecated ``REDIS`` flag, same wrapper):
     True. Already instrumented by someone else without the wrapper: kept as it
     is and warned once.

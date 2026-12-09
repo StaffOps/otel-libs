@@ -22,17 +22,16 @@ Redis spans (``redis=True``, A26 fix rounds of 2026-11-03) also get:
   (redis-py removed it). A Lua
   ``error_reply`` whose first word is data is ``_OTHER`` on redis-py 8.x and
   ``ERR`` on older ones (indistinguishable there; never the word itself).
-- a sanitized ``exception`` event for a pipeline error: redis-py's
-  ``annotate_exception`` (``asyncio``: the same, with the reply as a tuple
-  repr) rewrites the message to ``Command # N (<command and its arguments>) of
-  pipeline caused error: ...`` on the client, which would put keys and values
-  in ``exception.message`` and ``exception.stacktrace``. The helper keeps the
-  command name and one ``?`` per argument (an approximate count: a value with
-  spaces adds ``?``; the value itself is never kept), and builds the
-  stacktrace with ``traceback`` from the same chain with every message
-  sanitized. The server text after ``caused error:`` stays (the A25 residual).
-  Any internal failure records a minimal sanitized event; the wrapper never
-  raises into the instrumented call.
+- ADR-014 (A52, contract design D16, amendment of 2026-12-08): an
+  ``exception`` event with ``exception.type`` only, and one ERROR record per
+  failed command or pipeline (:mod:`_call_failure`), sampled or not, with
+  ``db.system.name``, ``db.response.status_code`` and ``error.type``. Its text
+  is the reply without what it quotes (:func:`safe_redis_text`); a pipeline
+  error, which redis-py annotates with ``Command # N (<command and its
+  arguments>) of pipeline caused error: ...``, keeps the command name and one
+  ``?`` per argument. None for an ``asyncio`` cancellation, a ``WatchError``
+  (contrib: no failure) and a reply that a response callback or the decoder
+  rejected (:mod:`_row_values`), whose span stays Unset.
 - ``db.operation.name`` on command spans (A30, contract D1 "Redis
   ``db.operation.name``"): the command as contrib names the span (redis-py's
   first argument, ``SET``; ``FT.SEARCH`` / ``FT.CREATE``), written when the
@@ -78,22 +77,22 @@ import logging
 import re
 import sys
 import threading
-import traceback
 from contextlib import contextmanager
 from typing import Any, Iterator
 
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
+from staffops_otel_helper._call_failure import contained, write_call_record
 from staffops_otel_helper._diag import warn_once_per_process
 from staffops_otel_helper._failure import (
-    _qualified,
     db_exception_attributes,
     emit_exception_record,
     error_type,
     is_cancellation,
     row_value_attributes,
 )
+from staffops_otel_helper._record_text import safe_redis_text
 from staffops_otel_helper._row_values import ANSWERED, rejected_row_value
 from staffops_otel_helper._spans import is_recording, own_span
 from staffops_otel_helper._sql_summary import query_span_name, query_summary
@@ -113,10 +112,11 @@ REPLY_CODES = frozenset({
 })
 
 _LEADING_TOKEN = re.compile(r"^([A-Z][A-Z0-9_]{0,31}) ")
-# redis-py Pipeline.annotate_exception (sync and asyncio).
-_PIPELINE_ERROR = re.compile(r"^Command # (\d+) \((.*)\) of pipeline caused error: (.*)$", re.S)
-# Fallback when the format changes: anything between "(" and ") of pipeline" goes.
-_PIPELINE_ANY = re.compile(r"\(.*\) of pipeline", re.S)
+# redis-py Pipeline.annotate_exception (sync and asyncio): "Command # N (SET k v) of pipeline caused error: ...".
+_PIPELINE_HEAD = re.compile(r"Command # (\d{1,20}) \(")
+_PIPELINE_CAUSE = ") of pipeline caused error: "
+_UNKNOWN_REPLY = "(not shown)"
+_MAX_PLACEHOLDERS = 32
 _LITERAL_MAX = 4096
 
 _FOREIGN = {
@@ -141,28 +141,49 @@ def warn_foreign(log: logging.Logger, kind: str) -> None:
     )
 
 
+def _split_annotation(message: str) -> tuple[str, str, str] | None:
+    """``(number, command and arguments, reply)`` of redis-py's pipeline annotation, or None.
+
+    Found without a pattern over the whole text: before redis-py 7 it holds the complete arguments. An
+    argument or the reply can hold the separator: then the reply is :data:`_UNKNOWN_REPLY`.
+    """
+    head = _PIPELINE_HEAD.match(message)
+    end = message.rfind(_PIPELINE_CAUSE) if head is not None else -1
+    if head is None or end < head.end():
+        return None
+    first = message.find(_PIPELINE_CAUSE, head.end())
+    if first != end:
+        return head.group(1), message[head.end():first], _UNKNOWN_REPLY
+    return head.group(1), message[head.end():end], message[end + len(_PIPELINE_CAUSE):]
+
+
 def sanitize_pipeline_message(message: str) -> str:
     """``Command # 2 (LPUSH k v) of pipeline ...`` → ``Command # 2 (LPUSH ? ?) of pipeline ...``; others unchanged.
 
     The ``?`` count is approximate (the arguments are split on spaces, so a
-    value with spaces adds some); the values themselves are never kept. Any
-    other text with ``of pipeline`` loses everything between ``(`` and
-    ``) of pipeline``.
+    value with spaces adds some) and at most :data:`_MAX_PLACEHOLDERS`; the values
+    themselves are never kept. Any other text with ``of pipeline`` loses
+    everything between ``(`` and ``) of pipeline``.
     """
-    m = _PIPELINE_ERROR.match(message)
-    if m is None:
-        return _PIPELINE_ANY.sub("() of pipeline", message) if "of pipeline" in message else message
-    tokens = m.group(2).split(" ")
-    name = re.sub(r"[a-z]+", lambda x: x.group(0).upper(), tokens[0])
-    return f"Command # {m.group(1)} ({name}{' ?' * (len(tokens) - 1)}) of pipeline caused error: {m.group(3)}"
+    parts = _split_annotation(message)
+    if parts is None:
+        end = message.rfind(") of pipeline")
+        start = message.find("(", 0, max(end, 0))
+        return f"{message[:start]}(){message[end + 1:]}" if start >= 0 else message
+    number, command, reply = parts
+    name, _, arguments = command.partition(" ")
+    count = arguments.count(" ") + 1 if arguments else 0
+    shown = " ?" * min(count, _MAX_PLACEHOLDERS) + (" ..." if count > _MAX_PLACEHOLDERS else "")
+    name = re.sub(r"[a-z]+", lambda x: x.group(0).upper(), name[:64])
+    return f"Command # {number} ({name}{shown}{_PIPELINE_CAUSE}{reply}"
 
 
 def _server_text(message: str) -> str:
     """The server's reply text; redis.asyncio annotates with ``exception.args`` (a tuple repr)."""
-    m = _PIPELINE_ERROR.match(message)
-    if m is None:
+    parts = _split_annotation(message)
+    if parts is None:
         return message
-    tail = m.group(3)
+    tail = parts[2]
     if tail.startswith("(") and len(tail) < _LITERAL_MAX:
         try:
             args = ast.literal_eval(tail)
@@ -171,6 +192,22 @@ def _server_text(message: str) -> str:
         if isinstance(args, tuple) and args and isinstance(args[0], str):
             return args[0]
     return tail
+
+
+def redis_record_text(message: str) -> str:
+    """The text of a Redis failure record: :func:`safe_redis_text`, also inside a pipeline annotation."""
+    if _split_annotation(message) is None:
+        return safe_redis_text(sanitize_pipeline_message(message))
+    return (sanitize_pipeline_message(message).partition(_PIPELINE_CAUSE)[0] + _PIPELINE_CAUSE
+            + safe_redis_text(_server_text(message)))
+
+
+def _redis_record_attributes(exception: BaseException) -> dict:
+    code = redis_reply_code(exception, _server_text(_message(exception)))
+    attributes = {"db.system.name": "redis", "error.type": code or "_OTHER"}
+    if code is not None:
+        attributes["db.response.status_code"] = code
+    return attributes
 
 
 def _message(exception: BaseException) -> str:
@@ -235,7 +272,7 @@ def redis_reply_code(exception: BaseException | None, text: str) -> str | None:
         return None
     # redis-py < 8 strips ERR and leaves no trace of it: a plain ResponseError
     # without a known leading code was an ERR reply (or a Lua word, then ERR too).
-    return "ERR" if type(exception) is ResponseError else None
+    return "ERR" if type(exception) is ResponseError and text != _UNKNOWN_REPLY else None
 
 
 _SQLSTATE = re.compile(r"[0-9A-Z]{5}")
@@ -363,27 +400,6 @@ def _set_sql_error_type(span: Span, exception: BaseException | None, known: tupl
     if code is not None:
         span.set_attribute("db.response.status_code", code)
     span.set_attribute("error.type", code or "_OTHER")
-
-
-def _sanitized_stacktrace(exception: BaseException) -> str:
-    """``traceback`` format of the chain with every exception's message sanitized."""
-    te = traceback.TracebackException.from_exception(exception)
-    seen: set[int] = set()
-    stack = [te]
-    while stack:
-        current = stack.pop()
-        if current is None or id(current) in seen:
-            continue
-        seen.add(id(current))
-        current._str = sanitize_pipeline_message(current._str)  # noqa: SLF001 - the formatted message
-        stack.extend([current.__cause__, current.__context__])
-    return "".join(te.format())
-
-
-def _minimal_event(exception: BaseException) -> dict:
-    return {"exception.type": _qualified(type(exception)),
-            "exception.message": "(the message could not be sanitized)",
-            "exception.stacktrace": ""}
 
 
 #: Set on a wrapped SQL span: the hook the helper's ``handle_error`` listener and
@@ -546,15 +562,15 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
     ``connect`` span and on every contrib redis span (``start_as_current_span``):
     database error text can quote a statement value, Redis errors a command
     argument (``unknown command 'X', with args beginning with: '<arg>'``). Go
-    and Node leave the description empty too. For Redis an exception event,
-    when one is recorded, is kept (semconv ``exception.message``; the A25
-    residual) and sanitized as described in the module docstring. SQL spans
+    and Node leave the description empty too. A recorded exception becomes an
+    event with its type only (ADR-014). For Redis the record is written by the
+    tracer, where the exception leaves the call. SQL spans
     (``redis=False``) also capture the exception, write ``error.type`` at
     ``end()`` (A44), keep a type-only exception event and write the
     correlated record (A36, module docstring).
     """
-    # Redis writes nothing for an unsampled call; a SQL failure still writes its record (A36). Never on a
-    # span object another call may share (_spans).
+    # The tracer writes the record of an unsampled Redis call; a SQL span writes its own (A36). Never on
+    # a span object another call may share (_spans).
     owned = own_span(span) if not redis or is_recording(span) else None
     if owned is None:
         return span
@@ -644,8 +660,8 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
                 text = (status.description if isinstance(status, Status) else description) or ""
                 # use_span writes "<ExceptionType>: <message>".
                 set_error_type(None, _server_text(text.split(": ", 1)[1] if ": " in text else text))
-            except Exception:  # noqa: BLE001 - never raise into the instrumented call
-                _log.debug("redis error.type not set", exc_info=False)
+            except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+                contained("Redis", "its span has no error.type", e)
         elif not redis and ended[0]:
             pass  # a status set after end() (contrib on a later fetch failure): not this span's failure
         elif not redis and answered(status, description):
@@ -695,28 +711,22 @@ def _drop_error_description(span: Span, redis: bool = False) -> Span:
             )
         original_end(*args, **kwargs)
 
-    def record_exception(exception: BaseException, attributes: Any = None, timestamp: int | None = None,
-                         escaped: bool = False) -> None:
+    def record_redis_exception(exception: BaseException, attributes: Any = None, timestamp: int | None = None,
+                               escaped: bool = False) -> None:
         try:
-            message = _message(exception)
-            safe = sanitize_pipeline_message(message)
-            extra = dict(attributes or {})
-            if safe != message or exception.__cause__ is not None or exception.__context__ is not None:
-                extra["exception.message"] = safe
-                extra["exception.stacktrace"] = _sanitized_stacktrace(exception)
             if not typed[0]:
-                set_error_type(exception, _server_text(message))
-        except Exception:  # noqa: BLE001 - a minimal event, never the raw text, never a raise
-            extra = _minimal_event(exception)
+                set_error_type(exception, _server_text(_message(exception)))
+        except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+            contained("Redis", "its span has no error.type", e)
         try:
-            original_record(exception, attributes=extra or None, timestamp=timestamp, escaped=escaped)
-        except Exception:  # noqa: BLE001
-            _log.debug("redis exception event not recorded", exc_info=False)
+            original_add_event("exception", {"exception.type": error_type(exception)}, timestamp=timestamp)
+        except Exception as e:  # noqa: BLE001
+            contained("Redis", "its span has no exception event", e)
 
     try:
         span.set_status = set_status  # type: ignore[method-assign]
-        if redis and original_record is not None:
-            span.record_exception = record_exception  # type: ignore[method-assign]
+        if redis and original_add_event is not None:
+            span.record_exception = record_redis_exception  # type: ignore[method-assign]
         if not redis:
             if original_record is not None and original_add_event is not None:
                 span.record_exception = record_sql_exception  # type: ignore[method-assign]
@@ -770,6 +780,25 @@ def _set_operation_name_at_end(span: Span, span_name: str) -> Span:
     return span
 
 
+#: Frames between the failure handler and the caller of the instrumented method.
+_BETWEEN = ("staffops_otel_helper", "opentelemetry", "contextlib", "wrapt", "redis.commands")
+
+
+def _sent_by_cluster_client() -> bool:
+    """Whether redis-py's cluster client, not the application, called the instrumented method (it has its own span).
+
+    It sends the failed commands of a pipeline again one by one, and asks the nodes
+    for the topology: the application's call reports the failure when it is final.
+    """
+    frame = sys._getframe(1)
+    while frame is not None:
+        module = frame.f_globals.get("__name__") or ""
+        if not module.startswith(_BETWEEN):
+            return module in ("redis.cluster", "redis.asyncio.cluster")
+        frame = frame.f_back
+    return False
+
+
 class _ErrorDescriptionDroppingTracer(trace.Tracer):
     """Tracer for a DB instrumentation (SQLAlchemy, Redis): its spans drop the ERROR description."""
 
@@ -799,18 +828,46 @@ class _ErrorDescriptionDroppingTracer(trace.Tracer):
         span = self.start_span(name=name, context=context, kind=kind, attributes=attributes, links=links,
                                start_time=start_time, record_exception=record_exception,
                                set_status_on_exception=set_status_on_exception)
-        with trace.use_span(span, end_on_exit=end_on_exit, record_exception=record_exception,
-                            set_status_on_exception=set_status_on_exception) as current:
+        # With a failure rule, use_span only makes the span current and ends it.
+        own = self._reports_failures
+        with trace.use_span(span, end_on_exit=end_on_exit, record_exception=record_exception and not own,
+                            set_status_on_exception=set_status_on_exception and not own) as current:
             try:
                 yield current
             except BaseException as exc:
+                if own:
+                    self._call_failed(current, exc, attributes)
+                    raise
                 # use_span records nothing on an unsampled span (the connect span): arm the
                 # A36 record; the cancellation rule is applied by the arm hook.
-                if not self._redis and not current.is_recording():
+                if not current.is_recording():
                     arm = getattr(current, _ARM, None)
                     if callable(arm):
                         arm(exc)
                 raise
+            self._call_returned(current)
+
+    @property
+    def _reports_failures(self) -> bool:
+        """Whether :meth:`_call_failed` replaces what ``use_span`` does with an exception."""
+        return self._redis
+
+    def _call_returned(self, span: Span) -> None:
+        """The call inside ``start_as_current_span`` raised nothing."""
+
+    def _call_failed(self, span: Span, exception: BaseException, attributes: Any) -> None:
+        """``exception`` leaves a Redis call: the span's status and event, and the record (A52). Never raises."""
+        # use_span reports no BaseException: an asyncio cancellation leaves the span Unset.
+        if not isinstance(exception, Exception) or rejected_row_value(exception) == ANSWERED:
+            return
+        try:
+            if is_recording(span):
+                span.record_exception(exception)
+                span.set_status(Status(StatusCode.ERROR))
+        except Exception as e:  # noqa: BLE001 - the application gets its own exception
+            contained("Redis", "its span has no ERROR status", e)
+        if not _sent_by_cluster_client():
+            write_call_record("Redis", span, exception, lambda: _redis_record_attributes(exception), redis_record_text)
 
 
 class _ErrorDescriptionDroppingTracerProvider(trace.TracerProvider):

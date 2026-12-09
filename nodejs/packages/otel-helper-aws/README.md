@@ -41,7 +41,9 @@ const { S3Client } = require('@aws-sdk/client-s3'); // every send() produces a s
 - A failed call keeps status ERROR without a description; `error.type` is
   the AWS error code (`NoSuchKey`), the status name of a body-less error
   (`Forbidden`), a transport error's Node `code` (`ECONNREFUSED`), else
-  `_OTHER`. The exception event keeps the AWS error message.
+  `_OTHER`. The exception event has the type only; the error text, without
+  credentials and signatures, and the stack go to one ERROR log record in the
+  span's context, retries included.
 - A streamed S3 `Body` emits its events in the SDK's suppressed HTTP
   context: wrap traced work in its listeners in `context.with(saved, …)`.
 - The AWS SDK stays your app's dependency; ES module apps need no loader

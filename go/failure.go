@@ -323,11 +323,11 @@ func frameName(line string) string {
 }
 
 // isHelperFrame reports whether a debug.Stack function line names a helper
-// marking frame, a WithSpan closure or an internal/exclog function (the
-// instrumentation span wrapper).
+// marking frame, a WithSpan closure, or a function of internal/exclog (the
+// instrumentation span wrapper) or the cluster hook of ext/otelredis.
 func isHelperFrame(line string) bool {
 	name := frameName(line)
-	return helperFrames[name] || isHelperClosure(line) || strings.HasPrefix(name, exclogFramePrefix)
+	return helperFrames[name] || isHelperClosure(line) || isInstrumentationFrame(name)
 }
 
 // isHelperClosure reports whether a function line names a closure of

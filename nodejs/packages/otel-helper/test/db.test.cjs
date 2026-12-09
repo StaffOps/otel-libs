@@ -13,23 +13,30 @@ const { spawnSync } = require('node:child_process');
 const api = require('@opentelemetry/api');
 const { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } = require('@opentelemetry/sdk-trace');
 const { MeterProvider, MetricReader } = require('@opentelemetry/sdk-metrics');
+const testing = require('@staffops/otel-helper/testing');
 const db = require('@staffops/otel-helper/internal/db');
 
 test('internal/db exports exactly what the opt-in DB packages use', () => {
   assert.deepEqual(Object.keys(db).filter((k) => k !== '__esModule').sort(), [
     'ATTR_DB_SYSTEM',
     'ATTR_DB_SYSTEM_NAME',
+    'CUT_MARKER',
     'ENV_SEMCONV_OPT_IN',
     'LEGACY_DB_SYSTEM',
+    'MAX_SCAN',
+    'MAX_TEXT',
     'SCHEMA_URL',
     'dbMeterProvider',
     'dbTracerProvider',
     'errorTypeOf',
     'facade',
+    'isCancellation',
     'isRecording',
     'legacyKeysEnabled',
     'legacyKeysMode',
     'optInMode',
+    'recordFailureWithoutSpan',
+    'safeText',
     'withLegacyKey',
   ]);
   assert.deepEqual({ ...db.LEGACY_DB_SYSTEM }, { postgresql: 'postgresql', mysql: 'mysql', redis: 'redis', 'aws.dynamodb': 'dynamodb' });
@@ -553,7 +560,7 @@ test('A36: pendingError gives the record its detail; a throwing pendingError and
   assert.deepEqual([lines[2]['db.system.name'], lines[2]['error.type'], lines[2]['db.response.status_code']], ['mysql', '_OTHER', undefined], 'from the start attributes and the computed type (the span keeps none)');
   assert.deepEqual([lines[0]['db.system.name'], lines[0]['error.type']], [undefined, '_OTHER']);
   const off = exporter.getFinishedSpans().find((s) => s.name === 'off');
-  assert.equal(off.events[0].attributes['exception.message'], 'kept detail', 'without exceptionRecords the event is unchanged (-redis, -aws)');
+  assert.equal(off.events[0].attributes['exception.message'], 'kept detail', 'without exceptionRecords the event is unchanged');
 });
 
 test('A36: a span without addEvent keeps its own recordException; a write failure never reaches the instrumented call', () => {
@@ -571,4 +578,138 @@ test('A36: a span without addEvent keeps its own recordException; a write failur
   } finally {
     process.stdout.write = original;
   }
+});
+
+test('A52/A53: cleanText, skipRecord and recordAttributes; nothing after end(); one line per different internal failure', () => {
+  const secret = 'bound-secret-a52';
+  const opts = {
+    legacyKeys: false,
+    exceptionRecords: true,
+    cleanText: (text) => text.replaceAll(secret, '?'),
+    skipRecord: (e) => e.name === 'AbortError',
+    recordAttributes: (e, start) => ({ from: e.name, kept: start.kept }),
+  };
+  const fail = (options, err, name = 'x') => {
+    const { exporter, wrapped } = tracerOf({ ...opts, ...options });
+    const lines = captureRecords(() => {
+      const span = wrapped.getTracer('t').startSpan(name, { attributes: { kept: 1 } });
+      span.recordException(err);
+      span.setStatus({ code: api.SpanStatusCode.ERROR, message: err.message });
+      span.end();
+    });
+    const [span] = exporter.getFinishedSpans();
+    assert.deepEqual(span.events.map((e) => Object.keys(e.attributes)), [['exception.type']]);
+    assert.ok(!JSON.stringify(span.attributes).includes(secret));
+    return lines;
+  };
+  const cause = new Error(`cause ${secret}`);
+  const err = new RangeError(`line ${secret}\n    at ${secret} (x.js:1:1)`, { cause });
+  const [line] = fail({}, err);
+  assert.equal(line.msg, 'line ?\n    at ? (x.js:1:1)');
+  assert.ok(!JSON.stringify(line).includes(secret), 'no text of the error or its cause');
+  assert.ok(line['exception.stacktrace'].startsWith(`RangeError: ${line.msg}\n    at `) && line['exception.stacktrace'].includes('db.test.cjs'));
+  assert.deepEqual([line.from, line.kept, line['error.type']], ['RangeError', 1, undefined]);
+  // The text changed after the error was made, and a stack with the stack of another error.
+  const late = new Error(`first ${secret}`);
+  late.message = `second ${secret}`;
+  const chained = new Error('outer');
+  chained.stack += `\nCaused by: Error: ${secret}\n    at inner (y.js:1:1)`;
+  for (const e of [late, chained]) assert.ok(!JSON.stringify(fail({}, e)).includes(secret));
+  // A very deep stack is bounded; an error without a message gives its code.
+  const deep = new Error('deep');
+  deep.stack = `Error: deep\n${'    at f (file.js:1:1)\n'.repeat(100_000)}`;
+  assert.ok(fail({}, deep)[0]['exception.stacktrace'].length < 12 << 10);
+  assert.equal(fail({}, Object.assign(new AggregateError([cause]), { code: 'ECONNREFUSED' }))[0].msg, 'ECONNREFUSED');
+  assert.equal(fail({}, new RangeError())[0].msg, 'RangeError');
+  assert.deepEqual(fail({}, Object.assign(new Error('x'), { name: 'AbortError' })), [], 'cancelled');
+
+  // After end() (an ioredis reply transformer that throws): the span is a success.
+  const { exporter, wrapped } = tracerOf(opts);
+  assert.deepEqual(captureRecords(() => {
+    const span = wrapped.getTracer('t').startSpan('ended');
+    span.end();
+    span.recordException(err);
+    span.setStatus({ code: api.SpanStatusCode.ERROR, message: err.message });
+    span.end();
+  }), []);
+  assert.equal(exporter.getFinishedSpans()[0].status.code, api.SpanStatusCode.UNSET);
+
+  // The rules' own failures: the record stays, one line for each, the error's type only.
+  const boom = (type) => () => { throw new type(secret); };
+  const reports = [];
+  testing.setDiagnosticSink((l) => reports.push(l));
+  try {
+    for (let i = 0; i < 2; i++) {
+      const [noText] = fail({ cleanText: boom(TypeError) }, err);
+      assert.equal(noText.msg, '(the error text could not be prepared)');
+      assert.ok(!JSON.stringify(noText).includes(secret));
+      assert.equal(fail({ recordAttributes: boom(TypeError) }, err).length, 1);
+      assert.equal(fail({ skipRecord: boom(TypeError) }, err).length, 1);
+    }
+    assert.equal(reports.length, 3, reports.join('\n'));
+    fail({ cleanText: boom(SyntaxError) }, err); // another loss at the same place
+    assert.equal(reports.length, 4);
+    assert.ok(reports.every((l) => !l.includes(secret)) && reports[3].includes('SyntaxError'));
+  } finally {
+    testing.reset();
+  }
+});
+
+test('A53: statusBeforeException: the record waits for the exception, or for end()', () => {
+  const { exporter, wrapped } = tracerOf({ legacyKeys: false, exceptionRecords: true, statusBeforeException: true, cleanText: (t) => t });
+  const tracer = wrapped.getTracer('t');
+  const status = { code: api.SpanStatusCode.ERROR, message: 'text' };
+  const err = new TypeError('text');
+  const run = (...steps) => captureRecords(() => {
+    const span = tracer.startSpan('x');
+    for (const step of steps) step(span);
+  }).map((l) => [l['exception.type'], l['exception.stacktrace'] !== undefined]);
+  const setStatus = (s) => s.setStatus(status);
+  const record = (s) => s.recordException(err);
+  const end = (s) => s.end();
+  assert.deepEqual(run(setStatus, record, end), [['TypeError', true]]);
+  assert.deepEqual(run(setStatus, record), [['TypeError', true]], 'a response stream: the contrib never ends the span');
+  assert.deepEqual(run(record, setStatus, end), [['TypeError', true]], 'the other order');
+  assert.deepEqual(run(setStatus, end), [['Error', false]], 'no exception: the status message');
+  assert.deepEqual(run(setStatus, setStatus, record, record, end), [['TypeError', true]], 'once');
+  assert.deepEqual(run(record, end), [], 'no failure');
+  assert.ok(exporter.getFinishedSpans().every((s) => s.events.every((e) => Object.keys(e.attributes).join() === 'exception.type')));
+});
+
+test('A52/A53: the record keys are not read from the span, which the application can write to; -sql keeps the span\'s', () => {
+  const run = (options) => {
+    const { exporter, wrapped } = tracerOf({ legacyKeys: false, exceptionRecords: true, responseStatusCode: (text) => /^([A-Z]+) /.exec(text)?.[1], ...options });
+    const [line] = captureRecords(() => {
+      const span = wrapped.getTracer('t').startSpan('x', { attributes: { 'db.system.name': 'redis' } });
+      span.setAttributes({ 'db.system.name': 'mine', 'db.response.status_code': 'mine', 'error.type': 'mine' });
+      span.recordException(new Error('WRONGTYPE x'));
+      span.setStatus({ code: api.SpanStatusCode.ERROR, message: 'WRONGTYPE x' });
+      span.end();
+    });
+    assert.equal(exporter.getFinishedSpans()[0].attributes['error.type'], 'mine', 'the span keeps what it has');
+    return [line['db.system.name'], line['db.response.status_code'], line['error.type']];
+  };
+  assert.deepEqual(run({}), ['redis', 'WRONGTYPE', 'WRONGTYPE']);
+  assert.deepEqual(run({ copyPresetStatusCode: true }), ['mine', 'mine', 'mine']);
+});
+
+test('A52: skipRecord can write later, in the context of the span, for another error; a failure without a span', () => {
+  let later;
+  const opts = { legacyKeys: false, exceptionRecords: true, responseStatusCode: (text) => /^([A-Z]+) /.exec(text)?.[1], cleanText: (t) => t, skipRecord: (_e, write) => ((later = write), true) };
+  const { wrapped } = tracerOf(opts);
+  let span;
+  assert.deepEqual(captureRecords(() => {
+    span = wrapped.getTracer('t').startSpan('x', { attributes: { 'db.system.name': 'redis' } });
+    span.recordException(new Error('MOVED 1'));
+    span.setStatus({ code: api.SpanStatusCode.ERROR, message: 'MOVED 1' });
+    span.end();
+  }), []);
+  const lines = captureRecords(() => {
+    later(new RangeError('too many'));
+    db.recordFailureWithoutSpan(new Error('CLUSTERDOWN x'), opts, 'redis');
+  });
+  assert.deepEqual(lines.map((l) => [l.msg, l['exception.type'], l['error.type'], l['db.response.status_code'], l['db.system.name'], l.span_id]), [
+    ['too many', 'RangeError', '_OTHER', undefined, 'redis', span.spanContext().spanId],
+    ['CLUSTERDOWN x', 'Error', 'CLUSTERDOWN', 'CLUSTERDOWN', 'redis', undefined],
+  ]);
 });

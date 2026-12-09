@@ -9,13 +9,13 @@ const assert = require('node:assert/strict');
 
 /** Values the commands send: never in a span attribute, name or status. */
 const SECRETS = ['secret-value', 'secret-key', 'secret-multi', 'secret-pipe', 'secret-msg', 'secret-io', 'secret-io-cb', 'secret-io-pipe', 'secret-io-multi', 'secret-io-msg', 'wrong-secret'];
-/** Quoted back by the Lua error_reply (server text: exception event only, the A25 residual). */
+/** Quoted back by the Lua error_reply (server text: in the failure record only, records.test.cjs). */
 const EVAL_ARG = 'secret-eval-arg';
 const SCRIPT = `return redis.error_reply('MYCODE ${EVAL_ARG}')`;
 /** A Lua reply whose first word is data (R1, 2026-11-03): never an attribute, error.type _OTHER. */
 const ARGV_SCRIPT = "return redis.error_reply(ARGV[1] .. ' bad')";
 const LUA_WORD = 'SECRET_TOKEN42';
-/** The argument the unknown command sends: the server quotes it in its error (exception event residual, contract D1 A25). */
+/** The argument the unknown command sends: the server quotes it in its error. */
 const QUOTED = 'secret-quoted-arg';
 
 /** Errors ignored; the client is added to `opened` (closed by {@link closeAll}). */
@@ -137,11 +137,12 @@ function assertScenario(spans, { url, refusedUrl }) {
     assert.equal(s.attributes['db.statement'], s.attributes['db.query.text'], `${s.name}: legacy db.statement by default`);
     assert.equal(typeof s.attributes['server.address'], 'string', s.name);
   }
-  // No value, key, password or connection string anywhere but in exception events.
+  // No value, key, password or connection string anywhere.
   for (const text of spanText(spans)) {
     for (const secret of [...SECRETS, QUOTED, EVAL_ARG, LUA_WORD, password, url]) assert.ok(!text.includes(secret), `${secret} in ${text}`);
   }
-  for (const s of spans) for (const e of s.events) for (const secret of [...SECRETS, password]) assert.ok(!JSON.stringify(e.attributes).includes(secret), `${secret} in an exception event of ${s.name}`);
+  // ADR-014 (A52): a failed span has one exception event with the type only, any other none.
+  for (const s of spans) assert.deepEqual(s.events.map((e) => [e.name, Object.keys(e.attributes)]), s.status.code === 2 ? [['exception', ['exception.type']]] : [], s.name);
   // Every ERROR span: no description; error.type the reply's code, also as
   // db.response.status_code, or _OTHER without one (A26 fix round, 2026-11-03).
   const failed = spans.filter((s) => s.status.code === 2);
@@ -166,8 +167,6 @@ function assertScenario(spans, { url, refusedUrl }) {
   assert.deepEqual(typeOf(pick('EVAL', 'EVAL ? ? ?')), ['_OTHER'], 'ARGV[1] as the first word: _OTHER, never the word');
   const unknown = pick('NOSUCHCMD', 'NOSUCHCMD ?')[0];
   assert.equal(unknown.attributes['error.type'], 'ERR');
-  // Pinned residual (contract D1 "DB error text in exception events"): the server quotes the argument.
-  assert.ok(unknown.events[0].attributes['exception.message'].includes(QUOTED), 'the exception event keeps the server text (A25 residual)');
   assert.deepEqual(pick('SET', 'SET ? ?').map((s) => s.attributes['db.operation.name']).sort(), ['MULTI', 'PIPELINE', 'SET']);
   assert.deepEqual(pick('AUTH').map((s) => s.attributes['db.query.text']), ['AUTH ? ?'], 'AUTH: never the password');
   assert.equal(pick('PUBLISH', 'PUBLISH ? ?').length, 1);

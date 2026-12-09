@@ -13,8 +13,12 @@ import type { Instrumentation } from '@opentelemetry/instrumentation';
 import type * as IORedis from '@opentelemetry/instrumentation-ioredis';
 import type * as Redis from '@opentelemetry/instrumentation-redis';
 import { contribRegistry } from '@staffops/otel-helper/internal/contrib';
-import { dbMeterProvider, dbTracerProvider, legacyKeysMode } from '@staffops/otel-helper/internal/db';
+import { dbMeterProvider, dbTracerProvider, legacyKeysMode, recordFailureWithoutSpan, type DbTracerOptions } from '@staffops/otel-helper/internal/db';
+import type { Definition } from './definitions';
+import { isIgnored, oneSpanPerCommand, settleClusterCalls as settleIoredisCluster } from './ioredis';
 import { instrumentationLoadError, LIBRARIES, PACKAGES, type Library } from './libraries';
+import { nodeRedisAborted, settleClusterCalls as settleNodeRedisCluster, skipNodeRedisRecord, watchBatches } from './node-redis';
+import { safeRedisText } from './record-text';
 import { commandSpanName, redisResponseCode, sanitizedStatement } from './statement';
 
 export const NAME = '@staffops/otel-helper-redis';
@@ -63,45 +67,39 @@ function build(library: Library): Instrumentation {
   // or response hook: nothing reads command values.
   if (library === 'redis') {
     const { RedisInstrumentation } = loaded as typeof Redis;
-    return new RedisInstrumentation({ requireParentSpan: false, dbStatementSerializer: sanitizedStatement });
+    const instrumentation = new RedisInstrumentation({ requireParentSpan: false, dbStatementSerializer: sanitizedStatement });
+    watchBatches(instrumentation);
+    settleNodeRedisCluster(instrumentation, withoutSpan(library));
+    return instrumentation;
   }
   const { IORedisInstrumentation } = loaded as typeof IORedis;
-  return oneSpanPerCommand(new IORedisInstrumentation({ requireParentSpan: false, dbStatementSerializer: sanitizedStatement }));
+  class Instrumented extends IORedisInstrumentation {
+    override init(): ReturnType<IORedis.IORedisInstrumentation['init']> {
+      const definitions = super.init();
+      settleIoredisCluster(definitions as unknown as readonly Definition[], withoutSpan(library));
+      return definitions;
+    }
+  }
+  return oneSpanPerCommand(new Instrumented({ requireParentSpan: false, dbStatementSerializer: sanitizedStatement }));
 }
 
-type SendCommand = (this: unknown, ...args: unknown[]) => unknown;
-interface TraceSendCommand {
-  _traceSendCommand?: (original: SendCommand, moduleVersion: string | undefined) => SendCommand;
-}
-
-/**
- * ioredis sends a command a second time through `Redis.prototype.sendCommand`
- * when it replays its offline queue (a command issued before `ready`, or
- * resent after a reconnect): the contrib would start a second span for the
- * same command, both ended by the reply. The first call's span is kept — it
- * covers the whole latency, queueing included — and a command object already
- * seen goes straight to ioredis's own `sendCommand`. Wraps the contrib's
- * `_traceSendCommand` (its patch factory, called each time ioredis is
- * patched); when a contrib release renames it, the instance is returned as is
- * and the redis tests (`one span per command issued before ready`) fail.
- */
-export function oneSpanPerCommand<I extends Instrumentation>(instrumentation: I): I {
-  const target = instrumentation as I & TraceSendCommand;
-  const traceSendCommand = target._traceSendCommand;
-  if (typeof traceSendCommand !== 'function') return instrumentation;
-  const sent = new WeakSet<object>();
-  target._traceSendCommand = function patchFactory(this: unknown, original, moduleVersion) {
-    const traced = traceSendCommand.call(target, original, moduleVersion);
-    return function sendCommand(this: unknown, ...args: unknown[]): unknown {
-      const command = args[0];
-      if (command === null || typeof command !== 'object') return traced.apply(this, args);
-      if (sent.has(command)) return original.apply(this, args);
-      sent.add(command);
-      return traced.apply(this, args);
-    };
+/** What the spans and records of each library get (contract D1 "DB error status", D16). */
+function tracerOptions(library: Library): DbTracerOptions {
+  return {
+    legacyKeys: legacyKeysMode(),
+    legacyStatement: true,
+    spanName: commandSpanName,
+    responseStatusCode: redisResponseCode,
+    // ADR-014 (A52): type-only exception event, one correlated ERROR record per failed call.
+    exceptionRecords: true,
+    cleanText: safeRedisText,
+    skipRecord: library === 'redis' ? skipNodeRedisRecord : isIgnored,
   };
-  return instrumentation;
 }
+
+const withoutSpan = (library: Library) => (err: unknown): void => {
+  if (library !== 'redis' || !nodeRedisAborted(err)) recordFailureWithoutSpan(err, tracerOptions(library), 'redis');
+};
 
 /**
  * The per-process state: shared contrib instances, counted enables, bindings,
@@ -116,8 +114,7 @@ export const registry = contribRegistry<Library>({
   packages: PACKAGES,
   build,
   patchedFiles: PATCHED_FILES,
-  tracerProvider: (_library, provider) =>
-    dbTracerProvider(provider, { legacyKeys: legacyKeysMode(), legacyStatement: true, spanName: commandSpanName, responseStatusCode: redisResponseCode }),
+  tracerProvider: (library, provider) => dbTracerProvider(provider, tracerOptions(library)),
   // Neither contrib records metrics today (design D-JS14); bound through the
   // same wrapper as `-sql` so a contrib release that adds them gets the
   // legacy key and the generation guard without a change here.

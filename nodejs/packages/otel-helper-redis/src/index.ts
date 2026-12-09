@@ -20,8 +20,13 @@
  * `server.address`/`server.port`, and `db.query.text` as the command name and
  * one `?` per argument (`SET ? ?`, as Python). Never recorded: command
  * arguments (keys, values, `AUTH` passwords), the server's error text in the
- * span status (contract D1 row "DB error status"), and connection
+ * span (contract D1 row "DB error status"), and connection
  * strings or credentials (only host and port).
+ *
+ * A failed command's `exception` event has the type only. The server's text,
+ * without the arguments it quotes, and the stack go to one ERROR log record in
+ * the span's context, sampled or not (ADR-014), with `db.system.name`,
+ * `db.response.status_code` and `error.type`.
  *
  * One per process: every result shares the same contrib instrumentations,
  * their enable state and bindings (`internal/redis-instrumentation.ts`). Pass

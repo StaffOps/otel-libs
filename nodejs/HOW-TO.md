@@ -721,11 +721,9 @@ Rules shared by the three:
 - Not enabled under `OTEL_SDK_DISABLED=true` or under another
   `@opentelemetry/api` version's registry; `shutdown()` disables them.
 - A failed DB or AWS call keeps status ERROR **without a description** (the
-  server text can quote values), with `error.type`. The semconv `exception`
-  event differs per library: pg records a sanitized message
-  (`PostgreSQL error of type '<name>' occurred (code: <SQLSTATE>)`), mysql2
-  records no event, Redis and AWS keep the server's error text (the
-  contract's accepted residual).
+  server text can quote values), with `error.type`, and an `exception` event
+  with `exception.type` only (mysql2 has no event). The text and the stack go
+  to one ERROR log record in the span's context (ADR-014), sampled or not.
 - `OTEL_SEMCONV_STABILITY_OPT_IN` is read once per process, when the first
   factory (`sqlInstrumentation()`, `redisInstrumentation()` or
   `awsInstrumentation()`) is **called**: `db.system.name` is always written,
@@ -794,8 +792,7 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
   `error.type` as on the span (also for an unsampled span). A failed query
   inside your own `withSpan` gives two records: the database span's and
   yours. The text can quote statement values or row data: treat the log
-  pipeline as sensitive. Redis and AWS keep their exception events (tasks
-  A52, A53).
+  pipeline as sensitive.
 - A **Unix socket** is its path in `server.address`, without `server.port`, on
   spans and points (as Python): mysql2 `socketPath`
   (`/var/run/mysqld/mysqld.sock`; upstream writes `localhost` and 3306), pg
@@ -928,8 +925,45 @@ redisInstrumentation({ ioredis: true, redis: false });
 - `error.type` and `db.response.status_code` are the Redis reply code
   (`WRONGTYPE`, `ERR`, `NOAUTH`); without one (`connect ECONNREFUSED`,
   `Connection is closed.`) `error.type` is `_OTHER` and
-  `db.response.status_code` is absent. The exception event
-  can still quote arguments (`ERR unknown command 'X', with args beginning with: '<arg>'`).
+  `db.response.status_code` is absent.
+- The failure record (ADR-014, A52) has `db.system.name=redis`, these two keys,
+  the stack and the server's text without the arguments it quotes
+  (`ERR unknown command 'X', with args beginning with: ?`) and without
+  credentials, at most 4096 characters. One per failed command. node-redis only:
+  when a whole `MULTI` or pipeline rejects with one error (`execAsPipeline()`
+  with any failed command, a lost connection), one record, on the first span. An
+  ioredis pipeline gives each command its own error, so a pipeline of 50 on a
+  lost connection writes 50 records. None for a missing key and for a node-redis
+  command your `abortSignal` aborted. node-redis 2 and 3: no `exception` event
+  and no stack.
+- No record for what ioredis sends on its own and goes on without: `HELLO`,
+  `CLIENT SETINFO`, `CLIENT SETNAME`, `READONLY`, an `AUTH` the server did not
+  need, the `INFO` of the ready check when the user may not run it, and a
+  Cluster client's `CLUSTER SLOTS`, `CLUSTER INFO` and `ASKING`. The same command
+  from your code writes one. The helper tells them apart by ioredis's frames in
+  the stack; in a bundle it cannot, and writes the record.
+- **Cluster clients:** one record when your call fails, with the error it
+  rejects with; none when the client follows a `MOVED`, `ASK` or `TRYAGAIN` and
+  the call succeeds. ioredis has one span per command, with the final result.
+  node-redis has one per node attempt, and a redirected one stays ERROR with its
+  event. A call that reaches no node has no span, and an ioredis pipeline then
+  has one record for all its commands; it has no `db.operation.name` and is in
+  the context you made the call in. A command sent to every shard (`FLUSHALL`)
+  has one record, however many shards fail. Limits: `@redis/client` before 5.1.1 (`redis` 4 too) hides its redirect loop, so each redirected
+  attempt writes a record, and before 6.2.0 a node-redis cluster call that
+  reaches no node writes none. The commands of a cluster `multi()` of `redis` 4
+  have no span and no record (the contrib's patch breaks that method, so the
+  helper leaves it out). ioredis with `enableAutoPipelining`: a Cluster call
+  on a client that never connected writes none, and calls ioredis put in one
+  pipeline share one record when the client is closed.
+- **A script that is not loaded yet** (node-redis `defineScript`): the client
+  sends `EVALSHA`, gets `NOSCRIPT` and sends `EVAL`. Your call returns the value,
+  but the first command failed: one ERROR span and one record per first use after
+  a server restart or a failover. Recognise it by
+  `db.response.status_code=NOSCRIPT`.
+- An ioredis command on a closed connection, or on one that is down with
+  `enableOfflineQueue: false`, has an ERROR span and a record; the contrib alone
+  never ends that span.
 - No Redis metrics in Node.js (Go emits pool metrics).
 - **ioredis connection handshakes are root traces.** ioredis traces `connect`
   and its handshake commands (`HELLO`, `CLIENT`, `INFO`, plus `AUTH`/`SELECT`
@@ -994,8 +1028,15 @@ const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
   `http.client.request.duration`.
 - Never recorded: credentials, request and response bodies, DynamoDB
   `item_collection_metrics`, an SNS phone number (`phone_number:**` in the
-  attributes and span name). An SNS `InvalidParameter` exception event still
-  quotes the number (the exception-message residual).
+  attributes and span name). An SNS `InvalidParameter` error quotes the
+  number in its text, so it is in the failure record.
+- The failure record (ADR-014, A53), one per `send()`, retries included, has
+  `error.type`, the RPC keys of the span, `db.system.name` on DynamoDB,
+  `http.response.status_code`, `aws.request_id`, the stack and the error text,
+  at most 4096 characters. Credentials, signatures, session tokens and signed
+  URL parameters in it are `REDACTED`, and a response body quoted in a parse
+  error is dropped; a request value the service quotes stays: treat the log pipeline as sensitive. None for a call your
+  `abortSignal` aborted; `AbortSignal.timeout()` is a failure.
 - `error.type` is the AWS error code (`NoSuchKey`, `ThrottlingException`);
   a body-less service error (an S3 `HEAD` 403) gives the status name
   (`Forbidden`), a transport error its Node `code` (`ECONNREFUSED`) or `Error`,

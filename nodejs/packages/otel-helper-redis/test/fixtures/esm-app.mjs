@@ -14,7 +14,13 @@ const io = new IORedis(url, { lazyConnect: true });
 await io.connect();
 await io.set('k', 'v');
 await io.quit();
-const spans = globalThis.__fixtureExporter.getFinishedSpans().map((s) => ({ name: s.name, scope: s.instrumentationScope.name, attributes: s.attributes }));
+if (process.env.REDIS_CLUSTER_PORT) {
+  // The client follows the MOVED reply of the fake: a successful call (A52).
+  const cluster = new IORedis.Cluster([{ host: '127.0.0.1', port: Number(process.env.REDIS_CLUSTER_PORT) }]);
+  await cluster.get('k');
+  cluster.disconnect();
+}
+const spans = globalThis.__fixtureExporter.getFinishedSpans().map((s) => ({ name: s.name, scope: s.instrumentationScope.name, attributes: s.attributes, status: s.status.code }));
 const hooks = getState()?.hooks ?? null;
 await shutdown();
 console.log(JSON.stringify({ hooks, spans }));

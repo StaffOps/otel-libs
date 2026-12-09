@@ -17,9 +17,9 @@
  *   design D16) becomes `db.response.status_code` and `error.type`, else
  *   `error.type` is `_OTHER`; the legacy `db.system` on the span-start
  *   attributes; an optional span-name rule; an optional attribute sanitizer
- *   (`-aws`); optionally (`-sql`, ADR-014, task A36) a type-only
- *   `exception` event and one correlated ERROR record on the helper's log
- *   channel per failed span.
+ *   (`-aws`); optionally (`-sql`, `-redis`, `-aws`; ADR-014, tasks A36, A52 and
+ *   A53) a type-only `exception` event and one correlated ERROR record on the
+ *   helper's log channel per failed span.
  * - {@link dbMeterProvider}: the legacy key on synchronous measurements, the
  *   semconv v1.45 name of a renamed pool metric, and a generation guard (an
  *   instrument created before the latest bind records nothing;
@@ -35,7 +35,7 @@
  * @packageDocumentation
  */
 import { context as apiContext, SpanStatusCode, trace, type Attributes, type SpanKind, type Context, type Meter, type MeterProvider, type Span, type SpanOptions, type SpanStatus, type Tracer, type TracerProvider } from '@opentelemetry/api';
-import { errorTypeOf, exceptionRecord, FAILURE_LOGGER } from './internal/failure';
+import { cleanedExceptionRecord, errorTypeOf, exceptionRecord, FAILURE_LOGGER, TEXT_FAILED } from './internal/failure';
 import { reportOnce } from './internal/diagnostics';
 import { emitFailureRecord } from './internal/logging';
 import { RENAMED_METRICS } from './internal/metrics-endpoint';
@@ -45,7 +45,9 @@ import { originalSpan, ownSpan } from './internal/spans';
 /** @internal */
 export { ENV_SEMCONV_OPT_IN, optInMode, SCHEMA_URL, type OptInMode } from './internal/semconv';
 /** @internal */
-export { errorTypeOf } from './internal/failure';
+export { errorTypeOf, isCancellation } from './internal/failure';
+/** @internal */
+export { CUT_MARKER, MAX_SCAN, MAX_TEXT, safeText } from './internal/credentials';
 /** @internal */
 export { facade, isRecording } from './internal/spans';
 /** @internal */
@@ -205,12 +207,12 @@ export interface DbTracerOptions {
    */
   readonly sanitizeAttributes?: ((attributes: Attributes, present?: Attributes) => Attributes) | undefined;
   /**
-   * ADR-014 (task A36, `-sql`): a recorded exception becomes an `exception`
+   * ADR-014 (tasks A36, A52, A53): a recorded exception becomes an `exception`
    * event with `exception.type` only, and the first `setStatus(ERROR)` hands
    * one ERROR record to the helper's log channel (design D15 "Channel":
    * logger `otel-helper`), in the span's context (recording or not): the
    * detail of the recorded exception object, else of {@link pendingError},
-   * else the status message as body. Unset (`-redis`, `-aws`): unchanged.
+   * else the status message as body. After `end()` nothing is written.
    */
   readonly exceptionRecords?: boolean | undefined;
   /**
@@ -226,6 +228,32 @@ export interface DbTracerOptions {
    * as none).
    */
   readonly pendingError?: (() => unknown) | undefined;
+  /**
+   * With {@link exceptionRecords} (`-redis`, `-aws`): applied to the text of
+   * the record, which can quote what the application sent. It must bound its
+   * result. The stack is then the header and the frames only.
+   */
+  readonly cleanText?: ((text: string) => string) | undefined;
+  /**
+   * With {@link exceptionRecords}: whether an error writes no record: the
+   * application cancelled the call, or the span is only a part of it. `write`
+   * writes it later in this span's context, for the error the application got.
+   * Asked once per failed span; a throw counts as no.
+   */
+  readonly skipRecord?: ((error: unknown, write: (final: unknown) => void) => boolean) | undefined;
+  /**
+   * With {@link exceptionRecords}: the instrumentation sets the ERROR status
+   * before it records the exception (instrumentation-aws-sdk). The record is
+   * written with the exception, or at `end()` without one.
+   */
+  readonly statusBeforeException?: boolean | undefined;
+  /**
+   * With {@link exceptionRecords}: the record's attributes besides
+   * `exception.*`, from the error and the attributes the span was started with
+   * (`-aws`), instead of the database keys. Never read from the span: an
+   * unsampled one has none, and the application can write to it.
+   */
+  readonly recordAttributes?: ((error: unknown, start: Attributes) => Readonly<Record<string, string | number>>) | undefined;
 }
 
 /** `read()`, or undefined when it throws (a status-code getter never breaks the instrumented call). */
@@ -253,12 +281,11 @@ function safeCode(read: () => string | undefined): string | undefined {
  * `internal/spans.ts`) or, with `exceptionRecords`, replaced by a span of this
  * call with the same context.
  */
-function wrapSpan(started: Span, opts: DbTracerOptions, startSystem?: unknown): Span {
+function wrapSpan(started: Span, opts: DbTracerOptions, start: Attributes = {}): Span {
   const own = ownSpan(started, opts.exceptionRecords === true);
   if (own === undefined) return originalSpan(started);
   const span = own;
   const original = span.setStatus.bind(span);
-  const statusCode = opts.responseStatusCode;
   const exceptionCode = opts.exceptionStatusCode;
   const pendingCode = opts.pendingStatusCode;
   const copyPreset = opts.copyPresetStatusCode === true;
@@ -268,6 +295,14 @@ function wrapSpan(started: Span, opts: DbTracerOptions, startSystem?: unknown): 
   // A36: the recorded exception (its type, and the object when it is not a string), and whether the record was written.
   let recorded: { readonly type: string; readonly error: unknown } | undefined;
   let written = false;
+  let ended = false;
+  /** Writes the record that waits for the exception (`statusBeforeException`). */
+  let waiting: (() => void) | undefined;
+  const writeWaiting = (): void => {
+    const write = waiting;
+    waiting = undefined;
+    write?.();
+  };
   try {
     // The status wrapper first: the description drop (A25) never depends on recordException.
     span.setStatus = (status: SpanStatus): Span => {
@@ -276,7 +311,7 @@ function wrapSpan(started: Span, opts: DbTracerOptions, startSystem?: unknown): 
         return span;
       }
       original({ code: SpanStatusCode.ERROR });
-      const record = records && !written;
+      const record = records && !written && !ended;
       // The held error before pendingStatusCode clears its slot (A36).
       const held = record ? readPending(opts.pendingError) : undefined;
       // Read once per ERROR status, whether or not it is used (the slot behind it is per call).
@@ -291,7 +326,7 @@ function wrapSpan(started: Span, opts: DbTracerOptions, startSystem?: unknown): 
           typeValue = attrText(preset) ?? '_OTHER';
           span.setAttribute('error.type', typeValue);
         } else {
-          const code = captured ?? pending ?? (statusCode === undefined ? undefined : safeCode(() => statusCode(status.message ?? '')));
+          const code = captured ?? pending ?? describedCode(opts, status.message);
           if (code !== undefined) span.setAttribute('db.response.status_code', code);
           span.setAttribute('error.type', code ?? '_OTHER');
           statusValue = code;
@@ -300,12 +335,20 @@ function wrapSpan(started: Span, opts: DbTracerOptions, startSystem?: unknown): 
       }
       if (record) {
         written = true;
+        // `-sql`: the span's values, a preset code included (D16). Else computed: the application can write to the span.
         const db: Record<string, string> = {};
-        const system = attributes?.[ATTR_DB_SYSTEM_NAME] ?? startSystem;
+        const system = (copyPreset ? attributes?.[ATTR_DB_SYSTEM_NAME] : undefined) ?? start[ATTR_DB_SYSTEM_NAME];
         if (typeof system === 'string') db[ATTR_DB_SYSTEM_NAME] = system;
+        if (!copyPreset) {
+          statusValue = captured ?? pending ?? describedCode(opts, status.message);
+          typeValue = statusValue ?? '_OTHER';
+        }
         if (statusValue !== undefined) db['db.response.status_code'] = statusValue;
         if (typeValue !== undefined) db['error.type'] = typeValue;
-        writeRecord(span, status, recorded, held, db);
+        waiting = () => {
+          writeRecord(span, status, recorded, held, db, opts, start);
+        };
+        if (opts.statusBeforeException !== true || recorded !== undefined) writeWaiting();
       }
       return span;
     };
@@ -322,11 +365,16 @@ function wrapSpan(started: Span, opts: DbTracerOptions, startSystem?: unknown): 
         // ADR-014 (A36): the type only; the detail goes to the record at setStatus(ERROR).
         const type = recordedType(exception, opts.exceptionType);
         recorded ??= { type, error: typeof exception === 'string' ? undefined : exception };
-        try {
-          addEvent('exception', { 'exception.type': type }, time);
-        } catch {
-          // Never into the instrumented call.
-        }
+        contained('exception events are missing', undefined, () => addEvent('exception', { 'exception.type': type }, time));
+        writeWaiting();
+      };
+    }
+    if (records && typeof span.end === 'function') {
+      const end = span.end.bind(span);
+      span.end = (endTime?: Parameters<Span['end']>[0]): void => {
+        writeWaiting();
+        ended = true;
+        end(endTime);
       };
     }
     const statement = opts.legacyKeys && opts.legacyStatement === true;
@@ -351,12 +399,24 @@ function wrapSpan(started: Span, opts: DbTracerOptions, startSystem?: unknown): 
   return span;
 }
 
-/** `rule()`; when it throws, `fallback` and one line per process and `what` (the error's type only): never into the instrumented call. */
+/** One line per process, `what` and error type, without the error's text. */
+function ruleFailed(what: string, err: unknown): void {
+  const reason = errorTypeOf(err);
+  reportOnce(`db:contained:${what}:${reason}`, `a span rule failed on an instrumented call: ${what}. The calls are not affected`, { reason });
+}
+
+/** The response status code in a description (`responseStatusCode`). */
+function describedCode(opts: DbTracerOptions, description: string | undefined): string | undefined {
+  const { responseStatusCode } = opts;
+  return responseStatusCode === undefined ? undefined : safeCode(() => responseStatusCode(description ?? ''));
+}
+
+/** `rule()`; when it throws, `fallback` and {@link ruleFailed}: never into the instrumented call. */
 function contained<T>(what: string, fallback: T, rule: () => T): T {
   try {
     return rule();
   } catch (err) {
-    reportOnce(`db:contained:${what}`, `a span rule failed on an instrumented call: ${what}. The calls are not affected`, { reason: err instanceof Error ? err.name : typeof err });
+    ruleFailed(what, err);
     return fallback;
   }
 }
@@ -392,29 +452,80 @@ function readPending(pendingError: DbTracerOptions['pendingError']): unknown {
 }
 
 /**
- * The A36 record of a failed DB span (ADR-014), in its context: the recorded
+ * The record of a failed span (ADR-014), in its context: the recorded
  * exception object, else the held error, gives the body, the D15 type and
  * the stack; else the status message is the body (with the recorded type,
  * or `Error`) and there is no stack. `db` (`db.system.name`, and the
- * span's `db.response.status_code` / `error.type`) is added, so DB records
- * can be told apart. No error and no message: no record. Never throws.
+ * span's `db.response.status_code` / `error.type`), or `recordAttributes`, is
+ * added, so the records can be told apart. No error and no message, or a
+ * cancellation: no record. Never throws.
  */
-function writeRecord(span: Span, status: SpanStatus, recorded: { readonly type: string; readonly error: unknown } | undefined, held: unknown, db: Readonly<Record<string, string>>): void {
-  try {
+function writeRecord(span: Span, status: SpanStatus, recorded: { readonly type: string; readonly error: unknown } | undefined, held: unknown, db: Readonly<Record<string, string>>, opts: DbTracerOptions, start: Attributes): void {
+  contained('a failure log record is missing', undefined, () => {
+    const ctx = trace.setSpan(apiContext.active(), span);
     const error = recorded?.error ?? held;
-    let body: string;
-    let attributes: Record<string, string>;
-    if (error !== undefined && error !== null) {
-      ({ body, attributes } = exceptionRecord(error, recorded?.type ?? errorTypeOf(error)));
-    } else {
-      if (typeof status.message !== 'string' || status.message === '') return;
-      body = status.message;
-      attributes = { 'exception.type': recorded?.type ?? 'Error', 'exception.message': body };
+    if (error === undefined || error === null) {
+      const { message } = status;
+      if (typeof message !== 'string' || message === '') return;
+      const body = opts.cleanText === undefined ? message : cleaned(opts.cleanText, message);
+      emit(ctx, { body, attributes: { 'exception.type': recorded?.type ?? 'Error', 'exception.message': body } }, error, db, opts, start);
+      return;
     }
-    emitFailureRecord(FAILURE_LOGGER, body, { ...attributes, ...db }, trace.setSpan(apiContext.active(), span));
-  } catch {
-    // Never into the instrumented call (emitFailureRecord reports its own failures).
+    const { skipRecord } = opts;
+    const later = (final: unknown): void => {
+      contained('a failure log record is missing', undefined, () => {
+        emitError(ctx, final, final === error ? db : { ...db, ...errorKeys(final, opts) }, opts, start);
+      });
+    };
+    if (skipRecord !== undefined && contained('a cancelled call may be logged as a failure', false, () => skipRecord(error, later))) return;
+    emitError(ctx, error, db, opts, start, recorded?.type);
+  });
+}
+
+const TEXT_LOST = 'a failure log record has no error text';
+
+function cleaned(clean: (text: string) => string, text: string): string {
+  try {
+    return clean(text);
+  } catch (cause) {
+    ruleFailed(TEXT_LOST, cause);
+    return TEXT_FAILED;
   }
+}
+
+/** `db.response.status_code` and `error.type` of an error, from its text. */
+function errorKeys(error: unknown, opts: DbTracerOptions): Record<string, string | undefined> {
+  const code = describedCode(opts, error instanceof Error ? error.message : undefined);
+  return { 'db.response.status_code': code, 'error.type': code ?? '_OTHER' };
+}
+
+function emitError(ctx: Context, error: unknown, db: Readonly<Record<string, string | undefined>>, opts: DbTracerOptions, start: Attributes, type: string = errorTypeOf(error)): void {
+  const record = opts.cleanText === undefined
+    ? exceptionRecord(error, type)
+    : cleanedExceptionRecord(error, type, opts.cleanText, (cause) => {
+      ruleFailed(TEXT_LOST, cause);
+    });
+  emit(ctx, record, error, db, opts, start);
+}
+
+function emit(ctx: Context, record: { readonly body: string; readonly attributes: Record<string, string> }, error: unknown, db: Readonly<Record<string, string | undefined>>, opts: DbTracerOptions, start: Attributes): void {
+  const { recordAttributes } = opts;
+  const extra: Readonly<Record<string, string | number | undefined>> = recordAttributes === undefined ? db : contained('a failure log record has no attributes', {}, () => recordAttributes(error, start));
+  const attributes: Record<string, string | number> = { ...record.attributes };
+  for (const [key, value] of Object.entries(extra)) if (value !== undefined) attributes[key] = value;
+  emitFailureRecord(FAILURE_LOGGER, record.body, attributes, ctx);
+}
+
+/**
+ * The record of a call that failed without a span: a cluster client that
+ * reached no node. In the active context. Never throws.
+ *
+ * @internal
+ */
+export function recordFailureWithoutSpan(error: unknown, opts: DbTracerOptions, system: string): void {
+  contained('a failure log record is missing', undefined, () => {
+    emitError(apiContext.active(), error, { [ATTR_DB_SYSTEM_NAME]: system, ...errorKeys(error, opts) }, opts, {});
+  });
 }
 
 function spanOptions(options: SpanOptions | undefined, opts: DbTracerOptions): SpanOptions | undefined {
@@ -432,15 +543,18 @@ function dbTracer(tracer: Tracer, opts: DbTracerOptions): Tracer {
   const { spanName: rename } = opts;
   const name = (requested: string, options: SpanOptions | undefined): string =>
     rename === undefined ? requested : contained('the span name is the instrumentation\'s', requested, () => rename(requested, options?.attributes));
-  const startSpan = (spanName: string, options?: SpanOptions, context?: Context): Span =>
-    wrapSpan(tracer.startSpan(name(spanName, options), spanOptions(options, opts), context), opts, options?.attributes?.[ATTR_DB_SYSTEM_NAME]);
+  const startSpan = (spanName: string, options?: SpanOptions, context?: Context): Span => {
+    const start = spanOptions(options, opts);
+    return wrapSpan(tracer.startSpan(name(spanName, options), start, context), opts, start?.attributes);
+  };
   const startActiveSpan = (spanName: string, ...rest: unknown[]): unknown => {
     // (name, fn) | (name, options, fn) | (name, options, context, fn).
     const fn = rest.pop() as (span: Span) => unknown;
     const options = rest[0] as SpanOptions | undefined;
-    const next: unknown[] = rest.length > 0 ? [spanOptions(options, opts), ...rest.slice(1)] : [];
+    const started = spanOptions(options, opts);
+    const next: unknown[] = rest.length > 0 ? [started, ...rest.slice(1)] : [];
     const start = tracer as unknown as { startActiveSpan(...args: unknown[]): unknown };
-    return start.startActiveSpan(name(spanName, options), ...next, (span: Span) => fn(wrapSpan(span, opts, options?.attributes?.[ATTR_DB_SYSTEM_NAME])));
+    return start.startActiveSpan(name(spanName, options), ...next, (span: Span) => fn(wrapSpan(span, opts, started?.attributes)));
   };
   return forwarding(tracer, { startSpan, startActiveSpan });
 }

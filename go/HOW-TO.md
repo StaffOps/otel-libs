@@ -869,13 +869,19 @@ an application's own instrument of those names is kept. Update queries and
 dashboards on the old names, and the service-graph, spanmetrics and alert
 rules listed under "Trace-derived telemetry" in the migration guide.
 
+**A Redis script that is not loaded yet** (`Script.Run`): go-redis sends
+`EVALSHA`, gets `NOSCRIPT` and sends `EVAL`. Your call returns the value, but the
+first command failed: one ERROR span and one log record per first use after a
+server restart or a failover. Recognise it by
+`db.response.status_code=NOSCRIPT`.
+
 On Redis before 8, the **first connection of each client** records one
 ERROR `client` span (`error.type=ERR`): go-redis v9.23 sends
 `CLIENT MAINT_NOTIFICATIONS ON …` in its handshake (the default mode is
 `auto`), the server answers `ERR unknown subcommand`, go-redis then disables
 the feature for that client and goes on, but redisotel has recorded the
 error — in the trace of the request that opened the connection, which then
-shows an ERROR span. Turn the handshake off on such servers
+shows an ERROR span (no log record, A52). Turn the handshake off on such servers
 (`maintnotifications/config.go:18-20`, `redis.go:1218-1225` in go-redis v9.23.0):
 
 ```go

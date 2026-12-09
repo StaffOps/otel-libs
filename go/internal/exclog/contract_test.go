@@ -15,5 +15,9 @@ var (
 	_ func(trace.TracerProvider, ...Option) trace.TracerProvider = TracerProvider
 	_ func(...attribute.KeyValue) Option                         = WithRecordAttributes
 	_ func(func(error) []attribute.KeyValue) Option              = WithErrorAttributes
+	_ func(error) string                                         = TypeOf
+	_ func(func(error) string) Option                            = WithMessage
+	_ func(func(context.Context, error) bool) Option             = WithRecordFilter
+	_ func(context.Context, error, ...Option)                    = Record
 	_ func(*config)                                              = Option(nil)
 )

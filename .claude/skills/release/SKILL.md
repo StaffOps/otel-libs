@@ -360,6 +360,14 @@ D-JS2) or the `@opentelemetry/api` peer range:
   as a method named `row` in `lib/commands/query.js` and the packet readers in
   `lib/packets/`. Run `row-values.test.cjs` with the newest pg and mysql2: from
   mysql2 3.25.0 its "out of step" test must change, the waiting query then works.
+- **Redis failure records (A52, every instrumentation-redis,
+  instrumentation-ioredis, redis or ioredis bump):** instrumentation-redis still
+  has `_modules`, `_getPatchMultiCommandsExec` and `_endSpansWithRedisReplies`;
+  instrumentation-ioredis still has `_traceSendCommand`; the node-redis cluster
+  class still has `_execute`, `_executeWithPolicies` and its multi
+  `execAsPipeline`; ioredis still has `Cluster#sendCommand`, `Pipeline#sendCommand`
+  and `Pipeline#exec`. Run `records.test.cjs` and `redis.test.cjs` of
+  `otel-helper-redis` with the newest redis and ioredis.
 - **Known changes of the next generation** (measured 2026-12-08 with SDK 3.1.2,
   experimental 0.302.0): the express handler span is `request handler`, without
   the route, and pg writes `error.type` on the duration of failed promise queries.
@@ -541,14 +549,16 @@ task C3, 1.15.x → 1.20.x):
   push events and no workflow runs (rc.1 lost its CI this way). Push the
   Python tag alone, then the Go tags; push a `nodejs/v*` tag on its own too.
 - Give the owner the commands as `! cd <repo> && …` lines.
-- **Go ext/otelsql depends on the core (task A36, added 2026-11-19).**
-  `go/ext/otelsql` imports the core's `internal/exclog` and its `go.mod`
+- **Go ext/otelsql and ext/otelredis depend on the core (task A36, added
+  2026-11-19; otelredis: task A52, 2026-12-08).**
+  Both import the core's `internal/exclog` and their `go.mod`
   replaces the core with `../..` on the branch; a consumer ignores the
   replace and fetches the required core tag. Order, every Go release:
   1. tag and push `go/vX.Y.Z[-rc.N]` (the core) first;
   2. in a commit, set `require github.com/staffops/otel-libs/go vX.Y.Z[-rc.N]`
-     in `go/ext/otelsql/go.mod` (keep the replace), in `go/demo/go.mod` and in
-     `go/ext/otelsql/mysqltest/go.mod`, `go mod tidy` in all three
+     in `go/ext/otelsql/go.mod` and `go/ext/otelredis/go.mod` (keep the
+     replace), in `go/demo/go.mod` and in
+     `go/ext/otelsql/mysqltest/go.mod`, `go mod tidy` in all four
      (`mysqltest` is test-only: never tag it). When pgx or go-sql-driver/mysql
      is raised there, re-read `ScanColumn` of both drivers: `ext/otelsql/scan.go`
      ignores its errors because it only converts in memory;
@@ -556,8 +566,9 @@ task C3, 1.15.x → 1.20.x):
      fails**: the module would export inbound query values through the older
      core (specs/semconv-v1.45, B27). The Go proxy serves a tag as soon as it
      is pushed and keeps it, so CI on the tag is only an alarm:
-     `docker run --rm -v "$PWD:/src:ro" -w /src golang:1.26 sh go/ext/check-core.sh otelsql`
-  4. tag `go/ext/otelsql/vX.Y.Z[-rc.N]` on that commit (the other ext tags
+     `docker run --rm -v "$PWD:/src:ro" -w /src golang:1.26 sh go/ext/check-core.sh otelsql`,
+     then the same with `otelredis`;
+  4. tag `go/ext/otelsql/vX.Y.Z[-rc.N]` and `go/ext/otelredis/vX.Y.Z[-rc.N]` on that commit (the other ext tags
      may go with it, at most three tags per push: more start no CI run).
   This applies to every ext module that requires the core. CI step "Ext
   modules against their required core version, without the replace" runs the

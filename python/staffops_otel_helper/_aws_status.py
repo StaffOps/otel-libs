@@ -27,7 +27,14 @@ same rule in Go ``ext/otelaws`` and Node ``@staffops/otel-helper-aws``.
 ``extensions/dynamodb.py`` ``_RES_ITEM_COL_METRICS``). An SNS phone number is
 already redacted by contrib (``extensions/sns.py``: ``phone_number:**``).
 
-The exception event keeps the AWS error message (semconv; the A25 residual).
+ADR-014 (A53, contract design D16, amendment of 2026-12-08): the ``exception``
+event keeps ``exception.type`` only, and one ERROR record per failed call
+(:mod:`_call_failure`), retries included, sampled or not, has the text without
+credentials, signatures and signed URL parameters (:func:`safe_aws_text`), the
+stack trace and :func:`aws_record_attributes`. A Bedrock stream that fails
+while it is read writes it then. None for a call that did not fail: an S3
+``304`` raises ``ClientError`` and leaves the span Unset. Every other ``3xx`` error is a failure,
+also in the contrib releases that leave its span Unset.
 
 Messaging keys (semantic conventions v1.45, specs/semconv-v1.45 SV-D4, task
 SM4): ``messaging.system.name`` (``aws.sqs``, ``aws.sns``) on every SQS and SNS
@@ -60,10 +67,13 @@ from urllib.parse import urlparse
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
+from staffops_otel_helper._call_failure import contained, write_call_record
 from staffops_otel_helper._db_status import _ErrorDescriptionDroppingTracer, _ErrorDescriptionDroppingTracerProvider
 from staffops_otel_helper._diag import warn_once_per_process
+from staffops_otel_helper._failure import error_type
+from staffops_otel_helper._record_text import safe_aws_text
 from staffops_otel_helper._semconv import MODE_BOTH, MODE_CURRENT, legacy_db_keys_enabled, opt_in_mode
-from staffops_otel_helper._spans import is_recording
+from staffops_otel_helper._spans import is_recording, own_span
 from staffops_otel_helper.config import ascii_lower
 
 #: AWS error codes are a bounded set of PascalCase identifiers (Go and Node use the same pattern).
@@ -180,12 +190,83 @@ def aws_error_type(exception: BaseException | None) -> str:
     return "_OTHER"
 
 
+#: Start attributes of a call that its record also has (after :func:`map_aws_attributes`).
+RECORD_KEYS = ("rpc.system", "rpc.system.name", "rpc.service", "rpc.method", "db.system.name")
+_REQUEST_ID = re.compile(r"[!-~]{1,128}")
+
+
+def aws_record_attributes(start: Any, exception: BaseException | None) -> dict:
+    """What tells the record apart, from the start attributes and the exception.
+
+    ``error.type``, the RPC keys, ``db.system.name`` (DynamoDB), and of the
+    response ``http.response.status_code`` and ``aws.request_id``. Never read
+    from the span: an unsampled one has no attributes.
+    """
+    out = {key: start[key] for key in RECORD_KEYS if key in (start or {})}
+    out["error.type"] = aws_error_type(exception)
+    metadata = _response_metadata(exception)
+    status = metadata.get("HTTPStatusCode")
+    if isinstance(status, int) and 100 <= status <= 599:
+        out["http.response.status_code"] = status
+    request_id = metadata.get("RequestId")
+    if isinstance(request_id, str) and _REQUEST_ID.fullmatch(request_id):
+        out["aws.request_id"] = request_id
+    return out
+
+
+def _response_metadata(exception: BaseException | None) -> dict:
+    response = getattr(exception, "response", None)
+    metadata = response.get("ResponseMetadata") if isinstance(response, dict) else None
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _write_aws_record(span: Span, exception: BaseException, start: Any) -> None:
+    write_call_record("AWS", span, exception, lambda: aws_record_attributes(start, exception), safe_aws_text)
+
+
+#: Set on the helper's span of a call: what :class:`_AwsTracer` tells it.
+_STREAM = "_staffops_stream"
+
+
+def _watch_stream(span: Span, start: Any) -> Span:
+    """Write the record of a response stream that fails after the call returned (contrib's Bedrock extension).
+
+    It then sets ERROR and ends the span, outside ``start_as_current_span``.
+    Returns the span to use: for an unsampled call one of its own (:mod:`_spans`).
+    """
+    owned = own_span(span)
+    if owned is None:
+        return span
+    set_status, end = owned.set_status, owned.end
+    streaming = [False]
+
+    def watched_status(status: Status | StatusCode, description: str | None = None) -> None:
+        set_status(status, description)
+        code = status.status_code if isinstance(status, Status) else status
+        exception = sys.exc_info()[1]
+        if streaming[0] and code is StatusCode.ERROR and exception is not None:
+            streaming[0] = False
+            _write_aws_record(owned, exception, start)
+
+    def watched_end(*args: Any, **kwargs: Any) -> None:
+        streaming[0] = False
+        end(*args, **kwargs)
+
+    try:
+        owned.set_status = watched_status  # type: ignore[method-assign]
+        owned.end = watched_end  # type: ignore[method-assign]
+        setattr(owned, _STREAM, streaming)
+    except AttributeError:  # a span type with __slots__: left as it is
+        pass
+    return owned
+
+
 def _sanitize_aws_span(span: Span, legacy_messaging: bool = True) -> Span:
-    """Patch ``span``: ERROR without description, ``error.type``, dropped attributes."""
+    """Patch ``span``: ERROR without description, ``error.type``, a type-only event, dropped attributes."""
     if not is_recording(span):
         return span  # nothing to write, and the object may be shared (_spans)
     original_status = span.set_status
-    original_record = getattr(span, "record_exception", None)
+    original_event = getattr(span, "add_event", None)
     original_attribute = span.set_attribute
     original_attributes = getattr(span, "set_attributes", None)
     errored = [False]  # the call failed (contrib set ERROR): record_exception names error.type
@@ -216,7 +297,10 @@ def _sanitize_aws_span(span: Span, legacy_messaging: bool = True) -> Span:
                          escaped: bool = False) -> None:
         if errored[0]:
             write_error_type(aws_error_type(exception))
-        original_record(exception, attributes=attributes, timestamp=timestamp, escaped=escaped)
+        try:
+            original_event("exception", {"exception.type": error_type(exception)}, timestamp=timestamp)
+        except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+            contained("AWS", "its span has no exception event", e)
 
     # error.type is written only by this wrapper, through aws_error_type()
     # (contrib's Bedrock extension writes the exception class name).
@@ -235,7 +319,7 @@ def _sanitize_aws_span(span: Span, legacy_messaging: bool = True) -> Span:
     try:
         span.set_status = set_status  # type: ignore[method-assign]
         span.set_attribute = set_attribute  # type: ignore[method-assign]
-        if original_record is not None:
+        if original_event is not None:
             span.record_exception = record_exception  # type: ignore[method-assign]
         if original_attributes is not None:
             span.set_attributes = set_attributes  # type: ignore[method-assign]
@@ -335,7 +419,42 @@ class _AwsTracer(_ErrorDescriptionDroppingTracer):
             # error.type at start is kept as before (contrib sets none there).
             start_error = {k: v for k, v in dict(attributes).items() if k == "error.type"}
             kwargs["attributes"] = {**map_aws_attributes(attributes, self._legacy_messaging), **start_error}
-        return _sanitize_aws_span(self._tracer.start_span(*args, **kwargs), self._legacy_messaging)
+        span = _sanitize_aws_span(self._tracer.start_span(*args, **kwargs), self._legacy_messaging)
+        return _watch_stream(span, kwargs.get("attributes"))
+
+    @property
+    def _reports_failures(self) -> bool:
+        return True
+
+    def _call_returned(self, span: Span) -> None:
+        streaming = getattr(span, _STREAM, None)
+        if streaming is not None:
+            streaming[0] = True  # until the span ends; contrib ends every other call's now
+
+    def _call_failed(self, span: Span, exception: BaseException, attributes: Any) -> None:
+        """``exception`` leaves an AWS call: what contrib and ``use_span`` do, without text, and the record (A53).
+
+        Only ``304 Not Modified`` is no failure. Newer contrib releases set the status themselves
+        (``set_status_on_exception=False``) and leave it Unset for every ``3xx``: it is set here.
+        """
+        if not isinstance(exception, Exception):
+            return
+        failed = _response_metadata(exception).get("HTTPStatusCode") != 304
+        try:
+            if is_recording(span):
+                span.record_exception(exception)
+                if failed:
+                    span.set_status(Status(StatusCode.ERROR))
+        except Exception as e:  # noqa: BLE001 - the application gets its own exception
+            contained("AWS", "its span has no ERROR status", e)
+        if failed:
+            try:
+                _, _, start = aws_call_span(None, None, attributes, self._mode)
+                start = map_aws_attributes(start or {}, self._legacy_messaging)
+            except Exception as e:  # noqa: BLE001
+                contained("AWS", "its log record has no attributes", e)
+                start = {}
+            _write_aws_record(span, exception, start)
 
 
 class _AwsTracerProvider(_ErrorDescriptionDroppingTracerProvider):

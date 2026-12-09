@@ -132,7 +132,7 @@ func contains(list []string, s string) bool {
 
 func TestSanitizingTracerKeepsStartOptions(t *testing.T) {
 	exp, _ := installProviders(t)
-	tr := sanitizingProvider{TracerProvider: otel.GetTracerProvider()}.Tracer("t")
+	tr := sanitizingProvider{TracerProvider: otel.GetTracerProvider(), client: &owner{}}.Tracer("t")
 	ts := time.Unix(1700000000, 0)
 	_, sp := tr.Start(context.Background(), "op",
 		trace.WithSpanKind(trace.SpanKindClient),
@@ -366,7 +366,7 @@ func TestReplyCodeAllowlist(t *testing.T) {
 
 func TestEmptyOperationNameSkipped(t *testing.T) {
 	exp, _ := installProviders(t)
-	_, sp := sanitizingProvider{TracerProvider: otel.GetTracerProvider()}.Tracer("t").Start(context.Background(), "")
+	_, sp := sanitizingProvider{TracerProvider: otel.GetTracerProvider(), client: &owner{}}.Tracer("t").Start(context.Background(), "")
 	sp.End()
 	spans := exp.GetSpans()
 	if len(spans) != 1 {
@@ -379,13 +379,13 @@ func TestEmptyOperationNameSkipped(t *testing.T) {
 
 func TestStatusSanitizingSpanPassesOtherStatuses(t *testing.T) {
 	exp, _ := installProviders(t)
-	tr := sanitizingProvider{TracerProvider: otel.GetTracerProvider(), legacyKeys: true}.Tracer("t")
+	tr := sanitizingProvider{TracerProvider: otel.GetTracerProvider(), legacyKeys: true, client: &owner{}}.Tracer("t")
 	for _, code := range []codes.Code{codes.Ok, codes.Unset} {
 		ctx, sp := tr.Start(context.Background(), "op")
 		if !trace.SpanFromContext(ctx).SpanContext().Equal(sp.SpanContext()) {
 			t.Error("the context must carry the same span (the SDK one)")
 		}
-		if _, ok := sp.(statusSanitizingSpan); !ok {
+		if _, ok := sp.(*statusSanitizingSpan); !ok {
 			t.Error("the handle must be the wrapper")
 		}
 		sp.SetStatus(code, "fine")

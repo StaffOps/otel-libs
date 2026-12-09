@@ -592,6 +592,38 @@ defer closeDB() // instead of db.Close(): unregisters the pool-metrics callback,
 | `ext/otelredis` | go-redis commands: spans named by the uppercased command (`SET`, `CLUSTER INFO`; a pipeline `SET GET`; the dial span `connect`) with `db.system.name=redis`, `db.operation.name` as go-redis provides it (`set`), no command values (`db.statement`) and no connection string; `db.client.connections.*` pool metrics (Prometheus `db_client_connections_usage`, `_max`, `_idle_max`, `_idle_min`, `_waits_total`, `_timeouts_total`, `_hits_total`, `_misses_total`, …) |
 | `ext/otelsql` | `database/sql`: one CLIENT span and one `db.client.operation.duration` point per statement, the exemplar on that span, and `db.sql.*` pool metrics, see below. `db.system.name` from the driver: `pgx`, `pgx/v5`, `postgres` → `postgresql`; `sqlite`, `sqlite3` → `sqlite`; `mysql`; `sqlserver`, `mssql` → `microsoft.sql_server`; else `other_sql`. The legacy `db.system` key is emitted too until 1.0, unless `OTEL_SEMCONV_STABILITY_OPT_IN` contains `database` without `database/dup`. `db.namespace` (and legacy `db.name` with the legacy keys) = the database name, see below. Failed operations carry `db.response.status_code` / `error.type`, see below. A pool-metrics registration failure is returned by `Open` (the DB is closed) |
 
+#### `ext/otelredis`: failed calls (ADR-014, A52)
+
+A failed command or pipeline has status ERROR without a description,
+`error.type` and `db.response.status_code` (a known reply code), and an
+`exception` event with `exception.type` only. The text and the stack go to one
+ERROR log record in the span's context, sampled or not, on the same channel and
+with the same keys as `ext/otelsql` (below), `db.system.name=redis` included.
+
+- One record per command or pipeline, go-redis's retries included. None for
+  `redis.Nil` and for a cancelled context; a deadline is a failure.
+- A pipeline fails with the first error of its commands that is not `redis.Nil`.
+  go-redis returns the first error of any kind, so before 0.3.0 a missing key
+  left the span Unset when a later command failed.
+- The text is the server's without what it quotes (`ERR unknown command 'X',
+  with args beginning with: ?`, `ERR Error in ACL SETUSER modifier '?': Syntax
+  error`), and without credentials (a credentials provider can fail inside the
+  call), at most 4 KiB. A Lua script's own error text stays as it is.
+- No record for what go-redis does on its own: the `connect` spans of its dials
+  (up to five for each attempt; the command reports the failure) and the
+  handshake of a connection (`HELLO`, `CLIENT`), which an older server refuses.
+- redisotel makes no span for `AUTH`, so a failed one has no record.
+- **Cluster clients and `Ring`:** redisotel has a span per node attempt. The
+  record is the call's: one when it fails, with the error your code gets, and
+  none when go-redis follows a `MOVED`, `ASK` or `TRYAGAIN` and the call
+  succeeds. The span of the redirected attempt stays ERROR with its event.
+  go-redis gives `ClusterClient.Watch` no hook: there a redirect writes no
+  record, also when the redirects run out, and another retried error writes one
+  per attempt.
+- **A script that is not loaded yet** (`Script.Run`) writes one record although
+  the call returns the value: [HOW-TO](HOW-TO.md#12-opt-in-extensions-ext).
+- `ext/otelredis` requires the core module, as `ext/otelsql`.
+
 #### `ext/otelsql`: `db.namespace` and error attributes (design D16, A38, A44)
 
 `Open(driverName, dsn string, opts ...otelsql.Option)` (variadic since 0.3.0,

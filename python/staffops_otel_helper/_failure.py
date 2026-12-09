@@ -18,6 +18,7 @@ import builtins
 import logging
 import sys
 import traceback
+from typing import Callable
 
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
@@ -161,7 +162,7 @@ def emit_exception_record(span: Span, message: str, attributes: dict) -> None:
     The body is ``message``; ``attributes`` (``exception.type``,
     ``exception.message``, ``exception.stacktrace``, any subset) go through
     ``extra=``. Shared by the failure rule and the DB client spans of
-    ``ext.sql`` (ADR-014, task A36); ``ext.redis`` could use it too. Never
+    ``ext.sql``, ``ext.redis`` and ``ext.aws`` (ADR-014, tasks A36, A52, A53). Never
     raises into the caller: an internal error is one diagnostics line.
     """
     try:
@@ -261,7 +262,29 @@ def _drop_row_values(te: traceback.TracebackException, exc: BaseException) -> No
         pending += zip(getattr(printed, "exceptions", None) or (), getattr(link, "exceptions", None) or ())
 
 
-def db_stacktrace(exc: BaseException, text: bool = True) -> str:
+def _clean_texts(te: traceback.TracebackException, clean: Callable[[str], str]) -> None:
+    """Pass the text and notes of ``te`` to ``clean``; leave the type and the frames of every linked exception.
+
+    Linked: cause, context, the members of a group. They can come from any library, so no one rule fits their text.
+    """
+    te._str = clean(str(te._str))  # noqa: SLF001 - the formatted message
+    if getattr(te, "__notes__", None):
+        te.__notes__ = [clean(str(note)) for note in te.__notes__[:8]]
+    pending: list = [te]
+    while pending:
+        printed = pending.pop()
+        if printed is None:
+            continue
+        if printed is not te:
+            printed._str = ""  # noqa: SLF001
+            printed.__notes__ = None
+        if getattr(printed, "text", None) is not None:  # a SyntaxError prints the source it could not parse
+            printed.text = printed.lineno = None
+            printed.msg = "(not shown)"
+        pending += [printed.__cause__, printed.__context__, *(getattr(printed, "exceptions", None) or ())]
+
+
+def db_stacktrace(exc: BaseException, text: bool = True, clean: Callable[[str], str] | None = None) -> str:
     """The DB record's ``exception.stacktrace`` (task A36 review): the call stack above the traceback.
 
     A DB error is raised and handled inside the driver and SQLAlchemy, so its
@@ -271,7 +294,7 @@ def db_stacktrace(exc: BaseException, text: bool = True) -> str:
     instrumentations' frames, so the application frame shows; the chained
     exceptions follow as ``traceback`` formats them, without the text of a
     rejected row value (:mod:`_row_values`). Cut in the middle above 12 KiB. ``text=False``: the frames and the type only, no message and no
-    chained exception. Never raises.
+    chained exception. ``clean``: applied to the text of ``exc`` (:mod:`_record_text`); a linked exception then prints without text. Never raises.
     """
     try:
         tb_frames = set()
@@ -304,6 +327,8 @@ def db_stacktrace(exc: BaseException, text: bool = True) -> str:
             return _cut_middle("".join(
                 ["Traceback (most recent call last):\n", *te.stack.format(), _qualified(type(exc))]))
         _drop_row_values(te, exc)
+        if clean is not None:
+            _clean_texts(te, clean)
         return _cut_middle("".join(te.format()).rstrip())
     except Exception:  # noqa: BLE001 - the frames and the type (a message can hold a value), never a raise
         return _cut_middle(_frames_only(exc))

@@ -29,9 +29,15 @@
  * number in attributes or the span name (`phone_number:**`, as Python), and
  * the error text in the span status (contract D1 row "DB error status", extended to AWS by design
  * D-JS14): `error.type` is the AWS error code (`NoSuchKey`,
- * `ThrottlingException`) or `_OTHER`. The semconv `exception` event keeps the
- * AWS error message, as for SQL and Redis (a recorded residual): an SNS
- * `InvalidParameter` error quotes the phone number there. A streamed
+ * `ThrottlingException`) or `_OTHER`. The `exception` event has the type only.
+ *
+ * The error text and the stack of a failed call go to one ERROR log record in
+ * the span's context, retries included, sampled or not (ADR-014), with
+ * `error.type`, the RPC keys, `http.response.status_code` and
+ * `aws.request_id`. The text can quote a request value (an SNS
+ * `InvalidParameter` error the phone number); credentials, signatures and
+ * signed URL parameters are removed. None for a call the application aborted.
+ * A streamed
  * response body (S3 `GetObject`) emits its events in the SDK's suppressed
  * HTTP context: to trace a call made in its listeners, save
  * `context.active()` before reading and wrap it in `context.with(saved, …)`.

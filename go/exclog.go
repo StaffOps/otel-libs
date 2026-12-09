@@ -14,7 +14,10 @@ import (
 // modules wrap their instrumentation's TracerProvider with internal/exclog,
 // whose spans call this hook from RecordError. The record goes through the
 // same channel as the failure records of WithSpan and RecordFailure.
-func init() { exclog.Emit = emitInstrumentationException }
+func init() {
+	exclog.Emit = emitInstrumentationException
+	exclog.TypeOf = errorTypeOf
+}
 
 // emitInstrumentationException emits one ERROR record for err in ctx (the
 // instrumentation span's context) without touching the span, and returns its
@@ -44,3 +47,19 @@ func emitInstrumentationException(ctx context.Context, err error, attrs []attrib
 // ("github.com/staffops/otel-libs/go/internal/exclog."), derived from the
 // running package path as helperFramePrefix is.
 var exclogFramePrefix = strings.TrimSuffix(helperFramePrefix, ".") + "/internal/exclog."
+
+// otelredisFramePrefixes name the types of ext/otelredis that are between
+// internal/exclog and go-redis when that module reports the failure of a
+// cluster call (clusterCall, clusterHook). The compiler may name a method of a
+// value receiver through its pointer wrapper.
+var otelredisFramePrefixes = [...]string{
+	strings.TrimSuffix(helperFramePrefix, ".") + "/ext/otelredis.(*cluster",
+	strings.TrimSuffix(helperFramePrefix, ".") + "/ext/otelredis.cluster",
+}
+
+// isInstrumentationFrame reports whether name is a function of the helper that
+// reports an instrumentation's failure.
+func isInstrumentationFrame(name string) bool {
+	return strings.HasPrefix(name, exclogFramePrefix) ||
+		strings.HasPrefix(name, otelredisFramePrefixes[0]) || strings.HasPrefix(name, otelredisFramePrefixes[1])
+}

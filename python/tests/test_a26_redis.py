@@ -5,13 +5,10 @@ A failed Redis command span keeps the ERROR code and drops the description
 command 'NOSUCHCMD', with args beginning with: '<arg>'``): contract design D1
 "DB error status" covers every DB client (Go ``ext/otelredis``, Node
 ``@staffops/otel-helper-redis``). The reply's code becomes
-``db.response.status_code`` and ``error.type`` (``_OTHER`` without one). A
-pipeline error's exception event keeps the command names only: redis-py's
-``annotate_exception`` puts the failing command and its arguments in the
-message on the client (fix round 2026-11-03, dev H1). Both helper paths —
-``instrument_redis()`` and the deprecated ``REDIS`` flag of
+``db.response.status_code`` and ``error.type`` (``_OTHER`` without one). Both
+helper paths — ``instrument_redis()`` and the deprecated ``REDIS`` flag of
 ``setup_telemetry()`` — bind contrib redis to the ``_db_status`` wrapper. The
-exception event keeps the server text (the A25 residual).
+exception event has the type only (A52; the records: ``test_a52_redis.py``).
 
 Server: an in-process RESP2 fake (always), and a real Redis when
 ``REDIS_TEST_URL`` is set (``redis://default:<password>@host:port/0``;
@@ -185,27 +182,19 @@ def _assert_failed_spans_redacted(spans):
     for span in evals:
         assert span["attributes"]["error.type"] == ("_OTHER" if modern else "ERR"), span
         assert "SECRET_TOKEN42" not in json.dumps(span["attributes"])
-    # Accepted residual (contract D1 "DB error text in exception events"): the event keeps the server text.
-    assert SECRET in single["NOSUCHCMD"]["events"][0]["exception.message"]
 
-    # Pipelines, sync and asyncio: one span named by its commands; the event has no key or value.
+    # Pipelines, sync and asyncio: one span named by its commands.
     pipes = [s for s in spans if s["name"] == "SET LPUSH"]
     assert len(pipes) == 2, [s["name"] for s in spans]
     for span in pipes:
         assert span["code"] == "ERROR" and not span["description"], span
         assert span["attributes"]["error.type"] == "WRONGTYPE"
-        event = span["events"][0]
-        # redis.asyncio writes the reply as a tuple repr: ('WRONGTYPE ...',)
-        assert event["exception.message"].startswith("Command # 2 (LPUSH ? ?) of pipeline caused error: "), event
-        assert "WRONGTYPE Operation against a key holding the wrong kind of value" in event["exception.message"]
-        assert event["exception.stacktrace"].endswith(f"redis.exceptions.ResponseError: {event['exception.message']}\n")
     for span in spans:
-        text = json.dumps([span["attributes"], span["description"], span["name"]])
-        events = json.dumps(span["events"])
-        for value in VALUES:
+        # ADR-014 (A52): the type only.
+        assert span["events"] == ([{"exception.type": "redis.exceptions.ResponseError"}] if span["code"] == "ERROR" else [])
+        text = json.dumps(span)
+        for value in (*VALUES, SECRET, "SECRET_TOKEN42"):
             assert value not in text, (value, span["name"])
-            if value != "secret-eval-arg":  # the Lua reply quotes it: server text (residual)
-                assert value not in events, (value, span["name"], events)
 
 
 @pytest.mark.parametrize("mode", ["ext", "setup"])
@@ -239,6 +228,7 @@ def test_sanitize_pipeline_message():
     assert sanitize_pipeline_message("Command # 1 (PING) of pipeline caused error: boom") == (
         "Command # 1 (PING) of pipeline caused error: boom")
     assert sanitize_pipeline_message("WRONGTYPE plain") == "WRONGTYPE plain"
+    assert sanitize_pipeline_message("Command #2 (SET k v) of pipeline failed") == "Command #2 () of pipeline failed"
     from staffops_otel_helper._db_status import _server_text
 
     assert _server_text("Command # 2 (LPUSH k v) of pipeline caused error: ('WRONGTYPE x',)") == "WRONGTYPE x"
@@ -308,70 +298,26 @@ def test_reply_code_resolution():
     assert "NOTREADY" not in REPLY_CODES  # not a Redis 7.4 reply code
 
 
-def test_pipeline_message_fallback_and_chains():
-    """dev L1 / obs LOW-5 (2026-11-03): args[0], every chained message, any "of pipeline" text."""
+def test_wrapper_never_raises_into_the_call(monkeypatch, caplog):
+    """An internal failure keeps the type-only event and the status, and is reported once."""
     from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-
-    from staffops_otel_helper._db_status import _drop_error_description, sanitize_pipeline_message
-
-    assert sanitize_pipeline_message("Command #2 (SET secret-k secret-v) of pipeline failed") == "Command #2 () of pipeline failed"
-    ex = InMemorySpanExporter()
-    tp = TracerProvider()
-    tp.add_span_processor(SimpleSpanProcessor(ex))
-    secret = "Command # 1 (SET secret-k secret-v) of pipeline caused error: WRONGTYPE x"
-
-    def raised(exc):
-        try:
-            raise exc
-        except Exception as caught:  # noqa: BLE001
-            return caught
-
-    cause = raised(ValueError(secret))
-    try:
-        raise RuntimeError("wrapper " + secret) from cause
-    except RuntimeError as chained:
-        span = _drop_error_description(tp.get_tracer("t").start_span("chained"), redis=True)
-        span.record_exception(chained)
-        span.end()
-    two = raised(ValueError(secret, "second arg"))
-    span = _drop_error_description(tp.get_tracer("t").start_span("two"), redis=True)
-    span.record_exception(two)
-    span.end()
-    for s in ex.get_finished_spans():
-        event = dict(s.events[0].attributes)
-        text = event["exception.message"] + event["exception.stacktrace"]
-        assert "secret-k" not in text and "secret-v" not in text, (s.name, text)
-    by_name = {s.name: dict(s.events[0].attributes) for s in ex.get_finished_spans()}
-    assert by_name["two"]["exception.message"] == "Command # 1 (SET ? ?) of pipeline caused error: WRONGTYPE x"
-    assert "The above exception was the direct cause" in by_name["chained"]["exception.stacktrace"]
-
-
-def test_wrapper_never_raises_into_the_call(monkeypatch):
-    """code-review N1 (2026-11-03): an internal failure records a minimal event."""
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-
     from opentelemetry.trace import StatusCode
 
-    from staffops_otel_helper import _db_status
+    from staffops_otel_helper import _db_status, _diag
 
     def boom(*_a, **_k):
-        raise RuntimeError("internal")
+        raise RuntimeError("internal secret-text")
 
-    monkeypatch.setattr(_db_status, "sanitize_pipeline_message", boom)
+    _diag._reset()
     monkeypatch.setattr(_db_status, "redis_reply_code", boom)
-    ex = InMemorySpanExporter()
-    tp = TracerProvider()
-    tp.add_span_processor(SimpleSpanProcessor(ex))
-    span = _db_status._drop_error_description(tp.get_tracer("t").start_span("x"), redis=True)
-    span.record_exception(ValueError("Command # 1 (SET k v) of pipeline caused error: x"))
-    span.set_status(StatusCode.ERROR, "y")
-    span.end()
-    event = dict(ex.get_finished_spans()[0].events[0].attributes)
-    assert event["exception.message"] == "(the message could not be sanitized)"
-    assert ex.get_finished_spans()[0].status.status_code is StatusCode.ERROR
+    for _ in range(2):
+        span = _db_status._drop_error_description(TracerProvider().get_tracer("t").start_span("x"), redis=True)
+        span.record_exception(ValueError("Command # 1 (SET k v) of pipeline caused error: x"))
+        span.set_status(StatusCode.ERROR, "y")
+        assert [dict(e.attributes) for e in span.events] == [{"exception.type": "ValueError"}]
+        assert span.status.status_code is StatusCode.ERROR and not span.status.description
+    warnings = [r.getMessage() for r in caplog.records if "not fully reported" in r.getMessage()]
+    assert len(warnings) == 1 and "RuntimeError" in warnings[0] and "secret-text" not in warnings[0], warnings
+    _diag._reset()
     # literal_eval input is bounded
     assert _db_status._server_text("Command # 1 (X) of pipeline caused error: (" + "1," * 3000 + ")").startswith("(")

@@ -30,7 +30,8 @@ const { createClient } = require('redis'); // after setup()
   (its span covers the wait for the connection).
 - A failed command keeps status ERROR without a description; `error.type`
   is the Redis reply code (`WRONGTYPE`, `ERR`), else `_OTHER`. The exception
-  event keeps the server's error text, which can quote arguments.
+  event has the type only; the server's text, without the arguments it quotes,
+  and the stack go to one ERROR log record in the span's context.
 - No Redis metrics. ioredis traces every connect and reconnect handshake as
   root spans; an ES module app needs the loader hooks for ioredis
   (`node --import @staffops/otel-helper/register`).

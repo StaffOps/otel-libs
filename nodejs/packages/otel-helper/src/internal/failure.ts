@@ -146,6 +146,58 @@ export function exceptionRecord(err: unknown, type: string): { readonly body: st
   return { body, attributes };
 }
 
+/** A frame of a V8 stack; a line of the message can only look like one. */
+const FRAME = /^\s+at .*(?::\d+:\d+\)?|<anonymous>\)?|native\)?|\(index \d+\))$/;
+/** Longest frames of {@link cleanedExceptionRecord} (characters); with the text it stays near the 12 KiB of Go and Python. */
+const MAX_FRAMES = 8 << 10;
+/** The text of a record whose own could not be cleaned (the same in Go and Python). */
+export const TEXT_FAILED = '(the error text could not be prepared)';
+
+/** The frames of `stack`, without its message. */
+function framesOf(stack: string, message: string): string[] {
+  const at = message === '' ? -1 : stack.indexOf(message);
+  const lines = (at < 0 ? stack : stack.slice(at + message.length)).split('\n').slice(1);
+  const first = lines.findLastIndex((line) => !FRAME.test(line) && line.trim() !== '') + 1;
+  return lines.slice(first).filter((line) => line.trim() !== '');
+}
+
+/**
+ * {@link exceptionRecord} for a text that can quote what the application sent
+ * (`-redis`, `-aws`; tasks A52 and A53): the message goes through `clean`, and
+ * the stack is its header and frames only, the frames at most {@link MAX_FRAMES} long. The
+ * texts of a `cause` or of an `AggregateError`'s members are in neither. An
+ * error without a message (the `AggregateError` of a refused connection) gives
+ * its `code`, else its type. When `clean` throws the text is {@link TEXT_FAILED}
+ * and `failed` is called.
+ */
+export function cleanedExceptionRecord(err: unknown, type: string, clean: (text: string) => string, failed: (cause: unknown) => void): { readonly body: string; readonly attributes: Record<string, string> } {
+  const message = messageOf(err);
+  let body: string;
+  try {
+    const code = message === '' && isObject(err) ? read(err, 'code') : undefined;
+    body = clean(message) || (nonEmptyString(code) ? clean(code) : type);
+  } catch (cause) {
+    failed(cause);
+    body = TEXT_FAILED;
+  }
+  const attributes: Record<string, string> = { 'exception.type': type, 'exception.message': body };
+  const stack = isError(err) ? read(err, 'stack') : undefined;
+  if (typeof stack === 'string') {
+    const kept = [`${type}: ${body}`];
+    let size = 0;
+    for (const frame of framesOf(stack, message)) {
+      size += frame.length + 1;
+      if (size > MAX_FRAMES) {
+        kept.push('    ...frames elided by otel-helper...');
+        break;
+      }
+      kept.push(frame);
+    }
+    attributes['exception.stacktrace'] = kept.join('\n');
+  }
+  return { body, attributes };
+}
+
 /** The record of a failure, in `span`'s context (its ids, recording or not). */
 function emitRecord(err: unknown, type: string, span: Span | undefined): void {
   const { body, attributes } = exceptionRecord(err, type);

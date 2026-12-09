@@ -12,8 +12,9 @@ import type { Span } from '@opentelemetry/api';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import type * as AwsSdk from '@opentelemetry/instrumentation-aws-sdk';
 import { contribLoadError, contribRegistry } from '@staffops/otel-helper/internal/contrib';
-import { dbTracerProvider, legacyKeysMode } from '@staffops/otel-helper/internal/db';
+import { dbTracerProvider, isCancellation, legacyKeysMode, safeText } from '@staffops/otel-helper/internal/db';
 import { awsErrorType, awsSpanKind, awsSpanName, errorRequestId, sanitizeAttributes } from './attributes';
+import { awsRecordAttributes } from './record-attributes';
 
 export const NAME = '@staffops/otel-helper-aws';
 /** Version of this package; a test keeps it equal to package.json `version`. */
@@ -52,8 +53,8 @@ const PATCHED_FILES: Readonly<Record<Library, readonly (readonly [string, string
 
 /**
  * The contrib's `exceptionHook`, run after it set the ERROR status (its
- * description dropped by the tracer wrapper) and recorded the exception
- * event: `error.type` is the AWS error code when it has the code shape, else
+ * description dropped by the tracer wrapper) and recorded the exception (its
+ * type only): `error.type` is the AWS error code when it has the code shape, else
  * `_OTHER`; the request id of the failed call when the contrib found none.
  */
 export function onException(span: Span, _info: unknown, err: unknown): void {
@@ -97,8 +98,20 @@ export const registry = contribRegistry<Library>({
   patchedFiles: PATCHED_FILES,
   // ERROR without description and `error.type` (contract A25 extended to AWS,
   // design D-JS14), the legacy `db.system` on DynamoDB spans (D-JS9), and the
-  // attribute rules of `attributes.ts`.
-  tracerProvider: (_library, provider) => dbTracerProvider(provider, { legacyKeys: legacyKeysMode(), sanitizeAttributes, spanName: awsSpanName, spanKind: awsSpanKind }),
+  // attribute rules of `attributes.ts`; ADR-014 (A53): a type-only exception
+  // event and one correlated ERROR record per failed call.
+  tracerProvider: (_library, provider) =>
+    dbTracerProvider(provider, {
+      legacyKeys: legacyKeysMode(),
+      sanitizeAttributes,
+      spanName: awsSpanName,
+      spanKind: awsSpanKind,
+      exceptionRecords: true,
+      statusBeforeException: true,
+      cleanText: (text) => safeText(text),
+      skipRecord: isCancellation,
+      recordAttributes: awsRecordAttributes,
+    }),
   // The only contrib metrics are Bedrock's gen_ai ones, re-created on each
   // bind and held only by the contrib (older instruments are dropped): bound as is.
   meterProvider: (_library, provider) => provider,

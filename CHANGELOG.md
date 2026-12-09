@@ -2929,6 +2929,41 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **Redis and AWS error text moves from spans to a correlated log (tasks A52,
+  A53, 2026-12-08; ADR-014).** Go `ext/otelredis`, Python `[redis]` and
+  `[aws]`, Node.js `-redis` and `-aws`.
+  - **What moves:** the `exception` event of a failed span has
+    `exception.type` only. The text and the stack are in one ERROR log record
+    with the span's `trace_id` and `span_id`, sampled or not, retries
+    included. Queries on `exception.message` of these spans must read the logs.
+  - **What the record leaves out:** Redis arguments the server quotes,
+    credentials, signatures and quoted response bodies. The text has at most
+    4096 characters. Request values an AWS service quotes stay: treat the log
+    as sensitive.
+  - **No record for:** a missing key, a call you cancelled, an S3 `304`
+    (Python), and the handshake commands go-redis and ioredis send themselves.
+  - **Cluster clients:** one record if and only if your call fails, with the
+    error it receives. A redirect the client follows, and further shards that
+    fail, write none.
+  - **`NOSCRIPT`:** a script that is not loaded yet writes one record with
+    `db.response.status_code=NOSCRIPT`, although the client's script helper
+    then returns the value.
+  - **Failures that were hidden:** Go pipelines with a failure behind
+    `redis.Nil`, and failed Go cluster pipelines, are now ERROR. ioredis
+    commands rejected on a closed connection, and node-redis cluster
+    pipelines, now end their spans. An ioredis Cluster span has the call's
+    final result. Error ratios can rise.
+  - **Python:** a Redis reply that your response callback or the decoder
+    rejects leaves the span Unset; in a pipeline that stops there the span is
+    ERROR and the record has no text.
+  - **`redis` 4 (Node.js):** a cluster `multi()` no longer throws a
+    `TypeError`; its commands are not traced.
+  - **Go:** `ext/otelredis` now requires the core module.
+  - **Known limits:** go-redis `ClusterClient.Watch`; `@redis/client` before
+    5.1.1 (each followed redirect writes a record) and before 6.2.0 (no record
+    when no node is reachable); ioredis `enableAutoPipelining` on a Cluster
+    client that never connected (no record) or on a closed one (the calls of
+    one pipeline share a record).
 - **SQL query span names follow semconv v1.43 in all four languages (task
   A57, 2026-12-01; soak gap AG18).**
   - **The summary:** SQL query spans now carry `db.query.summary`, the

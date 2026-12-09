@@ -21,11 +21,26 @@
 // removed). A failed command keeps status Error with an empty description
 // (contract D1 "DB error status", task A26): redisotel writes the server's
 // error text there, and Redis errors can quote arguments ("ERR unknown
-// command 'X', with args beginning with: '<arg>'"). The exception event
-// (span.RecordError) keeps that text: the accepted A25 residual. A known
+// command 'X', with args beginning with: '<arg>'"). A known
 // reply code (WRONGTYPE, ERR, NOAUTH, ...) becomes db.response.status_code
 // and error.type (_OTHER otherwise). The pool metrics keep the legacy
 // db.system in every mode (redisotel adds it to their attributes).
+//
+// The exception event keeps exception.type only (ADR-014, task A52). The text
+// and the stack trace go to one ERROR log record in the span's context, sampled
+// or not, with db.system.name, db.response.status_code and error.type; the text
+// is the reply without the arguments it quotes (recordtext.go). One record per
+// command or pipeline, retries included. None for redis.Nil, for a canceled
+// context, and for what go-redis does on its own: the dials (the command that
+// needed the connection reports the failure) and the handshake of a connection.
+// A pipeline fails with the first error of its commands that is not redis.Nil:
+// go-redis returns the first error of any kind, so a missing key hid the rest.
+//
+// A cluster or ring client has a span per node attempt. The record is the
+// call's: one when the call fails, with the error the application gets, and
+// none for a redirect or a retry that then succeeds (the attempt's span is still
+// ERROR). ClusterClient.Watch cannot be hooked: MOVED and ASK write no record
+// there, another retried error writes one per attempt.
 //
 // Pool metrics (redisotel v9.23, semantic-convention-compliant instrument
 // types), with the names the helper's Prometheus /metrics endpoint serves:
@@ -56,6 +71,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+
+	// The core links the exception-record hook of internal/exclog (ADR-014).
+	_ "github.com/staffops/otel-libs/go"
 )
 
 // connectionStringKey is the legacy db.connection_string attribute redisotel
@@ -135,13 +153,15 @@ func replyCode(description string) string {
 // Tracing is installed first: when the returned error comes from the metrics
 // step, the client is already traced.
 func Instrument(client redis.UniversalClient) error {
+	o := &owner{cluster: isCluster(client)}
 	if err := redisotel.InstrumentTracing(client,
-		redisotel.WithTracerProvider(sanitizingProvider{TracerProvider: otel.GetTracerProvider(), legacyKeys: legacyKeysEnabled()}),
+		redisotel.WithTracerProvider(sanitizingProvider{TracerProvider: recordingProvider(otel.GetTracerProvider(), o), legacyKeys: legacyKeysEnabled(), client: o}),
 		redisotel.WithDBStatement(false),
 		redisotel.WithAttributes(dbSystemName),
 	); err != nil {
 		return err
 	}
+	addCallHook(client, o)
 	if err := redisotel.InstrumentMetrics(client, redisotel.WithSemConvCompliantMetrics(true)); err != nil {
 		return fmt.Errorf("otelredis: pool metrics (tracing is installed): %w", err)
 	}
@@ -157,21 +177,24 @@ func Instrument(client redis.UniversalClient) error {
 type sanitizingProvider struct {
 	trace.TracerProvider
 	legacyKeys bool
+	client     *owner
 }
 
 func (p sanitizingProvider) Tracer(name string, opts ...trace.TracerOption) trace.Tracer {
-	return sanitizingTracer{Tracer: p.TracerProvider.Tracer(name, opts...), legacyKeys: p.legacyKeys}
+	return sanitizingTracer{Tracer: p.TracerProvider.Tracer(name, opts...), legacyKeys: p.legacyKeys, client: p.client}
 }
 
 type sanitizingTracer struct {
 	trace.Tracer
 	legacyKeys bool
+	client     *owner
 }
 
 func (t sanitizingTracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	ownWork := t.client.isOwnWork(ctx, name)
 	cfg := trace.NewSpanStartConfig(opts...)
 	attrs := make([]attribute.KeyValue, 0, len(cfg.Attributes())+1)
-	for _, kv := range cfg.Attributes() {
+	for _, kv := range callerAttributes(cfg.Attributes()) {
 		if kv.Key == connectionStringKey || (!t.legacyKeys && kv.Key == legacySystemKey) {
 			continue
 		}
@@ -197,13 +220,14 @@ func (t sanitizingTracer) Start(ctx context.Context, name string, opts ...trace.
 	if cfg.NewRoot() {
 		out = append(out, trace.WithNewRoot())
 	}
-	ctx, span := t.Tracer.Start(ctx, name, out...)
+	c := &call{quiet: ownWork}
+	ctx, span := t.Tracer.Start(context.WithValue(ctx, callKey{t.client}, c), name, out...)
 	// redisotel uses only the returned span (End at tracing.go:96, 135, 177;
 	// recordError at 100, 138, 180, which calls RecordError and SetStatus at
 	// 189-190), so the wrapper is the handle and the context keeps the
 	// original SDK span: children started from ctx see the SDK span as their
 	// parent, as without the helper.
-	return ctx, statusSanitizingSpan{span}
+	return ctx, &statusSanitizingSpan{Span: span, call: c}
 }
 
 // spanName is the helper's name for a redisotel span (contract D1 "Redis
@@ -239,17 +263,52 @@ func asciiUpper(s string) string {
 // statusSanitizingSpan keeps an Error code and drops its description (A26);
 // a known reply code becomes db.response.status_code and error.type
 // (_OTHER otherwise: a dial error, a Lua error_reply's own first word).
-type statusSanitizingSpan struct{ trace.Span }
+type statusSanitizingSpan struct {
+	trace.Span // of recordingProvider: RecordError writes the record
+	call       *call
+	failed     bool
+}
 
-func (s statusSanitizingSpan) SetStatus(code codes.Code, description string) {
+func (s *statusSanitizingSpan) SetStatus(code codes.Code, description string) {
 	if code != codes.Error {
 		s.Span.SetStatus(code, description)
 		return
 	}
-	if code := replyCode(description); code != "" {
-		s.Span.SetAttributes(attribute.String("db.response.status_code", code), attribute.String("error.type", code))
-	} else {
-		s.Span.SetAttributes(attribute.String("error.type", "_OTHER"))
-	}
+	s.failed = true
+	s.Span.SetAttributes(errorAttributes(description)...)
 	s.Span.SetStatus(codes.Error, "")
 }
+
+// End reports what redisotel did not see before the span ends: a failure that
+// go-redis did not return (callHook), and a panic of a hook or a dialer. redisotel defers
+// End directly, so the SDK's End would recover the panic and put its text on
+// the span; here it is a failure like another, and the panic goes on.
+func (s *statusSanitizingSpan) End(opts ...trace.SpanEndOption) {
+	if r := recover(); r != nil {
+		defer panic(r)
+		s.call.quiet = false
+		s.fail(panicFailure(r))
+	} else if !s.failed && s.call.hidden != nil {
+		s.fail(s.call.hidden)
+	}
+	s.Span.End(opts...)
+}
+
+func (s *statusSanitizingSpan) fail(err error) {
+	s.Span.RecordError(err)
+	s.SetStatus(codes.Error, errorText(err))
+}
+
+// panicError is a panic value that is not an error; ErrorType gives the
+// record's exception.type (the WithSpan rule for a panic).
+type panicError struct{ value any }
+
+func panicFailure(r any) error {
+	if err, ok := r.(error); ok {
+		return err
+	}
+	return panicError{r}
+}
+
+func (p panicError) Error() string     { return fmt.Sprint(p.value) }
+func (p panicError) ErrorType() string { return fmt.Sprintf("%T", p.value) }

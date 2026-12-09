@@ -186,8 +186,10 @@ def test_failed_aws_calls_carry_no_description_and_the_error_code(mode, aws_fake
         assert not span["description"], span  # was "<ClientError text>"
         assert span["attributes"]["error.type"] == code, span
         assert SECRET not in json.dumps([span["attributes"], span["description"]]), span
-    # The accepted residual (contract D1 "DB error text in exception events"): the event keeps the AWS text.
-    assert SECRET in quoting["events"][0]["exception.message"]
+        # ADR-014 (A53): the type only; the records are in test_a53_aws.py.
+        [event] = span["events"]
+        assert list(event) == ["exception.type"], span
+        assert SECRET not in json.dumps(span), span
     assert orders["code"] == "UNSET" and "error.type" not in orders["attributes"], orders
     assert "aws.dynamodb.item_collection_metrics" not in orders["attributes"], orders
     assert "aws.dynamodb.consumed_capacity" in orders["attributes"], "a measurement: kept"

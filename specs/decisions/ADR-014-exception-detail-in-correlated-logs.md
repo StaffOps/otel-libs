@@ -131,6 +131,13 @@ log, linked to the trace by trace/log correlation (same `trace_id` and
   ".NET gRPC SERVER"); C20/C21 refuted (`observability` + `dev`, three
   rounds) and code-reviewed; the .NET rc and re-soak remain.
 
+- *Added 2026-12-08 (contract tasks A52, A53; owner ruling
+  [ADR-018](ADR-018-0.3.0-scope-expansion.md) R13):* decision 4 applied to
+  Redis in Go, Python and Node.js, and to AWS in Python and Node.js. Go
+  `ext/otelaws` has no exception event. A cluster call writes one record if
+  and only if the application's call fails. Mechanics and known limits:
+  contract design D16, amendment of 2026-12-08.
+
 ### Neutral
 - Applications that need the old behavior can record their own events; the
   helper documents how.

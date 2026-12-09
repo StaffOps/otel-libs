@@ -5,8 +5,8 @@
 //
 // Cross-module contract: ext modules are released as separate Go modules and
 // may be built against a newer or older core of the same major version. The
-// exported names Emit, TracerProvider, Option, WithRecordAttributes and
-// WithErrorAttributes, and their signatures, are therefore frozen within a
+// exported names Emit, TypeOf, TracerProvider, Option, WithRecordAttributes,
+// WithErrorAttributes, WithMessage, WithRecordFilter and Record, and their signatures, are therefore frozen within a
 // major version, and across the whole 0.x series too: the surface is
 // additive-only (a new Option is fine; a changed or removed name or
 // signature is not). contract_test.go asserts the signatures at compile time;
@@ -33,7 +33,7 @@
 // trace.SpanFromContext, or that calls the wrapped provider's tracer
 // directly, records through the SDK span and bypasses it (XSAM otelsql and
 // redisotel record on the returned value). ext/otelsql uses it for XSAM
-// otelsql; ext/otelredis could pass the same wrapper to redisotel.
+// otelsql, ext/otelredis for redisotel (task A52).
 package exclog
 
 import (
@@ -53,6 +53,10 @@ import (
 // written.
 var Emit func(ctx context.Context, err error, attrs []attribute.KeyValue) string
 
+// TypeOf is the exception.type of err without a record, set by the core with
+// Emit. While it is nil (the core is not linked) %T is used.
+var TypeOf func(err error) string
+
 // Event and attribute names (semantic conventions, exceptions).
 const (
 	eventName        = "exception"
@@ -65,6 +69,8 @@ type Option func(*config)
 type config struct {
 	static   []attribute.KeyValue
 	errAttrs func(error) []attribute.KeyValue
+	message  func(error) string
+	filter   func(context.Context, error) bool
 }
 
 // WithRecordAttributes adds attrs to every record (ext/otelsql:
@@ -81,16 +87,48 @@ func WithErrorAttributes(f func(error) []attribute.KeyValue) Option {
 	return func(c *config) { c.errAttrs = f }
 }
 
+// WithMessage makes f(err) the text of the record of err, instead of
+// err.Error() (ext/otelredis: without the command arguments a Redis reply
+// quotes). When f panics the text is messageFailed: err's own may hold what f
+// removes.
+func WithMessage(f func(error) string) Option {
+	return func(c *config) { c.message = f }
+}
+
+// WithRecordFilter writes a record only for the errors f accepts; the others
+// keep the type-only event. ctx is the span's context. A panic in f counts as
+// true.
+func WithRecordFilter(f func(ctx context.Context, err error) bool) Option {
+	return func(c *config) { c.filter = f }
+}
+
+const messageFailed = "(the error text could not be prepared)"
+
 // TracerProvider returns tp with RecordError rewritten as described in the
 // package documentation.
 func TracerProvider(tp trace.TracerProvider, opts ...Option) trace.TracerProvider {
+	return tracerProvider{TracerProvider: tp, cfg: newConfig(opts)}
+}
+
+func newConfig(opts []Option) *config {
 	cfg := &config{}
 	for _, o := range opts {
 		if o != nil {
 			o(cfg)
 		}
 	}
-	return tracerProvider{TracerProvider: tp, cfg: cfg}
+	return cfg
+}
+
+// Record writes the record of err in ctx, with the attributes and the text of
+// opts and without WithRecordFilter: for a call whose result is known outside
+// its spans (a cluster client that tried several nodes). A nil err does nothing.
+func Record(ctx context.Context, err error, opts ...Option) {
+	if err == nil || Emit == nil {
+		return
+	}
+	s := span{ctx: ctx, cfg: newConfig(opts)}
+	Emit(ctx, s.withMessage(err), s.recordAttributes(err))
 }
 
 type tracerProvider struct {
@@ -139,8 +177,10 @@ func (s *span) RecordError(err error, opts ...trace.EventOption) {
 	}
 	s.last = err
 	typ := ""
-	if Emit != nil {
-		typ = Emit(s.ctx, err, s.recordAttributes(err))
+	if Emit != nil && s.recorded(err) {
+		typ = Emit(s.ctx, s.withMessage(err), s.recordAttributes(err))
+	} else if TypeOf != nil {
+		typ = TypeOf(err)
 	}
 	if typ == "" {
 		typ = fmt.Sprintf("%T", err)
@@ -151,6 +191,47 @@ func (s *span) RecordError(err error, opts ...trace.EventOption) {
 	// NewEventConfig sets the time to now when the options carry none.
 	cfg := trace.NewEventConfig(opts...)
 	s.AddEvent(eventName, trace.WithAttributes(attrExceptionKey.String(typ)), trace.WithTimestamp(cfg.Timestamp()))
+}
+
+func (s *span) recorded(err error) (yes bool) {
+	if s.cfg.filter == nil {
+		return true
+	}
+	defer func() {
+		if recover() != nil {
+			yes = true
+		}
+	}()
+	return s.cfg.filter(s.ctx, err)
+}
+
+func (s *span) withMessage(err error) (out error) {
+	if s.cfg.message == nil {
+		return err
+	}
+	m := messageError{err: err, text: messageFailed}
+	defer func() {
+		_ = recover()
+		out = m
+	}()
+	m.text = s.cfg.message(err)
+	return m
+}
+
+// messageError is err with another text: its exception.type and the
+// cancellation rule are still err's.
+type messageError struct {
+	err  error
+	text string
+}
+
+func (m messageError) Error() string { return m.text }
+func (m messageError) Unwrap() error { return m.err }
+func (m messageError) ErrorType() string {
+	if TypeOf != nil {
+		return TypeOf(m.err)
+	}
+	return fmt.Sprintf("%T", m.err)
 }
 
 func (s *span) recordAttributes(err error) (attrs []attribute.KeyValue) {
