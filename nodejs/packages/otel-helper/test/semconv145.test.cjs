@@ -175,8 +175,8 @@ async function grpcService(methods) {
   const port = await new Promise((resolve, reject) => server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (err, p) => (err ? reject(err) : resolve(p))));
   const Client = grpc.makeClientConstructor(service, 'Svc');
   const client = new Client(`127.0.0.1:${port}`, grpc.credentials.createInsecure());
-  /** One call; resolves to the status object the client received. */
-  const call = (name, { cancelAfter, deadline = 5000 } = {}) =>
+  /** One call; resolves to the status object the client received. `cancelWhen`: a promise, after which the client cancels. */
+  const call = (name, { cancelWhen, deadline = 5000 } = {}) =>
     new Promise((resolve) => {
       const [requestStream, responseStream] = methods[name];
       const args = [...(requestStream ? [] : [Buffer.alloc(0)]), new grpc.Metadata(), { deadline: Date.now() + deadline }];
@@ -191,7 +191,7 @@ async function grpcService(methods) {
         c.write(ONE);
         c.end();
       }
-      if (cancelAfter !== undefined) setTimeout(() => c.cancel(), cancelAfter);
+      cancelWhen?.then(() => c.cancel());
     });
   return { grpc, server, service, call, close: () => { client.close(); server.forceShutdown(); } };
 }
@@ -247,30 +247,57 @@ for (const [value, method, older] of [[undefined, (m) => m, true], ['http,rpc', 
 
 test('SV2 documented differences (HOW-TO section 3): deadline, cancel, a response that does not serialize, a handler that throws', async () => {
   setup();
+  // No step depends on the speed of the machine: the client cancels once the handler runs, and the handler answers once the client has its status.
+  let entered;
+  let clientDone;
+  const answerLate = (_c, cb) => {
+    entered.resolve();
+    clientDone.promise.then(() => cb(null, ONE));
+  };
+  const stream = (onCancel) => (c) => {
+    c.write(ONE);
+    c.on('cancelled', () => onCancel(c));
+    entered.resolve();
+  };
   const svc = await grpcService({
-    Slow: [false, false, (_c, cb) => setTimeout(() => cb(null, ONE), 200)],
-    SlowCancelled: [false, false, (_c, cb) => setTimeout(() => cb(null, ONE), 200)],
-    StreamEndsOnCancel: [false, true, (c) => { c.write(ONE); c.on('cancelled', () => c.end()); }],
-    StreamIgnoresCancel: [false, true, (c) => c.write(ONE)],
+    Slow: [false, false, answerLate],
+    SlowCancelled: [false, false, answerLate],
+    StreamEndsOnCancel: [false, true, stream((c) => c.end())],
+    StreamIgnoresCancel: [false, true, stream(() => undefined)],
     BadResponse: [false, false, (_c, cb) => cb(null, ONE), () => { throw new Error('cannot serialize'); }],
     Throws: [false, false, () => { throw fail({ code: 13 }); }],
   });
+  const want = {
+    Slow: ['OK', 'DEADLINE_EXCEEDED'],
+    SlowCancelled: ['OK', 'CANCELLED'],
+    StreamEndsOnCancel: ['OK', 'CANCELLED'],
+    StreamIgnoresCancel: ['no span', 'CANCELLED'],
+    BadResponse: ['OK', 'INTERNAL'],
+    Throws: ['no span', 'UNKNOWN'],
+  };
+  /** One call; `reached`: whether its handler ran before the client had its status. */
+  const run = async (name, deadline) => {
+    entered = Promise.withResolvers();
+    clientDone = Promise.withResolvers();
+    let reached = false;
+    entered.promise.then(() => (reached = true));
+    const status = await svc.call(name, { deadline, ...(want[name][1] === 'CANCELLED' ? { cancelWhen: entered.promise } : {}) });
+    const result = { status, reached };
+    clientDone.resolve();
+    return result;
+  };
   try {
     const got = {};
-    for (const [name, options] of [['Slow', { deadline: 60 }], ['SlowCancelled', { cancelAfter: 40 }], ['StreamEndsOnCancel', { cancelAfter: 60 }], ['StreamIgnoresCancel', { cancelAfter: 60 }], ['BadResponse'], ['Throws']]) {
-      const status = await svc.call(name, options);
-      await wait(250);
-      const server = exporter.getFinishedSpans().find((s) => s.kind === SERVER && s.name.endsWith(`/${name}`));
-      got[name] = [server === undefined ? 'no span' : server.attributes['rpc.status_code'], grpcStatusName(status.code)];
+    for (const name of Object.keys(want)) {
+      let { status, reached } = await run(name, name === 'Slow' ? 60 : 30_000);
+      // A deadline that passed before the call reached the server is another case: give it more time.
+      for (let deadline = 120; name === 'Slow' && !reached && deadline < 30_000; deadline *= 2) ({ status, reached } = await run(name, deadline));
+      const find = () => exporter.getFinishedSpans().find((s) => s.kind === SERVER && s.name.endsWith(`/${name}`));
+      if (want[name][0] === 'no span') await wait(250);
+      else for (let i = 0; i < 500 && find() === undefined; i++) await wait(20);
+      got[name] = [find()?.attributes['rpc.status_code'] ?? 'no span', grpcStatusName(status.code)];
     }
-    assert.deepEqual(got, {
-      Slow: ['OK', 'DEADLINE_EXCEEDED'],
-      SlowCancelled: ['OK', 'CANCELLED'],
-      StreamEndsOnCancel: ['OK', 'CANCELLED'],
-      StreamIgnoresCancel: ['no span', 'CANCELLED'],
-      BadResponse: ['OK', 'INTERNAL'],
-      Throws: ['no span', 'UNKNOWN'],
-    });
+    assert.deepEqual(got, want);
   } finally {
     svc.close();
   }

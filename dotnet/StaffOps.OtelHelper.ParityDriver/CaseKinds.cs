@@ -902,13 +902,39 @@ internal static class CaseKinds
         ? run.Resolved.PrometheusMetricsPort
         : throw new AdapterException("the case sets the listener port to 0: there is no /metrics to scrape (no mounted handler, D-NET11)");
 
+    /// <summary>
+    /// The ports <see cref="FreePort"/> gives: below the ephemeral range (Linux 32768–60999, macOS
+    /// 49152–65535), from which the system takes the local port of any outgoing connection,
+    /// possibly between the check and the caller's bind.
+    /// </summary>
+    private const int FirstPort = 15000;
+
+    private const int LastPort = 32000;
+
+    private static int nextPort = Random.Shared.Next(LastPort - FirstPort);
+
+    /// <summary>A TCP port nothing listens on, on any interface. Same code in <c>TestPorts</c> of the test project.</summary>
     private static int FreePort()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        // TcpListener.Create listens on every interface, IPv4 and IPv6. A random start keeps
+        // processes that run at the same time apart; a port is not given twice in one process.
+        for (var attempt = 0; attempt < LastPort - FirstPort; attempt++)
+        {
+            var port = FirstPort + (int)((uint)Interlocked.Increment(ref nextPort) % (LastPort - FirstPort));
+            try
+            {
+                var listener = TcpListener.Create(port);
+                listener.Start();
+                listener.Stop();
+                return port;
+            }
+            catch (SocketException)
+            {
+                // In use: the next one.
+            }
+        }
+
+        throw new InvalidOperationException($"no free TCP port from {FirstPort} to {LastPort - 1}");
     }
 
     private static async Task<bool> WaitBoundAsync(int port)
