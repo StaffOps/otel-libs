@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type { Span } from '@opentelemetry/api';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import type * as AwsSdk from '@opentelemetry/instrumentation-aws-sdk';
-import { contribLoadError, contribRegistry } from '@staffops/otel-helper/internal/contrib';
+import { AWS_SCOPE, contribLoadError, contribRegistry } from '@staffops/otel-helper/internal/contrib';
 import { dbTracerProvider, isCancellation, legacyKeysMode, safeText } from '@staffops/otel-helper/internal/db';
 import { awsErrorType, awsSpanKind, awsSpanName, errorRequestId, sanitizeAttributes } from './attributes';
 import { awsRecordAttributes } from './record-attributes';
@@ -91,6 +91,10 @@ function build(library: Library): Instrumentation {
 export const registry = contribRegistry<Library>({
   name: NAME,
   version: VERSION,
+  // Every span and meter under StaffOps.OtelHelper.AWS; the Bedrock instruments are not rewritten,
+  // so they keep the contrib's schema URL (specs/semconv-v1.45 SV-D11).
+  scope: AWS_SCOPE,
+  meterSchemaUrl: undefined,
   libraries: LIBRARIES,
   contrib: CONTRIB,
   packages: PACKAGES,

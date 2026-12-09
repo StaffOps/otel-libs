@@ -1196,3 +1196,10 @@ supported floor, and with 3.0.0 (CI runs both legs):
 ```bash
 MYSQLCONNECTOR_VERSION=3.0.0 docker compose -f testing/docker-compose.yml run --rm dotnet-tests
 ```
+
+## Scope names (2026-12-09, specs/semconv-v1.45 SM14)
+
+| Area | Tests |
+|---|---|
+| Helper meter (`ScopeTests`) | `Helper_Meter_Has_The_Package_Version_And_Schema_Url_1_45` (every `StaffOps.OtelHelper.Sql` meter: the package version and `TelemetrySchemaUrl` 1.45.0, one URL for the metric), `Package_Version_Is_The_Csproj_Version_Not_The_Assembly_Version` (the informational version without build metadata equals the core csproj `<Version>`, not `0.3.0.0`), `Package_Version_Drops_Build_Metadata_Else_Falls_Back` × 5, `Package_Version_Without_Any_Version_Is_Null` |
+| Native scopes (Q9) | `Driver_And_Contrib_Sources_Keep_Their_Native_Names`: `Npgsql`, `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient`, `OpenTelemetry.Instrumentation.StackExchangeRedis`, the `AWSSDK.` prefix |

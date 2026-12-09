@@ -237,7 +237,7 @@ test('the tracer binding: ERROR without description, error.type, the legacy db.s
   assert.deepEqual(done.attributes, { 'db.system.name': 'aws.dynamodb', 'db.system': 'dynamodb', 'aws.request.id': 'r-1', 'aws.request_id': 'r-1', 'error.type': 'ValidationException' });
 });
 
-test('the same TracerProvider again is not re-bound; the MeterProvider is bound as is (Bedrock metrics only)', () => {
+test('the same TracerProvider again is not re-bound; the MeterProvider is only re-scoped (Bedrock metrics only)', () => {
   const inst = awsInstrumentation();
   const [child] = internal.childrenForTests(inst);
   const calls = [];
@@ -254,7 +254,12 @@ test('the same TracerProvider again is not re-bound; the MeterProvider is bound 
     inst.setLoggerProvider('logger');
     assert.deepEqual(calls.map(([k]) => k), ['t', 'm', 'l']);
     assert.notEqual(calls[0][1], tp, 'the tracer is wrapped');
-    assert.equal(calls[1][1], mp, 'the meter is not');
+    // SM14: no rule of the package, only the scope (StaffOps.OtelHelper.AWS, the contrib's schema URL kept).
+    assert.notEqual(calls[1][1], mp);
+    const asked = [];
+    mp.getMeter = (...args) => (asked.push(args), {});
+    calls[1][1].getMeter('@opentelemetry/instrumentation-aws-sdk', '0.1.0', { schemaUrl: 'https://opentelemetry.io/schemas/1.30.0' });
+    assert.deepEqual(asked, [['StaffOps.OtelHelper.AWS', require('@staffops/otel-helper-aws').VERSION, { schemaUrl: 'https://opentelemetry.io/schemas/1.30.0' }]]);
   } finally {
     Object.assign(child, { setTracerProvider: original.t, setMeterProvider: original.m, setLoggerProvider: original.l });
   }

@@ -16,10 +16,6 @@ import (
 // operationDurationName is the semconv database duration instrument.
 const operationDurationName = "db.client.operation.duration"
 
-// scopeName is the instrumentation scope of the instruments this package owns
-// (specs/semconv-v1.45 SV-D11).
-const scopeName = "StaffOps.OtelHelper.Sql"
-
 // operationDuration is the helper's db.client.operation.duration histogram of
 // one pool. The span layer records one point per statement in the context of
 // its span (spans.go). Its attributes are the pool's (owner rulings R1, R5 and
@@ -34,7 +30,7 @@ type operationDuration struct {
 
 func newOperationDuration(mp metric.MeterProvider, base []attribute.KeyValue) *operationDuration {
 	d, err := dbconv.NewClientOperationDuration(
-		mp.Meter(scopeName, metric.WithSchemaURL(semconv.SchemaURL)),
+		mp.Meter(ScopeName, metric.WithInstrumentationVersion(Version), metric.WithSchemaURL(semconv.SchemaURL)),
 		metric.WithExplicitBucketBoundaries(0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10))
 	base = slices.Clone(base) // NewSet sorts its argument
 	var hist metric.Float64Histogram = noop.Float64Histogram{}

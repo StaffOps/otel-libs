@@ -664,18 +664,24 @@ test('SV4 db.client.connection.max is recorded as .limit; a disabled-metrics pat
   assert.deepEqual(created, ['db.client.connection.limit', 'db.client.connection.limit', 'db.client.connection.count']);
 
   const metrics = (...names) => names.map((name) => ({ descriptor: { name } }));
+  // SM14: the helper renames under its own scope; an application's own pg instrumentation keeps
+  // instrumentation-pg's scope and the `.max` name, so the rule no longer keys on that name.
+  const SQL = 'StaffOps.OtelHelper.Sql';
+  const PG = '@opentelemetry/instrumentation-pg';
   const collected = {
     resource: {},
     scopeMetrics: [
-      { scope: { name: '@opentelemetry/instrumentation-pg' }, metrics: metrics('db.client.connection.limit', 'db.client.connection.count') },
+      { scope: { name: SQL }, metrics: metrics('db.client.connection.limit', 'db.client.connection.count') },
       { scope: { name: 'app' }, metrics: metrics('db.client.connection.limit') },
+      { scope: { name: PG }, metrics: metrics('db.client.connection.limit', 'db.client.connection.max') },
     ],
   };
   const left = (pattern) => withoutDropped(collected, (n) => globMatch(pattern, n)).scopeMetrics.map((s) => [s.scope.name, ...s.metrics.map((m) => m.descriptor.name)]);
-  const pgCount = ['@opentelemetry/instrumentation-pg', 'db.client.connection.count'];
-  assert.deepEqual(left('db.client.connection.max'), [pgCount, ['app', 'db.client.connection.limit']], 'an application\'s metric of the new name is not the renamed one');
-  assert.deepEqual(left('*.max'), [pgCount, ['app', 'db.client.connection.limit']]);
-  assert.deepEqual(left('db.client.connection.limit'), [pgCount]);
+  const sqlCount = [SQL, 'db.client.connection.count'];
+  const app = ['app', 'db.client.connection.limit'];
+  assert.deepEqual(left('db.client.connection.max'), [sqlCount, app, [PG, 'db.client.connection.limit']], 'an application\'s metric of the new name is not the renamed one');
+  assert.deepEqual(left('*.max'), [sqlCount, app, [PG, 'db.client.connection.limit']]);
+  assert.deepEqual(left('db.client.connection.limit'), [sqlCount, [PG, 'db.client.connection.max']]);
 });
 
 // ── traceparent ─────────────────────────────────────────────────────────

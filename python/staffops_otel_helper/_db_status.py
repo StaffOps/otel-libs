@@ -83,6 +83,7 @@ from typing import Any, Iterator
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
+from staffops_otel_helper import _scope
 from staffops_otel_helper._call_failure import contained, write_call_record
 from staffops_otel_helper._diag import warn_contained, warn_once_per_process
 from staffops_otel_helper._failure import (
@@ -888,7 +889,10 @@ class _ErrorDescriptionDroppingTracerProvider(trace.TracerProvider):
         self._redis = redis
 
     def get_tracer(self, *args: Any, **kwargs: Any) -> trace.Tracer:
-        return _ErrorDescriptionDroppingTracer(self._provider.get_tracer(*args, **kwargs), redis=self._redis)
+        # Under the helper's scope, contrib's schema URL kept (specs/semconv-v1.45 SV-D11).
+        scope = _scope.REDIS if self._redis else _scope.SQL
+        return _ErrorDescriptionDroppingTracer(_scope.get_tracer(self._provider, scope, *args, **kwargs),
+                                               redis=self._redis)
 
 
 def _sql_handle_error(context: Any) -> None:
@@ -980,7 +984,10 @@ def wrapped_instrument_kwargs(redis: bool = False) -> dict:
     """
     if not redis:
         install_sql_error_listener()
-    return {"tracer_provider": _ErrorDescriptionDroppingTracerProvider(trace.get_tracer_provider(), redis=redis)}
+    # Both providers re-scope to StaffOps.OtelHelper.Sql / .Redis (SV-D11): SQLAlchemy's pool metric goes
+    # through the meter provider (contrib redis creates no meter; passed so a later one is re-scoped too).
+    return {"tracer_provider": _ErrorDescriptionDroppingTracerProvider(trace.get_tracer_provider(), redis=redis),
+            "meter_provider": _scope.RescopedMeterProvider(_scope.REDIS if redis else _scope.SQL)}
 
 
 def mark_wrapped(instrumentor) -> None:

@@ -18,6 +18,50 @@ const LUA_WORD = 'SECRET_TOKEN42';
 /** The argument the unknown command sends: the server quotes it in its error. */
 const QUOTED = 'secret-quoted-arg';
 
+/**
+ * Span id -> the contrib instrumentation that started the span. Since SM14 node-redis and
+ * ioredis spans share the scope `StaffOps.OtelHelper.Redis` (specs/semconv-v1.45 SV11), so
+ * the tests tell them apart through this test-only tag, set by {@link tagLibraries}.
+ */
+const LIBRARY_OF_SPAN = new Map();
+
+/** A proxy over `target` with `own` members (methods of `target` bound to it). */
+function over(target, own) {
+  return new Proxy(target, {
+    get(t, prop) {
+      if (Object.prototype.hasOwnProperty.call(own, prop)) return own[prop];
+      const value = Reflect.get(t, prop, t);
+      return typeof value === 'function' ? value.bind(t) : value;
+    },
+  });
+}
+
+/** Tags every span the contrib `children` start from now on with their instrumentation name (once per child). */
+function tagLibraries(children) {
+  for (const child of children) {
+    if (child.__sm14Tagged) continue;
+    child.__sm14Tagged = true;
+    const name = child.instrumentationName;
+    const tag = (span) => (LIBRARY_OF_SPAN.set(span.spanContext().spanId, name), span);
+    const bind = child.setTracerProvider.bind(child);
+    child.setTracerProvider = (provider) => bind(over(provider, {
+      getTracer: (...args) => {
+        const tracer = provider.getTracer(...args);
+        return over(tracer, {
+          startSpan: (...a) => tag(tracer.startSpan(...a)),
+          startActiveSpan: (...a) => {
+            const fn = a.pop();
+            return tracer.startActiveSpan(...a, (span) => fn(tag(span)));
+          },
+        });
+      },
+    }));
+  }
+}
+
+/** The contrib instrumentation name of `span` (see {@link tagLibraries}). */
+const libraryOf = (span) => LIBRARY_OF_SPAN.get(span.spanContext().spanId);
+
 /** Errors ignored; the client is added to `opened` (closed by {@link closeAll}). */
 const quiet = (opened) => (client) => (client.on('error', () => undefined), opened.push(client), client);
 
@@ -123,7 +167,9 @@ function assertScenario(spans, { url, refusedUrl }) {
   const password = decodeURIComponent(new URL(url).password);
   const REDIS = '@opentelemetry/instrumentation-redis';
   const IOREDIS = '@opentelemetry/instrumentation-ioredis';
-  const of = (scope) => (name, text) => spans.filter((s) => s.instrumentationScope.name === scope && s.name === name && (text === undefined || s.attributes['db.query.text'] === text));
+  // One scope for both libraries since SM14, with the package version; the library from the test tag.
+  for (const s of spans) assert.deepEqual([s.instrumentationScope.name, s.instrumentationScope.version], ['StaffOps.OtelHelper.Redis', require('@staffops/otel-helper-redis').VERSION], s.name);
+  const of = (scope) => (name, text) => spans.filter((s) => libraryOf(s) === scope && s.name === name && (text === undefined || s.attributes['db.query.text'] === text));
   const pick = of(REDIS);
   const io = of(IOREDIS);
   // Span names: the command uppercased (ruling 2026-11-03, Q3), connection spans `connect`.
@@ -189,4 +235,4 @@ function assertScenario(spans, { url, refusedUrl }) {
   assert.ok(io('connect', 'connect').length >= 3, 'connect spans (ioredis records them without a parent too)');
 }
 
-module.exports = { runScenario, assertScenario, SECRETS, QUOTED, EVAL_ARG };
+module.exports = { runScenario, assertScenario, tagLibraries, libraryOf, SECRETS, QUOTED, EVAL_ARG };

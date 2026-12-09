@@ -37,10 +37,12 @@ import type { LoggerProvider, MeterProvider, TracerProvider } from '@opentelemet
 import type { Instrumentation, InstrumentationConfig } from '@opentelemetry/instrumentation';
 import { redactText, report, type DiagnosticValue } from './internal/diagnostics';
 import { debugEnabled } from './internal/diag-logger';
+import { rescopedMeterProvider, rescopedTracerProvider } from './internal/scope';
 import type * as Setup from './internal/setup';
 
 export { report, reportContained, reportOnce } from './internal/diagnostics';
 export type { DiagnosticValue } from './internal/diagnostics';
+export { AWS_SCOPE, REDIS_SCOPE, rescopedMeterProvider, rescopedTracerProvider, SQL_SCOPE } from './internal/scope';
 
 /**
  * How a library report is emitted on the first enable, on the helper's
@@ -59,8 +61,20 @@ export type ReportLevel = 'warn' | 'debug';
 export interface ContribSpec<L extends string> {
   /** The package name: the result's `instrumentationName` and the prefix of its reports. */
   readonly name: string;
-  /** The package version: the result's `instrumentationVersion`. */
+  /** The package version: the result's `instrumentationVersion`, and the scope version of every child. */
   readonly version: string;
+  /**
+   * The instrumentation scope of every tracer and meter its children get
+   * (`StaffOps.OtelHelper.<Package>`, specs/semconv-v1.45 SV11), whatever name
+   * the contrib asks for.
+   */
+  readonly scope: string;
+  /**
+   * The schema URL of the children's meters: the semantic-conventions one when
+   * the package rewrites every synchronous instrument (`-sql`, `-redis`),
+   * `undefined` to keep the contrib's (`-aws`). Tracers keep the contrib's (SV-D11).
+   */
+  readonly meterSchemaUrl: string | undefined;
   /** The libraries, in the order they are instrumented and reported. */
   readonly libraries: readonly L[];
   /** The contrib module of each library, which is also its `instrumentationName`. */
@@ -376,7 +390,8 @@ export function contribRegistry<L extends string>(spec: ContribSpec<L>): Contrib
       for (const c of this.#children) {
         if (c.boundTracer === tracerProvider) continue;
         c.boundTracer = tracerProvider;
-        c.instrumentation.setTracerProvider(spec.tracerProvider(c.library, tracerProvider));
+        // Re-scoped next to the provider: the package's rules see the contrib's request (SV-D11).
+        c.instrumentation.setTracerProvider(spec.tracerProvider(c.library, rescopedTracerProvider(tracerProvider, spec.scope, spec.version)));
       }
     }
 
@@ -389,7 +404,8 @@ export function contribRegistry<L extends string>(spec: ContribSpec<L>): Contrib
         const generation = {};
         c.meterGeneration = generation;
         try {
-          c.instrumentation.setMeterProvider(spec.meterProvider(c.library, meterProvider, () => c.meterGeneration === generation));
+          const rescoped = rescopedMeterProvider(meterProvider, spec.scope, spec.version, spec.meterSchemaUrl);
+          c.instrumentation.setMeterProvider(spec.meterProvider(c.library, rescoped, () => c.meterGeneration === generation));
         } catch (err) {
           c.meterGeneration = previous;
           throw err;

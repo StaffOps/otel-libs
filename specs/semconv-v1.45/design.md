@@ -13,6 +13,12 @@ go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
 
+> *Amended 2026-12-09 (r13, SM14):* SV-D11 gains the implementation it left open: where each
+> language re-scopes, the version source (.NET: the informational version), the schema URL of each
+> meter (the Python system-metrics meter now declares 1.45.0), the scope-keyed rules that follow the
+> new names, the .NET table of Q9, the full scope-name table SM13 documents, and the scope-filter
+> hand-off. New breaking rows B72–B77.
+
 > *Amended 2026-12-09 (r12, SM16; owner rulings of 2026-12-09; contrib system-metrics, httpx and
 > requests 0.63b0 and 0.67b1, psutil 7.2.2, semconv v1.45.0 model files):* SV-D13's Python paragraph
 > is replaced. Its views could not change a unit and left the attribute keys at their pre-v1.45
@@ -1255,6 +1261,100 @@ documented gap.
 
 ## SV-D11 — Re-scope through the providers the helper passes
 
+> *Corrected 2026-12-09 (r13.1, SM14 code review; owner rulings of 2026-12-09):*
+> 1. Seam names. Item 2 below said the Go constant is in `version.go`: `ScopeName` and `Version` are in
+>    `go/ext/{otelsql,otelredis,otelaws}/scope.go`, with `rescopedTracerProvider` / `rescopedMeterProvider`,
+>    innermost under `dbTracerProvider` (`ext/otelsql/sql.go`), `sanitizingProvider` (`ext/otelredis/redis.go`)
+>    and `errorSanitizingProvider` (`ext/otelaws/aws.go`). Item 1 said Node.js `db.ts` exports the
+>    wrappers: they are in `nodejs/packages/otel-helper/src/internal/scope.ts`, re-exported by
+>    `internal/contrib`. `Version` is the module's release line and equals the core version its `go.mod`
+>    requires (the test's check).
+> 2. A version text that is only build metadata (`+abc`) gives the .NET fallback, not an empty string;
+>    Python treats a `None` or empty metadata version like missing metadata (empty, warned once).
+> 3. **Owner rulings 2026-12-09:** (a) the .NET helper meter reports the package (informational)
+>    version, confirmed; (b) the Python system metrics declare schema URL 1.45.0, confirmed; (c) losing
+>    the library distinction by scope name (SQLAlchemy vs a raw driver, node-redis vs ioredis, botocore's
+>    per-service tracer names) is accepted and documented, no per-library sub-scopes; the Go `Version`
+>    constant and the Python `RENAMED_METRICS` key on both SQL scopes are accepted as proposed.
+>
+> *Amended 2026-12-09 (r13, SM14; measured on this branch: XSAM otelsql v0.44.0, redisotel v9.23.0,
+> otelaws v0.73.0; Python contrib 0.63b0 and 0.67b1; Node.js instrumentation-pg, -mysql2, -redis,
+> -ioredis, -aws-sdk at the workspace lock; .NET 1.21.0 contrib, Npgsql 10.0.3, MySqlConnector
+> 2.6.2 and 3.0.0).* The choice below stands; r13 records how it is done.
+>
+> 1. **Where each language re-scopes.** The wrapper replaces the name and the version the upstream
+>    code asks for and keeps everything else it passes (schema URL, attributes, options). It sits
+>    closest to the real provider, so every other wrapper still sees upstream's request and the
+>    global provider (and the scope filter of [`../scope-filter/`](../scope-filter/design.md))
+>    sees the new name.
+>    - Go: `dbTracerProvider` and `noDurationMeterProvider` (`ext/otelsql`; XSAM's meter and
+>      `RegisterDBStatsMetrics` share it), `sanitizingProvider` and a meter wrapper passed to
+>      `redisotel.InstrumentMetrics` (`ext/otelredis`; before r13 the pool metrics used the global
+>      provider under redisotel's name), `errorSanitizingProvider` (`ext/otelaws`; otelaws has no
+>      meter). Each module exports `ScopeName` and `Version`.
+>    - Python: the tracer wrappers `_ErrorDescriptionDroppingTracerProvider` (Sql, or Redis with its
+>      `redis` flag; also the raw drivers, which use the SQL wrapper) and `_AwsTracerProvider`; a
+>      meter wrapper passed as `meter_provider=` to `SQLAlchemyInstrumentor` (the pool metric) and
+>      `BotocoreInstrumentor` (its Bedrock `gen_ai` metrics; contrib redis creates no meter);
+>      `_attach_engine` builds its tracer and meter through the same wrappers; the helper histogram
+>      (`_sql_metrics.py`, also the raw-driver points). Module `_scope.py`.
+>    - Node.js: once, in the core registry (`contrib.ts`), around the provider `setup()` binds, for
+>      every child of `-sql`, `-redis` and `-aws`; `db.ts` exports the two wrappers.
+>    - .NET: only the helper's own meter can be re-scoped (Q9 table below).
+> 2. **Version source** (S-M5). Go: a `Version` const per ext module (`version.go`); a test keeps it
+>    equal to the core version the module's `go.mod` requires, which the release raises with the
+>    tag. Python: `importlib.metadata.version("staffops-otel-helper")`, PEP 440 spelling
+>    (`0.3.0rc3`); a missing distribution (a vendored copy) gives an empty version, warned once.
+>    Node.js: each package's `VERSION` (a test keeps it equal to `package.json`). .NET: the core
+>    assembly's `AssemblyInformationalVersion` without build metadata (`0.3.0-rc.5`); r1–r12 said
+>    "the assembly version", which reads `0.3.0.0` (`AssemblyName.Version`), not the package version.
+> 3. **Schema URLs** (M3, M12). Helper-owned or rewritten: Go, Python, Node.js and .NET
+>    `db.client.operation.duration` (1.45.0); the Node.js `-sql` and `-redis` meters, all of whose
+>    synchronous instruments `dbMeterProvider` rewrites (1.45.0); the Python system-metrics meter,
+>    all of whose instruments SM16 rewrites (1.45.0; SV-D13 r12 left this to SM14; name and version
+>    stay upstream's, as SV11 names only the opt-in packages). Kept: every span; XSAM's and
+>    redisotel's meters (no URL); the SQLAlchemy pool meter and the Bedrock meters (contrib's);
+>    the Node.js `-aws` meter (upstream's). Each language has a test that no metric name has two
+>    schema URLs under one scope name. *.NET:* `MeterOptions.TelemetrySchemaUrl`; measured 2026-12-09, the
+>    1.21.0-beta.1 Prometheus exporter writes it as `otel_scope_schema_url` (OTLP not measured).
+> 4. **Rules keyed on a scope.** Python `RENAMED_METRICS` (SV4): the SQL pair keys on
+>    `StaffOps.OtelHelper.Sql` and also on contrib's name, which an application's own
+>    `SQLAlchemyInstrumentor` keeps; the system-metrics pairs keep upstream's scope name (unchanged).
+>    Node.js `RENAMED_SCOPES` (`metrics-endpoint.ts`): `StaffOps.OtelHelper.Sql` only, since only the
+>    helper renames `db.client.connection.max`; an application's own pg instrumentation keeps the
+>    `.max` name, which a pattern matches directly. Go has no rule keyed on an opt-in scope; .NET's
+>    rules key on the native names, which do not change. A name an application may also use
+>    (`@opentelemetry/instrumentation-pg`) no longer selects the helper's rename.
+> 5. **Lost by the rename** (trade-off, documented): Python botocore's per-service tracer names
+>    (`opentelemetry.instrumentation.botocore.sqs`) all become `StaffOps.OtelHelper.AWS`, each
+>    keeping its extension's schema URL; the upstream version of every re-scoped scope (CHANGELOG
+>    maps helper versions to upstream versions).
+>
+> **Scope-name table** (what SM13 documents; `—` none emitted):
+>
+> | Package | Go | Python | Node.js | .NET (Q9) |
+> |---|---|---|---|---|
+> | SQL spans | `StaffOps.OtelHelper.Sql` (was `github.com/XSAM/otelsql`) | `StaffOps.OtelHelper.Sql` (was `opentelemetry.instrumentation.sqlalchemy`, and per raw driver contrib's dbapi name) | `StaffOps.OtelHelper.Sql` (was `@opentelemetry/instrumentation-pg`, `-mysql2`) | `Npgsql`, `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient` (native) |
+> | SQL metrics | `StaffOps.OtelHelper.Sql`: the duration (1.45.0) and XSAM's `db.sql.*` (no URL; was XSAM's name) | `StaffOps.OtelHelper.Sql`: the duration (1.45.0; was `staffops_otel_helper.ext.sql`, no URL) and the pool metric (contrib's URL; was contrib's name) | `StaffOps.OtelHelper.Sql` (1.45.0): the duration and pg's pool metrics (were `@opentelemetry/instrumentation-pg`) | `StaffOps.OtelHelper.Sql` (the duration, 1.45.0); `Npgsql`, `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient` (native) |
+> | Redis | `StaffOps.OtelHelper.Redis`, spans and pool metrics (was `github.com/redis/go-redis/extra/redisotel`) | `StaffOps.OtelHelper.Redis`, spans (was `opentelemetry.instrumentation.redis`) | `StaffOps.OtelHelper.Redis`, spans (was `@opentelemetry/instrumentation-redis`, `-ioredis`) | `OpenTelemetry.Instrumentation.StackExchangeRedis` (native, spans only) |
+> | AWS | `StaffOps.OtelHelper.AWS`, spans (was `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`) | `StaffOps.OtelHelper.AWS`, spans and Bedrock metrics (was `opentelemetry.instrumentation.botocore[.<service>]`) | `StaffOps.OtelHelper.AWS`, spans and Bedrock metrics (was `@opentelemetry/instrumentation-aws-sdk`) | `AWSSDK.<Service>` (native, created by `AWSSDK.Core`) |
+> | MongoDB | per mongodb-instrumentation | per mongodb-instrumentation | per mongodb-instrumentation | `MongoDB.Driver` (native; owner ruling) |
+> | Not re-scoped anywhere | a driver or client the application instruments itself, outside the helper's functions, keeps upstream's name (Python: dbapi meters of drivers an application instrumented itself) ||||
+>
+> **Q9 table (.NET, documented exceptions).** The drivers and contrib packages create their own
+> `ActivitySource` and `Meter`; re-creating their activities would change sampling and parenting
+> (Q9). Version: the driver's or contrib's own.
+>
+> | Opt-in | Spans | Metrics |
+> |---|---|---|
+> | `StaffOps.OtelHelper.Sql` | `Npgsql`, `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient` | helper `StaffOps.OtelHelper.Sql` (`db.client.operation.duration` of Npgsql and MySqlConnector); `Npgsql`, `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient` |
+> | `StaffOps.OtelHelper.Redis` | `OpenTelemetry.Instrumentation.StackExchangeRedis` | — |
+> | `StaffOps.OtelHelper.AWS` | `AWSSDK.<Service>` (`AWSSDK.SQS`, `AWSSDK.SimpleNotificationService`, …) | — |
+> | MongoDB (owner ruling) | `MongoDB.Driver` | per mongodb-instrumentation |
+>
+> **Scope-filter hand-off** (H4, X1): written as a dated note in
+> [`../scope-filter/tasks.md`](../scope-filter/tasks.md); SM14 implements no SFT task.
+
 **Choice.**
 
 - Every tracer and meter provider the opt-ins pass upstream replaces the
@@ -1822,7 +1922,7 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B10 | Python raw driver statements produce CLIENT spans and points; drivers the app instrumented itself are left alone (warned) | Python | — | `db_system_name="mysql"` series |
 | B11 | Node.js mysql2 duration histogram (*r11, measured*: scope `StaffOps.OtelHelper.Sql`; `error.type` and `db.response.status_code` on a failure) | Node.js | — | new series: `db_client_operation_duration_seconds_count{db_system_name="mysql"}`. Queries without a `db_system_name` filter now include MySQL |
 | B12 | Demo apps write `messaging.system.name` | demo | `span.messaging.system` | `span.messaging.system.name` |
-| B13 | Opt-in scope names `StaffOps.OtelHelper.Sql` / `.Redis` / `.AWS`; Python helper meter renamed | Go, Python, Node.js; .NET per Q9 | `otel_scope_name="github.com/XSAM/otelsql"` etc. | `otel_scope_name="StaffOps.OtelHelper.Sql"` |
+| B13 | Opt-in scope names `StaffOps.OtelHelper.Sql` / `.Redis` / `.AWS`; Python helper meter renamed (*r13:* per language B72–B77) | Go, Python, Node.js; .NET per Q9 | `otel_scope_name="github.com/XSAM/otelsql"` etc. | `otel_scope_name="StaffOps.OtelHelper.Sql"` |
 | B14 | Fewer DB CLIENT spans per call (row, connect, prepare, reset, skip, pre-ping); Go keeps the row, connect and prepare spans when they fail. *(r9, measured, Go)* one `QueryRow` with an argument: MySQL 5 → 1, PostgreSQL 3 → 1, SQLite 2 → 1 spans | per SM15 | span counts per `db.system.name` drop | one per call |
 | B15 | Go `console` exporters (otel v1.48.0), *measured 2026-12-07 (r5)*: attributes as `{"key":value}`; on the resource and metric points one object instead of a list; log `Body` a plain value; other field order. The stdout log fallback does not change | Go | `{"Key":"s","Value":{"Type":"STRING","Value":"x"}}`; `"Body":{"Type":"STRING","Value":"hello"}` | `{"s":"x"}`; `"Body":"hello"` |
 | B16 | Go MySQL: no span for the skipped `ErrSkip` attempt *(r9: with `interpolateParams` on too)*; a prepare span only when it fails, named by the statement summary, with a duration point *(r9, measured: every driver; a MySQL statement with arguments that the server rejected had **no** point, so error ratios rise to their real value)* | Go | `sql.conn.exec` + `sql.conn.prepare` + `sql.stmt.exec` | `sql.stmt.exec` only |
@@ -1881,6 +1981,12 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B69 | *(r12, owner ruling 2026-12-09)* httpx and requests client spans: `network.peer.address` and `network.peer.port` only when the URL's host is an IP literal (IPv6 included); a host name stays in `server.address` | Python | `{span.network.peer.address="api.example"}` | `{span.server.address="api.example"}` |
 | B70 | *(r12, measured 2026-12-09)* `dotnet.thread_pool.thread.count` and `dotnet.thread_pool.queue.length` are UpDownCounters with `System.Diagnostics.DiagnosticSource` 11.0.0 (B18): Prometheus type `gauge`, no `_total`; `rate()` over them no longer applies | .NET | `dotnet_thread_pool_thread_count_total`; `dotnet_thread_pool_queue_length_total` | `dotnet_thread_pool_thread_count`; `dotnet_thread_pool_queue_length` |
 | B71 | *(r12)* An application that instruments `SystemMetricsInstrumentor` itself before `setup_telemetry()`: its `config` and `labels` are no longer reset by setup; its metrics keep upstream's names and keys, warned once | Python | — | — |
+| B72 | *(r13)* The scope version of every re-scoped opt-in scope is the helper package version (B13): Go the ext module's (`0.3.0-rc.3`), Python's distribution (`0.3.0rc3`), Node.js the package's (`0.3.0-rc.2`); was upstream's (redisotel `semver:9.23.0`, XSAM's, contrib's). Series keyed on `otel_scope_version` restart | Go, Python, Node.js | `otel_scope_version="semver:9.23.0"` | `otel_scope_version="0.3.0-rc.3"` |
+| B73 | *(r13)* Go: redisotel spans and pool metrics, XSAM spans and `db.sql.*`, otelaws spans move to `StaffOps.OtelHelper.Redis` / `.Sql` / `.AWS`; the SQL duration gains a scope version (it had none) | Go | `db_sql_connection_open{otel_scope_name="github.com/XSAM/otelsql"}`; `db_client_connections_usage{otel_scope_name="github.com/redis/go-redis/extra/redisotel"}`; `{instrumentation:name="github.com/XSAM/otelsql"}` | `…{otel_scope_name="StaffOps.OtelHelper.Sql"}`; `…{otel_scope_name="StaffOps.OtelHelper.Redis"}`; `{instrumentation:name="StaffOps.OtelHelper.Sql"}` |
+| B74 | *(r13)* Python: the helper meter `staffops_otel_helper.ext.sql` becomes `StaffOps.OtelHelper.Sql` with schema URL 1.45.0 (also the raw-driver points); SQLAlchemy and raw-driver spans and the pool metric move to `StaffOps.OtelHelper.Sql`, redis spans to `.Redis`, botocore spans (every per-service name) and Bedrock metrics to `.AWS` | Python | `db_client_operation_duration_seconds_count{otel_scope_name="staffops_otel_helper.ext.sql"}`; `{instrumentation:name="opentelemetry.instrumentation.sqlalchemy"}`; `{instrumentation:name=~"opentelemetry.instrumentation.botocore.*"}` | `…{otel_scope_name="StaffOps.OtelHelper.Sql"}`; `{instrumentation:name="StaffOps.OtelHelper.Sql"}`; `{instrumentation:name="StaffOps.OtelHelper.AWS"}` |
+| B75 | *(r13)* Python system metrics: schema URL `1.11.0` → `1.45.0` (SM16 rewrote names, units and keys); the scope name and version are unchanged | Python | `otel_scope_schema_url="https://opentelemetry.io/schemas/1.11.0"` (where exported) | `…/schemas/1.45.0` |
+| B76 | *(r13)* Node.js: pg and mysql2 spans, pg pool metrics (`db.client.connection.count`, `.idle.*`, `.limit`, …) move to `StaffOps.OtelHelper.Sql`; redis and ioredis spans to `.Redis`; aws-sdk spans and Bedrock metrics to `.AWS`; the `-sql` and `-redis` meters declare schema URL 1.45.0 | Node.js | `db_client_connection_count{otel_scope_name="@opentelemetry/instrumentation-pg"}`; `{instrumentation:name="@opentelemetry/instrumentation-pg"}` | `…{otel_scope_name="StaffOps.OtelHelper.Sql"}`; `{instrumentation:name="StaffOps.OtelHelper.Sql"}` |
+| B77 | *(r13)* .NET: the `StaffOps.OtelHelper.Sql` meter's version is the package version (`0.3.0.0` → `0.3.0-rc.5`) and it declares schema URL 1.45.0; the driver and contrib scopes are unchanged (Q9) | .NET | `otel_scope_version="0.3.0.0"` | `otel_scope_version="0.3.0-rc.5"` |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to

@@ -26,7 +26,9 @@ from sm8_support import (
     database,
     every_driver,
     every_value,
+    instrumentation_of,
     module,
+    requested_scopes,  # noqa: F401 - fixture
     restore_drivers,
     sqlalchemy_url,
     start,  # noqa: F401 - fixture
@@ -59,7 +61,7 @@ def test_a_statement_has_one_span_and_one_point(driver, start):
         "db.query.text": "SELECT %s", "db.statement": "SELECT %s", "db.query.summary": "SELECT",
         "db.user": database(driver.kind)["user"]})
     assert list(span.events) == [] and PASSWORD not in every_value(span)
-    assert telemetry.points() == [(_labels(driver), 1, "staffops_otel_helper.ext.sql")]
+    assert telemetry.points() == [(_labels(driver), 1, "StaffOps.OtelHelper.Sql")]
     assert telemetry.points("db.client.response.returned_rows") == []
     assert telemetry.records() == []
     connection.close()
@@ -74,7 +76,7 @@ def test_a_failure_has_its_code_and_one_record(driver, sampled, start):
     with pytest.raises(driver.module.Error) as caught:
         cursor.execute(statement, ("bound-secret",))
     error = {"error.type": code, "db.response.status_code": code}
-    assert telemetry.points() == [(_labels(driver, **error), 1, "staffops_otel_helper.ext.sql")]
+    assert telemetry.points() == [(_labels(driver, **error), 1, "StaffOps.OtelHelper.Sql")]
     ((record, ctx),) = telemetry.records()
     assert record.getMessage() == str(caught.value)
     kind = type(caught.value)
@@ -294,7 +296,7 @@ def test_a_rejected_row_value_is_no_database_failure(name, sampled, start):
     with pytest.raises(ValueError) as caught:
         connection.cursor().execute("SELECT 40000 + 711")
     assert caught.value is raised[0] and caught.value.__context__ is None
-    assert telemetry.points() == [(_labels(driver), 1, "staffops_otel_helper.ext.sql")]
+    assert telemetry.points() == [(_labels(driver), 1, "StaffOps.OtelHelper.Sql")]
     assert telemetry.records() == []
     for span in telemetry.spans():
         assert span.status.status_code is StatusCode.UNSET and "40711" not in every_value(span)
@@ -418,7 +420,7 @@ def test_a_rejected_row_value_through_sqlalchemy(name, sampled, start):
     with pytest.raises(ValueError) as caught:
         _run_and_drop(engine, "SELECT 40000 + 711")
     assert caught.value is raised[0]
-    assert telemetry.points() == [(_labels(driver), 1, "staffops_otel_helper.ext.sql")] and telemetry.records() == []
+    assert telemetry.points() == [(_labels(driver), 1, "StaffOps.OtelHelper.Sql")] and telemetry.records() == []
     spans = [s for s in telemetry.spans() if s.name != "connect"]
     assert [s.status.status_code for s in spans] == ([StatusCode.UNSET] if sampled else [])
     assert all("error.type" not in s.attributes and "40711" not in every_value(s) for s in spans)
@@ -697,7 +699,7 @@ def test_a_raw_call_on_a_closed_connection_has_its_point_and_address(driver, sta
     connection.close()
     with pytest.raises(driver.module.Error):
         cursor.execute("SELECT 1")
-    assert telemetry.points() == [(_labels(driver, **{"error.type": "_OTHER"}), 1, "staffops_otel_helper.ext.sql")]
+    assert telemetry.points() == [(_labels(driver, **{"error.type": "_OTHER"}), 1, "StaffOps.OtelHelper.Sql")]
     assert len(telemetry.records()) == len(telemetry.spans()) == 1 and "[OtelHelper]" not in caplog.text
 
 
@@ -706,7 +708,7 @@ def test_a_raw_call_on_a_closed_connection_has_its_point_and_address(driver, sta
 
 @sampled_or_not
 @every_driver
-def test_sqlalchemy_statements_have_the_sqlalchemy_span_only(driver, sampled, start):
+def test_sqlalchemy_statements_have_the_sqlalchemy_span_only(driver, sampled, requested_scopes, start):
     import sqlalchemy as sa
 
     telemetry = start(sampled)
@@ -718,7 +720,7 @@ def test_sqlalchemy_statements_have_the_sqlalchemy_span_only(driver, sampled, st
         before = telemetry.count()
         work()
         spans = [s for s in telemetry.spans() if s.name != "connect"]
-        return telemetry.count() - before, [s.instrumentation_scope.name.rpartition(".")[2] for s in spans]
+        return telemetry.count() - before, [instrumentation_of(s) for s in spans]
 
     def one(statement, *args, **options):
         def work():
@@ -907,7 +909,7 @@ def test_a_raising_listener_silences_nothing_else(driver, start):
 
 
 @sampled_or_not
-def test_the_asyncio_engine_has_one_span_per_statement(sampled, start):
+def test_the_asyncio_engine_has_one_span_per_statement(sampled, requested_scopes, start):
     import sqlalchemy as sa
 
     telemetry = start(sampled)
@@ -929,7 +931,7 @@ def test_the_asyncio_engine_has_one_span_per_statement(sampled, start):
         await engine.dispose()
 
     asyncio.run(run())
-    scopes = [s.instrumentation_scope.name.rpartition(".")[2] for s in telemetry.spans() if s.name != "connect"]
+    scopes = [instrumentation_of(s) for s in telemetry.spans() if s.name != "connect"]
     assert scopes == (["sqlalchemy"] * 6 if sampled else []) and telemetry.count() == 6
 
 

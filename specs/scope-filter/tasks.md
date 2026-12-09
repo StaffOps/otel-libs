@@ -7,6 +7,45 @@ ships in `0.3.0`, all four languages, before the A66 final validation.
 Each code task follows the AGENTS.md change loop (Docker builds, ≥ 90%
 coverage, a `CHANGELOG.md` Unreleased entry in the same change); docs last.
 
+> *Hand-off from semconv SM14, 2026-12-09 (implemented on the work branch, review open; semconv
+> design SV-D11 r13 note).* What SFT4–SFT7 can rely on for the cross-spec case (H4, X1) and for the
+> protected prefix (SF-D10, SF-D11):
+>
+> 1. **Emitted names.** Go, Python and Node.js opt-in spans now start on tracers named
+>    `StaffOps.OtelHelper.Sql`, `StaffOps.OtelHelper.Redis` or `StaffOps.OtelHelper.AWS` (version: the
+>    helper package version), requested from the provider the helper received, so the global
+>    provider, and the filter installed there, sees the new name. .NET is unchanged: the native
+>    sources `Npgsql`, `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient`,
+>    `OpenTelemetry.Instrumentation.StackExchangeRedis`, `AWSSDK.<Service>` (semconv Q9 table), so
+>    SFT7's protected-driver rule stays as written.
+> 2. **Former upstream names** for the "a pattern on the former upstream SQL scope name has no
+>    effect" tests: Go `github.com/XSAM/otelsql` (also `github.com/redis/go-redis/extra/redisotel`,
+>    `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`); Python
+>    `opentelemetry.instrumentation.sqlalchemy` (raw drivers: contrib's dbapi tracer names;
+>    `opentelemetry.instrumentation.redis`, `opentelemetry.instrumentation.botocore[.<service>]`);
+>    Node.js `@opentelemetry/instrumentation-pg`, `-mysql2` (`-redis`, `-ioredis`, `-aws-sdk`).
+>    A pattern on these still disables an application's own instrumentation of the same library,
+>    outside the helper's functions, which keeps the upstream name.
+> 3. **Seams for the tests.** Go: each ext module exports `ScopeName` and `Version`; the wrappers
+>    are `dbTracerProvider` (`ext/otelsql/spans.go`), `sanitizingProvider` (`ext/otelredis/redis.go`),
+>    `errorSanitizingProvider` (`ext/otelaws/aws.go`), each calling `otel.GetTracerProvider()` per
+>    `Open` / `Instrument`. Python: `staffops_otel_helper/_scope.py` (`SQL`, `REDIS`, `AWS`,
+>    `version()`, `rescoped_get_tracer`); the wrappers call the provider they were built with
+>    (`trace.get_tracer_provider()` at instrument time) with the new name, which is what SFT5's
+>    "SV-D11 then filter" test checks. Node.js: the core registry (`contrib.ts`) wraps the provider
+>    passed to `setTracerProvider` innermost (`rescopedTracerProvider` in `db.ts`), so the
+>    forwarding provider's matcher (SFT6) sees the new name; a tracer obtained before setup is the
+>    contrib's own and is re-bound by `setTracerProvider`.
+> 4. **Not affected:** meters and loggers (SF requirement "traces only"); the helper's default tracer
+>    names (`otel-helper`, `staffops_otel_helper`, .NET service name) did not change.
+> 5. *Corrected 2026-12-09 (SM14 code review), item 3:* the Python seams are `_scope.get_tracer`,
+>    `_scope.get_meter` and `_scope.RescopedMeterProvider` (there is no `rescoped_get_tracer`). The Go
+>    re-scoping seam is `rescopedTracerProvider` / `rescopedMeterProvider` in `go/ext/*/scope.go`,
+>    innermost under `dbTracerProvider` (`ext/otelsql/sql.go:173`), `sanitizingProvider`
+>    (`ext/otelredis/redis.go:158`) and `errorSanitizingProvider` (`ext/otelaws/aws.go:205`). The Node.js
+>    seam is `rescopedTracerProvider` in `nodejs/packages/otel-helper/src/internal/scope.ts`, applied by
+>    `contrib.ts`.
+
 > *Amended 2026-12-07 (r4.1):* SFT1 and SFT2 are done; Q1–Q8 are answered as
 > recommended, so no task changes for them. SFT4 follows A67's final rule
 > ("the parent's provider unless it is a no-op one"), under which a disabled

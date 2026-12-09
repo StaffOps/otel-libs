@@ -847,6 +847,16 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
   (owner ruling of 2026-12-01): `db.client.operation.duration` has `db.system.name`,
   `db.namespace`, `server.address`, `server.port`, the legacy `db.system` and, on
   a failure, `error.type` and `db.response.status_code`. Redis keeps its command as `db.operation.name`.
+- Scope (task SM14, specs/semconv-v1.45 SV11): every span and metric of
+  `-sql`, `-redis` and `-aws` is under `StaffOps.OtelHelper.Sql`, `.Redis` or
+  `.AWS` with the package version, the names Go and Python use; before, the
+  contrib names (`@opentelemetry/instrumentation-pg`, `-mysql2`, `-redis`,
+  `-ioredis`, `-aws-sdk`). The `-sql` and `-redis` meters declare schema URL
+  `https://opentelemetry.io/schemas/1.45.0` (the helper rewrites their
+  instruments); spans and the `-aws` meter keep the contrib's. A dashboard
+  query moves with it: `db_client_connection_count{otel_scope_name="StaffOps.OtelHelper.Sql"}`.
+  pg and mysql2 spans (and redis and ioredis spans) can no longer be told
+  apart by scope; `db.system.name` tells pg from mysql2.
 - Metrics: `db.client.operation.duration` of both drivers, recorded by the helper
   (scope `StaffOps.OtelHelper.Sql`): one point when a query span ends, in that
   span's context (Node.js exports no exemplars yet, so nothing shows it today).
@@ -863,7 +873,8 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
 - Pool metrics, pg only: `db.client.connection.count` (`state` `used`/`idle`),
   `db.client.connection.limit` (the pool maximum; instrumentation-pg still
   calls it `db.client.connection.max`, the name before semconv v1.45, and a
-  disabled-metrics pattern on either name drops it), `db.client.connection.pending_requests`,
+  disabled-metrics pattern on either name drops it, under the helper's scope only:
+  your own pg instrumentation keeps `.max`), `db.client.connection.pending_requests`,
   labelled by `db.client.connection.pool.name` (`host:port/database`). A pool
   built from a **`connectionString`** is named
   `unknown_host:unknown_port/unknown_database`, so two such pools merge into

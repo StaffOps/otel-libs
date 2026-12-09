@@ -22,7 +22,7 @@ const libraries = require('../dist/internal/libraries.js');
 const statement = require('../dist/internal/statement.js');
 const { childrenForTests } = require('../dist/internal/redis-instrumentation.js');
 const { startClusterFake, startRespFake } = require('./fixtures/resp-fake.cjs');
-const { runScenario, assertScenario } = require('./fixtures/scenario.cjs');
+const { runScenario, assertScenario, tagLibraries, libraryOf } = require('./fixtures/scenario.cjs');
 
 const ENTRY = require.resolve('@staffops/otel-helper-redis');
 const PKG_DIR = path.resolve(__dirname, '..');
@@ -32,6 +32,8 @@ const REFUSED = 'redis://127.0.0.1:1';
 
 // One instance for the whole file, created before redis and ioredis load (as an app does).
 const instrumentation = redisInstrumentation();
+// Tells node-redis spans from ioredis spans, which share one scope since SM14 (scenario.cjs).
+tagLibraries(require('../dist/internal/redis-instrumentation.js').childrenForTests(instrumentation));
 
 let saved;
 let records;
@@ -413,9 +415,9 @@ test('re-setup: shutdown() unpatches (no spans), the next setup() instruments ag
     helper.setup({ instrumentations: [instrumentation], spanProcessors: [new SimpleSpanProcessor({ exporter: next })] });
     await c.get('b');
     await r.get('b');
-    assert.deepEqual(next.getFinishedSpans().map((s) => [s.name, s.instrumentationScope.name]).sort(), [
-      ['GET', '@opentelemetry/instrumentation-ioredis'],
-      ['GET', '@opentelemetry/instrumentation-redis'],
+    assert.deepEqual(next.getFinishedSpans().map((s) => [s.name, s.instrumentationScope.name, libraryOf(s)]).sort(), [
+      ['GET', 'StaffOps.OtelHelper.Redis', '@opentelemetry/instrumentation-ioredis'],
+      ['GET', 'StaffOps.OtelHelper.Redis', '@opentelemetry/instrumentation-redis'],
     ], 'clients built earlier report again');
     await c.quit();
     await r.quit();
@@ -433,9 +435,10 @@ test('redis and ioredis loaded (and clients built) before redisInstrumentation()
     const out = await runNode([path.join(FIXTURES, 'preload.cjs')], { env: { REDIS_FAKE_URL: fake.url } });
     assert.equal(out.status, 0, out.stderr);
     assert.ok(out.preloaded, 'redis and ioredis were in require.cache first');
-    assert.deepEqual(out.spans.filter((s) => s.name === 'SET').map((s) => [s.scope, s.attributes['db.query.text'], s.attributes['db.system'], s.attributes['db.statement']]).sort(), [
-      ['@opentelemetry/instrumentation-ioredis', 'SET ? ?', 'redis', 'SET ? ?'],
-      ['@opentelemetry/instrumentation-redis', 'SET ? ?', 'redis', 'SET ? ?'],
+    // One scope since SM14; node-redis writes db.operation.name upper-case, ioredis lower-case.
+    assert.deepEqual(out.spans.filter((s) => s.name === 'SET').map((s) => [s.scope, s.attributes['db.operation.name'], s.attributes['db.query.text'], s.attributes['db.system'], s.attributes['db.statement']]).sort(), [
+      ['StaffOps.OtelHelper.Redis', 'SET', 'SET ? ?', 'redis', 'SET ? ?'],
+      ['StaffOps.OtelHelper.Redis', 'set', 'SET ? ?', 'redis', 'SET ? ?'],
     ]);
   } finally {
     await fake.close();
@@ -454,7 +457,7 @@ test('A39: redisInstrumentation() with OTLP over gRPC: the core http and gRPC sp
     const grpcServer = find('@opentelemetry/instrumentation-grpc', 1);
     assert.ok(grpcClient && grpcServer, `gRPC CLIENT and SERVER spans: ${JSON.stringify(out.spans)}`);
     assert.equal(grpcClient.name, 'a39.v1.Orders/Place');
-    const set = out.spans.find((s) => s.name === 'SET' && s.scope === '@opentelemetry/instrumentation-redis');
+    const set = out.spans.find((s) => s.name === 'SET' && s.scope === 'StaffOps.OtelHelper.Redis');
     assert.ok(set, `Redis SET span: ${JSON.stringify(out.spans)}`);
     assert.deepEqual([...new Set([server, grpcClient, grpcServer, set].map((s) => s.traceId))], [server.traceId], 'one trace per request');
   } finally {
@@ -473,7 +476,7 @@ test('A41: redisInstrumentation() created before the helper, express, grpc-js an
     const handler = find('@opentelemetry/instrumentation-express', 0, 'request handler - /orders');
     const grpcClient = find('@opentelemetry/instrumentation-grpc', 2, 'a41.v1.Orders/Place');
     const grpcServer = find('@opentelemetry/instrumentation-grpc', 1, 'a41.v1.Orders/Place');
-    const set = find('@opentelemetry/instrumentation-redis', 2, 'SET');
+    const set = find('StaffOps.OtelHelper.Redis', 2, 'SET');
     assert.ok(server && handler && grpcClient && grpcServer && set, `http SERVER, express, gRPC CLIENT/SERVER and Redis SET spans: ${JSON.stringify(out.spans)}`);
     assert.ok(find('@opentelemetry/instrumentation-http', 2), `http CLIENT span: ${JSON.stringify(out.spans)}`);
     assert.deepEqual([...new Set([server, handler, grpcClient, grpcServer, set].map((s) => s.traceId))], [server.traceId], 'one trace per request');
@@ -520,8 +523,11 @@ test('D-JS11: an ESM app with a custom preload (hooks + setup({ instrumentations
       // @redis/client's client/index.js, is loaded by require() inside the
       // package — but ioredis is not: its patched file is the package entry,
       // which an ES module `import` loads without require() (the JS5 warning).
-      const want = noHooks === '' ? ['@opentelemetry/instrumentation-ioredis', '@opentelemetry/instrumentation-redis'] : ['@opentelemetry/instrumentation-redis'];
-      assert.deepEqual(out.spans.filter((s) => s.name === 'SET' && s.attributes['db.query.text'] === 'SET ? ?').map((s) => s.scope).sort(), want, `hooks=${noHooks === '' ? 'on' : 'off'}`);
+      // One scope since SM14: node-redis writes db.operation.name upper-case (SET), ioredis lower-case (set).
+      const want = noHooks === '' ? ['SET', 'set'] : ['SET'];
+      const sets = out.spans.filter((s) => s.name === 'SET' && s.attributes['db.query.text'] === 'SET ? ?');
+      assert.deepEqual([...new Set(sets.map((s) => s.scope))], ['StaffOps.OtelHelper.Redis']);
+      assert.deepEqual(sets.map((s) => s.attributes['db.operation.name']).sort(), want, `hooks=${noHooks === '' ? 'on' : 'off'}`);
     }
   } finally {
     await cluster.close();

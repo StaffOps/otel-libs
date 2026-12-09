@@ -46,6 +46,8 @@ if (mode === 'factory') {
     packages: { lib: ['a41-not-installed'] },
     build: () => new Early(),
     patchedFiles: { lib: [] },
+    scope: 'StaffOps.OtelHelper.Test',
+    meterSchemaUrl: undefined,
     tracerProvider: (_library, provider) => provider,
     meterProvider: (_library, provider) => provider,
   });

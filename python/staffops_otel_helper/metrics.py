@@ -21,7 +21,7 @@ from opentelemetry.sdk.metrics.export import Gauge, MetricsData, PeriodicExporti
 from opentelemetry.sdk.metrics.view import View, DropAggregation
 from opentelemetry.sdk.resources import Resource
 
-from staffops_otel_helper import _system_metrics
+from staffops_otel_helper import _scope, _system_metrics
 from staffops_otel_helper._diag import warn_once_per_process
 from staffops_otel_helper._exporters import build_otlp_exporter
 from prometheus_client import CollectorRegistry
@@ -234,8 +234,10 @@ HTTP_OPT_IN_METRICS = (
 #: and the old and the new name. A disabled-metric pattern on either name drops the metric
 #: (specs/semconv-v1.45 SV4), only in that scope, so an application's own metric is kept.
 RENAMED_METRICS = (
-    # contrib sqlalchemy < 0.67b0, >= 0.67b0
-    ("opentelemetry.instrumentation.sqlalchemy", ("db.client.connections.usage", "db.client.connection.count")),
+    # contrib sqlalchemy < 0.67b0, >= 0.67b0: under the helper's scope when the helper instruments it
+    # (SV-D11, SM14), under contrib's own when the application's SQLAlchemyInstrumentor does.
+    *((scope, ("db.client.connections.usage", "db.client.connection.count"))
+      for scope in (_scope.SQL, "opentelemetry.instrumentation.sqlalchemy")),
     # contrib system metrics: upstream's name, the v1.45 name the helper creates (SV-D13, SM16). The
     # upstream name is still created when the application instrumented SystemMetricsInstrumentor itself.
     *((_system_metrics.SCOPE, pair) for pair in _system_metrics.disabled_metric_pairs()),

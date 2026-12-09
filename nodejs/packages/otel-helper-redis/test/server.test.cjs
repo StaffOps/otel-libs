@@ -12,7 +12,7 @@ const { InMemorySpanExporter, SimpleSpanProcessor } = require('@opentelemetry/sd
 const helper = require('@staffops/otel-helper');
 const testing = require('@staffops/otel-helper/testing');
 const { redisInstrumentation } = require('@staffops/otel-helper-redis');
-const { runScenario, assertScenario } = require('./fixtures/scenario.cjs');
+const { runScenario, assertScenario, tagLibraries } = require('./fixtures/scenario.cjs');
 
 const URL_ = process.env.REDIS_TEST_URL;
 const REQUIRE = process.env.REDIS_TEST_REQUIRE === '1';
@@ -20,6 +20,8 @@ const REFUSED = 'redis://127.0.0.1:1';
 const opts = { skip: URL_ === undefined && !REQUIRE ? 'REDIS_TEST_URL unset' : false };
 
 const instrumentation = redisInstrumentation();
+// Tells node-redis spans from ioredis spans, which share one scope since SM14 (scenario.cjs).
+tagLibraries(require('../dist/internal/redis-instrumentation.js').childrenForTests(instrumentation));
 
 test('the Redis URL is configured (REDIS_TEST_REQUIRE=1 makes it mandatory)', (t) => {
   if (!REQUIRE && URL_ === undefined) {

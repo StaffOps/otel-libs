@@ -20,6 +20,10 @@ setup({ instrumentations: [awsInstrumentation()] }); // no options yet: any key 
 const { S3Client } = require('@aws-sdk/client-s3'); // every send() produces a span
 ```
 
+- Scope (task SM14): AWS SDK spans and the Bedrock GenAI metrics are under
+  `StaffOps.OtelHelper.AWS` with this package's version (before:
+  `@opentelemetry/instrumentation-aws-sdk`), the name Go and Python use; the
+  schema URL stays the contrib's.
 - One span per `send()`, retries included, no HTTP span under it, named
   `<Service>.<Operation>` (`SQS.SendMessage`; Bedrock GenAI spans keep their
   name), PRODUCER on SQS/SNS send and publish, CONSUMER on SQS receive, CLIENT

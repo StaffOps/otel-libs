@@ -1019,7 +1019,8 @@ def test_one_pool_metric_name_per_contrib_generation():
     pytest.importorskip("sqlalchemy")
     engine_module = importlib.import_module("opentelemetry.instrumentation.sqlalchemy.engine")
     current = "connection_count" in inspect.signature(engine_module.EngineTracer.__init__).parameters
-    pool = _pool_run()["opentelemetry.instrumentation.sqlalchemy"]
+    # Under the helper's scope since SM14 (SV-D11), next to the duration histogram.
+    pool = {n: m for n, m in _pool_run()["StaffOps.OtelHelper.Sql"].items() if n in POOL_NAMES}
     assert list(pool) == [POOL_NAMES[current]]
     metric = pool[POOL_NAMES[current]]
     assert metric.unit == ("{connection}" if current else "connections")
@@ -1032,6 +1033,7 @@ def test_one_pool_metric_name_per_contrib_generation():
 def test_disabled_pool_metric_by_either_name(pattern):
     """SV4: a pattern written for one contrib generation keeps working on the other, and only for that library."""
     got = _pool_run([pattern])
+    assert not set(POOL_NAMES) & set(got.get("StaffOps.OtelHelper.Sql", {})), "dropped under the helper's scope (SM14)"
     assert "opentelemetry.instrumentation.sqlalchemy" not in got
     import fnmatch
     assert sorted(got["my.app"]) == sorted(n for n in POOL_NAMES if not fnmatch.fnmatchcase(n, pattern))

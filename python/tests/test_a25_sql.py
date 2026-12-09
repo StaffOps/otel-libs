@@ -113,7 +113,7 @@ def test_sqlalchemy_error_spans_carry_no_description():
     env = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_")}
     out = subprocess.run([sys.executable, "-c", _SCRIPT], env=env, capture_output=True, text=True, check=True)
     spans = json.loads(out.stdout.strip().splitlines()[-1])
-    db = [s for s in spans if s["scope"] == "opentelemetry.instrumentation.sqlalchemy"]
+    db = [s for s in spans if s["scope"] == "StaffOps.OtelHelper.Sql"]
     errors = [s for s in db if s["code"] == "ERROR"]
     assert len(errors) == 2, spans
     for s in errors:
@@ -165,14 +165,14 @@ _SETUP_SCRIPT = textwrap.dedent("""
 """)
 
 
-def _run_setup(mode, errors_only=True):
+def _run_setup(mode, errors_only=True, scope="StaffOps.OtelHelper.Sql"):
     pytest.importorskip("sqlalchemy")
     pytest.importorskip("opentelemetry.instrumentation.sqlalchemy")
     env = {k: v for k, v in os.environ.items() if not k.startswith("OTEL_")}
     out = subprocess.run([sys.executable, "-c", _SETUP_SCRIPT, mode], env=env, capture_output=True, text=True,
                          check=True)
     spans = [s for s in json.loads(out.stdout.strip().splitlines()[-1])
-             if s["scope"] == "opentelemetry.instrumentation.sqlalchemy" and (s["code"] == "ERROR" or not errors_only)]
+             if s["scope"] == scope and (s["code"] == "ERROR" or not errors_only)]
     return spans, out.stderr
 
 
@@ -190,7 +190,8 @@ def test_setup_telemetry_sql_flag_path_drops_error_description(mode):
 
 def test_instrumented_elsewhere_is_kept_and_warned():
     """Uninstrumenting would drop the listeners of engines created so far: warned instead."""
-    spans, stderr = _run_setup("foreign")
+    # An application's own instrumentor keeps contrib's scope (SM14 re-scopes only the helper's paths).
+    spans, stderr = _run_setup("foreign", scope="opentelemetry.instrumentation.sqlalchemy")
     assert "SQLAlchemy is already instrumented without the helper's tracer" in stderr
     assert any(s["description"] for s in spans), "the foreign instrumentation keeps contrib's description"
 

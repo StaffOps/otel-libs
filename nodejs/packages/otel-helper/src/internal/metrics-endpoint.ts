@@ -20,6 +20,7 @@ import type { ExportResult } from '@opentelemetry/core';
 import { DataPointType, type MetricData, type PushMetricExporter, type ResourceMetrics } from '@opentelemetry/sdk-metrics';
 import { redactErrorText, report, truncateValue } from './diagnostics';
 import { asciiLower, envValue, trimWS, typeName, type Warn } from './env';
+import { SQL_SCOPE } from './scope';
 
 export const ENV_METRICS_PORT = 'OTEL_HELPER_METRICS_PORT';
 /**
@@ -233,8 +234,13 @@ export function dropPredicate(patterns: readonly string[]): DropPredicate | unde
  */
 export const RENAMED_METRICS: ReadonlyMap<string, string> = new Map([['db.client.connection.max', 'db.client.connection.limit']]);
 const UPSTREAM_NAMES: ReadonlyMap<string, string> = new Map([...RENAMED_METRICS].map(([from, to]) => [to, from]));
-/** The scopes whose metrics are renamed: an application's own metric of the new name is not the renamed one. */
-const RENAMED_SCOPES: ReadonlySet<string> = new Set(['@opentelemetry/instrumentation-pg']);
+/**
+ * The scopes whose metrics are renamed: an application's own metric of the new
+ * name is not the renamed one. Only `-sql`'s `dbMeterProvider` renames, under
+ * the helper's scope (SV-D11, task SM14); an application's own pg
+ * instrumentation keeps `.max`, which a pattern matches directly.
+ */
+const RENAMED_SCOPES: ReadonlySet<string> = new Set([SQL_SCOPE]);
 
 /** The collection without the dropped metrics (and without scopes left empty); a pattern on either name of a renamed metric drops it. */
 export function withoutDropped(resourceMetrics: ResourceMetrics, dropped: DropPredicate | undefined): ResourceMetrics {

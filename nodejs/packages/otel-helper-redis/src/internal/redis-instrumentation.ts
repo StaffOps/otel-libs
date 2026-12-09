@@ -12,8 +12,8 @@ import { join } from 'node:path';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import type * as IORedis from '@opentelemetry/instrumentation-ioredis';
 import type * as Redis from '@opentelemetry/instrumentation-redis';
-import { contribRegistry } from '@staffops/otel-helper/internal/contrib';
-import { dbMeterProvider, dbTracerProvider, legacyKeysMode, recordFailureWithoutSpan, type DbTracerOptions } from '@staffops/otel-helper/internal/db';
+import { contribRegistry, REDIS_SCOPE } from '@staffops/otel-helper/internal/contrib';
+import { dbMeterProvider, dbTracerProvider, legacyKeysMode, recordFailureWithoutSpan, SCHEMA_URL, type DbTracerOptions } from '@staffops/otel-helper/internal/db';
 import type { Definition } from './definitions';
 import { isIgnored, oneSpanPerCommand, settleClusterCalls as settleIoredisCluster } from './ioredis';
 import { instrumentationLoadError, LIBRARIES, PACKAGES, type Library } from './libraries';
@@ -109,6 +109,10 @@ const withoutSpan = (library: Library) => (err: unknown): void => {
 export const registry = contribRegistry<Library>({
   name: NAME,
   version: VERSION,
+  // Every span and meter under StaffOps.OtelHelper.*; dbMeterProvider rewrites every synchronous
+  // instrument, so the meters declare semconv 1.45.0 (specs/semconv-v1.45 SV-D11).
+  scope: REDIS_SCOPE,
+  meterSchemaUrl: SCHEMA_URL,
   libraries: LIBRARIES,
   contrib: CONTRIB,
   packages: PACKAGES,

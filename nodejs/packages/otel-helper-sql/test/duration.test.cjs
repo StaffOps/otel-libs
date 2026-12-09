@@ -88,12 +88,15 @@ test('SV8: one instrument per driver in the package scope, as instrumentation-pg
   const own = meters.instruments.filter((i) => i.name === METRIC);
   const expected = { scope: 'StaffOps.OtelHelper.Sql', version: VERSION, schemaUrl: 'https://opentelemetry.io/schemas/1.45.0', name: METRIC, options: upstream.instruments.find((i) => i.name === METRIC).options };
   assert.deepEqual(own, [expected, expected]);
-  // The other instruments of instrumentation-pg, in its own scope (RENAMED_SCOPES in the core's metrics-endpoint.ts).
-  const pool = (list) => list.filter((i) => i.scope === '@opentelemetry/instrumentation-pg' && i.name !== METRIC).map((i) => i.name.replace('connection.max', 'connection.limit'));
-  assert.deepEqual(pool(meters.instruments), pool(upstream.instruments));
-  assert.equal(pool(meters.instruments).length, 3);
-  // A bump where instrumentation-mysql2 gets instruments of its own: read design SV-D10 (reversal action).
-  assert.deepEqual(meters.instruments.filter((i) => i.scope === '@opentelemetry/instrumentation-mysql2'), []);
+  // The other instruments of instrumentation-pg, under the package scope since SM14 (RENAMED_SCOPES in the
+  // core's metrics-endpoint.ts), with the package version and schema URL 1.45.0 (SV-D11).
+  const pool = (list, scope) => list.filter((i) => i.scope === scope && i.name !== METRIC).map((i) => i.name.replace('connection.max', 'connection.limit'));
+  assert.deepEqual(pool(meters.instruments, 'StaffOps.OtelHelper.Sql'), pool(upstream.instruments, '@opentelemetry/instrumentation-pg'));
+  assert.equal(pool(meters.instruments, 'StaffOps.OtelHelper.Sql').length, 3);
+  assert.deepEqual(meters.instruments.filter((i) => i.scope !== 'StaffOps.OtelHelper.Sql'), [], 'no instrument keeps an upstream scope');
+  for (const i of meters.instruments) assert.deepEqual([i.version, i.schemaUrl], [VERSION, 'https://opentelemetry.io/schemas/1.45.0']);
+  // A bump where instrumentation-mysql2 gets instruments of its own shows here as more than pg's three:
+  // read design SV-D10 (reversal action).
 });
 
 test('SV8: a duration instrument of a later instrumentation-mysql2 records nothing; its other instruments do', () => {
@@ -113,7 +116,7 @@ test('SV8: a duration instrument of a later instrumentation-mysql2 records nothi
     mysqlChild._updateMetricInstruments = original;
   }
   assert.deepEqual(meters.points.map((p) => [p.scope, p.name]), [
-    ['@opentelemetry/instrumentation-mysql2', 'db.client.response.returned_rows'],
+    ['StaffOps.OtelHelper.Sql', 'db.client.response.returned_rows'],
     ['StaffOps.OtelHelper.Sql', METRIC],
   ]);
 });

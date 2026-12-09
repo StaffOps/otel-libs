@@ -82,9 +82,11 @@ def _attach_engine(engine) -> bool:
             schema_url = _get_schema_url_for_signal_types([_signal.DATABASE, _signal.HTTP])
         except Exception:  # noqa: BLE001 - private API, optional
             schema_url = None
+        # contrib's request, through the providers that re-scope it to StaffOps.OtelHelper.Sql (SV-D11).
         scope = "opentelemetry.instrumentation.sqlalchemy"
-        tracer = trace.get_tracer(scope, __version__, wrapped_instrument_kwargs()["tracer_provider"], schema_url=schema_url)
-        meter = metrics.get_meter(scope, __version__, schema_url=schema_url)
+        providers = wrapped_instrument_kwargs()
+        tracer = trace.get_tracer(scope, __version__, providers["tracer_provider"], schema_url=schema_url)
+        meter = metrics.get_meter(scope, __version__, providers["meter_provider"], schema_url=schema_url)
         EngineTracer(tracer, engine, _pool_instrument(EngineTracer, meter))
         return True
     except Exception as e:  # noqa: BLE001 - a contrib layout this helper does not know

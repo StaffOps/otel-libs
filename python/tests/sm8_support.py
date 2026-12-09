@@ -153,6 +153,28 @@ def restore_drivers() -> None:
 
 
 @pytest.fixture
+def requested_scopes(monkeypatch):
+    """Spans named ``"<helper scope>|<name contrib asked for>"``, so a test can tell SQLAlchemy's spans from a
+    raw driver's: since SM14 both are ``StaffOps.OtelHelper.Sql`` (specs/semconv-v1.45 SV-D11)."""
+    from staffops_otel_helper import _scope
+
+    original = _scope.get_tracer
+
+    def tagging(provider, scope, *args, **kwargs):
+        requested = args[0] if args else kwargs.get("instrumenting_module_name", "")
+        return original(provider, f"{scope}|{requested}", *args, **kwargs)
+
+    monkeypatch.setattr(_scope, "get_tracer", tagging)
+
+
+def instrumentation_of(span) -> str:
+    """The last part of the name the contrib instrumentation asked for (with :func:`requested_scopes`)."""
+    helper, _, requested = span.instrumentation_scope.name.partition("|")
+    assert helper == "StaffOps.OtelHelper.Sql", span.instrumentation_scope.name
+    return requested.rpartition(".")[2]
+
+
+@pytest.fixture
 def clean(monkeypatch):
     """Process-wide state of the SQL instrumentation, restored afterwards."""
     from staffops_otel_helper import _sql_metrics

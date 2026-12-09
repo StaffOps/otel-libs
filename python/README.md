@@ -307,6 +307,29 @@ A statement passed as text is written to the span as it is, **also the `str` tha
 `mogrify()` or `as_string()` returned, with its values**. Details and limits:
 HOW-TO §9 "Raw database drivers".
 
+### Instrumentation scopes of the opt-ins (semantic conventions v1.45)
+
+The spans and metrics of `instrument_sql()`, `instrument_redis()` and
+`instrument_aws()` (and of the deprecated `SQL` / `REDIS` / `AWS` flags) are
+under `StaffOps.OtelHelper.Sql`, `StaffOps.OtelHelper.Redis` or
+`StaffOps.OtelHelper.AWS`, the same names as Go and Node.js, with this
+distribution's version as the scope version (`0.3.0rc3`; specs/semconv-v1.45
+SV11, task SM14):
+
+| Before (`otel_scope_name`, TraceQL `instrumentation:name`) | Now |
+|---|---|
+| `opentelemetry.instrumentation.sqlalchemy` (spans, pool metric), contrib's raw-driver names (spans) | `StaffOps.OtelHelper.Sql`, contrib's schema URL kept |
+| `staffops_otel_helper.ext.sql` (`db.client.operation.duration`, no schema URL) | `StaffOps.OtelHelper.Sql`, schema URL `https://opentelemetry.io/schemas/1.45.0` |
+| `opentelemetry.instrumentation.redis` | `StaffOps.OtelHelper.Redis` |
+| `opentelemetry.instrumentation.botocore.<service>` (spans), Bedrock `gen_ai` metrics | `StaffOps.OtelHelper.AWS` (the per-service names are gone) |
+
+One metric name never has two schema URLs under one scope. A
+`disabled_metrics` pattern on either SQLAlchemy pool-metric name still drops it,
+under the helper's scope and under contrib's (an application that runs
+`SQLAlchemyInstrumentor` itself keeps contrib's scope). The system metrics keep
+contrib's scope name and version; their schema URL is now `1.45.0`. Contrib
+instrumentations you run yourself keep their upstream names.
+
 HTTP and gRPC spans follow the same rule (task A37): every FastAPI / ASGI,
 requests, httpx and gRPC span keeps status ERROR without a description and a
 type-only `exception` event (once per exception object); server spans

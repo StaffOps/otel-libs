@@ -37,6 +37,14 @@ contrib to v0.73.0). Design: [design.md](design.md). Tasks: [tasks.md](tasks.md)
 > their old and new names, the removal of `process.runtime.*`, and the httpx / requests
 > `network.peer.*` rule; SV10 gains B66–B71.
 
+> *Amended 2026-12-09 (r13, SM14; design SV-D11 r13 note):* SV11's scope version is the package
+> version in the language's own spelling (.NET the informational version, not `0.3.0.0`); a
+> missing Python distribution leaves it empty, warned once. The 1.45.0 schema URL also covers the
+> Python system-metrics meter (SM16 rewrites every instrument of it); its name stays upstream's,
+> because SV11 names only the opt-in packages. A disabled-metric rule keyed on a scope keys on the
+> emitted name, and in Python also on contrib's name for an application's own instrumentor.
+> SV10 gains B72–B77.
+
 > *Corrected 2026-12-08 (r8.1, review of the Node.js change and owner answer on B49; design r8.1 note):*
 > SV3 removes the older destination keys of Node.js in every mode; B51 is gone.
 
@@ -312,7 +320,7 @@ Requirement ids use the prefix `SV`; task SM0 adds it to
   `testing/k8s/verify.py` and the demo unit tests SHALL check the new key.
 - WHEN a soak judgment keys on a renamed key or label (`testing/k8s/soak/sr10-gaps.json`) THEN it SHALL be updated before A66 runs.
 - WHEN 0.3.0 is released THEN `CHANGELOG.md` SHALL list every dashboard-visible
-  change (design B1–B71) under "Breaking — telemetry output changes" and the
+  change (design B1–B77) under "Breaking — telemetry output changes" and the
   Collector span-metrics dimension change under "Collector / platform
   prerequisites"; the `url.query` exposure for applications that call otelhttp
   directly (B27) SHALL be the first Go line, marked as a security note. The upgrade order of B31 SHALL be a prominent note

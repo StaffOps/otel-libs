@@ -551,6 +551,26 @@ AWS, Redis, SQL, and Profiling instrumentations are **no longer bundled in core*
 | `StaffOps.OtelHelper.Sql` | `services.AddOtelHelperSql()` | SqlClient (spans and `db.client.operation.duration`), Npgsql and MySqlConnector (their own spans and metrics) — see [Sql](#sql-databases) |
 | `StaffOps.OtelHelper.Profiling` | `services.AddOtelHelperProfiling()` | Pyroscope continuous profiling |
 
+### Instrumentation scopes (Q9)
+
+Go, Python and Node.js put the spans and metrics of their opt-in packages under
+`StaffOps.OtelHelper.Sql`, `.Redis` and `.AWS` (specs/semconv-v1.45 SV11, task
+SM14). In .NET the drivers and contrib packages create their own
+`ActivitySource` and `Meter`, and re-creating their activities would change
+sampling and parenting, so their native names stay; filter on these names
+(`otel_scope_name`, TraceQL `instrumentation:name`):
+
+| Package | Spans | Metrics |
+|---|---|---|
+| `StaffOps.OtelHelper.Sql` | `Npgsql`, `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient` | `StaffOps.OtelHelper.Sql` (the helper's `db.client.operation.duration` of Npgsql and MySqlConnector: the package version, e.g. `0.3.0-rc.5`, and schema URL `https://opentelemetry.io/schemas/1.45.0`; before SM14 the version was `0.3.0.0` and there was no schema URL); `Npgsql`, `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient` |
+| `StaffOps.OtelHelper.Redis` | `OpenTelemetry.Instrumentation.StackExchangeRedis` | — |
+| `StaffOps.OtelHelper.AWS` | `AWSSDK.<Service>` (`AWSSDK.SQS`, `AWSSDK.SimpleNotificationService`, …) | — |
+
+The version of a native scope is the driver's or contrib's own (Npgsql 10.0.3
+reports `0.1.0`). The `/metrics` exposition labels the helper's series
+`otel_scope_schema_url="https://opentelemetry.io/schemas/1.45.0"` (measured
+2026-12-09); the native meters have none.
+
 ### Usage
 
 ```csharp

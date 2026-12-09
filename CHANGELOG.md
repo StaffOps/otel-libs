@@ -2929,6 +2929,41 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **One instrumentation scope per opt-in package, and schema URL 1.45.0
+  (task SM14, 2026-12-09; specs/semconv-v1.45 SV11, SV-D11, B72-B77).**
+  - **Go, Python, Node.js:** the spans and metrics of the SQL, Redis and AWS
+    opt-ins are under `StaffOps.OtelHelper.Sql`, `StaffOps.OtelHelper.Redis`
+    and `StaffOps.OtelHelper.AWS`, the same name in the three languages. The
+    scope version is the helper version (Go `0.3.0-rc.3`, Python `0.3.0rc3`,
+    Node.js `0.3.0-rc.2`), not upstream's. Queries and Collector rules on
+    `otel_scope_name` or TraceQL `instrumentation:name` with the old names
+    must move:
+    - Go: `github.com/XSAM/otelsql` (spans and `db.sql.*`),
+      `github.com/redis/go-redis/extra/redisotel` (spans, and now also the
+      pool metrics, which used the global provider before), otelaws's scope.
+      The helper duration gains a scope version (B73).
+    - Python: `opentelemetry.instrumentation.sqlalchemy`, the raw-driver
+      dbapi names, `opentelemetry.instrumentation.redis`,
+      `opentelemetry.instrumentation.botocore[.<service>]`, and the helper
+      meter `staffops_otel_helper.ext.sql` (B74).
+    - Node.js: `@opentelemetry/instrumentation-pg`, `-mysql2`, `-redis`,
+      `-ioredis`, `-aws-sdk` (B76).
+  - **What the scope no longer tells apart:** SQLAlchemy from raw-driver
+    spans (Python), node-redis from ioredis (Node.js), and the botocore
+    per-service tracer names (Python). pg and mysql2 still differ by
+    `db.system.name`, AWS services by `rpc.service`.
+  - **Schema URL:** spans keep upstream's. Every instrument the helper owns
+    or rewrites declares `https://opentelemetry.io/schemas/1.45.0`, so one
+    metric name never has two schema URLs under one scope. Python system
+    metrics now declare 1.45.0 (was 1.11.0); their scope name is unchanged
+    (B75).
+  - **.NET:** keeps the driver and contrib scope names (`Npgsql`,
+    `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient`,
+    `OpenTelemetry.Instrumentation.StackExchangeRedis`, `AWSSDK.<Service>`).
+    The helper meter `StaffOps.OtelHelper.Sql` reports the package version
+    (`0.3.0-rc.5`, was `0.3.0.0`) and schema URL 1.45.0 (B77).
+  - Instrumentations an application runs itself, outside the helper's
+    functions, keep their upstream names.
 - **Failure texts and URL paths are bounded, in all four languages (task A71,
   2026-12-09; design D1 and D15).**
   - **Failure records:** the body and `exception.message` of every failure

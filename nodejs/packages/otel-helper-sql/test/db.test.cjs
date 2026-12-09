@@ -275,10 +275,19 @@ test('mysql2: callback, promise and prepared statements; the statement as writte
   assert.equal(spans[4].status.code, 2 /* ERROR */);
   assertNoSecrets(spans, MYSQL_URL, ['bound-secret-3', 'bound-secret-4', 'bound-secret-5', 'bound-secret-6', 'bound-secret-7']);
   // The duration is the helper's (duration.test.cjs); mysql2 has no pool metric. A pg pool
-  // of an earlier test can still report its last connection here, under pg's scope.
+  // of an earlier test can still report its last connection here: since SM14 it shares the
+  // package scope, so it is told apart by pg's pool-name label: `unknown_host:unknown_port/unknown_database`
+  // for the connectionString pools of this file, or `host:port/database` of PG_URL. mysql2 has no pool label.
   const text = await scrape();
-  assert.match(text, /^db_client_operation_duration_seconds_count\{[^}]*db_system_name="mysql"/m);
-  assert.doesNotMatch(text, /^db_client_connection(?![^\n]*otel_scope_name="@opentelemetry\/instrumentation-pg")/m);
+  assert.match(text, /^db_client_operation_duration_seconds_count\{(?=[^}]*db_system_name="mysql")(?=[^}]*otel_scope_name="StaffOps\.OtelHelper\.Sql")/m);
+  const pgPoolNames = ['unknown_host:unknown_port/unknown_database'];
+  if (PG_URL !== undefined) {
+    const pgUrl = new URL(PG_URL);
+    pgPoolNames.push(`${pgUrl.hostname}:${pgUrl.port || 5432}/${PG.db}`);
+  }
+  for (const line of text.split('\n').filter((l) => l.startsWith('db_client_connection'))) {
+    assert.ok(pgPoolNames.some((name) => line.includes(`db_client_connection_pool_name="${name}"`)), `a pool metric that is not pg's: ${line}`);
+  }
 });
 
 test('R1 (A25): ERROR spans keep the code and drop the database error text (pg invalid input, mysql2 duplicate key and parse error)', { skip: pgOpts.skip || mysqlOpts.skip }, async () => {

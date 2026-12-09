@@ -34,7 +34,9 @@ span (``instrument_sql()`` or the deprecated ``SQL`` flag), sampled or not:
   as on the span — Go writes none either).
 - **Instrument.** Histogram ``db.client.operation.duration``, unit ``s``,
   buckets ``0.001 … 10`` (the semconv advice, as Go and Node.js), scope
-  ``staffops_otel_helper.ext.sql``. The measurement is taken in the context of
+  ``StaffOps.OtelHelper.Sql`` with the helper's version and schema URL 1.45.0
+  (specs/semconv-v1.45 SV-D11; ``staffops_otel_helper.ext.sql`` without a schema
+  URL before task SM14). The measurement is taken in the context of
   the statement's span, so a sampled span can be its exemplar.
 
 Never raises into the instrumented call.
@@ -51,6 +53,7 @@ from typing import Any
 
 from opentelemetry import metrics, trace
 
+from staffops_otel_helper import _scope
 from staffops_otel_helper._db_status import _ARM, semconv_system
 from staffops_otel_helper._diag import warn_contained
 from staffops_otel_helper._semconv import legacy_db_keys_enabled
@@ -58,7 +61,7 @@ from staffops_otel_helper._semconv import legacy_db_keys_enabled
 _log = logging.getLogger("staffops_otel_helper._sql_metrics")
 
 METRIC_NAME = "db.client.operation.duration"
-SCOPE = "staffops_otel_helper.ext.sql"
+SCOPE = _scope.SQL
 #: semconv v1.45 advice for ``db.client.operation.duration`` (as XSAM otelsql and instrumentation-pg).
 BUCKETS = (0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0)
 _DESCRIPTION = "Duration of database client operations."
@@ -82,7 +85,7 @@ def _histogram() -> Any:
     with _lock:
         owner, histogram = _instrument[0]
         if owner is not provider:
-            histogram = provider.get_meter(SCOPE).create_histogram(
+            histogram = provider.get_meter(SCOPE, _scope.version() or None, _scope.SCHEMA_URL).create_histogram(
                 METRIC_NAME, unit="s", description=_DESCRIPTION,
                 explicit_bucket_boundaries_advisory=list(BUCKETS))
             _instrument[0] = (provider, histogram)

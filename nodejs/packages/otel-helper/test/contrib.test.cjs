@@ -17,7 +17,7 @@ const contrib = require('@staffops/otel-helper/internal/contrib');
 const testing = require('@staffops/otel-helper/testing');
 
 test('internal/contrib exports exactly what the opt-in packages use', () => {
-  assert.deepEqual(Object.keys(contrib).filter((k) => k !== '__esModule').sort(), ['appDirectories', 'contribLoadError', 'contribRegistry', 'report', 'reportContained', 'reportOnce', 'resolvesFromApp']);
+  assert.deepEqual(Object.keys(contrib).filter((k) => k !== '__esModule').sort(), ['AWS_SCOPE', 'REDIS_SCOPE', 'SQL_SCOPE', 'appDirectories', 'contribLoadError', 'contribRegistry', 'report', 'reportContained', 'reportOnce', 'rescopedMeterProvider', 'rescopedTracerProvider', 'resolvesFromApp']);
 });
 
 /** A fake contrib instrumentation recording what the registry does to it. */
@@ -74,7 +74,7 @@ test.afterEach(() => {
 });
 
 /** A registry over libraries `a` and `b` with fake children; `failing` libraries throw on build. */
-function registryOf({ failing = [], packages = { a: ['node:fs'], b: ['node:path'] }, patchedFiles = { a: [], b: [] } } = {}) {
+function registryOf({ failing = [], packages = { a: ['node:fs'], b: ['node:path'] }, patchedFiles = { a: [], b: [] }, meterSchemaUrl = undefined } = {}) {
   const children = {};
   const built = [];
   const binds = [];
@@ -90,6 +90,8 @@ function registryOf({ failing = [], packages = { a: ['node:fs'], b: ['node:path'
       return (children[library] = fakeChild(`contrib-${library}`));
     },
     patchedFiles,
+    scope: 'StaffOps.OtelHelper.Test',
+    meterSchemaUrl,
     tracerProvider: (library, provider) => ({ wrapped: provider, library }),
     meterProvider: (library, provider, current) => (binds.push({ library, current }), { wrapped: provider, library }),
   });
@@ -163,7 +165,10 @@ test('the same TracerProvider is not re-bound; every meter bind is a new generat
   const tp = { id: 'tp' };
   r.setTracerProvider(tp);
   r.setTracerProvider(tp);
-  assert.deepEqual(children.a.calls.filter((c) => c[0] === 'tracer'), [['tracer', { wrapped: tp, library: 'a' }]]);
+  // Bound once; the package hook gets the provider re-scoped (SM14), which forwards to tp.
+  const tracerBinds = children.a.calls.filter((c) => c[0] === 'tracer');
+  assert.equal(tracerBinds.length, 1);
+  assert.deepEqual([tracerBinds[0][1].library, tracerBinds[0][1].wrapped.id], ['a', 'tp']);
   r.setTracerProvider({ id: 'tp2' });
   assert.equal(children.b.calls.filter((c) => c[0] === 'tracer').length, 2);
   const mp = { id: 'mp' };
@@ -191,6 +196,48 @@ test('the same TracerProvider is not re-bound; every meter bind is a new generat
   assert.deepEqual(children.a.calls.at(-1), ['logger', 'lp']);
   delete children.b.setLoggerProvider;
   r.setLoggerProvider('lp2'); // optional on a child
+});
+
+test('SV11 (SM14): every child gets providers re-scoped to the package scope and version, next to the provider setup() passes', () => {
+  const asked = [];
+  const tp = { getTracer: (...args) => (asked.push(['tracer', ...args]), {}), forceFlush: () => 'tp-flush' };
+  const mp = { getMeter: (...args) => (asked.push(['meter', ...args]), {}) };
+  for (const meterSchemaUrl of [undefined, 'https://opentelemetry.io/schemas/1.45.0']) {
+    asked.length = 0;
+    const { registry, children } = registryOf({ meterSchemaUrl });
+    const r = registry.instrument({ b: false });
+    r.setTracerProvider(tp);
+    r.setMeterProvider(mp);
+    const [, bound] = children.a.calls.find((c) => c[0] === 'tracer');
+    const [, boundMeter] = children.a.calls.find((c) => c[0] === 'meter');
+    // The package hook sees the re-scoped provider; the contrib's own request is replaced.
+    bound.wrapped.getTracer('@opentelemetry/instrumentation-x', '0.1.0', { schemaUrl: 'https://opentelemetry.io/schemas/1.30.0' });
+    boundMeter.wrapped.getMeter('@opentelemetry/instrumentation-x', '0.1.0', { schemaUrl: 'https://opentelemetry.io/schemas/1.30.0' });
+    assert.deepEqual(asked, [
+      ['tracer', 'StaffOps.OtelHelper.Test', '9.9.9', { schemaUrl: 'https://opentelemetry.io/schemas/1.30.0' }],
+      ['meter', 'StaffOps.OtelHelper.Test', '9.9.9', { schemaUrl: meterSchemaUrl ?? 'https://opentelemetry.io/schemas/1.30.0' }],
+    ]);
+    assert.equal(bound.wrapped.forceFlush(), 'tp-flush', 'other members are the provider\'s');
+  }
+});
+
+test('SV11 (SM14): the re-scoping wrappers keep the options (or none), replace a schema URL only when told, and are idempotent', () => {
+  const asked = [];
+  const tp = { getTracer: (...args) => (asked.push(args), {}) };
+  const mp = { getMeter: (...args) => (asked.push(args), {}) };
+  const t = contrib.rescopedTracerProvider(tp, contrib.SQL_SCOPE, '1.2.3');
+  t.getTracer('upstream');
+  contrib.rescopedTracerProvider(t, contrib.SQL_SCOPE, '1.2.3').getTracer('upstream', '7', { schemaUrl: 's' });
+  contrib.rescopedMeterProvider(mp, contrib.REDIS_SCOPE, '1.2.3').getMeter('upstream');
+  contrib.rescopedMeterProvider(mp, contrib.AWS_SCOPE, '1.2.3', 'u').getMeter('upstream', '7');
+  contrib.rescopedMeterProvider(mp, contrib.AWS_SCOPE, '1.2.3', 'u').getMeter('upstream', '7', { schemaUrl: 's' });
+  assert.deepEqual(asked, [
+    ['StaffOps.OtelHelper.Sql', '1.2.3', undefined],
+    ['StaffOps.OtelHelper.Sql', '1.2.3', { schemaUrl: 's' }],
+    ['StaffOps.OtelHelper.Redis', '1.2.3', undefined],
+    ['StaffOps.OtelHelper.AWS', '1.2.3', { schemaUrl: 'u' }],
+    ['StaffOps.OtelHelper.AWS', '1.2.3', { schemaUrl: 'u' }],
+  ]);
 });
 
 test('instrument(): a failed build throws when named true, else is skipped and reported; none loaded -> the first error', () => {

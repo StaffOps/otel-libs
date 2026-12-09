@@ -67,6 +67,7 @@ from urllib.parse import urlparse
 from opentelemetry import trace
 from opentelemetry.trace import Span, Status, StatusCode
 
+from staffops_otel_helper import _scope
 from staffops_otel_helper._call_failure import contained, write_call_record
 from staffops_otel_helper._db_status import _ErrorDescriptionDroppingTracer, _ErrorDescriptionDroppingTracerProvider
 from staffops_otel_helper._diag import warn_contained, warn_once_per_process
@@ -466,7 +467,9 @@ class _AwsTracerProvider(_ErrorDescriptionDroppingTracerProvider):
         self._legacy_messaging = legacy_messaging
 
     def get_tracer(self, *args: Any, **kwargs: Any) -> trace.Tracer:
-        return _AwsTracer(self._provider.get_tracer(*args, **kwargs), self._mode, self._legacy_messaging)
+        # Every per-service tracer of contrib under StaffOps.OtelHelper.AWS, its schema URL kept (SV-D11).
+        return _AwsTracer(_scope.get_tracer(self._provider, _scope.AWS, *args, **kwargs), self._mode,
+                          self._legacy_messaging)
 
 
 def server_attributes(endpoint_url: str) -> dict:
@@ -524,4 +527,6 @@ def aws_instrument_kwargs() -> dict:
     The RPC and messaging modes are read here, once per instrumentation (as Go's ``Instrument``).
     """
     _patch_server_attributes()
-    return {"tracer_provider": _AwsTracerProvider(trace.get_tracer_provider(), rpc_mode(), legacy_messaging_enabled())}
+    return {"tracer_provider": _AwsTracerProvider(trace.get_tracer_provider(), rpc_mode(), legacy_messaging_enabled()),
+            # contrib's Bedrock gen_ai metrics under the same scope (SV-D11).
+            "meter_provider": _scope.RescopedMeterProvider(_scope.AWS)}

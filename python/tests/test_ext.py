@@ -172,7 +172,7 @@ class TestExtraInstalled:
         cls.return_value.is_instrumented_by_opentelemetry = False
         instrument_aws()
         # A27: bound to the AWS error-status wrapper, as instrument_redis().
-        cls.return_value.instrument.assert_called_once_with(tracer_provider=ANY)
+        cls.return_value.instrument.assert_called_once_with(tracer_provider=ANY, meter_provider=ANY)
 
     def test_aws_already_instrumented_is_kept(self, monkeypatch):
         cls = _fake_instrumentor_module(
@@ -187,14 +187,14 @@ class TestExtraInstalled:
         cls.return_value.is_instrumented_by_opentelemetry = False
         instrument_redis()
         # A26: bound to the error-status wrapper, as instrument_sql().
-        cls.return_value.instrument.assert_called_once_with(tracer_provider=ANY)
+        cls.return_value.instrument.assert_called_once_with(tracer_provider=ANY, meter_provider=ANY)
 
     def test_sql_instruments_globally(self, monkeypatch):
         cls = _fake_instrumentor_module(
             monkeypatch, "opentelemetry.instrumentation.sqlalchemy", "SQLAlchemyInstrumentor")
         cls.return_value.is_instrumented_by_opentelemetry = False
         instrument_sql()
-        cls.return_value.instrument.assert_called_once_with(tracer_provider=ANY)
+        cls.return_value.instrument.assert_called_once_with(tracer_provider=ANY, meter_provider=ANY)
 
     def test_sql_instruments_specific_engine(self, monkeypatch):
         cls = _fake_instrumentor_module(
@@ -202,4 +202,4 @@ class TestExtraInstalled:
         cls.return_value.is_instrumented_by_opentelemetry = False
         engine = object()
         instrument_sql(engine=engine)
-        cls.return_value.instrument.assert_called_once_with(engine=engine, tracer_provider=ANY)
+        cls.return_value.instrument.assert_called_once_with(engine=engine, tracer_provider=ANY, meter_provider=ANY)

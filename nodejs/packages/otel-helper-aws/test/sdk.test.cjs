@@ -23,7 +23,8 @@ const scrape = require('./fixtures/scrape.cjs');
 
 const PKG_DIR = path.resolve(__dirname, '..');
 const FIXTURES = path.join(__dirname, 'fixtures');
-const AWS_SCOPE = '@opentelemetry/instrumentation-aws-sdk';
+// The helper's scope for every AWS SDK span (specs/semconv-v1.45 SV11, task SM14).
+const AWS_SCOPE = 'StaffOps.OtelHelper.AWS';
 
 // Created before any @aws-sdk client loads (as an app does).
 const instrumentation = awsInstrumentation();

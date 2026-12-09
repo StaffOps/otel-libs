@@ -630,6 +630,22 @@ defer closeDB() // instead of db.Close(): unregisters the pool-metrics callback,
 | `ext/otelredis` | go-redis commands: spans named by the uppercased command (`SET`, `CLUSTER INFO`; a pipeline `SET GET`; the dial span `connect`) with `db.system.name=redis`, `db.operation.name` as go-redis provides it (`set`), no command values (`db.statement`) and no connection string; `db.client.connections.*` pool metrics (Prometheus `db_client_connections_usage`, `_max`, `_idle_max`, `_idle_min`, `_waits_total`, `_timeouts_total`, `_hits_total`, `_misses_total`, …) |
 | `ext/otelsql` | `database/sql`: one CLIENT span and one `db.client.operation.duration` point per statement, the exemplar on that span, and `db.sql.*` pool metrics, see below. `db.system.name` from the driver: `pgx`, `pgx/v5`, `postgres` → `postgresql`; `sqlite`, `sqlite3` → `sqlite`; `mysql`; `sqlserver`, `mssql` → `microsoft.sql_server`; else `other_sql`. The legacy `db.system` key is emitted too until 1.0, unless `OTEL_SEMCONV_STABILITY_OPT_IN` contains `database` without `database/dup`. `db.namespace` (and legacy `db.name` with the legacy keys) = the database name, see below. Failed operations carry `db.response.status_code` / `error.type`, see below. A pool-metrics registration failure is returned by `Open` (the DB is closed) |
 
+**Instrumentation scope** (specs/semconv-v1.45 SV11, task SM14). Every span
+and metric instrument of an ext module is under one scope, the same name in
+Go, Python and Node.js: `StaffOps.OtelHelper.Sql`, `StaffOps.OtelHelper.Redis`
+or `StaffOps.OtelHelper.AWS` (exported as `ScopeName`), with the module's
+version (`Version`, e.g. `0.3.0-rc.3`) as the scope version. Before, they kept
+the upstream names: `github.com/XSAM/otelsql` (spans, `db.sql.*`),
+`github.com/redis/go-redis/extra/redisotel` (spans and pool metrics, version
+`semver:9.23.0`) and otelaws's `go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws`.
+A query or a Collector rule on those names (`otel_scope_name`, TraceQL
+`instrumentation:name`) must move to the new ones. The schema URL stays the
+upstream one (XSAM, redisotel and otelaws declare none); only the helper's own
+`db.client.operation.duration` declares `https://opentelemetry.io/schemas/1.45.0`,
+so no metric name has two schema URLs under one scope. A client you instrument
+yourself with XSAM, redisotel or otelaws, outside these functions, keeps the
+upstream name.
+
 #### `ext/otelredis`: failed calls (ADR-014, A52)
 
 A failed command or pipeline has status ERROR without a description,

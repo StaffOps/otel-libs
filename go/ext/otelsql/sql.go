@@ -164,12 +164,13 @@ func Open(driverName, dataSourceName string, opts ...Option) (db *sql.DB, closeD
 	// The global providers as XSAM would read them, wrapped: a pool opened
 	// before Setup still follows the helper's.
 	mp := otel.GetMeterProvider()
-	withMeters := otelsql.WithMeterProvider(noDurationMeterProvider{mp: mp})
+	// XSAM's meter and the pool metrics under the helper's scope (SV-D11).
+	withMeters := otelsql.WithMeterProvider(noDurationMeterProvider{mp: rescopedMeterProvider{mp}})
 	db, err = openWrapped(driverName, dataSourceName, attrs,
 		otelsql.WithTracerProvider(dbTracerProvider{
 			// RecordError → a type-only exception event + one correlated ERROR
 			// record (ADR-014, A36).
-			TracerProvider: exclog.TracerProvider(otel.GetTracerProvider(),
+			TracerProvider: exclog.TracerProvider(rescopedTracerProvider{otel.GetTracerProvider()},
 				// The record names its database and error code (A36 review), sampled or not.
 				exclog.WithRecordAttributes(semconv.DBSystemNameKey.String(system)),
 				exclog.WithErrorAttributes(spanErrorAttributes)),

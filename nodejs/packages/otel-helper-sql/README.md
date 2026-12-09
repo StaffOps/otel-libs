@@ -46,6 +46,11 @@ const pg = require('pg'); // after setup()
   `.pending_requests`; `.limit` was `.max` before semconv v1.45) for pg only.
   The event forms of both drivers can leave the span open, without a point
   (HOW-TO).
+- Scope (task SM14): every pg and mysql2 span and every metric is under
+  `StaffOps.OtelHelper.Sql` with this package's version and, for the metrics,
+  schema URL `https://opentelemetry.io/schemas/1.45.0`; before, pg's spans and
+  pool metrics were under `@opentelemetry/instrumentation-pg` and mysql2's spans
+  under `@opentelemetry/instrumentation-mysql2`. Go and Python use the same name.
 - A Unix socket is its path in `server.address` (pg `<dir>/.s.PGSQL.<port>`),
   without `server.port`.
 - A row value that a pg type parser or a mysql2 `typeCast` function (mysql2 2.2.0

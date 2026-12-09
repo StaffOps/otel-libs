@@ -870,6 +870,15 @@ if err := otelredis.Instrument(rdb); err != nil { // once per client
 }
 ```
 
+Scope since 0.3.0 (task SM14): the spans and metrics of each module are under
+`otelsql.ScopeName` (`StaffOps.OtelHelper.Sql`), `otelredis.ScopeName` or
+`otelaws.ScopeName`, version `Version`; filter on those, not on XSAM's,
+redisotel's or otelaws's names:
+
+```promql
+sum by (db_system_name) (rate(db_client_operation_duration_seconds_count{otel_scope_name="StaffOps.OtelHelper.Sql"}[5m]))
+```
+
 Span names and values since 0.3.0 (contract task A30), the same as Python and
 Node.js: Redis spans are `SET`, `SET GET` (pipeline) and `connect` (dial),
 not redisotel's `set` / `redis.pipeline set get` / `redis.dial`; AWS SNS

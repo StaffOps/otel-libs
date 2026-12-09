@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from staffops_otel_helper import _db_status, _sql_metrics
+from staffops_otel_helper import _db_status, _scope, _sql_metrics
 
 _PRELUDE = """
 import os
@@ -289,7 +289,9 @@ def test_histogram_follows_the_global_meter_provider(monkeypatch):
     second.record(0.2, {"db.system.name": "sqlite"})
     for reader, value in zip(readers, (0.002, 0.2)):
         metric = reader.get_metrics_data().resource_metrics[0].scope_metrics[0]
-        assert metric.scope.name == "staffops_otel_helper.ext.sql"
+        assert metric.scope.name == "StaffOps.OtelHelper.Sql"
+        # SM14 (SV-D11): the helper's version and the 1.45.0 schema URL.
+        assert (metric.scope.version, metric.scope.schema_url) == (_scope.version(), _scope.SCHEMA_URL)
         point = metric.metrics[0]
         assert (point.name, point.unit) == ("db.client.operation.duration", "s")
         dp = point.data.data_points[0]
@@ -354,7 +356,7 @@ for rm in reader.get_metrics_data().resource_metrics:
                 exemplars += [format(e.span_id, "016x") for e in dp.exemplars]
 spans = {format(s.context.span_id, "016x"): s.attributes.get("db.query.summary") for s in ex.get_finished_spans()
          if s.kind == trace.SpanKind.CLIENT}
-from staffops_otel_helper import _sql_metrics
+from staffops_otel_helper import _scope, _sql_metrics
 cached = [type(e).__name__ for e in _sql_metrics._by_engine.keys()]
 print("OUT " + json.dumps({"points": points, "exemplars": exemplars, "spans": spans, "cached": cached,
                            "traced_cached": traced in _sql_metrics._by_engine,
@@ -373,7 +375,7 @@ def test_sqlalchemy_sqlite_records_the_duration_sampled_or_not(mode):
     assert "ERR IntegrityError" in proc.stdout and "FETCH-ERR OperationalError" in proc.stdout, proc.stdout
     out = json.loads(next(x for x in proc.stdout.splitlines() if x.startswith("OUT "))[4:])
     points = out["points"]
-    assert {p["scope"] for p in points} == {"staffops_otel_helper.ext.sql"}
+    assert {p["scope"] for p in points} == {"StaffOps.OtelHelper.Sql"}
     assert all(p["unit"] == "s" and p["bounds"] == [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0]
                for p in points)
     ok = [p for p in points if "error.type" not in p["attributes"]]

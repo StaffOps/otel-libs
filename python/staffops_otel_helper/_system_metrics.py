@@ -8,8 +8,9 @@ keys from before v1.45 (``state``, ``device``, ``direction``, ``type``,
 a meter-provider wrapper instead: each instrument it creates through the wrapper
 gets the v1.45 name and unit, and a callback that rewrites every observation's
 attributes. Nothing else goes through the wrapper, so an application's own
-instrument of the same name is left alone. The scope (name, version, schema URL)
-stays upstream's.
+instrument of the same name is left alone. The scope name and version stay
+upstream's; the schema URL is 1.45.0, because every instrument is rewritten
+(SV-D11, task SM14).
 
 The rewrite never raises into the SDK's collection: an observation it cannot
 rewrite is passed on unchanged, warned once per metric and exception type.
@@ -27,6 +28,7 @@ from opentelemetry import metrics
 from opentelemetry.metrics import CallbackOptions, Observation
 
 from staffops_otel_helper._diag import warn_once_per_process
+from staffops_otel_helper._scope import SCHEMA_URL as _SCHEMA_URL
 
 _log = logging.getLogger("staffops_otel_helper.instrumentation")
 
@@ -241,7 +243,9 @@ class RenamingMeterProvider(metrics.MeterProvider):
     def get_meter(self, name: str, version: str | None = None, schema_url: str | None = None,
                   attributes: Any = None) -> Any:
         provider = self._provider if self._provider is not None else metrics.get_meter_provider()
-        return _RenamingMeter(provider.get_meter(name, version, schema_url, attributes))
+        # Every instrument of this meter is rewritten to v1.45, so it declares 1.45.0 (SV-D11 M3; SM14),
+        # not upstream's 1.11.0. The name and the version stay upstream's.
+        return _RenamingMeter(provider.get_meter(name, version, _SCHEMA_URL, attributes))
 
 
 def _names(key: str) -> tuple[str, ...]:

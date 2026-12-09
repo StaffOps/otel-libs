@@ -202,7 +202,7 @@ type codeHolderKey struct{}
 // once per config: a second call adds a second set of middleware (two spans
 // per call).
 func Instrument(cfg *aws.Config) {
-	awsotel.AppendMiddlewares(&cfg.APIOptions, awsotel.WithTracerProvider(errorSanitizingProvider{TracerProvider: otel.GetTracerProvider(), legacy: legacyKeysFromEnv(), rpc: rpcModeFromEnv()}))
+	awsotel.AppendMiddlewares(&cfg.APIOptions, awsotel.WithTracerProvider(errorSanitizingProvider{TracerProvider: rescopedTracerProvider{otel.GetTracerProvider()}, legacy: legacyKeysFromEnv(), rpc: rpcModeFromEnv()}))
 	cfg.APIOptions = append(cfg.APIOptions, errorCodeMiddleware, serverAddressMiddleware)
 }
 

@@ -19,7 +19,7 @@
  *   open (nodejs/HOW-TO.md, "SQL").
  */
 import { context, SpanStatusCode, trace, ValueType, type Attributes, type Histogram, type Meter, type MeterProvider, type MetricOptions, type Span, type TracerProvider } from '@opentelemetry/api';
-import { reportOnce } from '@staffops/otel-helper/internal/contrib';
+import { reportOnce, SQL_SCOPE } from '@staffops/otel-helper/internal/contrib';
 import { ATTR_DB_SYSTEM_NAME, errorTypeOf, facade, SCHEMA_URL } from '@staffops/otel-helper/internal/db';
 import { withSocketAddress } from './address';
 import { startedCall, type QueryCall } from './calls';
@@ -30,7 +30,7 @@ import { mysql2PendingError, mysqlStatusCode, pgExceptionType, pgStatusCode } fr
 
 export const OPERATION_DURATION = 'db.client.operation.duration';
 /** The scope of the instruments this package owns (SV-D11). */
-export const SCOPE = 'StaffOps.OtelHelper.Sql';
+export const SCOPE = SQL_SCOPE;
 
 /** As instrumentation-pg creates it (a test compares the two). */
 const DURATION_OPTIONS: MetricOptions = {

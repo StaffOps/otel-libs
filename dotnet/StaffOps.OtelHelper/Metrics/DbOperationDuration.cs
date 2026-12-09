@@ -130,7 +130,8 @@ namespace StaffOps.OtelHelper.Metrics
         {
             _now = now;
             _recordInContext = state => Record((Activity)state!);
-            _meter = new Meter(MeterName, typeof(DbOperationDuration).Assembly.GetName().Version?.ToString());
+            // The package version and semantic conventions 1.45.0 (specs/semconv-v1.45 SV-D11, task SM14).
+            _meter = new Meter(new MeterOptions(MeterName) { Version = HelperVersion.Value, TelemetrySchemaUrl = ResourceSetup.SchemaUrl });
             _histogram = _meter.CreateHistogram<double>(
                 InstrumentName,
                 unit: "s",

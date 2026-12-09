@@ -155,14 +155,17 @@ func replyCode(description string) string {
 func Instrument(client redis.UniversalClient) error {
 	o := &owner{cluster: isCluster(client)}
 	if err := redisotel.InstrumentTracing(client,
-		redisotel.WithTracerProvider(sanitizingProvider{TracerProvider: recordingProvider(otel.GetTracerProvider(), o), legacyKeys: legacyKeysEnabled(), client: o}),
+		redisotel.WithTracerProvider(sanitizingProvider{TracerProvider: recordingProvider(rescopedTracerProvider{otel.GetTracerProvider()}, o), legacyKeys: legacyKeysEnabled(), client: o}),
 		redisotel.WithDBStatement(false),
 		redisotel.WithAttributes(dbSystemName),
 	); err != nil {
 		return err
 	}
 	addCallHook(client, o)
-	if err := redisotel.InstrumentMetrics(client, redisotel.WithSemConvCompliantMetrics(true)); err != nil {
+	// The pool metrics under the helper's scope too (SV-D11): redisotel would use
+	// the global provider under its own name.
+	if err := redisotel.InstrumentMetrics(client, redisotel.WithSemConvCompliantMetrics(true),
+		redisotel.WithMeterProvider(rescopedMeterProvider{otel.GetMeterProvider()})); err != nil {
 		return fmt.Errorf("otelredis: pool metrics (tracing is installed): %w", err)
 	}
 	return nil

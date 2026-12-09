@@ -19,6 +19,9 @@ setup({ instrumentations: [redisInstrumentation()] }); // or redisInstrumentatio
 const { createClient } = require('redis'); // after setup()
 ```
 
+- Scope (task SM14): node-redis and ioredis spans are under
+  `StaffOps.OtelHelper.Redis` with this package's version (before:
+  `@opentelemetry/instrumentation-redis`, `-ioredis`), the name Go and Python use.
 - Spans are named by the command, uppercased (`SET`; connection spans
   `connect`), with `db.system.name=redis` (and, until 1.0, the legacy
   `db.system`, and the legacy `db.statement` = `db.query.text` in the same

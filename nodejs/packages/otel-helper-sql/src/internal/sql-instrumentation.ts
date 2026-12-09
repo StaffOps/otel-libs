@@ -11,8 +11,8 @@ import * as path from 'node:path';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import type * as Mysql2 from '@opentelemetry/instrumentation-mysql2';
 import type * as Pg from '@opentelemetry/instrumentation-pg';
-import { contribRegistry } from '@staffops/otel-helper/internal/contrib';
-import { legacyKeysMode } from '@staffops/otel-helper/internal/db';
+import { contribRegistry, SQL_SCOPE } from '@staffops/otel-helper/internal/contrib';
+import { legacyKeysMode, SCHEMA_URL } from '@staffops/otel-helper/internal/db';
 import { watchMysql2Connections } from './address';
 import { ownDuration } from './duration';
 import { instrumentationLoadError, LIBRARIES, type Library } from './libraries';
@@ -91,6 +91,10 @@ function build(library: Library): Instrumentation {
 export const registry = contribRegistry<Library>({
   name: NAME,
   version: VERSION,
+  // Every span and meter under StaffOps.OtelHelper.*; dbMeterProvider rewrites every synchronous
+  // instrument, so the meters declare semconv 1.45.0 (specs/semconv-v1.45 SV-D11).
+  scope: SQL_SCOPE,
+  meterSchemaUrl: SCHEMA_URL,
   libraries: LIBRARIES,
   contrib: CONTRIB,
   packages: { pg: ['pg'], mysql2: ['mysql2'] },

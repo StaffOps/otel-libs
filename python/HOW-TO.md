@@ -820,6 +820,12 @@ setup_telemetry()
 | `staffops_otel_helper.ext.redis.instrument_redis()` | redis-py | same |
 | `staffops_otel_helper.ext.aws.instrument_aws()` | botocore (S3, SQS, DynamoDB, …) | same |
 
+- Scope (task SM14): everything these functions instrument is under
+  `StaffOps.OtelHelper.Sql`, `.Redis` or `.AWS` with this distribution's
+  version, not contrib's names; a dashboard query moves with it:
+  `sum by (db_system_name) (rate(db_client_operation_duration_seconds_count{otel_scope_name="StaffOps.OtelHelper.Sql"}[5m]))`.
+  Telling a SQLAlchemy span from a raw driver's span by scope is no longer
+  possible; use the span itself (its parent, its `db.query.summary`).
 - `False` means the installed contrib refused the installed library version.
   One warning on the `staffops_otel_helper` logger names the instrumentor, the contrib
   version, the installed version and the supported range (also when
@@ -920,7 +926,9 @@ setup_telemetry()
 - **`db.client.operation.duration` (task A54):** contrib sqlalchemy records
   only the pool metric; the helper records the
   semconv operation duration (histogram, seconds, buckets `0.001 0.005 0.01
-  0.05 0.1 0.5 1 5 10`, scope `staffops_otel_helper.ext.sql`) once per
+  0.05 0.1 0.5 1 5 10`, scope `StaffOps.OtelHelper.Sql` with this
+  distribution's version and schema URL 1.45.0 — `staffops_otel_helper.ext.sql`
+  before task SM14) once per
   statement of an engine traced through `instrument_sql()` (or the `SQL`
   path), **sampled or not**, from its own SQLAlchemy listeners. Attributes
   come from the connection: `db.system.name` (semconv value, so SQL Server is
@@ -1167,7 +1175,8 @@ busy port (A29).
 `setup_telemetry()` runs contrib's `SystemMetricsInstrumentor` (psutil) through a
 wrapper that creates its metrics with the semantic conventions v1.45 names,
 units and attribute keys (2026-12-09, specs/semconv-v1.45 SV-D13). The scope
-stays contrib's, schema URL `1.11.0` included.
+name and version stay contrib's; the schema URL is `1.45.0` (contrib asks for
+`1.11.0`; task SM14), because every instrument of that meter is rewritten.
 
 | contrib name (unit) | Name now (unit) |
 |---|---|
