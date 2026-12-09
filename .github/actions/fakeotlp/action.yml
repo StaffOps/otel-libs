@@ -21,9 +21,24 @@ runs:
         # Host network: 127.0.0.2/127.0.0.3/[::1] are loopback addresses on the runner.
         # Runs as nobody; the binary carries cap_net_bind_service for 80/443.
         # Default listen addresses = the case addresses (testing/README.md).
-        docker run -d --name fakeotlp --network host otel-libs/fakeotlp:ci
-        for _ in $(seq 30); do curl -sf http://127.0.0.2:8888/requests >/dev/null && break; sleep 1; done
-        curl -sf http://127.0.0.2:8888/requests >/dev/null || { docker logs fakeotlp; exit 1; }
+        # A port of a case address was sometimes still taken on a fresh runner ("bind: address
+        # already in use" on 127.0.0.2:443, twice on 2026-12-08/09): name the holder, then retry.
+        up=false
+        for attempt in 1 2 3; do
+          docker rm -f fakeotlp >/dev/null 2>&1 || true
+          docker run -d --name fakeotlp --network host otel-libs/fakeotlp:ci >/dev/null
+          for _ in $(seq 30); do
+            curl -sf http://127.0.0.2:8888/requests >/dev/null && { up=true; break; }
+            [ "$(docker inspect -f '{{.State.Running}}' fakeotlp 2>/dev/null)" = true ] || break
+            sleep 1
+          done
+          "$up" && break
+          docker logs fakeotlp
+          echo "::warning::fake OTLP receiver did not start (attempt $attempt); listeners on its ports:"
+          sudo ss -ltnp | grep -E ':(80|443|4317|4318|14317|14318|8888|24318)\b' || true
+          sleep 10
+        done
+        "$up" || exit 1
         # IPv6 loopback is required: PARITY_REQUIRE_FAKEOTLP turns a missing one into failures, not skips.
         if ! curl -sfg -X POST 'http://[::1]:24318/probe' >/dev/null; then
           docker logs fakeotlp
