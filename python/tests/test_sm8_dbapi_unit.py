@@ -350,12 +350,22 @@ def test_rejected_row_values_are_known_by_the_drivers_functions():
         (((asyncmy, "execute"), ("asyncmy.protocol", "_parse_row"), convert), ANSWERED),
         (((asyncmy, "executemany"), ("asyncmy.protocol", "_parse_row"), convert), INCOMPLETE),
         (((asyncmy, "_do_get_result"), (asyncmy, "_show_warnings")), None),
+        # asyncmy 0.3.0: the compiled row parsers, by Cython's qualified name too.
+        (((asyncmy, "execute"), ("asyncmy.connection", "_execute_text_cursor"),
+          ("asyncmy.protocol", "asyncmy.protocol.parse_rows_from_buffer"),
+          ("asyncmy.protocol", "asyncmy.protocol._parse_row_compiled"), convert), ANSWERED),
+        (((asyncmy, "executemany"), (asyncmy, "execute"), ("asyncmy.protocol", "_parse_row_compiled"), convert),
+         INCOMPLETE),
+        (((asyncmy, "execute"), ("asyncmy.protocol", "_parse_row_compiled_dict"), convert), ANSWERED),
+        (((asyncmy, "execute"), ("asyncmy.protocol", "_parse_binary_row_compiled"), convert), ANSWERED),
+        (((asyncmy, "execute"), ("asyncmy.protocol", "asyncmy.protocol.parse_rows_from_buffer"), convert), None),
         ((("asyncpg.prepared_stmt", "fetch"), decode), ANSWERED),
         ((("asyncpg.protocol.protocol", "encode"),), None),  # a parameter
     ):
         assert rejected_row_value(_raised_through(*frames)) == expected, frames
     assert rejected_row_value(_raised_through(("asyncmy.connection", qualified), convert)) == ANSWERED, "Cython's name"
-    for where in (("aiomysql.cursors", "_do_get_result"), ("asyncmy.protocol", "_parse_row"), decode, fetch):
+    for where in (("aiomysql.cursors", "_do_get_result"), ("asyncmy.protocol", "_parse_row"), decode, fetch,
+                  ("asyncmy.protocol", "_parse_row_compiled"), ("asyncmy.protocol", "_parse_binary_row_compiled")):
         for error in (ConnectionResetError(104, "reset"), EOFError(), OperationalError(2013, "lost")):
             assert rejected_row_value(_raised_through(where, error=error)) is None, (where, error)
     assert rejected_row_value(KeyboardInterrupt()) is None and rejected_row_value(None) is None

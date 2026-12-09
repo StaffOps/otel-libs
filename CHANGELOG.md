@@ -5146,6 +5146,11 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Fixed
 
+- **Python: a row value rejected by an asyncmy 0.3.0 converter stays out of
+  telemetry (2026-12-09).** asyncmy 0.3.0, released that day, converts rows in
+  new compiled parsers, which the row-value rule did not know, so a value that
+  a converter rejected was written into the failure record. They are now
+  covered; asyncmy 0.2.x is unchanged.
 - **Python: URL redaction in error texts takes linear time (2026-12-08).** A
   status description, exception message or stacktrace with many `?` and no
   `=` took quadratic time in `redact_text` (60 kB: more than 10 seconds). The

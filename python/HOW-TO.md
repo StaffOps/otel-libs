@@ -1041,7 +1041,9 @@ README. What is particular to drivers:
   earlier statement. The same holds through SQLAlchemy over these two and over
   `psycopg_async`, aiomysql, asyncmy and asyncpg, which also convert inside
   `execute`. With any other driver a value rejected inside `execute` is a failed
-  statement, and the text of its exception is in the record.
+  statement, and the text of its exception is in the record. *(2026-12-09)*
+  asyncmy 0.3.0 converts rows in new compiled parsers; the rule covers them, and
+  0.2.x as before.
 - **A parameter the driver cannot convert** is a failure (ERROR, `_OTHER`, one
   record): the call did not run. The text of the exception goes to the log record,
   so an encoder or dumper of yours that quotes the value in its error writes the

@@ -6,7 +6,7 @@ asyncpg convert rows inside ``execute`` (``fetch``); SQLAlchemy's
 ``psycopg_async`` adapter fetches all rows inside its ``execute``. An exception
 that left one of those functions is known by the function in its traceback.
 Checked with PyMySQL 1.0.2 / 1.2.4, mysqlclient 2.1.1 / 2.3.2, psycopg 3.1.18 /
-3.3.10, aiomysql 0.2.0 / 0.3.2, asyncmy 0.2.9 / 0.2.18 and asyncpg 0.29.0 /
+3.3.10, aiomysql 0.2.0 / 0.3.2, asyncmy 0.2.9 / 0.2.18 / 0.3.0 and asyncpg 0.29.0 /
 0.32.0; check them when a driver is raised. The rule is shared by the raw
 drivers (:mod:`_dbapi`), the SQLAlchemy path and Redis (:mod:`_db_status`).
 """
@@ -39,6 +39,11 @@ _READ_AND_CONVERT = frozenset({
     ("asyncmy.connection", "_read_row_from_packet"),
     ("asyncmy.protocol", "_parse_row"),
     ("asyncmy.protocol", "_parse_binary_row"),
+    # asyncmy 0.3.0 (2026-12-09) converts in compiled row parsers, reached from parse_rows_from_buffer,
+    # the buffered fast path of Connection._execute_text_cursor and the prepared-statement path.
+    ("asyncmy.protocol", "_parse_row_compiled"),
+    ("asyncmy.protocol", "_parse_row_compiled_dict"),
+    ("asyncmy.protocol", "_parse_binary_row_compiled"),
     ("asyncpg.protocol.protocol", "decode"),
 })
 # redis-py 5.0.0 to 8.2.0 reads the reply, decodes it and calls the response callback in these functions,
