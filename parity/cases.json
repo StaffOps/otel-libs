@@ -11726,6 +11726,866 @@
         "dotnet": "pass",
         "nodejs": "pass"
       }
+    },
+    {
+      "id": "scope_filter.on_exact_name",
+      "kind": "scope_filter",
+      "requirement": "SF3/SF2",
+      "note": "Exact name: the library tracer is disabled, its child and the injected traceparent point at the parent (SF-D8).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "parity.lib"
+        ]
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.off_library_span_recorded",
+      "kind": "scope_filter",
+      "requirement": "SF9",
+      "note": "SF-D8 off_* twin: the same input as its on_* case, no option (SFT3, 2026-12-10). Twin of scope_filter.on_exact_name.",
+      "env": {},
+      "code": {},
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "scope_filter.on_glob_star",
+      "kind": "scope_filter",
+      "requirement": "SF2",
+      "note": "Glob '*' (contract D1 grammar); lib.* cannot match parity.app (SF-D8).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "lib.*"
+        ]
+      },
+      "input": {
+        "scope": "lib.parity"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.off_glob_star",
+      "kind": "scope_filter",
+      "requirement": "SF9",
+      "note": "SF-D8 off_* twin: the same input as its on_* case, no option (SFT3, 2026-12-10). Twin of scope_filter.on_glob_star.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scope": "lib.parity"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "scope_filter.on_glob_star_crosses_slash",
+      "kind": "scope_filter",
+      "requirement": "SF2",
+      "note": "'*' crosses '/' and '.' (SF-D4).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "a*c"
+        ]
+      },
+      "input": {
+        "scope": "a/b.c"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.off_glob_star_crosses_slash",
+      "kind": "scope_filter",
+      "requirement": "SF9",
+      "note": "SF-D8 off_* twin: the same input as its on_* case, no option (SFT3, 2026-12-10). Twin of scope_filter.on_glob_star_crosses_slash.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scope": "a/b.c"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "scope_filter.on_glob_question_mark",
+      "kind": "scope_filter",
+      "requirement": "SF2",
+      "note": "'?' is exactly one character (SF-D4).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "parity.li?"
+        ]
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.off_glob_question_mark",
+      "kind": "scope_filter",
+      "requirement": "SF9",
+      "note": "SF-D8 off_* twin: the same input as its on_* case, no option (SFT3, 2026-12-10). Twin of scope_filter.on_glob_question_mark.",
+      "env": {},
+      "code": {},
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "scope_filter.anchored_prefix_kept",
+      "kind": "scope_filter",
+      "requirement": "SF2",
+      "note": "No match: a pattern is anchored at the end, so the library span stays recorded (SF-D4).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "parity.li"
+        ]
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.anchored_suffix_kept",
+      "kind": "scope_filter",
+      "requirement": "SF2",
+      "note": "No match: a pattern is anchored at the start, so the library span stays recorded (SF-D4).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "arity.lib"
+        ]
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.case_mismatch_kept",
+      "kind": "scope_filter",
+      "requirement": "SF2",
+      "note": "Go, Python, Node.js match case-sensitively: 'Parity.Lib' leaves parity.lib recorded. .NET matches case-insensitively (SF-D4): accepted difference, parity/README.md.",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "Parity.Lib"
+        ]
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "skip:dotnet-case-insensitive",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.case_mismatch_disabled_dotnet",
+      "kind": "scope_filter",
+      "requirement": "SF2",
+      "note": ".NET matches case-insensitively (OrdinalIgnoreCase, as the SDK subscribes sources; SF-D4): 'Parity.Lib' disables parity.lib. Go, Python, Node.js are case-sensitive: accepted difference, parity/README.md. The helper passes parity.lib to AddSource, so the SF7 letter-case warning fires once (SF-D8 substring).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "Parity.Lib"
+        ]
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent",
+        "warning_count": {
+          "matches only when letter case is ignored": 1
+        }
+      },
+      "status": {
+        "go": "skip:case-sensitive-languages",
+        "python": "skip:case-sensitive-languages",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "skip:case-sensitive-languages"
+      }
+    },
+    {
+      "id": "scope_filter.on_tracer_obtained_before_setup",
+      "kind": "scope_filter",
+      "requirement": "SF3",
+      "note": "A library tracer obtained before setup is disabled too (SF-D6).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "parity.lib"
+        ]
+      },
+      "input": {
+        "obtain": "before_setup"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.off_tracer_obtained_before_setup",
+      "kind": "scope_filter",
+      "requirement": "SF9",
+      "note": "SF-D8 off_* twin: the same input as its on_* case, no option (SFT3, 2026-12-10). Twin of scope_filter.on_tracer_obtained_before_setup.",
+      "env": {},
+      "code": {},
+      "input": {
+        "obtain": "before_setup"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "scope_filter.on_remote_parent",
+      "kind": "scope_filter",
+      "requirement": "SF3",
+      "note": "Under a remote parent the child and the injected traceparent point at the remote span (SF3).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "parity.lib"
+        ]
+      },
+      "input": {
+        "parent": "remote"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child"
+        ],
+        "child_parent": "remote",
+        "injected_parent": "remote"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.off_remote_parent",
+      "kind": "scope_filter",
+      "requirement": "SF9",
+      "note": "SF-D8 off_* twin: the same input as its on_* case, no option (SFT3, 2026-12-10). Twin of scope_filter.on_remote_parent.",
+      "env": {},
+      "code": {},
+      "input": {
+        "parent": "remote"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "scope_filter.on_no_parent",
+      "kind": "scope_filter",
+      "requirement": "SF3",
+      "note": "Without a parent the disabled span carries an invalid context: the child is a root, nothing is injected (SF3).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "parity.lib"
+        ]
+      },
+      "input": {
+        "parent": "none"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child"
+        ],
+        "child_parent": "root",
+        "injected_parent": "root"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.off_no_parent",
+      "kind": "scope_filter",
+      "requirement": "SF9",
+      "note": "SF-D8 off_* twin: the same input as its on_* case, no option (SFT3, 2026-12-10). Twin of scope_filter.on_no_parent.",
+      "env": {},
+      "code": {},
+      "input": {
+        "parent": "none"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "scope_filter.on_explicit_context",
+      "kind": "scope_filter",
+      "requirement": "SF3",
+      "note": "The parent context passed explicitly while the current context is empty (SF3).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "parity.lib"
+        ]
+      },
+      "input": {
+        "explicit_context": true
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent"
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.off_explicit_context",
+      "kind": "scope_filter",
+      "requirement": "SF9",
+      "note": "SF-D8 off_* twin: the same input as its on_* case, no option (SFT3, 2026-12-10). Twin of scope_filter.on_explicit_context.",
+      "env": {},
+      "code": {},
+      "input": {
+        "explicit_context": true
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library"
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "scope_filter.on_meter_unaffected",
+      "kind": "scope_filter",
+      "requirement": "SF4",
+      "note": "Traces only: a meter of the disabled scope still collects (SF-D7).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "parity.lib"
+        ]
+      },
+      "input": {
+        "library_meter": true
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent",
+        "metric_names": [
+          "parity.lib.calls"
+        ]
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.off_meter_unaffected",
+      "kind": "scope_filter",
+      "requirement": "SF9",
+      "note": "SF-D8 off_* twin: the same input as its on_* case, no option (SFT3, 2026-12-10). Twin of scope_filter.on_meter_unaffected.",
+      "env": {},
+      "code": {},
+      "input": {
+        "library_meter": true
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library",
+        "metric_names": [
+          "parity.lib.calls"
+        ]
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "scope_filter.blank_items_ignored",
+      "kind": "scope_filter",
+      "requirement": "SF5",
+      "note": "Blank items are ignored (D1 list-item rules); the rest applies, no error.",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "",
+          "  ",
+          "parity.lib"
+        ]
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent",
+        "error": {
+          "absent": true
+        }
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.info_line",
+      "kind": "scope_filter",
+      "requirement": "SF7",
+      "note": "One INFO line names the patterns (SF-D9 substring 'disabled tracers:').",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "parity.lib"
+        ]
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-parent"
+        ],
+        "child_parent": "parent",
+        "injected_parent": "parent",
+        "helper_log": {
+          "regex": "disabled tracers:"
+        }
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.star_only",
+      "kind": "scope_filter",
+      "requirement": "SF7/SF10",
+      "note": "'*' disables every tracer but the protected ones, parity.app included; warned twice (SF-D8). The .NET source warnings use their own substrings and do not change these counts.",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "*"
+        ]
+      },
+      "expect": {
+        "span_names": [],
+        "child_parent": "not_recorded",
+        "injected_parent": "root",
+        "warning_count": {
+          "disables every tracer": 1,
+          "helper scope stays enabled": 1
+        }
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.helper_scope_protected",
+      "kind": "scope_filter",
+      "requirement": "SF10",
+      "note": "A tracer named StaffOps.OtelHelper.* is never disabled; the pattern is warned at setup (SF-D11).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "StaffOps.OtelHelper.*"
+        ]
+      },
+      "input": {
+        "scope": "StaffOps.OtelHelper.Parity"
+      },
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library",
+        "warning_count": {
+          "helper scope stays enabled": 1
+        }
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.python_tracer_configurator_warned",
+      "kind": "resolve",
+      "requirement": "SF6",
+      "note": "Python warns once that OTEL_PYTHON_TRACER_CONFIGURATOR is not honored (SF-D3); the variable exists only in Python: accepted difference skip:python-only-variable, parity/README.md.",
+      "env": {
+        "OTEL_PYTHON_TRACER_CONFIGURATOR": "x"
+      },
+      "code": {},
+      "expect": {
+        "warning_count": {
+          "OTEL_PYTHON_TRACER_CONFIGURATOR is not honored": 1
+        }
+      },
+      "status": {
+        "go": "skip:python-only-variable",
+        "python": "xfail:SFT5",
+        "dotnet": "skip:python-only-variable",
+        "nodejs": "skip:python-only-variable"
+      }
+    },
+    {
+      "id": "scope_filter.traces_disabled_silent",
+      "kind": "resolve",
+      "requirement": "SF4",
+      "note": "With traces disabled the option is accepted and silent: no error, no INFO line (SF4).",
+      "env": {
+        "OTEL_HELPER_DISABLED_SIGNALS": "traces"
+      },
+      "code": {
+        "disabled_tracers": [
+          "parity.lib"
+        ]
+      },
+      "expect": {
+        "error": {
+          "absent": true
+        },
+        "helper_log": {
+          "not_contains": "disabled tracers:"
+        }
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.empty_list_no_effect",
+      "kind": "scope_filter",
+      "requirement": "SF1",
+      "note": "An explicitly empty list behaves as no option: the library span recorded, no INFO line (SF1; review fix 2026-12-10).",
+      "env": {},
+      "code": {
+        "disabled_tracers": []
+      },
+      "input": {},
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library",
+        "helper_log": {
+          "not_contains": "disabled tracers:"
+        }
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.blank_only_no_effect",
+      "kind": "scope_filter",
+      "requirement": "SF1/SF5",
+      "note": "Only blank items: no usable item, so no option (SF1, D1 list-item rules; review fix 2026-12-10).",
+      "env": {},
+      "code": {
+        "disabled_tracers": [
+          "",
+          "  "
+        ]
+      },
+      "input": {},
+      "expect": {
+        "span_names": [
+          "parity-child",
+          "parity-library",
+          "parity-parent"
+        ],
+        "child_parent": "library",
+        "injected_parent": "library",
+        "helper_log": {
+          "not_contains": "disabled tracers:"
+        }
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
+    },
+    {
+      "id": "scope_filter.traces_disabled_star_silent",
+      "kind": "resolve",
+      "requirement": "SF4",
+      "note": "With traces disabled, ['*'] is accepted and writes no SF7 warning (SF4; review fix 2026-12-10).",
+      "env": {
+        "OTEL_HELPER_DISABLED_SIGNALS": "traces"
+      },
+      "code": {
+        "disabled_tracers": [
+          "*"
+        ]
+      },
+      "expect": {
+        "error": {
+          "absent": true
+        },
+        "helper_log": {
+          "all": [
+            {
+              "not_contains": "disables every tracer"
+            },
+            {
+              "not_contains": "helper scope stays enabled"
+            }
+          ]
+        }
+      },
+      "status": {
+        "go": "xfail:SFT4",
+        "python": "xfail:SFT5",
+        "dotnet": "xfail:SFT7",
+        "nodejs": "xfail:SFT6"
+      }
     }
   ]
 }

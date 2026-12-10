@@ -39,6 +39,8 @@ var snapshotSchema = map[string][]string{
 	"metrics_scrape":   {"scrape", "scrape_status"},
 	"metrics_listener": {"listener_statuses"},
 	"fork":             {"instance_ids", "instance_ids_distinct"},
+	// scope_filter: design SF-D8 of specs/scope-filter (SFT3, 2026-12-10).
+	"scope_filter": {"span_names", "child_parent", "injected_parent", "metric_names"},
 }
 
 // listenerRequestRe is one metrics_listener request: "METHOD /path".
@@ -51,6 +53,93 @@ var inputSchema = map[string][]string{
 	"grpc_server":      {"method"},
 	"metrics_listener": {"requests", "connect_host"},
 	"logging":          {"attributes", "in_span"},
+	"scope_filter":     {"scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter"},
+}
+
+// scope_filter value sets (SF-D8). An expectation outside them, or an unsorted
+// list, could never match the sorted snapshot and would satisfy an xfail
+// silently, so it is a fixture error.
+var (
+	scopeFilterSpanNames   = []string{"parity-child", "parity-library", "parity-parent"}
+	scopeFilterChildParent = []string{"library", "parent", "remote", "root", "other", "not_recorded"}
+	scopeFilterInjected    = []string{"library", "parent", "remote", "root", "other"}
+	scopeFilterInputEnums  = map[string][]string{"obtain": {"before_setup", "after_setup"}, "parent": {"local", "remote", "none"}}
+)
+
+// sortedStrings reports whether v is a list of strings in strictly ascending
+// order, each in allowed (nil: any string).
+func sortedStrings(v any, allowed []string) bool {
+	list, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	prev := ""
+	for i, e := range list {
+		s, isStr := e.(string)
+		if !isStr || (i > 0 && s <= prev) || (allowed != nil && !contains(allowed, s)) {
+			return false
+		}
+		prev = s
+	}
+	return true
+}
+
+// validateScopeFilter checks the scope_filter input and expect values, and the
+// code key disabled_tracers in any kind (a list of strings).
+func validateScopeFilter(c parityCase) []string {
+	var errs []string
+	if v, ok := c.Code["disabled_tracers"]; ok && !isStringList(v) {
+		errs = append(errs, "code.disabled_tracers must be a list of strings")
+	}
+	if c.Kind != "scope_filter" {
+		return errs
+	}
+	for k, v := range c.Input {
+		switch k {
+		case "scope":
+			if s, ok := v.(string); !ok || s == "" {
+				errs = append(errs, "input.scope must be a non-empty string")
+			}
+		case "obtain", "parent":
+			if s, _ := v.(string); !contains(scopeFilterInputEnums[k], s) {
+				errs = append(errs, fmt.Sprintf("input.%s must be one of %v", k, scopeFilterInputEnums[k]))
+			}
+		case "explicit_context", "subscribe", "library_meter":
+			if _, ok := v.(bool); !ok {
+				errs = append(errs, fmt.Sprintf("input.%s must be a boolean", k))
+			}
+		}
+	}
+	if v, ok := c.Expect["span_names"]; ok && !sortedStrings(v, scopeFilterSpanNames) {
+		errs = append(errs, fmt.Sprintf("expect.span_names must be a sorted list of %v", scopeFilterSpanNames))
+	}
+	if v, ok := c.Expect["metric_names"]; ok {
+		if list, _ := v.([]any); !sortedStrings(v, nil) || len(list) == 0 {
+			errs = append(errs, "expect.metric_names must be a non-empty sorted list of strings")
+		}
+		if lm, _ := c.Input["library_meter"].(bool); !lm {
+			errs = append(errs, "expect.metric_names needs input.library_meter true")
+		}
+	}
+	for k, allowed := range map[string][]string{"child_parent": scopeFilterChildParent, "injected_parent": scopeFilterInjected} {
+		if v, ok := c.Expect[k]; ok {
+			if s, _ := v.(string); !contains(allowed, s) {
+				errs = append(errs, fmt.Sprintf("expect.%s must be one of %v", k, allowed))
+			}
+		}
+	}
+	return errs
+}
+
+// isStringList reports whether v is a list of strings (any order).
+func isStringList(v any) bool {
+	list, ok := v.([]any)
+	for _, e := range list {
+		if _, isStr := e.(string); !isStr {
+			return false
+		}
+	}
+	return ok
 }
 
 var (
@@ -218,6 +307,7 @@ func validateCase(c parityCase) []string {
 			}
 		}
 	}
+	errs = append(errs, validateScopeFilter(c)...)
 	errs = append(errs, checkMatcherDicts("expect", anyMapOf(c.Expect))...)
 	for _, lang := range []string{"go", "python", "dotnet", "nodejs"} {
 		if !validStatus.MatchString(c.Status[lang]) {
@@ -311,6 +401,9 @@ var recordedSkips = map[string]bool{
 	"skip:no-upstream-go-otelhttp-active-requests": true,
 	"skip:no-upstream-go-otlptranslator-tokens":    true,
 	"skip:no-upstream-go-resource-env-merge":       true,
+	// scope-filter SF-D8 (SFT3, 2026-12-10): .NET-only and Python-only behavior.
+	"skip:case-sensitive-languages": true,
+	"skip:python-only-variable":     true,
 }
 
 // taskSkip is a skip naming the task that flips it, of any spec: skip:A19-no-api, skip:SM3.
@@ -370,6 +463,7 @@ func TestParityReleaseGateStatuses(t *testing.T) {
 		"skip:A19-no-api": true, "skip:SM3": true, "skip:MT4-driver": true, "skip:MX5-broker": true, "skip:SFT4-no-api": true,
 		"skip:phase-b": true, "skip:no-rpc-status-yet": true, "skip:pending-SM3": true,
 		"pass": false, "skip:no-prefork-model": false, "skip:go-sdk-logs-env-values": false,
+		"skip:case-sensitive-languages": false, "skip:python-only-variable": false,
 	} {
 		if got := len(pendingAtRelease([]parityCase{{ID: "x", Status: map[string]string{"go": status, "python": "pass"}}})) == 1; got != pending {
 			t.Errorf("%s: pending=%v, want %v", status, got, pending)
@@ -377,6 +471,58 @@ func TestParityReleaseGateStatuses(t *testing.T) {
 		if p := pendingAtRelease([]parityCase{{ID: "x", Status: map[string]string{"go": "pass", "python": status}}}); len(p) != 0 {
 			t.Errorf("%s: another language's status is reported: %v", status, p)
 		}
+	}
+}
+
+// TestParityScopeFilterSchema: the scope_filter kind of design SF-D8 (SF9):
+// malformed input or expect values are fixture errors, never an xfail.
+func TestParityScopeFilterSchema(t *testing.T) {
+	status := map[string]string{"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}
+	raw := map[string]any{"id": 1, "kind": 1, "env": 1, "code": 1, "expect": 1, "status": 1}
+	list := func(s ...string) []any {
+		out := []any{}
+		for _, e := range s {
+			out = append(out, e)
+		}
+		return out
+	}
+	for i, tt := range []struct {
+		code   map[string]any
+		input  map[string]any
+		expect map[string]any
+		valid  bool
+	}{
+		{nil, map[string]any{"scope": "a/b.c", "obtain": "before_setup", "parent": "remote", "explicit_context": true, "subscribe": false, "library_meter": true},
+			map[string]any{"span_names": list("parity-child", "parity-parent"), "child_parent": "not_recorded", "injected_parent": "root", "metric_names": list("parity.lib.calls")}, true},
+		{map[string]any{"disabled_tracers": list("", "x")}, nil, map[string]any{"span_names": list()}, true},
+		{map[string]any{"disabled_tracers": "parity.lib"}, nil, nil, false},
+		{map[string]any{"disabled_tracers": []any{1.0}}, nil, nil, false},
+		{nil, map[string]any{"scope": ""}, nil, false},
+		{nil, map[string]any{"scope": 1.0}, nil, false},
+		{nil, map[string]any{"obtain": "later"}, nil, false},
+		{nil, map[string]any{"parent": "Local"}, nil, false},
+		{nil, map[string]any{"subscribe": "true"}, nil, false},
+		{nil, map[string]any{"scenario": "root"}, nil, false},
+		{nil, nil, map[string]any{"span_names": list("parity-parent", "parity-child")}, false},
+		{nil, nil, map[string]any{"span_names": list("parity-child", "parity-child")}, false},
+		{nil, nil, map[string]any{"span_names": list("parity-libary")}, false},
+		{nil, nil, map[string]any{"span_names": map[string]any{"absent": true}}, false},
+		{nil, nil, map[string]any{"child_parent": "lib"}, false},
+		{nil, nil, map[string]any{"injected_parent": "not_recorded"}, false},
+		{nil, nil, map[string]any{"metric_names": list("parity.lib.calls")}, false},
+		{nil, map[string]any{"library_meter": true}, map[string]any{"metric_names": list("b", "a")}, false},
+		{nil, map[string]any{"library_meter": true}, map[string]any{"metric_names": list()}, false},
+		{nil, nil, map[string]any{"sampled": true}, false},
+	} {
+		c := parityCase{ID: "x", Kind: "scope_filter", Code: tt.code, Input: tt.input, Expect: tt.expect, Status: status, raw: raw}
+		if errs := validateCase(c); (len(errs) == 0) != tt.valid {
+			t.Errorf("row %d: valid=%v, want %v (%v)", i, len(errs) == 0, tt.valid, errs)
+		}
+	}
+	// The code key is checked in every kind.
+	c := parityCase{ID: "x", Kind: "resolve", Code: map[string]any{"disabled_tracers": map[string]any{}}, Status: status, raw: raw}
+	if len(validateCase(c)) == 0 {
+		t.Error("resolve: a disabled_tracers object is accepted")
 	}
 }
 

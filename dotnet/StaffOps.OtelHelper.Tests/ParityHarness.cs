@@ -56,6 +56,8 @@ internal static class ParityHarness
         ["metrics_scrape"] = new[] { "scrape", "scrape_status" },
         ["metrics_listener"] = new[] { "listener_statuses" },
         ["fork"] = new[] { "instance_ids", "instance_ids_distinct" },
+        // scope_filter: design SF-D8 of specs/scope-filter (SFT3, 2026-12-10).
+        ["scope_filter"] = new[] { "span_names", "child_parent", "injected_parent", "metric_names" },
     };
 
     private static readonly Dictionary<string, string[]> InputSchema = new(StringComparer.Ordinal)
@@ -66,6 +68,18 @@ internal static class ParityHarness
         ["grpc_server"] = new[] { "method" },
         ["metrics_listener"] = new[] { "requests", "connect_host" },
         ["logging"] = new[] { "attributes", "in_span" },
+        ["scope_filter"] = new[] { "scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter" },
+    };
+
+    // scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
+    // sorted snapshot and would satisfy an xfail silently, so it is a fixture error (same rules in the four runners).
+    private static readonly string[] SfSpanNames = { "parity-child", "parity-library", "parity-parent" };
+    private static readonly string[] SfChildParent = { "library", "parent", "remote", "root", "other", "not_recorded" };
+    private static readonly string[] SfInjected = { "library", "parent", "remote", "root", "other" };
+    private static readonly Dictionary<string, string[]> SfInputEnums = new(StringComparer.Ordinal)
+    {
+        ["obtain"] = new[] { "before_setup", "after_setup" },
+        ["parent"] = new[] { "local", "remote", "none" },
     };
 
     private static readonly HashSet<string> Signals = new(StringComparer.Ordinal) { "traces", "metrics", "logs" };
@@ -94,6 +108,9 @@ internal static class ParityHarness
         "skip:no-upstream-dotnet-attribute-limit",
         "skip:no-upstream-dotnet-grpc-tls-files",
         "skip:no-upstream-dotnet-http-body-size",
+        // scope-filter SF-D8 (SFT3, 2026-12-10): .NET matches case-insensitively; the variable is Python-only.
+        "skip:dotnet-case-insensitive",
+        "skip:python-only-variable",
     };
 
     /// <summary>The one documented family: Prometheus exporter differences (D-NET15 "other metrics.scrape_*").</summary>
@@ -217,6 +234,7 @@ internal static class ParityHarness
             }
         }
 
+        ValidateScopeFilter(c, kind, expect, errs);
         errs.AddRange(CheckMatchers("expect", expect));
         ValidateStatus(c, errs);
         WalkRegexes(expect, re =>
@@ -287,6 +305,82 @@ internal static class ParityHarness
                 && !(connectHost is JsonValue h && h.TryGetValue<string>(out var hostText) && hostText is "127.0.0.1" or "localhost"))
             {
                 errs.Add("input.connect_host must be \"127.0.0.1\" or \"localhost\"");
+            }
+        }
+    }
+
+    private static bool IsStringList(JsonNode? node) =>
+        node is JsonArray a && a.All(x => x is JsonValue v && v.GetValueKind() == JsonValueKind.String);
+
+    /// <summary>A list of strings in strictly ascending ordinal order, each in <paramref name="allowed"/> (null: any).</summary>
+    private static bool IsSortedStrings(JsonNode? node, string[]? allowed)
+    {
+        if (!IsStringList(node))
+        {
+            return false;
+        }
+
+        var items = node!.AsArray().Select(x => (string)x!).ToList();
+        return items.Zip(items.Skip(1)).All(p => string.CompareOrdinal(p.First, p.Second) < 0)
+            && (allowed is null || items.All(allowed.Contains));
+    }
+
+    /// <summary>The scope_filter input and expect values, and the code key disabled_tracers in any kind.</summary>
+    private static void ValidateScopeFilter(JsonObject c, string kind, JsonObject expect, List<string> errs)
+    {
+        if (c["code"] is JsonObject code && code.ContainsKey("disabled_tracers") && !IsStringList(code["disabled_tracers"]))
+        {
+            errs.Add("code.disabled_tracers must be a list of strings");
+        }
+
+        if (kind != "scope_filter")
+        {
+            return;
+        }
+
+        var input = c["input"] as JsonObject ?? new JsonObject();
+        foreach (var (key, val) in input)
+        {
+            if (key == "scope" && !(val is JsonValue s && s.GetValueKind() == JsonValueKind.String && (string)s! != ""))
+            {
+                errs.Add("input.scope must be a non-empty string");
+            }
+            else if (SfInputEnums.TryGetValue(key, out var allowed)
+                && !(val is JsonValue e && e.GetValueKind() == JsonValueKind.String && allowed.Contains((string)e!)))
+            {
+                errs.Add($"input.{key} must be one of [{string.Join(", ", allowed)}]");
+            }
+            else if (key is "explicit_context" or "subscribe" or "library_meter"
+                && !(val is JsonValue b && b.GetValueKind() is JsonValueKind.True or JsonValueKind.False))
+            {
+                errs.Add($"input.{key} must be a boolean");
+            }
+        }
+
+        if (expect.ContainsKey("span_names") && !IsSortedStrings(expect["span_names"], SfSpanNames))
+        {
+            errs.Add($"expect.span_names must be a sorted list of [{string.Join(", ", SfSpanNames)}]");
+        }
+
+        if (expect.ContainsKey("metric_names"))
+        {
+            if (!IsSortedStrings(expect["metric_names"], null) || expect["metric_names"]!.AsArray().Count == 0)
+            {
+                errs.Add("expect.metric_names must be a non-empty sorted list of strings");
+            }
+
+            if (!(input["library_meter"] is JsonValue lm && lm.GetValueKind() == JsonValueKind.True))
+            {
+                errs.Add("expect.metric_names needs input.library_meter true");
+            }
+        }
+
+        foreach (var (key, allowed) in new[] { ("child_parent", SfChildParent), ("injected_parent", SfInjected) })
+        {
+            if (expect.ContainsKey(key)
+                && !(expect[key] is JsonValue v && v.GetValueKind() == JsonValueKind.String && allowed.Contains((string)v!)))
+            {
+                errs.Add($"expect.{key} must be one of [{string.Join(", ", allowed)}]");
             }
         }
     }

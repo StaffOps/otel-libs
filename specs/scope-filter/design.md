@@ -674,6 +674,31 @@ Cases (status `xfail:SFT4`…`SFT7` per language until its task lands). Every
 
 Case ids carry the `scope_filter.` prefix in the fixture.
 
+> *Clarified 2026-12-10 (SFT3, implementing this decision):*
+> 1. **Until SFT4–SFT7 (owner ruling, 2026-12-10, SFT3 review).** No language has the option yet. Rather than an adapter
+>    error (which would force `skip` statuses and hide the cases), each adapter maps
+>    `disabled_tracers` and, while its language's API is missing, reports a setup
+>    `error` naming the task (Node.js: the helper's own unknown-option error). Every
+>    case with the key is therefore a strict `xfail:SFT<n>` behavior mismatch, the
+>    negative controls (`anchored_*`, `case_mismatch_kept`) included; Python and .NET
+>    forward the key by member lookup as soon as it exists, Go's SFT4 replaces a stub.
+> 2. **Twins.** `on_meter_unaffected` has its `off_meter_unaffected` twin (the rule
+>    above); `on_exact_name`'s twin is `off_library_span_recorded`. `on_meter_unaffected`
+>    also asserts the spans, so an ignored option cannot pass it.
+> 3. **`case_mismatch`** is the two cases `case_mismatch_kept` (.NET
+>    `skip:dotnet-case-insensitive`) and `case_mismatch_disabled_dotnet` (Go, Python,
+>    Node.js `skip:case-sensitive-languages`).
+> 4. **`parent`** in the evaluation order is tested only when `parity-parent`'s span
+>    context is valid (under `["*"]` it is not), so an invalid id always reads `root`.
+> 5. **Context.** Go context is always explicit, so `explicit_context` changes nothing
+>    there; .NET has no ambient remote context, so a `remote` parent is passed explicitly.
+> 6. *Review fixes, 2026-12-10:* cases `empty_list_no_effect` (`[]`), `blank_only_no_effect`
+>    (`["", "  "]`) and `traces_disabled_star_silent` (`["*"]` with traces off) added;
+>    `case_mismatch_disabled_dotnet` also asserts the .NET letter-case warning once.
+> 7. **Go span reader.** `SDKTracerProvider()` does not exist before SFT4: the driver
+>    uses a stub, `paritySDKTracerProvider()`, that type-asserts the global; SFT4 replaces
+>    its body. Seams of the four drivers: `parity/README.md`.
+
 **Justification.** The fixture is the parity contract (ADR-008); the lab's
 three-part test maps onto `off_*`, `on_*` and `injected_parent`. Defaulting
 `subscribe` to `true` makes the .NET `on_*` cases fail without the

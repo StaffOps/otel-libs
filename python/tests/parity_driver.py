@@ -14,6 +14,7 @@ wire. Matching against ``expect`` happens in the parent.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import os
@@ -81,6 +82,10 @@ class UnsupportedCodeKey(Exception):
     """A fixture `code` key this adapter cannot map to the helper's API."""
 
 
+class PendingCodeKey(Exception):
+    """A fixture `code` key whose helper API does not exist yet (reported as a setup error, scope-filter SFT3)."""
+
+
 def _options(code: dict):
     from staffops_otel_helper import DeploymentEnvironment, TelemetryOptions
 
@@ -91,6 +96,7 @@ def _options(code: dict):
               "disabled_signals", "prometheus_metrics_port", "http_opt_in_metrics"}
     kwargs = {}
     unsupported = []
+    pending = ""
     for key, value in sorted(code.items()):
         if key in direct:
             kwargs[key] = value
@@ -99,10 +105,21 @@ def _options(code: dict):
             kwargs["environment"] = DeploymentEnvironment(value) if value in known else value
         elif key == "debug":
             kwargs["debug_level"] = bool(value)
+        elif key == "disabled_tracers":
+            if not (isinstance(value, list) and all(isinstance(x, str) for x in value)):
+                unsupported.append(key)
+            elif "disabled_tracers" not in {f.name for f in dataclasses.fields(TelemetryOptions)}:
+                # Forwarded as soon as SFT5 adds the field; until then a setup error naming the task, so a case
+                # with the key is a behavior mismatch (strict xfail:SFT5), never a silently ignored option.
+                pending = "disabled_tracers: TelemetryOptions has no disabled_tracers field yet (task SFT5 of specs/scope-filter)"
+            else:
+                kwargs["disabled_tracers"] = list(value)
         else:
             unsupported.append(key)
     if unsupported:
         raise UnsupportedCodeKey(", ".join(unsupported))
+    if pending:
+        raise PendingCodeKey(pending)
     return TelemetryOptions(**kwargs)
 
 
@@ -110,7 +127,11 @@ def _setup(case: dict) -> tuple[object | None, dict]:
     from staffops_otel_helper import setup_telemetry
 
     snap: dict = {}
-    options = _options(case.get("code") or {})
+    try:
+        options = _options(case.get("code") or {})
+    except PendingCodeKey as exc:
+        snap["error"] = str(exc)
+        return None, snap
     try:
         return setup_telemetry(options), snap
     except Exception as exc:  # noqa: BLE001 - the error IS the observation
@@ -676,6 +697,123 @@ def kind_fork(case: dict) -> dict:
     return snap
 
 
+# ── scope_filter (design SF-D8 of specs/scope-filter, task SFT3, 2026-12-10) ──
+# Seams (parity/README.md): spans through an in-memory exporter added to the installed TracerProvider after
+# setup (the sampler/http_server seam; SF-D6.b keeps the helper's SDK provider as the global); the library
+# meter through an InMemoryMetricReader appended to the metric_readers of the SDK MeterProvider the helper
+# builds (MeterProvider.__init__ wrapped in this process only, only for cases with library_meter).
+_SF_REMOTE_TRACE_ID = 0x4BF92F3577B34DA6A3CE929D0E0E4736  # the logging kind's fixed ids
+_SF_REMOTE_SPAN_ID = 0x00F067AA0BA902B7
+
+
+def _add_metric_reader():
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    reader = InMemoryMetricReader()
+    reader.parity_attached = False  # set when the helper's MeterProvider took it
+    original = MeterProvider.__init__
+
+    def init(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        MeterProvider.__init__ = original  # only the helper's provider, built once per setup
+        reader.parity_attached = True
+        if args:
+            args = (tuple(args[0]) + (reader,),) + args[1:]
+        else:
+            kwargs["metric_readers"] = tuple(kwargs.get("metric_readers") or ()) + (reader,)
+        original(self, *args, **kwargs)
+
+    MeterProvider.__init__ = init
+    return reader
+
+
+def kind_scope_filter(case: dict) -> dict:
+    from opentelemetry import context as otel_context
+    from opentelemetry import metrics, trace
+    from opentelemetry.context import Context
+    from opentelemetry.propagate import inject
+    from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
+
+    inp = case.get("input") or {}
+    scope = inp.get("scope") or "parity.lib"
+    reader = _add_metric_reader() if inp.get("library_meter") else None
+    lib_tracer = trace.get_tracer(scope) if inp.get("obtain") == "before_setup" else None
+    _, snap = _setup(case)
+    if "error" in snap:
+        _flush_and_shutdown()
+        return snap
+    exporter = _record_spans()
+    if lib_tracer is None:
+        lib_tracer = trace.get_tracer(scope)
+    app = trace.get_tracer("parity.app")
+
+    parent = None
+    mode = inp.get("parent", "local")
+    if mode == "local":
+        parent = app.start_span("parity-parent", context=Context())
+        base = trace.set_span_in_context(parent, Context())
+    elif mode == "remote":
+        base = trace.set_span_in_context(NonRecordingSpan(SpanContext(
+            _SF_REMOTE_TRACE_ID, _SF_REMOTE_SPAN_ID, is_remote=True, trace_flags=TraceFlags(TraceFlags.SAMPLED))), Context())
+    else:
+        base = Context()
+    if inp.get("explicit_context"):
+        library = lib_tracer.start_span("parity-library", context=base)  # the current context stays empty
+    else:
+        token = otel_context.attach(base)
+        try:
+            library = lib_tracer.start_span("parity-library")
+        finally:
+            otel_context.detach(token)
+    carrier: dict = {}
+    token = otel_context.attach(trace.set_span_in_context(library, base))
+    try:
+        inject(carrier)
+        app.start_span("parity-child").end()
+    finally:
+        otel_context.detach(token)
+    library.end()
+    if parent is not None:
+        parent.end()
+    if reader is not None:
+        if not reader.parity_attached:
+            return {"adapter_error": "meter reader: the helper built no SDK MeterProvider (the wrapped __init__ never ran)"}
+        metrics.get_meter(scope).create_counter("parity.lib.calls").add(1)
+        data = reader.get_metrics_data()
+        snap["metric_names"] = sorted(m.name for rm in (data.resource_metrics if data else ())
+                                      for sm in rm.scope_metrics if sm.scope.name == scope for m in sm.metrics)
+
+    spans = exporter.get_finished_spans()
+    snap["span_names"] = sorted(s.name for s in spans)
+    lib_id = next((s.context.span_id for s in spans if s.name == "parity-library"), None)
+    parent_ctx = parent.get_span_context() if parent is not None else None
+    parent_id = parent_ctx.span_id if parent_ctx is not None and parent_ctx.is_valid else None
+
+    def classify(span_id) -> str:  # noqa: ANN001
+        if lib_id is not None and span_id == lib_id:
+            return "library"
+        if parent_id is not None and span_id == parent_id:
+            return "parent"
+        if span_id == _SF_REMOTE_SPAN_ID:
+            return "remote"
+        if not span_id:
+            return "root"
+        return "other"
+
+    child = next((s for s in spans if s.name == "parity-child"), None)
+    snap["child_parent"] = "not_recorded" if child is None else classify(child.parent.span_id if child.parent else 0)
+    header = carrier.get("traceparent")
+    if header is None:
+        snap["injected_parent"] = "root"
+    else:
+        parts = header.split("-")
+        if len(parts) != 4:
+            return {"adapter_error": f"injected traceparent unreadable: {header!r}"}
+        snap["injected_parent"] = classify(int(parts[2], 16))
+    _flush_and_shutdown()
+    return snap
+
+
 KINDS = {
     "resolve": kind_resolve,
     "export": kind_export,
@@ -687,6 +825,7 @@ KINDS = {
     "metrics_scrape": kind_metrics_scrape,
     "metrics_listener": kind_metrics_listener,
     "fork": kind_fork,
+    "scope_filter": kind_scope_filter,
 }
 
 

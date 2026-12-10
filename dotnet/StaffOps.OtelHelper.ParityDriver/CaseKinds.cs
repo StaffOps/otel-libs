@@ -52,6 +52,7 @@ internal static class CaseKinds
                 "logging" => await LoggingAsync(c),
                 "metrics_scrape" => await MetricsScrapeAsync(c),
                 "metrics_listener" => await MetricsListenerAsync(c),
+                "scope_filter" => await ScopeFilterAsync(c),
                 "fork" => new JsonObject { ["adapter_error"] = "fork is skipped on .NET (no prefork model)" },
                 _ => new JsonObject { ["adapter_error"] = $"unknown kind \"{kind}\"" },
             };
@@ -103,9 +104,20 @@ internal static class CaseKinds
 
     /// <summary>Builds a host with AddOtelHelper(mapped code options); a setup failure lands in `error`.</summary>
     private static async Task<Run?> SetupAsync(JsonObject c, JsonObject snap, HostModel model = HostModel.Generic,
-        Action<WebApplication>? configureApp = null)
+        Action<WebApplication>? configureApp = null, Action<TelemetryOptions>? beforeCode = null,
+        Action<MeterProviderBuilder>? configureMeters = null)
     {
-        var map = CodeMapper.Map(c["code"]?.AsObject());
+        Action<TelemetryOptions> map;
+        try
+        {
+            map = CodeMapper.Map(c["code"]?.AsObject());
+        }
+        catch (PendingCodeKeyException ex)
+        {
+            snap["error"] = DescribeSetupFailure(ex);
+            return null;
+        }
+
         var capture = new SpanCapture();
         IHost? host = null;
         try
@@ -133,12 +145,17 @@ internal static class CaseKinds
             builder.Services.AddSingleton<IOtelHelperDiagnostics>(DriverDiagnostics.Sink);
             builder.Services.AddOtelHelper(options =>
             {
+                beforeCode?.Invoke(options);
                 map(options);
                 // The parity scope: the helper API for an app source and meter of another name.
                 options.AdditionalActivitySources.Add(ParityScope);
                 options.AdditionalMeters.Add(ParityScope);
             });
             builder.Services.ConfigureOpenTelemetryTracerProvider(b => b.AddProcessor(capture));
+            if (configureMeters is not null)
+            {
+                builder.Services.ConfigureOpenTelemetryMeterProvider(configureMeters);
+            }
 
             if (web is not null && model == HostModel.Http2Grpc)
             {
@@ -567,6 +584,171 @@ internal static class CaseKinds
                 snap[key] = injected.Value;
             }
         }
+        await ShutdownAsync(run);
+        return snap;
+    }
+
+    // ── scope_filter (design SF-D8 of specs/scope-filter, task SFT3, 2026-12-10) ──
+    // Seams (parity/README.md): spans through the driver's in-memory processor (the sampler/http_server seam);
+    // the library meter through a BaseExportingMetricReader added with ConfigureOpenTelemetryMeterProvider and
+    // collected on demand. `parity.app` and, with input.subscribe (default true), the library scope are added to
+    // AdditionalActivitySources before the code options are applied, so the on_* cases test the filter, not a
+    // missing subscription (finding H1). .NET has no ambient remote context: a remote parent is always passed
+    // explicitly.
+
+    private const string SfRemoteTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"; // the logging kind's fixed ids
+    private const string SfRemoteSpanId = "00f067aa0ba902b7";
+
+    /// <summary>Keeps the instrument names of the last collection, per meter.</summary>
+    private sealed class MetricNames : BaseExporter<Metric>
+    {
+        public List<(string Meter, string Name)> Seen { get; } = new();
+
+        public override ExportResult Export(in Batch<Metric> batch)
+        {
+            foreach (var metric in batch)
+            {
+                Seen.Add((metric.MeterName, metric.Name));
+            }
+
+            return ExportResult.Success;
+        }
+    }
+
+    private static async Task<JsonObject> ScopeFilterAsync(JsonObject c)
+    {
+        var snap = new JsonObject();
+        var input = c["input"] as JsonObject ?? new JsonObject();
+        var scope = (string?)input["scope"] is { Length: > 0 } s ? s : "parity.lib";
+        var subscribe = input["subscribe"] is not JsonValue sub || sub.GetValue<bool>();
+        var libraryMeter = input["library_meter"] is JsonValue lm && lm.GetValue<bool>();
+        var mode = (string?)input["parent"] ?? "local";
+        var explicitContext = input["explicit_context"] is JsonValue ec && ec.GetValue<bool>();
+
+        ActivitySource? libSource = (string?)input["obtain"] == "before_setup" ? new ActivitySource(scope) : null;
+        var names = new MetricNames();
+        var reader = new BaseExportingMetricReader(names);
+        var run = await SetupAsync(c, snap,
+            beforeCode: options =>
+            {
+                options.AdditionalActivitySources.Add("parity.app");
+                if (subscribe)
+                {
+                    options.AdditionalActivitySources.Add(scope);
+                }
+
+                if (libraryMeter)
+                {
+                    options.AdditionalMeters.Add(scope);
+                }
+            },
+            configureMeters: libraryMeter ? b => b.AddReader(reader) : null);
+        if (run is null)
+        {
+            libSource?.Dispose();
+            return snap;
+        }
+
+        libSource ??= new ActivitySource(scope);
+        using var app = new ActivitySource("parity.app");
+        var previous = Activity.Current;
+        Activity.Current = null;
+        var remote = new ActivityContext(ActivityTraceId.CreateFromString(SfRemoteTraceId),
+            ActivitySpanId.CreateFromString(SfRemoteSpanId), ActivityTraceFlags.Recorded, isRemote: true);
+        Activity? parent = mode == "local" ? app.StartActivity("parity-parent", ActivityKind.Internal, default(ActivityContext)) : null;
+        var baseContext = mode switch
+        {
+            "remote" => remote,
+            "local" => parent?.Context ?? default,
+            _ => default,
+        };
+        Activity? library;
+        if (explicitContext || mode == "remote")
+        {
+            Activity.Current = null; // explicit_context: the current context is empty
+            library = libSource.StartActivity("parity-library", ActivityKind.Internal, baseContext);
+        }
+        else
+        {
+            Activity.Current = parent;
+            library = libSource.StartActivity("parity-library");
+            // SF3 (.NET): a disabled source returns null and leaves Activity.Current unchanged. The snapshot has no
+            // field for it, so a violation fails the case whatever its status.
+            if (library is null && Activity.Current != parent)
+            {
+                throw new AdapterException("SF3: StartActivity on a disabled source returned null but changed Activity.Current");
+            }
+        }
+
+        // The library context: a disabled source yields no activity, so the parent's context stays in force.
+        var libraryContext = library?.Context ?? baseContext;
+        var carrier = new Dictionary<string, string>();
+        Propagators.DefaultTextMapPropagator.Inject(new PropagationContext(libraryContext, Baggage.Current), carrier,
+            static (map, key, value) => map[key] = value);
+        Activity.Current = library;
+        var child = libraryContext == default
+            ? app.StartActivity("parity-child", ActivityKind.Internal, default(ActivityContext))
+            : app.StartActivity("parity-child", ActivityKind.Internal, libraryContext);
+        child?.Stop();
+        library?.Stop();
+        parent?.Stop();
+        Activity.Current = previous;
+
+        if (libraryMeter)
+        {
+            using var meter = new Meter(scope);
+            meter.CreateCounter<long>("parity.lib.calls").Add(1);
+            if (!reader.Collect())
+            {
+                throw new AdapterException("meter reader: MetricReader.Collect() returned false");
+            }
+
+            snap["metric_names"] = ToJsonArray(names.Seen.Where(m => m.Meter == scope).Select(m => m.Name).Distinct()
+                .OrderBy(n => n, StringComparer.Ordinal));
+        }
+
+        var spans = run.Spans.Ended().Where(a => a.Recorded).ToList();
+        snap["span_names"] = ToJsonArray(spans.Select(a => a.DisplayName).OrderBy(n => n, StringComparer.Ordinal));
+        var libId = spans.FirstOrDefault(a => a.DisplayName == "parity-library")?.SpanId;
+        ActivitySpanId? parentId = parent?.SpanId;
+        string Classify(ActivitySpanId id)
+        {
+            if (libId is { } l && id == l)
+            {
+                return "library";
+            }
+
+            if (parentId is { } p && id == p)
+            {
+                return "parent";
+            }
+
+            if (id.ToHexString() == SfRemoteSpanId)
+            {
+                return "remote";
+            }
+
+            return id == default ? "root" : "other";
+        }
+
+        var recordedChild = spans.FirstOrDefault(a => a.DisplayName == "parity-child");
+        snap["child_parent"] = recordedChild is null ? "not_recorded" : Classify(recordedChild.ParentSpanId);
+        if (carrier.FirstOrDefault(kv => string.Equals(kv.Key, "traceparent", StringComparison.OrdinalIgnoreCase)) is { Key: not null } header)
+        {
+            var parts = header.Value.Split('-');
+            if (parts.Length != 4)
+            {
+                throw new AdapterException($"injected traceparent unreadable: {header.Value}");
+            }
+
+            snap["injected_parent"] = Classify(ActivitySpanId.CreateFromString(parts[2]));
+        }
+        else
+        {
+            snap["injected_parent"] = "root";
+        }
+
+        libSource.Dispose();
         await ShutdownAsync(run);
         return snap;
     }

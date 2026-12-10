@@ -17,7 +17,8 @@ const CHILD_TIMEOUT_MS = 120_000; // export cases may wait up to 75 s for a long
 const DRAIN_MS = 2_000; // after the child exits, wait at most this long for its pipes to close
 const LANGS = ['go', 'python', 'dotnet', 'nodejs'];
 // D-JS14 statuses that are not waiting for a task (a recorded Node difference).
-const PERMANENT_SKIPS = new Set(['skip:no-upstream-rpc-metrics', 'skip:no-upstream-resource-proto-key', 'skip:no-upstream-node-http-opt-in-metrics', 'skip:no-upstream-node-bin-padding', 'skip:no-upstream-node-exemplar-filter']);
+// scope-filter SF-D8 (SFT3, 2026-12-10): the .NET-only and Python-only cases.
+const PERMANENT_SKIPS = new Set(['skip:no-upstream-rpc-metrics', 'skip:no-upstream-resource-proto-key', 'skip:no-upstream-node-http-opt-in-metrics', 'skip:no-upstream-node-bin-padding', 'skip:no-upstream-node-exemplar-filter', 'skip:case-sensitive-languages', 'skip:python-only-variable']);
 
 // ── schema (mirrors python/tests/test_parity.py and go/parity_match_test.go) ──
 const COMMON_EXPECT = new Set(['error', 'warning', 'warning_count', 'log', 'diagnostics', 'helper_log', 'console']);
@@ -35,6 +36,8 @@ const SCHEMA = {
   metrics_scrape: ['scrape', 'scrape_status'],
   metrics_listener: ['listener_statuses'],
   fork: ['instance_ids', 'instance_ids_distinct'],
+  // scope_filter: design SF-D8 of specs/scope-filter (SFT3, 2026-12-10).
+  scope_filter: ['span_names', 'child_parent', 'injected_parent', 'metric_names'],
 };
 const INPUT_SCHEMA = {
   sampler: ['scenario'],
@@ -43,7 +46,14 @@ const INPUT_SCHEMA = {
   grpc_server: ['method'],
   metrics_listener: ['requests', 'connect_host'],
   logging: ['attributes', 'in_span'],
+  scope_filter: ['scope', 'obtain', 'parent', 'explicit_context', 'subscribe', 'library_meter'],
 };
+// scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
+// sorted snapshot and would satisfy an xfail silently, so it is a fixture error (same rules in the four runners).
+const SF_SPAN_NAMES = ['parity-child', 'parity-library', 'parity-parent'];
+const SF_CHILD_PARENT = ['library', 'parent', 'remote', 'root', 'other', 'not_recorded'];
+const SF_INJECTED = ['library', 'parent', 'remote', 'root', 'other'];
+const SF_INPUT_ENUMS = { obtain: ['before_setup', 'after_setup'], parent: ['local', 'remote', 'none'] };
 const SIGNALS = new Set(['traces', 'metrics', 'logs']);
 const RECORD_FIELDS = new Set(['proto', 'tls', 'port', 'path', 'raw_path', 'encoding', 'headers', 'timeout_ms', 'absent']);
 const MATCHER_KEYS = new Set(['prefix', 'regex', 'absent', 'not_contains', 'all', 'lte', 'gte']);
@@ -114,6 +124,31 @@ function walkRegexes(v, fn) {
   }
 }
 
+const isStringList = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+/** A list of strings in strictly ascending order (code-unit order, as the drivers sort), each in `allowed`. */
+const sortedStrings = (v, allowed) => isStringList(v) && v.every((x, i) => i === 0 || v[i - 1] < x) && (allowed === undefined || v.every((x) => allowed.includes(x)));
+
+/** The scope_filter input and expect values, and the code key disabled_tracers in any kind. */
+function validateScopeFilter(c, input, expect) {
+  const errs = [];
+  if (isObject(c.code) && has(c.code, 'disabled_tracers') && !isStringList(c.code.disabled_tracers)) errs.push('code.disabled_tracers must be a list of strings');
+  if (c.kind !== 'scope_filter') return errs;
+  for (const [key, val] of Object.entries(input)) {
+    if (key === 'scope' && !(typeof val === 'string' && val !== '')) errs.push('input.scope must be a non-empty string');
+    else if (has(SF_INPUT_ENUMS, key) && !SF_INPUT_ENUMS[key].includes(val)) errs.push(`input.${key} must be one of ${JSON.stringify(SF_INPUT_ENUMS[key])}`);
+    else if (['explicit_context', 'subscribe', 'library_meter'].includes(key) && typeof val !== 'boolean') errs.push(`input.${key} must be a boolean`);
+  }
+  if (has(expect, 'span_names') && !sortedStrings(expect.span_names, SF_SPAN_NAMES)) errs.push(`expect.span_names must be a sorted list of ${JSON.stringify(SF_SPAN_NAMES)}`);
+  if (has(expect, 'metric_names')) {
+    if (!sortedStrings(expect.metric_names) || expect.metric_names.length === 0) errs.push('expect.metric_names must be a non-empty sorted list of strings');
+    if (input.library_meter !== true) errs.push('expect.metric_names needs input.library_meter true');
+  }
+  for (const [key, allowed] of [['child_parent', SF_CHILD_PARENT], ['injected_parent', SF_INJECTED]]) {
+    if (has(expect, key) && !(typeof expect[key] === 'string' && allowed.includes(expect[key]))) errs.push(`expect.${key} must be one of ${JSON.stringify(allowed)}`);
+  }
+  return errs;
+}
+
 /** Fixture-format errors (not behavior mismatches); type-checks every asserted shape. */
 function validateCase(c) {
   const errs = REQUIRED_KEYS.filter((k) => !has(c, k)).sort().map((k) => `missing key ${JSON.stringify(k)}`);
@@ -168,6 +203,7 @@ function validateCase(c) {
     // Not a matcher on the whole object: the runners disagree on its text form.
     if (names.length === 0 || names.some((k) => MATCHER_KEYS.has(k))) errs.push(`${key} must map attribute names to values or matchers`);
   }
+  errs.push(...validateScopeFilter(c, isObject(c.input) ? c.input : {}, expect));
   errs.push(...checkMatchers('expect', expect));
   const status = isObject(c.status) ? c.status : {};
   for (const lang of LANGS) if (!STATUS_RE.test(String(status[lang] ?? ''))) errs.push(`status.${lang} invalid`);

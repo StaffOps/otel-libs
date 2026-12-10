@@ -69,3 +69,15 @@ DR13 pending DE12 docs (A50 docs pass; code and CI part applied 2026-11-27)
 # (Requirement column); it deletes its line when its tests cite the id (added by SM0, 2026-12-07).
 SV9 pending SM11 (MySQL probe on k8s01; testing/k8s is not a citation path)
 SV10 pending SM10, SM13 (demo, soak inputs, CHANGELOG; the parity release gates are done by SM1)
+#
+# scope-filter (r4.1; SF prefix since task SFT0, 2026-12-10). The SF-D8 parity cases citing these ids are
+# xfail:SFT4–SFT7 until each language lands, so they are not evidence yet; remove each entry when a test cites it.
+SF1 option and empty default: no language has the option yet; owner tasks: SFT4 (Go), SFT5 (Python), SFT6 (Node.js), SFT7 (.NET)
+SF2 matching (glob, case rule): parity cases xfail until SFT4–SFT7; owner tasks: SFT4, SFT5, SFT6, SFT7
+SF3 parent context kept: parity cases xfail until SFT4–SFT7; owner tasks: SFT4, SFT5, SFT6, SFT7
+SF4 everything else unchanged (traces only, failure records): owner tasks: SFT4, SFT5, SFT6, SFT7
+SF5 validation and list-item rules: owner tasks: SFT4, SFT5, SFT6, SFT7
+SF6 no env var, Python configurator warning: owner tasks: SFT5 (warning), SFT4–SFT7 (no variable read)
+SF7 diagnostics (INFO line, warnings): owner tasks: SFT4, SFT5, SFT6, SFT7
+SF8 .NET never subscribes: owner task: SFT7
+SF10 helper scopes stay enabled: owner tasks: SFT4, SFT5, SFT6, SFT7

@@ -5496,6 +5496,14 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Internal
 
+- Parity: new fixture kind `scope_filter` and code key `disabled_tracers`
+  (specs/scope-filter SF-D8, tasks SFT0/SFT3): 31 cases, 404 -> 435. Every
+  case with the key is `xfail:SFT4`/`SFT5`/`SFT6`/`SFT7` until each language
+  adds the option: by owner ruling of 2026-12-10 the adapters report a setup
+  error naming the task, not an adapter-error skip. The `off_*` twins pass in
+  all four. New recorded skips: `skip:dotnet-case-insensitive`,
+  `skip:case-sensitive-languages`, `skip:python-only-variable` (D-NET15,
+  D-JS14). `tools/trace_matrix.py` checks the `SF` prefix.
 - **Soak K-cal driver `soak.py cal` (2026-11-25, task K-cal-d, design
   K-D20).** Inside `run`'s pre-flight, entry gate, hook and trap: phase A
   runs two k6 repeats of N requests (default 30 at 2 req/s) per cell of the

@@ -209,6 +209,47 @@ public class ParityHarnessTests
         Assert.NotEmpty(ParityHarness.MatchExpect(Obj("""{"error": "zzz"}"""), Obj("""{"error": "boom"}""")));
     }
 
+    /// <summary>SF9: the scope_filter kind of design SF-D8; malformed values are fixture errors, never an xfail.</summary>
+    [Fact]
+    public void ScopeFilter_schema_rejects_malformed_cases()
+    {
+        const string Status = """{"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}""";
+        JsonObject Case(string code, string input, string expect, string kind = "scope_filter") =>
+            Obj($$"""{"id": "x", "kind": "{{kind}}", "env": {}, "code": {{code}}, "input": {{input}}, "expect": {{expect}}, "status": {{Status}}}""");
+
+        Assert.Empty(ParityHarness.ValidateCase(Case("{}",
+            """{"scope": "a/b.c", "obtain": "before_setup", "parent": "remote", "explicit_context": true, "subscribe": false, "library_meter": true}""",
+            """{"span_names": ["parity-child", "parity-parent"], "child_parent": "not_recorded", "injected_parent": "root", "metric_names": ["parity.lib.calls"]}""")));
+        Assert.Empty(ParityHarness.ValidateCase(Case("""{"disabled_tracers": ["", "x"]}""", "{}", """{"span_names": []}""")));
+        foreach (var (code, input, expect) in new[]
+        {
+            ("""{"disabled_tracers": "parity.lib"}""", "{}", "{}"),
+            ("""{"disabled_tracers": [1]}""", "{}", "{}"),
+            ("{}", """{"scope": ""}""", "{}"),
+            ("{}", """{"scope": 1}""", "{}"),
+            ("{}", """{"obtain": "later"}""", "{}"),
+            ("{}", """{"parent": "Local"}""", "{}"),
+            ("{}", """{"subscribe": "true"}""", "{}"),
+            ("{}", """{"scenario": "root"}""", "{}"),
+            ("{}", "{}", """{"span_names": ["parity-parent", "parity-child"]}"""),
+            ("{}", "{}", """{"span_names": ["parity-child", "parity-child"]}"""),
+            ("{}", "{}", """{"span_names": ["parity-libary"]}"""),
+            ("{}", "{}", """{"span_names": {"absent": true}}"""),
+            ("{}", "{}", """{"child_parent": "lib"}"""),
+            ("{}", "{}", """{"injected_parent": "not_recorded"}"""),
+            ("{}", "{}", """{"metric_names": ["parity.lib.calls"]}"""),
+            ("{}", """{"library_meter": true}""", """{"metric_names": ["b", "a"]}"""),
+            ("{}", """{"library_meter": true}""", """{"metric_names": []}"""),
+            ("{}", "{}", """{"sampled": true}"""),
+        })
+        {
+            Assert.True(ParityHarness.ValidateCase(Case(code, input, expect)).Count > 0, $"{code} {input} {expect}");
+        }
+
+        // The code key is checked in every kind.
+        Assert.NotEmpty(ParityHarness.ValidateCase(Case("""{"disabled_tracers": {}}""", "{}", "{}", kind: "resolve")));
+    }
+
     [Fact]
     public void Evaluate_strict_xfail_only_a_behavior_mismatch_satisfies_it()
     {
@@ -328,6 +369,9 @@ public class ParityHarnessTests
     [InlineData("skip:no-prefork-model", true)]
     [InlineData("skip:no-upstream-dotnet-prom-mounted-handler", true)]
     [InlineData("skip:no-upstream-dotnet-http-body-size-x", false)]
+    [InlineData("skip:dotnet-case-insensitive", true)]
+    [InlineData("skip:python-only-variable", true)]
+    [InlineData("skip:case-sensitive-languages", false)]
     [InlineData("skip:no-whatever", false)]
     public void IsPermanentSkip_exact_set_and_prom_family(string status, bool expected)
     {

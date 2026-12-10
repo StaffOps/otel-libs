@@ -411,11 +411,29 @@ func runChild(t *testing.T, cases []parityCase, id string, recv *fakeReceiver) {
 }
 
 func runCaseKind(t *testing.T, c parityCase, recv *fakeReceiver) map[string]any {
-	opts, unsupported := codeOptions(c.Code, recv)
+	opts, unsupported, pending := codeOptions(c.Code, recv)
 	if len(unsupported) > 0 {
 		return map[string]any{"adapter_error": "unsupported code key(s) " + strings.Join(unsupported, ", ")}
 	}
 	diag, helperDiag := startCapture()
+	var snap map[string]any
+	switch {
+	case pending != nil:
+		// A code key whose Go API does not exist yet (scope-filter SFT3): a
+		// setup error naming the task, so the case is a behavior mismatch.
+		snap = map[string]any{"error": pending.Error()}
+	default:
+		snap = runKind(t, c, opts, recv)
+	}
+	if s, ok := snap["adapter_error"]; ok {
+		return map[string]any{"adapter_error": s}
+	}
+	snap["diagnostics"] = diag.String()
+	snap["helper_log"] = helperDiag.String()
+	return snap
+}
+
+func runKind(t *testing.T, c parityCase, opts []Option, recv *fakeReceiver) map[string]any {
 	var snap map[string]any
 	switch c.Kind {
 	case "resolve":
@@ -436,24 +454,20 @@ func runCaseKind(t *testing.T, c parityCase, recv *fakeReceiver) map[string]any 
 		snap = runMetricsScrape(opts)
 	case "metrics_listener":
 		snap = runMetricsListener(t, opts, c.Input)
+	case "scope_filter":
+		snap = runScopeFilter(opts, c.Input)
 	default:
 		return map[string]any{"adapter_error": "unknown kind " + c.Kind}
 	}
-	if s, ok := snap["adapter_error"]; ok {
-		return map[string]any{"adapter_error": s}
-	}
-	snap["diagnostics"] = diag.String()
-	snap["helper_log"] = helperDiag.String()
 	return snap
 }
 
 // codeOptions maps the fixture's snake_case code keys to functional options.
 // An unknown key or a value of the wrong type (e.g. a non-integer number for
 // an integer option) is reported as unsupported: an adapter error, never a
-// panic and never a silent conversion.
-func codeOptions(code map[string]any, recv *fakeReceiver) ([]Option, []string) {
-	var opts []Option
-	var unsupported []string
+// panic and never a silent conversion. pending is the error of a key whose Go
+// API does not exist yet (parityDisabledTracersOption).
+func codeOptions(code map[string]any, recv *fakeReceiver) (opts []Option, unsupported []string, pending error) {
 	for _, k := range sortedKeys(code) {
 		v := code[k]
 		bad := func() { unsupported = append(unsupported, fmt.Sprintf("%s (value %T)", k, v)) }
@@ -554,6 +568,22 @@ func codeOptions(code map[string]any, recv *fakeReceiver) ([]Option, []string) {
 			} else {
 				bad()
 			}
+		case "disabled_tracers":
+			// nil vs empty as WithDisabledMetrics: [] is an explicit empty list.
+			items, ok := v.([]any)
+			list := []string{}
+			for _, e := range items {
+				s, isStr := e.(string)
+				ok = ok && isStr
+				list = append(list, s)
+			}
+			if !ok {
+				bad()
+			} else if o, err := parityDisabledTracersOption(list); err != nil {
+				pending = err
+			} else {
+				opts = append(opts, o)
+			}
 		case "health_paths":
 			items, ok := v.([]any)
 			list := []string{}
@@ -584,7 +614,7 @@ func codeOptions(code map[string]any, recv *fakeReceiver) ([]Option, []string) {
 			unsupported = append(unsupported, k)
 		}
 	}
-	return opts, unsupported
+	return opts, unsupported, pending
 }
 
 func setupForCase(opts []Option) (Shutdown, map[string]any) {

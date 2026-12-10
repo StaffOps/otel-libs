@@ -103,6 +103,9 @@ const CODE_KEYS = {
   disabled_signals: 'disabledSignals',
   prometheus_metrics_port: 'prometheusMetricsPort', // A29 fix round (obs L7)
   http_opt_in_metrics: 'httpOptInMetrics', // A30
+  // scope-filter SFT3 (2026-12-10): passed to setup() as is; until task SFT6 adds the option the helper
+  // rejects the unknown key, a setup error, so a case with it is a behavior mismatch (xfail:SFT6).
+  disabled_tracers: 'disabledTracers',
 };
 
 /** Maps a case's `code` object to setup() options; an unmapped key is an adapter error. */
@@ -111,7 +114,9 @@ function mapOptions(code) {
   const unsupported = [];
   for (const key of Object.keys(code ?? {}).sort()) {
     const name = CODE_KEYS[key];
-    if (name === undefined) unsupported.push(key);
+    // disabled_tracers must be a list of strings: a malformed value is an adapter error, never a helper
+    // error that could satisfy an xfail.
+    if (name === undefined || (key === 'disabled_tracers' && !(Array.isArray(code[key]) && code[key].every((x) => typeof x === 'string')))) unsupported.push(key);
     else options[name] = key === 'debug' ? Boolean(code[key]) : code[key];
   }
   if (unsupported.length) throw new AdapterError(`unsupported code key(s) ${unsupported.join(', ')}`);
@@ -353,6 +358,86 @@ function spanRecorder() {
   const exporter = new InMemorySpanExporter();
   // 3.0 processors take options (spike B1c F7).
   return { exporter, options: { spanProcessors: [new SimpleSpanProcessor({ exporter })] } };
+}
+
+// ── scope_filter (design SF-D8 of specs/scope-filter, task SFT3, 2026-12-10) ──
+// Seams (parity/README.md): spans through the `spanProcessors` setup option (the http_server seam); the
+// library meter through the installed SDK MeterProvider of `/testing` getProviders(): its first metric
+// collector (`_sharedState.metricCollectors[0].collect()`, SDK 3.0 internals; the provider takes readers only
+// at construction and the helper has no reader option).
+const SF_REMOTE_TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736'; // the logging kind's fixed ids
+const SF_REMOTE_SPAN_ID = '00f067aa0ba902b7';
+const INVALID_SPAN_ID = '0000000000000000';
+
+async function scopeMetricNames(scope) {
+  const collector = testingApi.getProviders?.()?.meterProvider?._sharedState?.metricCollectors?.[0];
+  if (collector === undefined) throw new AdapterError('meter reader: the installed MeterProvider has no metric collector (SDK internals changed?)');
+  const { resourceMetrics } = await collector.collect();
+  return resourceMetrics.scopeMetrics.filter((sm) => sm.scope.name === scope)
+    .flatMap((sm) => sm.metrics.map((m) => m.descriptor.name)).sort();
+}
+
+async function kindScopeFilter(c) {
+  const snap = {};
+  const input = c.input ?? {};
+  const scope = input.scope || 'parity.lib';
+  const { trace, context, propagation, metrics, ROOT_CONTEXT } = api();
+  let libTracer = input.obtain === 'before_setup' ? trace.getTracer(scope) : undefined;
+  const rec = spanRecorder();
+  const resolved = setupCase(c, snap, rec.options);
+  if (resolved === undefined) {
+    await shutdown();
+    return snap;
+  }
+  libTracer ??= trace.getTracer(scope);
+  const app = trace.getTracer('parity.app');
+  let parent;
+  let base = ROOT_CONTEXT;
+  const mode = input.parent ?? 'local';
+  if (mode === 'local') {
+    parent = app.startSpan('parity-parent', {}, ROOT_CONTEXT);
+    base = trace.setSpan(ROOT_CONTEXT, parent);
+  } else if (mode === 'remote') {
+    base = trace.setSpanContext(ROOT_CONTEXT, { traceId: SF_REMOTE_TRACE_ID, spanId: SF_REMOTE_SPAN_ID, traceFlags: SAMPLED, isRemote: true });
+  }
+  // explicit_context: the parent context is passed while the active context is empty.
+  const library = input.explicit_context
+    ? context.with(ROOT_CONTEXT, () => libTracer.startSpan('parity-library', {}, base))
+    : context.with(base, () => libTracer.startSpan('parity-library'));
+  const carrier = {};
+  context.with(trace.setSpan(base, library), () => {
+    propagation.inject(context.active(), carrier);
+    app.startSpan('parity-child').end();
+  });
+  library.end();
+  parent?.end();
+  if (input.library_meter) {
+    metrics.getMeter(scope).createCounter('parity.lib.calls').add(1);
+    snap.metric_names = await scopeMetricNames(scope);
+  }
+  const spans = rec.exporter.getFinishedSpans();
+  snap.span_names = spans.map((s) => s.name).sort();
+  const libId = spans.find((s) => s.name === 'parity-library')?.spanContext().spanId;
+  const parentCtx = parent?.spanContext();
+  const parentId = parentCtx !== undefined && trace.isSpanContextValid(parentCtx) ? parentCtx.spanId : undefined;
+  const classify = (id) => {
+    if (libId !== undefined && id === libId) return 'library';
+    if (parentId !== undefined && id === parentId) return 'parent';
+    if (id === SF_REMOTE_SPAN_ID) return 'remote';
+    if (id === undefined || id === INVALID_SPAN_ID) return 'root';
+    return 'other';
+  };
+  const child = spans.find((s) => s.name === 'parity-child');
+  snap.child_parent = child === undefined ? 'not_recorded' : classify(child.parentSpanContext?.spanId);
+  if (carrier.traceparent === undefined) {
+    snap.injected_parent = 'root';
+  } else {
+    const parts = String(carrier.traceparent).split('-');
+    if (parts.length !== 4) throw new AdapterError(`injected traceparent unreadable: ${carrier.traceparent}`);
+    snap.injected_parent = classify(parts[2]);
+  }
+  await shutdown();
+  return snap;
 }
 
 const SPAN_KIND_SERVER = 1;
@@ -864,6 +949,7 @@ const KINDS = {
   metrics_scrape: kindMetricsScrape,
   metrics_listener: kindMetricsListener,
   fork: kindFork,
+  scope_filter: kindScopeFilter,
 };
 
 async function runCase(c) {

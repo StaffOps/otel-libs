@@ -53,6 +53,8 @@ _SCHEMA = {
     "metrics_scrape": {"scrape", "scrape_status"},
     "metrics_listener": {"listener_statuses"},
     "fork": {"instance_ids", "instance_ids_distinct"},
+    # scope_filter: design SF-D8 of specs/scope-filter (SFT3, 2026-12-10).
+    "scope_filter": {"span_names", "child_parent", "injected_parent", "metric_names"},
 }
 _INPUT_SCHEMA = {
     "sampler": {"scenario"},
@@ -61,13 +63,21 @@ _INPUT_SCHEMA = {
     "grpc_server": {"method"},
     "metrics_listener": {"requests", "connect_host"},
     "logging": {"attributes", "in_span"},
+    "scope_filter": {"scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter"},
 }
+# scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
+# sorted snapshot and would satisfy an xfail silently, so it is a fixture error (same rules in the four runners).
+_SF_SPAN_NAMES = ("parity-child", "parity-library", "parity-parent")
+_SF_CHILD_PARENT = ("library", "parent", "remote", "root", "other", "not_recorded")
+_SF_INJECTED = ("library", "parent", "remote", "root", "other")
+_SF_INPUT_ENUMS = {"obtain": ("before_setup", "after_setup"), "parent": ("local", "remote", "none")}
 _SIGNALS = {"traces", "metrics", "logs"}
 _RECORD_FIELDS = {"proto", "tls", "port", "path", "raw_path", "encoding", "headers", "timeout_ms", "absent"}
 _MATCHER_KEYS = {"prefix", "regex", "absent", "not_contains", "all", "lte", "gte"}
 # Accepted python differences (parity/README.md): no task flips them, so they may ship. Every other skip names a task.
 _RECORDED_SKIPS = {"skip:no-upstream-rpc-metrics", "skip:no-upstream-python-case-preserving-names",
-                   "skip:no-upstream-python-prom-scope-labels"}
+                   "skip:no-upstream-python-prom-scope-labels",
+                   "skip:case-sensitive-languages"}  # scope-filter SF-D8: the .NET-only case (SFT3, 2026-12-10)
 _TASK_SKIP_RE = re.compile(r"^skip:[A-Z]+[0-9]+[a-z]?(-[A-Za-z0-9._-]+)?$")  # a task of any spec: skip:A19-no-api, skip:SM4
 _STATUS_RE = re.compile(r"^(pass|xfail:[A-Za-z0-9.-]+|skip:[A-Za-z0-9._-]+)$")
 
@@ -112,6 +122,41 @@ def _check_matchers(path: str, v) -> list[str]:
     elif isinstance(v, list):
         for i, x in enumerate(v):
             errs += _check_matchers(f"{path}[{i}]", x)
+    return errs
+
+
+def _sorted_strings(v, allowed=None) -> bool:
+    """A list of strings in strictly ascending order, each in ``allowed`` (None: any string)."""
+    return (isinstance(v, list) and all(isinstance(x, str) for x in v)
+            and all(a < b for a, b in zip(v, v[1:])) and (allowed is None or all(x in allowed for x in v)))
+
+
+def _validate_scope_filter(case: dict, inp: dict, expect: dict) -> list[str]:
+    """The scope_filter input and expect values, and the code key disabled_tracers in any kind."""
+    errs = []
+    code = case.get("code") if isinstance(case.get("code"), dict) else {}
+    if "disabled_tracers" in code and not (isinstance(code["disabled_tracers"], list)
+                                            and all(isinstance(x, str) for x in code["disabled_tracers"])):
+        errs.append("code.disabled_tracers must be a list of strings")
+    if case.get("kind") != "scope_filter":
+        return errs
+    for key, val in inp.items():
+        if key == "scope" and not (isinstance(val, str) and val):
+            errs.append("input.scope must be a non-empty string")
+        elif key in _SF_INPUT_ENUMS and val not in _SF_INPUT_ENUMS[key]:
+            errs.append(f"input.{key} must be one of {list(_SF_INPUT_ENUMS[key])}")
+        elif key in ("explicit_context", "subscribe", "library_meter") and not isinstance(val, bool):
+            errs.append(f"input.{key} must be a boolean")
+    if "span_names" in expect and not _sorted_strings(expect["span_names"], _SF_SPAN_NAMES):
+        errs.append(f"expect.span_names must be a sorted list of {list(_SF_SPAN_NAMES)}")
+    if "metric_names" in expect:
+        if not (_sorted_strings(expect["metric_names"]) and expect["metric_names"]):
+            errs.append("expect.metric_names must be a non-empty sorted list of strings")
+        if inp.get("library_meter") is not True:
+            errs.append("expect.metric_names needs input.library_meter true")
+    for key, allowed in (("child_parent", _SF_CHILD_PARENT), ("injected_parent", _SF_INJECTED)):
+        if key in expect and not (isinstance(expect[key], str) and expect[key] in allowed):
+            errs.append(f"expect.{key} must be one of {list(allowed)}")
     return errs
 
 
@@ -172,6 +217,7 @@ def validate_case(case: dict) -> list[str]:
         # Not a matcher on the whole object: the runners disagree on its text form.
         if key in expect and not (isinstance(attrs, dict) and attrs and not _MATCHER_KEYS & attrs.keys()):
             errs.append(f"{key} must map attribute names to values or matchers")
+    errs += _validate_scope_filter(case, inp, expect)
     errs += _check_matchers("expect", expect)
     status = case.get("status") if isinstance(case.get("status"), dict) else {}
     for lang in ("go", "python", "dotnet", "nodejs"):
@@ -501,7 +547,7 @@ class TestHarness:
         ("xfail:phase-c", True), ("skip:A19-no-api", True), ("skip:SM4", True), ("skip:MT5-driver", True),
         ("skip:MX5-broker", True), ("skip:SFT5-no-api", True), ("skip:phase-b", True),
         ("skip:no-rpc-status-yet", True), ("skip:pending-SM4", True),
-        ("pass", False), ("skip:no-upstream-rpc-metrics", False),
+        ("pass", False), ("skip:no-upstream-rpc-metrics", False), ("skip:case-sensitive-languages", False),
     ])
     def test_release_gate_statuses(self, status, pending):
         # SM1: what the release gate rejects; task prefixes of later specs need no change here.
@@ -533,6 +579,40 @@ class TestHarness:
             ("http_server", "server_span_attrs", {"not_contains": "x"}, False),
         ):
             assert (validate_case({**base, "kind": kind, "expect": {key: value}}) == []) is valid, (kind, key, value)
+
+    def test_scope_filter_schema(self):
+        """SF9: the scope_filter kind of design SF-D8; malformed values are fixture errors, never an xfail."""
+        base = {"id": "x", "kind": "scope_filter", "env": {}, "code": {},
+                "status": dict.fromkeys(("go", "python", "dotnet", "nodejs"), "pass")}
+        good_input = {"scope": "a/b.c", "obtain": "before_setup", "parent": "remote", "explicit_context": True,
+                      "subscribe": False, "library_meter": True}
+        good_expect = {"span_names": ["parity-child", "parity-parent"], "child_parent": "not_recorded",
+                       "injected_parent": "root", "metric_names": ["parity.lib.calls"]}
+        assert validate_case({**base, "input": good_input, "expect": good_expect}) == []
+        assert validate_case({**base, "code": {"disabled_tracers": ["", "x"]}, "expect": {"span_names": []}}) == []
+        for code, inp, expect in (
+            ({"disabled_tracers": "parity.lib"}, {}, {}),
+            ({"disabled_tracers": [1]}, {}, {}),
+            ({}, {"scope": ""}, {}),
+            ({}, {"scope": 1}, {}),
+            ({}, {"obtain": "later"}, {}),
+            ({}, {"parent": "Local"}, {}),
+            ({}, {"subscribe": "true"}, {}),
+            ({}, {"scenario": "root"}, {}),
+            ({}, {}, {"span_names": ["parity-parent", "parity-child"]}),
+            ({}, {}, {"span_names": ["parity-child", "parity-child"]}),
+            ({}, {}, {"span_names": ["parity-libary"]}),
+            ({}, {}, {"span_names": {"absent": True}}),
+            ({}, {}, {"child_parent": "lib"}),
+            ({}, {}, {"injected_parent": "not_recorded"}),
+            ({}, {}, {"metric_names": ["parity.lib.calls"]}),
+            ({}, {"library_meter": True}, {"metric_names": ["b", "a"]}),
+            ({}, {"library_meter": True}, {"metric_names": []}),
+            ({}, {}, {"sampled": True}),
+        ):
+            assert validate_case({**base, "code": code, "input": inp, "expect": expect}), (code, inp, expect)
+        # The code key is checked in every kind.
+        assert validate_case({**base, "kind": "resolve", "code": {"disabled_tracers": {}}, "expect": {}})
 
     def test_operators(self):
         snap = {"a": "unknown_service:python", "n": 3, "log": "x OTEL_FOO y", "diagnostics": "OTEL_FOO\nOTEL_FOO"}

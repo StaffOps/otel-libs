@@ -117,6 +117,7 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       'skip:B4a-resolver': true, 'skip:SM5': true, 'skip:MT6-driver': true, 'skip:MX5-broker': true, 'skip:SFT6-no-api': true, 'skip:phase-b': true,
       'skip:no-rpc-status-yet': true, 'skip:pending-SM5': true,
       pass: false, 'skip:no-upstream-rpc-metrics': false, 'skip:no-upstream-node-bin-padding': false,
+      'skip:case-sensitive-languages': false, 'skip:python-only-variable': false,
     };
     for (const [status, pending] of Object.entries(statuses)) {
       assert.deepEqual(pendingAtRelease([{ id: 'x', status: { go: 'pass', nodejs: status } }]), pending ? [`x: ${status}`] : [], status);
@@ -142,6 +143,41 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       const errs = validateCase({ ...base, kind, expect: { [key]: value } });
       assert.equal(errs.length === 0, valid, `${kind} ${key} ${JSON.stringify(value)}: ${errs.join('; ')}`);
     }
+  });
+
+  test('scope_filter schema (SF9, design SF-D8): malformed values are fixture errors, never an xfail', () => {
+    const sf = { ...base, kind: 'scope_filter' };
+    const goodInput = { scope: 'a/b.c', obtain: 'before_setup', parent: 'remote', explicit_context: true, subscribe: false, library_meter: true };
+    const goodExpect = { span_names: ['parity-child', 'parity-parent'], child_parent: 'not_recorded', injected_parent: 'root', metric_names: ['parity.lib.calls'] };
+    assert.deepEqual(validateCase({ ...sf, input: goodInput, expect: goodExpect }), []);
+    assert.deepEqual(validateCase({ ...sf, code: { disabled_tracers: ['', 'x'] }, expect: { span_names: [] } }), []);
+    for (const [code, input, expect] of [
+      [{ disabled_tracers: 'parity.lib' }, {}, {}],
+      [{ disabled_tracers: [1] }, {}, {}],
+      [{}, { scope: '' }, {}],
+      [{}, { scope: 1 }, {}],
+      [{}, { obtain: 'later' }, {}],
+      [{}, { parent: 'Local' }, {}],
+      [{}, { subscribe: 'true' }, {}],
+      [{}, { scenario: 'root' }, {}],
+      [{}, {}, { span_names: ['parity-parent', 'parity-child'] }],
+      [{}, {}, { span_names: ['parity-child', 'parity-child'] }],
+      [{}, {}, { span_names: ['parity-libary'] }],
+      [{}, {}, { span_names: { absent: true } }],
+      [{}, {}, { child_parent: 'lib' }],
+      [{}, {}, { injected_parent: 'not_recorded' }],
+      [{}, {}, { metric_names: ['parity.lib.calls'] }],
+      [{}, { library_meter: true }, { metric_names: ['b', 'a'] }],
+      [{}, { library_meter: true }, { metric_names: [] }],
+      [{}, {}, { sampled: true }],
+    ]) {
+      assert.notDeepEqual(validateCase({ ...sf, code, input, expect }), [], JSON.stringify({ code, input, expect }));
+    }
+    // The code key is checked in every kind, and the driver refuses a malformed value as an adapter error.
+    assert.notDeepEqual(validateCase({ ...base, kind: 'resolve', code: { disabled_tracers: {} }, expect: {} }), []);
+    const { mapOptions } = require('./driver.cjs');
+    assert.throws(() => mapOptions({ disabled_tracers: 'parity.lib' }), /unsupported code key\(s\) disabled_tracers/);
+    assert.deepEqual(mapOptions({ disabled_tracers: [] }), { disabledTracers: [] });
   });
 
   test('driver: an undefined attribute stays in the snapshot as null (the OTLP exporter sends its key)', () => {
@@ -314,7 +350,7 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
     // Every kind is wired, never "unknown kind": kinds whose helper API exists
     // run (no adapter status); the others report the task that adds it.
     // http_server/grpc_server run since B7 (metricsHandler); their spans and metrics since B6; logging since B8.
-    const runnable = new Set(['resolve', 'sampler', 'propagation', 'fork', 'metrics_scrape', 'metrics_listener', 'http_server', 'grpc_server', 'logging']);
+    const runnable = new Set(['resolve', 'sampler', 'propagation', 'fork', 'metrics_scrape', 'metrics_listener', 'http_server', 'grpc_server', 'logging', 'scope_filter']);
     for (const kind of Object.keys(SCHEMA)) {
       if (kind === 'export') continue; // needs the receiver; covered by the export check below
       const res = await runCase({ id: kind, kind, env: {}, code: {}, input: { scenario: 'root', requests: [], method: '/x' } }, { env });

@@ -29,6 +29,20 @@ decision: ADR-008. Read the README before writing a case.
 - Cite the requirement id (R4, D1 row, SR8…) in the case `id`, `note` or
   `requirement` field so `tools/trace_matrix.py` counts it.
 - One behavior per case; assert the **resolved value**, not only a warning.
+- **Unmappable code key → `skip:<task>-…`**, with one exception: where the owner
+  rules it, the adapter maps the key and reports a setup `error` naming the task
+  while the language's API is missing, so the cases are strict `xfail:<task>`
+  (owner ruling 2026-12-10 for `disabled_tracers`, scope-filter SFT3). Under that
+  exception a case with the key can never pass early, the negative controls
+  included; a malformed value or a wrong member shape is still an adapter error.
+  Without such a ruling, keep the skip rule.
+- Kind `scope_filter` (scope-filter design SF-D8, since 2026-12-10): tracer-name
+  filtering with parent links (`span_names`, `child_parent`, `injected_parent`,
+  `metric_names`). Every `on_*` case has an `off_*` twin with no code key; list
+  expectations are sorted and the validators reject unsorted, unknown or empty
+  ones. Recorded skips: `skip:dotnet-case-insensitive` (.NET),
+  `skip:case-sensitive-languages` (Go, Python, Node.js), `skip:python-only-variable`
+  (Go, Node.js, .NET). Seams per driver: `parity/README.md`.
 
 ## Editing safely
 - Write atomically: load JSON, modify, write to a temp file in the same

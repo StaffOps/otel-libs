@@ -26,7 +26,7 @@ suite runs every case. **`cases.json` is hand-maintained**: edit it directly
 | Field | Meaning |
 |---|---|
 | `env` | Environment for the case. The runner first removes every `OTEL_*`, `SERVICE_NAME` and `ENVIRONMENT` variable and sets `OTEL_HELPER_METRICS_PORT=0` (cases may override it). |
-| `code` | Options set in code, snake_case: `service_name`, `environment`, `otel_endpoint`, `otlp_protocol`, `metric_exporters`, `sample_ratio`, `debug`, `export_interval_ms`, `resource_attributes` (also `traces_endpoint`, `metrics_endpoint`, `logs_endpoint`, `insecure`, `compression`, `export_timeout_ms`, `health_paths`, and `disabled_signals` since A19; `prometheus_metrics_port` since A29; `http_opt_in_metrics` since A30). A key an adapter can't map is an adapter error (hard failure), so a case for an API that doesn't exist yet is `skip:<task>-…` until that task adds the API and the mapping. |
+| `code` | Options set in code, snake_case: `service_name`, `environment`, `otel_endpoint`, `otlp_protocol`, `metric_exporters`, `sample_ratio`, `debug`, `export_interval_ms`, `resource_attributes` (also `traces_endpoint`, `metrics_endpoint`, `logs_endpoint`, `insecure`, `compression`, `export_timeout_ms`, `health_paths`, and `disabled_signals` since A19; `prometheus_metrics_port` since A29; `http_opt_in_metrics` since A30; `disabled_tracers` since scope-filter SFT3, below). A key an adapter can't map is an adapter error (hard failure), so a case for an API that doesn't exist yet is `skip:<task>-…` until that task adds the API and the mapping. |
 | `input` | Kind-specific parameters (schema below). |
 | Placeholders | `{receiver}` (plain + TLS ports), `{receiver_tls}` (TLS on the standard port 4317), `{receiver_ipv6}`, `{receiver_ca}`. |
 
@@ -44,6 +44,47 @@ suite runs every case. **`cases.json` is hand-maintained**: edit it directly
 | `metrics_scrape` | — | Increment `parity.requests` and `parity.payload` (unit `By`, by 5; added 2026-11-02, Node B7), record the Gauge `parity.utilization` (unit `1`, 0.5) and add 1 to the UpDownCounter `parity.inflight` (unit `1`; both A21), scrape the helper's `/metrics` | `scrape`, `scrape_status` (HTTP status of the mounted handler: 503 before/after/failed setup, 200 when Prometheus is deliberately inactive — design "Mounted /metrics handler status") |
 | `metrics_listener` | `requests` (`"METHOD /path"` strings); optional `connect_host`: `"127.0.0.1"` (the default) or `"localhost"` (the runner connects to every address the resolver returns and sends `Host: localhost`; added 2026-11-11, .NET C12 fix round 1) | Set `OTEL_HELPER_METRICS_PORT` to a free port, set up, send each request to the helper's own listener (added 2026-11-02, A21) | `listener_statuses` (HTTP status per request) |
 | `fork` | — | Python: import the helper, `os.fork()` twice, set up in each child (gunicorn `post_fork` model). Node.js: `cluster.fork()` twice, set up in each worker (design D-JS13). Go: `skip:no-prefork-model` | `instance_ids`, `instance_ids_distinct` |
+| `scope_filter` | all optional: `scope` (non-empty string, `parity.lib`), `obtain` (`before_setup` \| `after_setup`, default `after_setup`), `parent` (`local` \| `remote` \| `none`, default `local`), `explicit_context` (boolean, `false`), `subscribe` (boolean, `true`; read by .NET only), `library_meter` (boolean, `false`) | Design SF-D8 of [`specs/scope-filter`](../specs/scope-filter/design.md) (added 2026-12-10, task SFT3): obtain the library tracer named `scope` (before or after setup); create the parent (`local` = span `parity-parent` from tracer `parity.app`; `remote` = a sampled remote context with the `logging` kind's fixed ids; `none` = empty context); start `parity-library` from the library tracer (with the parent context passed explicitly while the current context is empty when `explicit_context`), make it current, inject `traceparent`, start and end `parity-child` from `parity.app` under it; end the spans; with `library_meter` add 1 to counter `parity.lib.calls` from a meter named `scope` | `span_names` (sorted names of the recorded spans; the expectation is a sorted list of `parity-child`, `parity-library`, `parity-parent`), `child_parent` (`not_recorded` when `parity-child` is not recorded, else what its parent span id equals, tested in order: the recorded `parity-library` → `library`, a valid `parity-parent` → `parent`, the remote id → `remote`, invalid → `root`, else `other`), `injected_parent` (the same test on the injected `traceparent`'s parent id; `root` when nothing was injected), `metric_names` (sorted instrument names of the meter `scope`; needs `library_meter`) |
+
+`scope_filter` (SFT3, 2026-12-10). The four validators reject, as fixture errors:
+an input value of the wrong type or outside its set; a `span_names` or
+`metric_names` expectation that is not a sorted list (an unsorted one could never
+match the sorted snapshot and would satisfy an `xfail` silently) or names a span
+other than the three; a `child_parent` / `injected_parent` value outside its set;
+`metric_names` without `library_meter`; and, in any kind, a code key
+`disabled_tracers` that is not a list of strings. Seams, per driver:
+
+| Driver | Span reader | Meter reader |
+|---|---|---|
+| Go | in-memory exporter registered on the installed SDK provider through `paritySDKTracerProvider()`, a stub that type-asserts the global; task SFT4 replaces its body with the exported `SDKTracerProvider()` (SF-D6.a), because the filter wraps the global | the installed `MeterProvider`'s first pipeline reader, reached by reflection and collected with the public `sdkmetric.Reader.Collect` |
+| Python | in-memory exporter added to the installed provider after setup (the `sampler` / `http_server` seam) | an `InMemoryMetricReader` appended to the `metric_readers` of the SDK `MeterProvider` the helper builds (`MeterProvider.__init__` wrapped in the driver process, `library_meter` cases only) |
+| Node.js | the `spanProcessors` setup option (the `http_server` seam) | `/testing` `getProviders().meterProvider._sharedState.metricCollectors[0].collect()` (SDK 3.0 internals: readers are accepted only at construction and the helper has no reader option) |
+| .NET | the driver's in-memory processor; `parity.app` and, with `subscribe`, `scope` are added to `AdditionalActivitySources` before the code options (so `on_*` cases test the filter, not a missing subscription) | a `BaseExportingMetricReader` added with `ConfigureOpenTelemetryMeterProvider`, collected on demand; `scope` added to `AdditionalMeters` |
+
+Go context is always explicit, so `explicit_context` changes nothing there; .NET has
+no ambient remote context, so a `remote` parent is always passed explicitly.
+
+*Until SFT4–SFT7 (2026-12-10):* no language has the option yet. Each adapter maps
+the code key `disabled_tracers` and, while its language's API is missing, reports a
+setup `error` naming the task (Go `parityDisabledTracersOption`, Python a
+`TelemetryOptions` field lookup, .NET a reflection lookup of
+`TelemetryOptions.DisabledTracers`; Node.js passes `disabledTracers` and the helper
+rejects the unknown key itself). A case with the key is then a behavior mismatch,
+so its strict `xfail:SFT4` (Go), `xfail:SFT5` (Python), `xfail:SFT6` (Node.js) or
+`xfail:SFT7` (.NET) holds, and none can pass without the option, the
+negative-control cases (`anchored_*`, `case_mismatch_kept`) included. Python and
+.NET forward the key as soon as the member exists; Go's task replaces the stub.
+This departs from the rule above (a key an adapter cannot map is an adapter error
+and needs a `skip`), which would hide these cases until each task lands: **owner
+ruling of 2026-12-10** (SFT3 review), which applies only where the owner rules it, as
+here. The negative controls flip to XPASS (strict, so the build fails until their
+status is flipped) as soon as the Python field or the .NET property exists, even
+before the behavior is right. The Go stub does not forward by itself: until SFT4
+replaces it, the Go cases stay `xfail:SFT4`, and only the `PARITY_RELEASE` gate
+(`TestParityNoTaskSkipsAtRelease`) stops a release that forgot to. The `off_*`
+twins carry no code key and pass in every language. A malformed value is still an
+adapter error, and so is a .NET `DisabledTracers` member that is not a writable
+`List<string>` (checked at map time).
 
 `server_span_attrs` / `client_span_attrs`: the attributes of the first SERVER /
 CLIENT span, each with its own JSON type (an integer `5` never matches `"5"`);
@@ -143,6 +184,16 @@ field unless the record carries one — contract design D1 row "Stdout fallback
 fields" (b), root README "Known emitted-telemetry gaps"), and the
 `skip:no-upstream-go-*` / `skip:go-sdk-*` / `skip:no-detector-variable`
 rows named in their cases' notes.
+
+Accepted differences of the `scope_filter` cases (design SF-D8, SFT3,
+2026-12-10), on the recorded lists below: `skip:dotnet-case-insensitive`
+(.NET, `scope_filter.case_mismatch_kept`: .NET matches tracer names
+case-insensitively, as its SDK subscribes sources, SF-D4) and
+`skip:case-sensitive-languages` (Go, Python, Node.js,
+`scope_filter.case_mismatch_disabled_dotnet`), the letter case twice; and
+`skip:python-only-variable` (Go, Node.js, .NET,
+`scope_filter.python_tracer_configurator_warned`: `OTEL_PYTHON_TRACER_CONFIGURATOR`
+exists only in the Python SDK).
 
 Every skip is either a **recorded difference**, on the exact list of its runner
 (Go `recordedSkips`, Python `_RECORDED_SKIPS`, Node.js `PERMANENT_SKIPS`, .NET
@@ -315,7 +366,9 @@ docker compose -f testing/docker-compose.yml run --rm -e PARITY_ONLY=export.grpc
   `skip:no-upstream-dotnet-attribute-limit`,
   `skip:no-upstream-dotnet-grpc-tls-files`,
   `skip:no-upstream-dotnet-http-body-size`, exact; the `prom-*` family by
-  pattern, e.g. `skip:no-upstream-dotnet-prom-mounted-handler`). `PARITY_RELEASE=1` fails while an
+  pattern, e.g. `skip:no-upstream-dotnet-prom-mounted-handler`), or one of the
+  `scope_filter` accepted differences (`skip:dotnet-case-insensitive`,
+  `skip:python-only-variable`; added 2026-12-10, scope-filter SFT3). `PARITY_RELEASE=1` fails while an
   `xfail:*`, `skip:phase-c` or `skip:C<n>-…` remains (DN11; CI sets it on
   `dotnet/v*` tags). Without
   `FAKEOTLP_HOST` and `PARITY_REQUIRE_FAKEOTLP`, receiver cases are reported
