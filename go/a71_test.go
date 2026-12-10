@@ -140,8 +140,8 @@ func TestA71CutTextTime(t *testing.T) {
 }
 
 func TestA71BoundPath(t *testing.T) {
-	seg := "/abcdefghi"                                 // 10 bytes
-	long := "/orders" + strings.Repeat(seg, 400)        // 4007 bytes
+	seg := "/abcdefghi"                                       // 10 bytes
+	long := "/orders" + strings.Repeat(seg, 400)              // 4007 bytes
 	cut := "/orders" + strings.Repeat(seg, 203) + "/REDACTED" // 2046 bytes
 	for _, tt := range []struct {
 		name, in, want string
@@ -175,7 +175,9 @@ func TestA71BoundPath(t *testing.T) {
 	start := time.Now()
 	_ = boundPath(strings.Repeat("/", 1<<20))
 	_ = boundPath(strings.Repeat("a", 1<<20))
-	if d := time.Since(start); d > 50*time.Millisecond {
+	// A linear cut takes milliseconds; a quadratic one takes minutes. The bound
+	// leaves room for a loaded CI runner (it failed at 65 ms and 158 ms).
+	if d := time.Since(start); d > time.Second {
 		t.Errorf("1 MB paths took %v", d)
 	}
 }
