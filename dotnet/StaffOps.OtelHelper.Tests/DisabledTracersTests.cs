@@ -537,7 +537,10 @@ public sealed class DisabledTracersTests
         var known = exported.Select(a => a.SpanId).Append(remote.SpanId).Append(default(ActivitySpanId)).ToHashSet();
         Assert.All(exported, a => Assert.Contains(a.ParentSpanId, known));
         Assert.True(echo.Traceparents.TryDequeue(out var traceparent));
-        Assert.Equal($"00-{http.TraceId.ToHexString()}-{http.SpanId.ToHexString()}-01", traceparent);
+        // .NET 10 also sets the W3C "random trace id" flag (0x02) on a trace it starts, so the
+        // flags are the CLIENT activity's own; the sampled bit must be set (CI run 48592804159).
+        Assert.True(http.ActivityTraceFlags.HasFlag(ActivityTraceFlags.Recorded));
+        Assert.Equal($"00-{http.TraceId.ToHexString()}-{http.SpanId.ToHexString()}-{(int)http.ActivityTraceFlags:x2}", traceparent);
     }
 
     /// <summary>SF8 (with the SQL package): pattern <c>Npgsql</c> keeps the driver source recorded and warns, metrics on and off.</summary>
