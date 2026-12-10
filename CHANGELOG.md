@@ -4071,6 +4071,33 @@ Behavior changes, with migration notes:
 
 ### Python — detailed changes
 
+- **Added (Python): `TelemetryOptions.disabled_tracers` (specs/scope-filter,
+  A65, task SFT5, 2026-12-10).**
+  - Tracers whose name matches a pattern record nothing, also module-level
+    tracers obtained before `setup_telemetry()`. Patterns use the
+    metric-pattern glob, anchored and case-sensitive (brackets are literal).
+  - A disabled tracer returns a new non-recording span with the parent's span
+    context. Child spans, the injected `traceparent`, log records and
+    exemplars keep the original parent; the helper's httpx client span under
+    a disabled Kiota span has the caller's span as parent.
+  - Names starting with `StaffOps.OtelHelper.` are never disabled. A pattern
+    that can match one is warned, and so is a pattern made only of `*`. One
+    INFO line, `disabled tracers: ...`, per setup that installs the helper's
+    TracerProvider. The "global TracerProvider was already installed" warning
+    and the re-setup warning name the option when it is set.
+  - No environment variable; `OTEL_PYTHON_TRACER_CONFIGURATOR` is warned once
+    per process as not honored. Traces only. A value that is not a list of
+    strings raises `ValueError`. Without a usable pattern nothing changes.
+  - A disabled FastAPI / ASGI or gRPC server scope still writes the one
+    correlated record of a failed call (owner ruling 2026-12-10), with the
+    inbound caller's ids. `traced(tracer=...)` and `record_failure()` on a
+    disabled span still write one record with the parent's ids, without
+    marking the parent.
+  - Only the first setup's list applies (traces stay off after a re-setup).
+  - Migration note: a pattern on an opt-in's former upstream scope name
+    (`opentelemetry.instrumentation.sqlalchemy`, `.redis`, `.botocore*`) does
+    not affect the opt-in, whose spans now carry
+    `StaffOps.OtelHelper.<Package>`.
 - **SQL duration metric, and ASGI receive/send spans (tasks A54, A59,
   2026-12-01; soak gap AG14).**
   - **Added, the SQL duration metric (A54):** `[sql]` records

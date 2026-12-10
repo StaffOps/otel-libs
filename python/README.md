@@ -343,6 +343,77 @@ exception without a code) with the message, type, stack, a sampling-independent
 spans write none. `uvicorn.error`'s own uncorrelated
 traceback record stays (HOW-TO §2, "HTTP and gRPC exception detail").
 
+### Disabled tracers (`disabled_tracers`)
+
+For a library that traces through the global provider with no switch of its
+own, such as a Kiota client (specs/scope-filter, task SFT5; example in HOW-TO
+§6, "Spans of a library you do not control"):
+
+```python
+setup_telemetry(TelemetryOptions(disabled_tracers=[
+    "com.microsoft.com:microsoft-kiota-http-httpx",
+    "microsoft-python-kiota-abstractions",
+]))
+```
+
+- **Matching.** A pattern matches the tracer name (the instrumentation scope
+  name): `*` any run of characters (`.` and `/` included), `?` exactly one
+  character, every other character literal (`[` too: this is not `fnmatch`),
+  anchored at both ends, case-sensitive. The version, schema URL and
+  attributes do not count. Items are trimmed, blank items ignored, duplicates
+  collapsed; a value that is not a list (or tuple) of strings raises
+  `ValueError`. `None`, `[]` or only blank items: no effect. No environment
+  variable; `OTEL_PYTHON_TRACER_CONFIGURATOR` is not honored (one warning per
+  process, the name only).
+- **What a disabled tracer does.** It records and exports nothing, also when
+  it was obtained before `setup_telemetry()` (a module-level
+  `trace.get_tracer(...)`). Each `start_span` returns a new non-recording span
+  carrying the parent's span context (the `context=` passed, else the current
+  one; invalid without a parent). Under it, through `start_as_current_span`,
+  `use_span` or `set_span_in_context`, a span of another tracer gets the
+  original parent (local or remote), an injected `traceparent` carries the
+  parent's span id and flags, and log records and metric exemplars carry the
+  parent's ids. Calls on the span change nothing, the parent included.
+- **The helper's HTTP spans.** The httpx client span the helper records under
+  a disabled Kiota span has the caller's span as parent, and the server sees it
+  in `traceparent`. Listing a contrib scope (`opentelemetry.instrumentation.httpx`,
+  `opentelemetry.instrumentation.asgi`, `opentelemetry.instrumentation.grpc`, ...)
+  disables those spans.
+- **Failure records.** A disabled client scope writes no record (the client
+  rule writes none anyway). A disabled FastAPI / ASGI or gRPC server scope still
+  writes the one correlated record of a failed call, the only trace of the
+  failure once the span is gone (owner ruling, 2026-12-10, as Go's handler
+  panic); its ids are the inbound parent's, invalid without one. The record
+  therefore hangs off the inbound caller's span, which may belong to another
+  service, not off a local server span.
+  `traced(..., tracer=<disabled>)` and `record_failure()` on a disabled span
+  still write their one record, with the parent's ids, and do not mark the
+  parent span.
+- **Protected names.** Tracers whose name starts with `StaffOps.OtelHelper.`
+  (the opt-ins' scopes, above) are never disabled. A pattern that can match one
+  (`*`, `StaffOps.*`) is warned at setup (`helper scope stays enabled`), and a
+  pattern made only of `*` gets a second warning (`disables every tracer`). A
+  pattern on an opt-in's former upstream scope name
+  (`opentelemetry.instrumentation.sqlalchemy`, `opentelemetry.instrumentation.redis`,
+  `opentelemetry.instrumentation.botocore*`) has no effect on the opt-in's
+  spans; it still disables an application's own use of that instrumentation.
+  Upstream scopes the core installs (httpx, requests, ASGI, gRPC) and the
+  default `otel-helper` scope are not protected.
+- **Diagnostics.** With a usable pattern and traces on, every setup that
+  installs the helper's TracerProvider writes one INFO line,
+  `[OtelHelper] disabled tracers: "<pattern>", ...`, and the warnings above. With
+  traces or the SDK disabled the option is validated and silent.
+- **Scope.** Traces only: meters and loggers of a matching name are unaffected.
+
+Limitations (design SF-D6.b):
+
+- Only the first setup's list ever applies: after `shutdown_telemetry()` a new
+  setup leaves traces off (OpenTelemetry Python sets the global provider once).
+- No effect when another TracerProvider was already the global: the existing
+  warning then ends with `and disabled_tracers has no effect`.
+- A library given an explicit `tracer_provider` that is not the global is not
+  filtered.
+
 ### OpenTelemetry 1.46 and semantic conventions v1.45
 
 Measured with the same program on 1.45.3 / 0.66b3 and 1.46.1 / 0.67b1. The

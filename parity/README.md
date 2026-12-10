@@ -83,7 +83,10 @@ before the behavior is right. The Go stub does not forward by itself: until SFT4
 replaces it, the Go cases stay `xfail:SFT4`, and only the `PARITY_RELEASE` gate
 (`TestParityNoTaskSkipsAtRelease`) stops a release that forgot to. *Updated
 2026-12-10 (SFT4):* Go now maps the key to `WithDisabledTracers(list)` and its
-cases pass; the adapter's pending-error path is removed. The `off_*`
+cases pass; the adapter's pending-error path is removed. *Updated 2026-12-10
+(SFT5):* Python's `TelemetryOptions.disabled_tracers` exists; the adapter forwards
+the key, its pending-error path (`PendingCodeKey`) is removed and the Python cases
+pass. The `off_*`
 twins carry no code key and pass in every language. A malformed value is still an
 adapter error, and so is a .NET `DisabledTracers` member that is not a writable
 `List<string>` (checked at map time).

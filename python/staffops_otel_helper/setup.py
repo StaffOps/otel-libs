@@ -35,7 +35,10 @@ from staffops_otel_helper.config import (
     ENV_RESOURCE_DETECTORS,
     TRIM_CHARS,
     TelemetryOptions,
+    _env,
 )
+from staffops_otel_helper._scope_filter import build_matcher
+from staffops_otel_helper._scope_filter import report as report_disabled_tracers
 from staffops_otel_helper.tracing import build_tracer_provider
 from staffops_otel_helper import metrics as _metrics_state
 from staffops_otel_helper.metrics import build_metrics, stop_listener
@@ -67,6 +70,8 @@ _logs_global_installed = False
 # The first shutdown's RuntimeError, re-raised by every later shutdown call until
 # the next successful setup (design "Shutdown result semantics").
 _shutdown_error: RuntimeError | None = None
+# Read only by the SDK's auto-configuration, never by the helper (specs/scope-filter SF6).
+ENV_TRACER_CONFIGURATOR = "OTEL_PYTHON_TRACER_CONFIGURATOR"
 _DEFAULT_SHUTDOWN_TIMEOUT_MS = 30_000
 _ROLLBACK_TIMEOUT_MS = 5_000
 
@@ -397,6 +402,8 @@ def _setup_locked(options: TelemetryOptions, prep) -> None:
         propagator = build_propagator()
         if not options.sdk_disabled:
             _build_signals(pipeline, options)
+            if pipeline.tracer_provider is not None:  # traces built: not off, not after a shutdown (SF4)
+                _warn_tracer_configurator()
             # Instrumentors resolve tracers/meters through the API proxies, so
             # they can be enabled before the providers are installed.
             configure_instrumentations(options, pipeline.instrumented)
@@ -424,6 +431,17 @@ def _setup_locked(options: TelemetryOptions, prep) -> None:
     _pipeline, _options, _initialized, _shutdown_error = pipeline, options, True, None
 
 
+def _warn_tracer_configurator() -> None:
+    """SF6 (specs/scope-filter, design SF-D3): the SDK reads the variable only in its auto-configuration.
+
+    Once per process, the variable name only; silent with traces or the SDK disabled (SF4).
+    """
+    if _env(ENV_TRACER_CONFIGURATOR) is not None:
+        warn_once_per_process(_log, f"unused:{ENV_TRACER_CONFIGURATOR}",
+                              "[OtelHelper] %s is not honored by the helper and is ignored; list tracer names in "
+                              "TelemetryOptions.disabled_tracers instead.", ENV_TRACER_CONFIGURATOR)
+
+
 def _build_signals(pipeline: _Pipeline, options: TelemetryOptions) -> None:
     with suppress_sdk_resource_echo():
         _build_signals_quietly(pipeline, options)
@@ -434,10 +452,13 @@ def _build_signals_quietly(pipeline: _Pipeline, options: TelemetryOptions) -> No
     want_traces = options.is_signal_enabled("traces")
     want_metrics = options.is_signal_enabled("metrics") and bool(options.resolved_metric_exporters())
     if _globals_installed and (want_traces or want_metrics):
+        # SF7 (specs/scope-filter): a usable disabled_tracers pattern cannot take effect either.
+        ignored = want_traces and build_matcher(options.disabled_tracers) is not None
         _log.warning(
             "[OtelHelper] setup_telemetry() after shutdown_telemetry(): OpenTelemetry Python sets the "
-            "global TracerProvider/MeterProvider only once per process, so traces and metrics stay off "
-            "(the previous providers are shut down). Logs and propagators are set up again.")
+            "global TracerProvider/MeterProvider only once per process, so traces and metrics stay off%s "
+            "(the previous providers are shut down). Logs and propagators are set up again.",
+            " and disabled_tracers has no effect" if ignored else "")
         options._setup_disabled.update(s for s, on in (("traces", want_traces), ("metrics", want_metrics)) if on)
         want_traces = want_metrics = False
     if want_traces:
@@ -456,10 +477,15 @@ def _install(pipeline: _Pipeline, options: TelemetryOptions, prep=None) -> None:
     if pipeline.tracer_provider is not None:
         trace.set_tracer_provider(pipeline.tracer_provider)
         _globals_installed = True
+        matcher = getattr(pipeline.tracer_provider, "disabled_tracers", None)
         if trace.get_tracer_provider() is not pipeline.tracer_provider:
+            # SF7: the option cannot take effect either, so the warning names it when it holds a pattern.
             _log.warning("[OtelHelper] A global TracerProvider was already installed by other code; "
-                         "the helper's traces pipeline is not active.")
+                         "the helper's traces pipeline is not active%s.",
+                         "" if matcher is None else " and disabled_tracers has no effect")
             options._setup_disabled.add("traces")
+        else:
+            report_disabled_tracers(matcher)  # SF7: INFO line and setup-time warnings, once per setup
     if pipeline.meter_provider is not None:
         metrics.set_meter_provider(pipeline.meter_provider)
         _globals_installed = True

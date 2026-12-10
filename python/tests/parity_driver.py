@@ -14,7 +14,6 @@ wire. Matching against ``expect`` happens in the parent.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import logging
 import os
@@ -82,10 +81,6 @@ class UnsupportedCodeKey(Exception):
     """A fixture `code` key this adapter cannot map to the helper's API."""
 
 
-class PendingCodeKey(Exception):
-    """A fixture `code` key whose helper API does not exist yet (reported as a setup error, scope-filter SFT3)."""
-
-
 def _options(code: dict):
     from staffops_otel_helper import DeploymentEnvironment, TelemetryOptions
 
@@ -96,7 +91,6 @@ def _options(code: dict):
               "disabled_signals", "prometheus_metrics_port", "http_opt_in_metrics"}
     kwargs = {}
     unsupported = []
-    pending = ""
     for key, value in sorted(code.items()):
         if key in direct:
             kwargs[key] = value
@@ -106,20 +100,15 @@ def _options(code: dict):
         elif key == "debug":
             kwargs["debug_level"] = bool(value)
         elif key == "disabled_tracers":
+            # specs/scope-filter SF-D8; the field exists since SFT5 (2026-12-10). A malformed value is an adapter error.
             if not (isinstance(value, list) and all(isinstance(x, str) for x in value)):
                 unsupported.append(key)
-            elif "disabled_tracers" not in {f.name for f in dataclasses.fields(TelemetryOptions)}:
-                # Forwarded as soon as SFT5 adds the field; until then a setup error naming the task, so a case
-                # with the key is a behavior mismatch (strict xfail:SFT5), never a silently ignored option.
-                pending = "disabled_tracers: TelemetryOptions has no disabled_tracers field yet (task SFT5 of specs/scope-filter)"
             else:
                 kwargs["disabled_tracers"] = list(value)
         else:
             unsupported.append(key)
     if unsupported:
         raise UnsupportedCodeKey(", ".join(unsupported))
-    if pending:
-        raise PendingCodeKey(pending)
     return TelemetryOptions(**kwargs)
 
 
@@ -127,11 +116,7 @@ def _setup(case: dict) -> tuple[object | None, dict]:
     from staffops_otel_helper import setup_telemetry
 
     snap: dict = {}
-    try:
-        options = _options(case.get("code") or {})
-    except PendingCodeKey as exc:
-        snap["error"] = str(exc)
-        return None, snap
+    options = _options(case.get("code") or {})
     try:
         return setup_telemetry(options), snap
     except Exception as exc:  # noqa: BLE001 - the error IS the observation

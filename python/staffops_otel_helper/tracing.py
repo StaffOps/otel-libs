@@ -33,6 +33,7 @@ from staffops_otel_helper.config import (
     ascii_lower,
 )
 from staffops_otel_helper._exception_detail import HelperTracerProvider
+from staffops_otel_helper._scope_filter import build_matcher
 from staffops_otel_helper._url_redaction import UrlQueryRedactionProcessor
 from staffops_otel_helper.processors import DebugProcessor, GrpcSpanNameProcessor
 
@@ -188,7 +189,9 @@ def build_tracer_provider(resource: Resource, options: TelemetryOptions) -> Trac
             max_span_attribute_length=limits.get("span"),  # None: the SDK reads a non-zero env value
         )
     # HelperTracerProvider: HTTP and gRPC spans keep exception.type only, detail in a correlated record (A37).
-    provider = HelperTracerProvider(resource=resource, sampler=sampler, shutdown_on_exit=False, **kwargs)
+    # disabled_tracers (specs/scope-filter SF-D6.b): decided in get_tracer, before the A37 wrap.
+    provider = HelperTracerProvider(resource=resource, sampler=sampler, shutdown_on_exit=False,
+                                    disabled_tracers=build_matcher(options.disabled_tracers), **kwargs)
     # Before any exporting processor: URL query values redacted at span start (A28),
     # contrib gRPC spans renamed to the semconv name (A30).
     provider.add_span_processor(UrlQueryRedactionProcessor())

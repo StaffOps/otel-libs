@@ -722,6 +722,46 @@ name, e.g. `PaymentDeclinedError`), `exception.message` and
 link joins them. The stdout JSON fallback writes the same ids as `trace_id` and
 `span_id`.
 
+### Spans of a library you do not control: `disabled_tracers`
+
+Some libraries trace through the global provider with no switch of their own.
+Kiota's Python runtime starts a span per request, per middleware handler and
+per (de)serialization step. List their tracer names and the helper hands those
+libraries a disabled tracer (specs/scope-filter, task SFT5):
+
+```python
+from staffops_otel_helper import TelemetryOptions, setup_telemetry
+
+setup_telemetry(TelemetryOptions(disabled_tracers=[
+    "com.microsoft.com:microsoft-kiota-http-httpx",  # microsoft-kiota-http: request adapter and middleware
+    "microsoft-python-kiota-abstractions",           # microsoft-kiota-abstractions: RequestInformation
+]))
+```
+
+The two names are what `microsoft-kiota-http` and
+`microsoft-kiota-abstractions` 1.18.0 pass to `trace.get_tracer(...)`
+(`kiota_http/observability_options.py`, `get_tracer_instrumentation_name()`;
+`kiota_abstractions/request_information.py`, `OBSERVABILITY_TRACER_NAME`). Both
+are module-level tracers, so they usually exist before `setup_telemetry()`;
+the helper still disables them. A glob covers several names: `*kiota*` would
+match both (and any other tracer whose name contains `kiota`).
+
+What you get for a Kiota call made inside your span:
+
+- no Kiota span is exported;
+- the helper's httpx client span is a child of **your** span, and the called
+  service's server span is a child of that client span (`traceparent`);
+- a log record written inside the Kiota call carries your span's ids.
+
+Python's Kiota HTTP spans are never made current (the adapter passes contexts
+explicitly), so the httpx span already had your span as parent without the
+option; the option removes the extra spans.
+
+The same works for any library: find its tracer name (the `otel_scope_name`
+label, TraceQL `instrumentation:name`, or the `trace.get_tracer(...)` call in
+its source). Rules, protected names and limitations:
+[README, "Disabled tracers"](README.md#disabled-tracers-disabled_tracers).
+
 ---
 
 ## 7. Sampling
@@ -1439,6 +1479,7 @@ sets the CA; with a plaintext endpoint it is warned and ignored.
 | `sample_ratio` | `float \| None = None` | Any code value (1.0 included) → `parentbased_traceidratio`, beating `OTEL_TRACES_SAMPLER`; `None` → env, then `parentbased_always_on` |
 | `health_paths` | `list[str] \| None = None` | HTTP health paths; `None` = `DEFAULT_HEALTH_PATHS`, `[]` = none |
 | `asgi_event_spans` | `bool = False` (no env var; non-bool fails) | Keep contrib's ASGI `http receive` / `http send` spans ([§2](#2-fastapi), A59) |
+| `disabled_tracers` | `list[str] \| tuple \| None = None` (no env var; a non-list or a non-`str` item fails) | Tracer-name globs whose tracers record nothing and keep the parent context (`*`, `?`, everything else literal, anchored, case-sensitive; items trimmed, blanks ignored, duplicates collapsed; `StaffOps.OtelHelper.*` never disabled) ([§6](#spans-of-a-library-you-do-not-control-disabled_tracers)) |
 | `debug_level` | `bool \| int \| None = None` (→ env, then off; `False` beats env; strings fail) | Debug mode ([§8](#8-debug-mode)) |
 | `minimum_log_level` | `int \| None = None` | Overrides the environment log level |
 | `extra_instrumentation` | `str \| None = None` (→ env, then `SQL`) | Deprecated mechanism ([§9](#deprecated-otel_helper_extra_instrumentation)) |
@@ -1614,7 +1655,7 @@ belongs in `k8s.pod.uid`, which the Collector adds.
 
 | Input | On error |
 |---|---|
-| Value in `TelemetryOptions` (wrong type, `sample_ratio` outside [0, 1] or NaN, port outside [0, 65535], unknown signal name, `insecure` vs scheme, `http/json`) | `ValueError` naming the field |
+| Value in `TelemetryOptions` (wrong type, `sample_ratio` outside [0, 1] or NaN, port outside [0, 65535], unknown signal name, `insecure` vs scheme, `http/json`, `disabled_tracers` not a list of strings) | `ValueError` naming the field |
 | Environment variable | warning on an `staffops_otel_helper.*` logger naming the variable, fallback to the next level |
 | Deprecated variable | one warning per process naming the replacement |
 | A failure of the helper's own code that it contains (task A70): a span rule, a URL redaction step, the redis-py or grpcio layout it reads, the gRPC exporter hook | one WARNING per process, site and exception type on an `staffops_otel_helper.*` logger, naming what is missing and the type only (never the exception's text); at most 128 pairs, then one line saying further ones are not reported. The application's call is unaffected. A failed URL redaction step fails closed (coordinator decision 2026-12-09): `url.query` becomes `REDACTED`, `url.full`/`http.url` keep scheme, host, port and path then `?REDACTED`, `http.target` its path then `?REDACTED`, a status description or exception text `REDACTED`; the request itself is unaffected |

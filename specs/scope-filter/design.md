@@ -484,6 +484,35 @@ private `_tracer_configurator` (an underscore API in an experimental area);
 a wrapper provider as the global (breaks the identity check and the SDK
 methods applications call on the global).
 
+> *Clarified and corrected 2026-12-10 (SFT5, implementing this decision):*
+> 1. *Clarified:* the matcher, the glob intersection, the INFO line and the warnings live in
+>    `python/staffops_otel_helper/_scope_filter.py`; the fresh span is `_spans.parent_context_span(context)`
+>    (the helper SV-D8 item 4 can share). One stateless `DisabledTracer` instance serves every disabled name;
+>    the matcher keeps no per-name state (as Go, SF-D6.a note item 5). `HelperTracerProvider` takes the matcher
+>    at construction (`disabled_tracers=`), so it is fixed before the provider can become the global.
+> 2. *Clarified:* a context whose span reports something other than a `SpanContext` gives an invalid span
+>    context (the SDK raises `TypeError` there); `start_as_current_span` uses the API's own
+>    `_agnosticcontextmanager`, so `@tracer.start_as_current_span(...)` on an `async def` keeps the disabled
+>    span current while the coroutine runs.
+> 3. *Departure, applying the owner ruling of the same date (SF-D6.a note departure 4, SF-D12 exception):*
+>    Python has no helper-owned HTTP handler; its server failure record is the A37 server rule
+>    (`_exception_detail.apply`, FastAPI / ASGI and gRPC SERVER spans). Python's A37 client rule writes no
+>    record at all, so the only record a disabled scope could lose is that server record, the only trace of
+>    the failure once the span is gone. A disabled name whose A37 rule is `http` or `grpc` therefore gets a
+>    disabled tracer whose SERVER spans keep the A37 server rule (`_ServerRuleDisabledTracer`): one record per
+>    failed call, in the disabled span's context (the inbound parent's ids, invalid without one); its other
+>    kinds are plain disabled spans. "Decides before the A37 wrap" (above, SF-D12) still holds for the client
+>    scopes. Consequence for the SFT5 checklist: "`httpx` / gRPC contrib scope listed writes no A37 record (off
+>    twin writes one)" cannot hold as written. httpx writes none in both runs (client rule), and a listed gRPC
+>    (or FastAPI / ASGI) scope keeps its server record by the ruling; the tests assert exactly that.
+>    *Owner ruling, 2026-12-10 (SFT5 review):* Python keeps the whole A37 SERVER failure record when the
+>    scope is disabled: an escaping exception, a 500 with a recorded exception, and a gRPC server-error code.
+>    The record's ids are the inbound parent's, so it hangs off the caller's span (possibly another service's).
+> 4. *Review fixes of the same date:* a `None` or other falsy tracer name is matched as `""`, as the SDK
+>    exports it under scope `""`, so `*` disables it; the `OTEL_PYTHON_TRACER_CONFIGURATOR` warning is written
+>    only when the setup built a TracerProvider (after `_build_signals`); the D13 "traces and metrics stay
+>    off" warning of a re-setup after shutdown names the option when a usable pattern is lost.
+
 ### SF-D6.c — Node.js: decide in the forwarding provider
 
 **Choice.** The helper's `ForwardingTracerProvider` (the API global,
@@ -902,6 +931,10 @@ still do. Per language:
 > context (the inbound parent's ids, zero without one): it is the only trace of the panic, so
 > "failures must be loud" applies (SF-D6.a note of 2026-12-10, departure 4). SFT5–SFT7 check
 > whether their languages have the same path and follow the same ruling.
+>
+> *Python, owner ruling 2026-12-10 (SFT5 review):* the equivalent path is the A37 server record (FastAPI /
+> ASGI, gRPC); the whole SERVER failure record (an escaping exception, a 500 with a recorded exception, a gRPC
+> server-error code) is kept under a disabled server scope (SF-D6.b note of 2026-12-10, item 3).
 
 **Justification.** An instrumentation record exists to carry detail its span
 keeps out (ADR-014); with the span gone, the parent's own instrumentation

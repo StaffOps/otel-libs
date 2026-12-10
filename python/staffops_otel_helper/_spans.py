@@ -31,3 +31,17 @@ def own_span(span: Any) -> Any:
     if is_recording(span):
         return span
     return trace.NonRecordingSpan(span.get_span_context()) if type(span) is trace.NonRecordingSpan else None
+
+
+def parent_context_span(context: Any = None) -> trace.NonRecordingSpan:
+    """A new non-recording span carrying the span context of ``context``'s span (default: the current one).
+
+    Always a new object, never the parent span itself, so the helper may patch
+    it (a disabled tracer, specs/scope-filter SF-D6.b; semconv SV-D8 item 4).
+    Without a valid parent, or when the context holds something other than a
+    ``SpanContext``, the span context is invalid.
+    """
+    span_context = trace.get_current_span(context).get_span_context()
+    if not isinstance(span_context, trace.SpanContext):
+        span_context = trace.INVALID_SPAN_CONTEXT
+    return trace.NonRecordingSpan(span_context)

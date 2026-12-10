@@ -724,6 +724,13 @@ class TelemetryOptions:
     # INTERNAL `<route> http receive` / `<route> http send` spans under each FastAPI server span.
     # False (the default) passes exclude_spans=["receive", "send"]; no environment variable.
     asgi_event_spans: bool = False
+    # Tracer-name patterns whose tracers record nothing (specs/scope-filter SF1, SF2): the contract
+    # glob (`*` any run, `?` one character, anchored, case-sensitive) on the tracer name only. A span of
+    # a disabled tracer is non-recording and keeps the parent's span context, so children and an
+    # injected traceparent keep the original parent (SF3). Items are trimmed, blank items ignored,
+    # duplicates collapsed; StaffOps.OtelHelper.* tracers are never disabled (SF10). Traces only.
+    # None or no usable item = no effect; no environment variable (SF6).
+    disabled_tracers: list[str] | None = None
 
     # Resolution results (filled by resolve_from_env; not constructor arguments).
     _otlp: dict[str, SignalExport] = field(default_factory=dict, init=False, repr=False)
@@ -923,6 +930,11 @@ class TelemetryOptions:
                     isinstance(m, str) for m in self.disabled_metrics):
                 fail("disabled_metrics", "must be a list of strings")
             self.disabled_metrics = list(self.disabled_metrics)
+        if self.disabled_tracers is not None:
+            if not isinstance(self.disabled_tracers, (list, tuple)) or not all(
+                    isinstance(p, str) for p in self.disabled_tracers):
+                fail("disabled_tracers", "must be a list of strings")
+            self.disabled_tracers = list(self.disabled_tracers)
         if self.health_paths is not None:
             if not isinstance(self.health_paths, (list, tuple)) or not all(
                     isinstance(p, str) for p in self.health_paths):

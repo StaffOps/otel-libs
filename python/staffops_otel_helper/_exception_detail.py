@@ -59,6 +59,7 @@ from staffops_otel_helper._diag import warn_contained, warn_once_per_process
 from staffops_otel_helper._failure import emit_exception_record, error_type, exception_attributes, is_cancellation
 from staffops_otel_helper._grpc_status import (CALL, GRPC_SERVER_ERROR_NAMES, LEGACY_STATUS_CODE, PREPARED, STATUS_CODE,
                                                 grpc_status_name)
+from staffops_otel_helper._scope_filter import DISABLED_TRACER, DisabledTracer, TracerMatcher
 from staffops_otel_helper._spans import own_span
 
 _log = logging.getLogger("staffops_otel_helper._exception_detail")
@@ -459,16 +460,64 @@ class _ExceptionDetailTracer(trace.Tracer):
             yield current
 
 
-class HelperTracerProvider(TracerProvider):
-    """The helper's SDK TracerProvider: the tracers of the covered HTTP and gRPC scopes apply A37."""
+class _ServerRuleDisabledTracer(DisabledTracer):
+    """A disabled HTTP or gRPC server scope: its SERVER spans keep the A37 server record.
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    Owner ruling of 2026-12-10 (specs/scope-filter SF-D12 exception, SF-D6.a
+    departure 4): the record of a failed server call is the only trace of the
+    failure once its span is disabled, so it is still written, once, in the
+    disabled span's context (the inbound parent's ids, invalid without one).
+    The other kinds (client, INTERNAL) are plain disabled spans: the client
+    rule writes no record anyway.
+    """
+
+    def __init__(self, server: str) -> None:
+        self._server = server
+
+    def start_span(  # type: ignore[override]
+        self,
+        name: str,
+        context: Any = None,
+        kind: SpanKind = SpanKind.INTERNAL,
+        attributes: Any = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Span:
+        span = super().start_span(name, context, kind, attributes, *args, **kwargs)
+        return apply(span, self._server, attributes) if kind is SpanKind.SERVER else span
+
+
+_SERVER_RULE_DISABLED = {"http": _ServerRuleDisabledTracer("http"), "grpc": _ServerRuleDisabledTracer("grpc")}
+
+
+class HelperTracerProvider(TracerProvider):
+    """The helper's SDK TracerProvider: the tracers of the covered HTTP and gRPC scopes apply A37.
+
+    ``disabled_tracers`` (a :class:`TracerMatcher` or None) disables the
+    matching tracer names (specs/scope-filter SF-D6.b): decided before the A37
+    wrap, so a disabled client scope gets no A37 tracer; a disabled server
+    scope keeps its failure record (owner ruling of 2026-12-10). The matcher is
+    fixed for the provider's life.
+    """
+
+    def __init__(self, *args: Any, disabled_tracers: TracerMatcher | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self._staffops_disabled_tracers = disabled_tracers
         check_use_span_hook()
         patch_asgi_status()
 
+    @property
+    def disabled_tracers(self) -> TracerMatcher | None:
+        """The matcher of the disabled tracer names, None without one."""
+        return self._staffops_disabled_tracers
+
     def get_tracer(self, *args: Any, **kwargs: Any) -> trace.Tracer:  # type: ignore[override]
-        tracer = super().get_tracer(*args, **kwargs)
         name = args[0] if args else kwargs.get("instrumenting_module_name")
+        if not name:  # as the SDK: None or another falsy name is exported under scope "" (matched as "")
+            name = ""
         rule = scope_rule(name)
+        matcher = self._staffops_disabled_tracers
+        if matcher is not None and matcher.disabled(name):
+            return _SERVER_RULE_DISABLED[rule] if rule in _SERVER_RULE_DISABLED else DISABLED_TRACER
+        tracer = super().get_tracer(*args, **kwargs)
         return tracer if rule is False else _ExceptionDetailTracer(tracer, rule)
