@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"sync"
 	"sync/atomic"
 
 	"go.opentelemetry.io/contrib/bridges/otelslog"
@@ -76,7 +77,35 @@ func configureLogging(ctx context.Context, res *resource.Resource, opts *Options
 // pipeline's LoggerProvider (not the global one: the global delegate forwards
 // only to the first provider ever installed, so a bridge built from it would
 // keep writing to a shut-down provider after Shutdown → Setup — design D13).
-type logBridge struct{ handler slog.Handler }
+type logBridge struct {
+	handler slog.Handler
+	// lp and scoped: the bridges of the records an instrumentation writes
+	// under its own scope (logScope; ext/otelmongo, owner ruling Q14), one
+	// per scope name and version, built on first use.
+	lp     *sdklog.LoggerProvider
+	scoped sync.Map // logScope -> slog.Handler
+}
+
+// logScope is the instrumentation scope of a record: the helper's when name is
+// empty.
+type logScope struct{ name, version string }
+
+// scopedHandler is the bridge handler of scope s (the helper's own for an
+// empty name or a bridge without its provider).
+func (b *logBridge) scopedHandler(s logScope) slog.Handler {
+	if s.name == "" || b.lp == nil {
+		return b.handler
+	}
+	if h, ok := b.scoped.Load(s); ok {
+		return h.(slog.Handler)
+	}
+	opts := []otelslog.Option{otelslog.WithLoggerProvider(b.lp)}
+	if s.version != "" {
+		opts = append(opts, otelslog.WithVersion(s.version))
+	}
+	h, _ := b.scoped.LoadOrStore(s, slog.Handler(otelslog.NewHandler(s.name, opts...)))
+	return h.(slog.Handler)
+}
 
 // activeLogBridge is non-nil while the installed pipeline has a log export
 // processor (OTLP or console). Setup stores it once every signal is built;
@@ -91,7 +120,7 @@ func newLogBridge(lp *sdklog.LoggerProvider, hasProcessor bool) *logBridge {
 	if lp == nil || !hasProcessor {
 		return nil
 	}
-	return &logBridge{handler: otelslog.NewHandler("otel-helper", otelslog.WithLoggerProvider(lp))}
+	return &logBridge{handler: otelslog.NewHandler("otel-helper", otelslog.WithLoggerProvider(lp)), lp: lp}
 }
 
 // logsBridged reports whether records currently go through the OTel bridge.
@@ -145,6 +174,9 @@ type switchHandler struct {
 	// replay that adds the ids at the top level, before the first group opens.
 	root      slog.Handler
 	stdoutOps []stdoutOp
+	// scope: the bridge scope of the records of this handler (empty: the
+	// helper's). Set only by emitFailureRecordIn, never inherited by With.
+	scope logScope
 }
 
 // stdoutOp is one op as the stdout destination received it: a group, the
@@ -192,7 +224,7 @@ func (h *switchHandler) bridge() slog.Handler {
 	if d := h.derived.Load(); d != nil && d.base == b {
 		return d.handler
 	}
-	bh := b.handler
+	bh := b.scopedHandler(h.scope)
 	for _, op := range h.ops {
 		if op.group != "" {
 			bh = bh.WithGroup(op.group)

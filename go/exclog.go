@@ -16,6 +16,7 @@ import (
 // same channel as the failure records of WithSpan and RecordFailure.
 func init() {
 	exclog.Emit = emitInstrumentationException
+	exclog.EmitScoped = emitScopedInstrumentationException
 	exclog.TypeOf = errorTypeOf
 	exclog.Contained = func(site string, v any) {
 		warnContained("exclog:"+site, v,
@@ -34,6 +35,14 @@ func init() {
 // debug.Stack() at the RecordError call without the helper's leading frames,
 // so its first frame is the instrumentation's (XSAM otelsql recordSpanError).
 func emitInstrumentationException(ctx context.Context, err error, attrs []attribute.KeyValue) string {
+	return emitScopedInstrumentationException(ctx, err, attrs, "", "")
+}
+
+// emitScopedInstrumentationException is emitInstrumentationException with the
+// record under the instrumentation scope name and version (exclog.WithScope;
+// ext/otelmongo, owner ruling Q14): the bridge's scope, and the stdout logger.
+// An empty name is the helper's scope.
+func emitScopedInstrumentationException(ctx context.Context, err error, attrs []attribute.KeyValue, name, version string) string {
 	f := describeError(err)
 	if isCancellation(err) {
 		return f.typ
@@ -44,7 +53,7 @@ func emitInstrumentationException(ctx context.Context, err error, attrs []attrib
 			extra = append(extra, slog.String(string(kv.Key), kv.Value.Emit()))
 		}
 	}
-	emitFailureRecord(ctx, f, extra...)
+	emitFailureRecordIn(ctx, logScope{name: name, version: version}, f, extra...)
 	return f.typ
 }
 

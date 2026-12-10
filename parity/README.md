@@ -239,6 +239,14 @@ called by the Go, Python, Node.js and .NET jobs of `.github/workflows/ci.yml`; M
   installed logger provider; metric: an in-memory reader on the installed
   `MeterProvider`, collected once at step 4. Each package task (MT4 Go, MT5 Python,
   MT6 Node.js, MT9c .NET) adds its readers here when it replaces its placeholder.
+  *Go (MT4, 2026-12-10):* spans through a processor registered on the helper's SDK
+  `TracerProvider` (in start order, so the backdated `getMore` spans keep their
+  place); records from the helper's stdout JSON channel (no logs exporter is
+  configured, so a record takes that channel, its scope in the `logger` field);
+  the metric from an SDK `MeterProvider` with a manual reader passed to the package
+  with `otelmongo.WithMeterProvider` (an SDK provider's readers are fixed when it is
+  built, so the installed one cannot take an in-memory reader). The cases run in the
+  test process, one at a time, each between `otelhelper.Setup` and its `Shutdown`.
 
 Scenarios (database `parity_mongo`, collection `items`, a second collection
 `items2`; documents are `{_id: <int>}` unless stated; "seed" is step 1):
@@ -316,6 +324,10 @@ helpers from an internal non-test package (`go/internal/paritytest`, Q4), into w
 MT4 moves them out of `go/parity_match_test.go`; until then the core skip keeps the
 `go` statuses from being run anywhere, and `TestParityNoTaskSkipsAtRelease` still
 fails a Go release while one is an `xfail`.
+*Amended 2026-12-10 (MT4):* the Go runner is
+`go/ext/otelmongo/parity_test.go` (`TestMongoParity`), on the helpers of
+`go/internal/paritytest`; the Go statuses of the kind are `pass` (the .NET-only twin
+keeps `skip:mongo-helper-span-scope`).
 
 Accepted differences of the `mongo_command` cases (the MG-D8 per-language table;
 each case's note names the ruling), on the recorded lists:

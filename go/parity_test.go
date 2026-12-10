@@ -67,19 +67,9 @@ import (
 	grpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/emptypb"
+
+	"github.com/staffops/otel-libs/go/internal/paritytest"
 )
-
-type parityCase struct {
-	ID     string            `json:"id"`
-	Kind   string            `json:"kind"`
-	Env    map[string]string `json:"env"`
-	Code   map[string]any    `json:"code"`
-	Input  map[string]any    `json:"input"`
-	Expect map[string]any    `json:"expect"`
-	Status map[string]string `json:"status"`
-
-	raw map[string]any // the case as decoded, for key-level validation
-}
 
 const (
 	envChildCase  = "PARITY_CHILD_CASE"
@@ -249,29 +239,11 @@ func loadParityCases(t *testing.T) []parityCase {
 	if path == "" {
 		path = filepath.Join("..", "parity", "cases.json")
 	}
-	raw, err := os.ReadFile(path)
+	// A shape error (e.g. env not an object) becomes a per-case fixture error;
+	// number literals are kept as written (internal/paritytest).
+	cases, err := paritytest.Load(path)
 	if err != nil {
-		t.Fatalf("read fixture: %v", err)
-	}
-	var f struct {
-		Cases []json.RawMessage `json:"cases"`
-	}
-	if err := json.Unmarshal(raw, &f); err != nil {
-		t.Fatalf("parse fixture: %v", err)
-	}
-	cases := make([]parityCase, 0, len(f.Cases))
-	for i, rc := range f.Cases {
-		var c parityCase
-		// A shape error (e.g. env not an object) becomes a per-case fixture error.
-		if err := json.Unmarshal(rc, &c); err != nil {
-			c = parityCase{ID: fmt.Sprintf("malformed-case-%d", i), Kind: "<malformed>"}
-		}
-		// UseNumber keeps number literals as written (input.response_status must be
-		// an integer literal: 500.0 and 5e2 are rejected, as in the other runners).
-		dec := json.NewDecoder(bytes.NewReader(rc))
-		dec.UseNumber()
-		_ = dec.Decode(&c.raw)
-		cases = append(cases, c)
+		t.Fatalf("%v", err)
 	}
 	return cases
 }

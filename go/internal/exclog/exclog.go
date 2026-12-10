@@ -6,7 +6,8 @@
 // Cross-module contract: ext modules are released as separate Go modules and
 // may be built against a newer or older core of the same major version. The
 // exported names Emit, TypeOf, TracerProvider, Option, WithRecordAttributes,
-// WithErrorAttributes, WithMessage, WithRecordFilter and Record, and their signatures, are therefore frozen within a
+// WithErrorAttributes, WithMessage, WithRecordFilter, Record, EmitScoped and
+// WithScope, and their signatures, are therefore frozen within a
 // major version, and across the whole 0.x series too: the surface is
 // additive-only (a new Option is fine; a changed or removed name or
 // signature is not). contract_test.go asserts the signatures at compile time;
@@ -55,6 +56,13 @@ import (
 // written.
 var Emit func(ctx context.Context, err error, attrs []attribute.KeyValue) string
 
+// EmitScoped is Emit for a record under the instrumentation scope name and
+// version (WithScope; specs/mongodb-instrumentation MG8, owner ruling Q14:
+// the records of an opt-in package carry the package's scope). The core sets
+// it with Emit; while it is nil (a core older than WithScope) Emit is used,
+// so the record keeps the helper's scope.
+var EmitScoped func(ctx context.Context, err error, attrs []attribute.KeyValue, name, version string) string
+
 // TypeOf is the exception.type of err without a record, set by the core with
 // Emit. While it is nil (the core is not linked) %T is used.
 var TypeOf func(err error) string
@@ -90,6 +98,17 @@ type config struct {
 	errAttrs func(error) []attribute.KeyValue
 	message  func(error) string
 	filter   func(context.Context, error) bool
+	scope    string
+	version  string
+}
+
+// emit writes the record through EmitScoped when a scope is set and the core
+// has it, else through Emit. The caller checked that Emit is set.
+func (c *config) emit(ctx context.Context, err error, attrs []attribute.KeyValue) string {
+	if c.scope != "" && EmitScoped != nil {
+		return EmitScoped(ctx, err, attrs, c.scope, c.version)
+	}
+	return Emit(ctx, err, attrs)
 }
 
 // WithRecordAttributes adds attrs to every record (ext/otelsql:
@@ -121,6 +140,13 @@ func WithRecordFilter(f func(ctx context.Context, err error) bool) Option {
 	return func(c *config) { c.filter = f }
 }
 
+// WithScope writes the records under the instrumentation scope name and
+// version instead of the helper's (ext/otelmongo: StaffOps.OtelHelper.Mongo,
+// owner ruling Q14). An empty name keeps the helper's scope.
+func WithScope(name, version string) Option {
+	return func(c *config) { c.scope, c.version = name, version }
+}
+
 const messageFailed = "(the error text could not be prepared)"
 
 // TracerProvider returns tp with RecordError rewritten as described in the
@@ -147,7 +173,7 @@ func Record(ctx context.Context, err error, opts ...Option) {
 		return
 	}
 	s := span{ctx: ctx, cfg: newConfig(opts)}
-	Emit(ctx, s.withMessage(err), s.recordAttributes(err))
+	s.cfg.emit(ctx, s.withMessage(err), s.recordAttributes(err))
 }
 
 type tracerProvider struct {
@@ -202,7 +228,7 @@ func (s *span) RecordError(err error, opts ...trace.EventOption) {
 	s.last = err
 	typ := ""
 	if Emit != nil && s.recorded(err) {
-		typ = Emit(s.ctx, s.withMessage(err), s.recordAttributes(err))
+		typ = s.cfg.emit(s.ctx, s.withMessage(err), s.recordAttributes(err))
 	} else if TypeOf != nil {
 		typ = TypeOf(err)
 	}

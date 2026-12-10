@@ -900,8 +900,8 @@ gRPC: `GRPCDialOption` / `GRPCServerOption`.
 
 ## 12. Opt-in extensions (`ext/`)
 
-AWS (`ext/otelaws`), Redis (`ext/otelredis`) and SQL (`ext/otelsql`) are
-separate modules; usage, attributes and metrics are in the
+AWS (`ext/otelaws`), MongoDB (`ext/otelmongo`, below), Redis (`ext/otelredis`) and
+SQL (`ext/otelsql`) are separate modules; usage, attributes and metrics are in the
 [README](README.md#opt-in-extensions-ext). The two API points to remember:
 
 ```go
@@ -1058,6 +1058,69 @@ written once per driver name, and `service=` DSNs skip `PGDATABASE`. Full rules:
 `OTEL_HELPER_EXTRA_INSTRUMENTATION` has no effect in Go (warned once).
 
 ---
+
+### MongoDB (`ext/otelmongo`)
+
+Wrapper types over the v2 driver (the driver has no operation hook). Connect after
+`otelhelper.Setup`, and use the wrapper types where you used `*mongo.Client`,
+`*mongo.Collection`, `*mongo.Cursor`, `*mongo.Session`:
+
+```go
+import (
+    "go.mongodb.org/mongo-driver/v2/bson"
+    "go.mongodb.org/mongo-driver/v2/mongo/options"
+
+    "github.com/staffops/otel-libs/go/ext/otelmongo"
+)
+
+client, err := otelmongo.Connect(ctx, os.Getenv("MONGODB_URI"), // also server.address of every span
+    otelmongo.WithClientOptions(options.Client().SetAppName("orders")))
+if err != nil { return err } // empty or unreadable URI: error before the driver
+defer client.Disconnect(ctx)
+
+orders := client.Database("shop").Collection("orders")
+_, err = orders.InsertOne(ctx, bson.D{{Key: "_id", Value: 1}})  // span "insert orders"
+err = orders.FindOne(ctx, bson.D{{Key: "_id", Value: 9}}).Err() // ErrNoDocuments: Unset, no record
+
+cur, err := orders.Find(ctx, bson.D{}, options.Find().SetBatchSize(100)) // span "find orders"
+for cur.Next(ctx) { // one "getMore orders" span per batch fetched, linked to "find orders"
+    _ = cur.Current
+}
+_ = cur.Close(ctx) // killCursors: no span
+
+sess, err := client.StartSession()
+defer sess.EndSession(ctx)
+_, err = sess.WithTransaction(ctx, func(sctx context.Context) (any, error) {
+    return orders.InsertOne(sctx, bson.D{{Key: "_id", Value: 2}}) // child of the INTERNAL span "transaction"
+}) // the commit: "commitTransaction admin", also under "transaction"
+```
+
+Explicit transactions: `sess.StartTransaction()`, operations with
+`otelmongo.NewSessionContext(ctx, sess)`, then `sess.CommitTransaction(ctx)` (span
+`commitTransaction admin`) or `sess.AbortTransaction(ctx)` (`abortTransaction admin`,
+never ERROR). A library that needs the driver value gets `client.Unwrap()`; its calls
+emit nothing, as GridFS and `mongo.ClientEncryption` (recorded gaps).
+
+Queries (Prometheus names of the helper's `/metrics`; an OTLP backend keeps the
+dotted names):
+
+```promql
+# p95 per operation and collection, getMore apart (an idle change stream adds one per await period)
+histogram_quantile(0.95, sum by (le, db_operation_name, db_collection_name) (
+  rate(db_client_operation_duration_seconds_bucket{otel_scope_name="StaffOps.OtelHelper.Mongo", db_operation_name!="getMore"}[5m])))
+# failures by server code (11000 = duplicate key) or Go error type
+sum by (error_type) (rate(db_client_operation_duration_seconds_count{db_system_name="mongodb", error_type!=""}[5m]))
+```
+
+```traceql
+{ instrumentation:name = "StaffOps.OtelHelper.Mongo" && span.db.response.status_code = "11000" }
+{ span.db.system.name = "mongodb" && event:name = "otelhelper.db.attempt_failed" }
+```
+
+Failure records in Loki: `{service_name="orders"} | db_system_name="mongodb"` (scope
+`StaffOps.OtelHelper.Mongo`; a sensitive command such as `createUser` has an empty
+body). With `WithoutMetricTarget()` the metric loses `db_namespace` and
+`db_collection_name` for schemas with a collection per tenant.
 
 ## 13. Metrics without a Collector (Prometheus `/metrics`)
 

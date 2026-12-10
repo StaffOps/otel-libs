@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -149,5 +151,81 @@ func TestInstrumentationExceptionCancellationAndAttributes(t *testing.T) {
 	}
 	if ev := exp.GetSpans()[0].Events; len(ev) != 2 || len(ev[0].Attributes) != 1 || ev[0].Attributes[0].Key != "exception.type" {
 		t.Errorf("events = %v, want the cancellation's type-only event kept", ev)
+	}
+}
+
+// MG8 / owner ruling Q14 (specs/mongodb-instrumentation, task MT4): a record
+// written with exclog.WithScope carries the package's scope, on stdout (the
+// logger field) and through the bridge (the record's instrumentation scope,
+// name and version); the helper's own records keep "otel-helper".
+func TestScopedInstrumentationExceptionRecord(t *testing.T) {
+	logsTest(t)
+	if exclog.EmitScoped == nil {
+		t.Fatal("the core's init did not set exclog.EmitScoped")
+	}
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+	stop := captureStdout(t)
+	_, span := exclog.TracerProvider(tp, exclog.WithScope("StaffOps.OtelHelper.Test", "9.9.9")).Tracer("instr").Start(context.Background(), "db")
+	span.RecordError(a36Err{})
+	span.End()
+	exclog.Record(context.Background(), errors.New("unscoped"))
+	lines := strings.Split(strings.TrimSpace(stop()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 records, got %q", lines)
+	}
+	for i, want := range []string{"StaffOps.OtelHelper.Test", "otel-helper"} {
+		var r map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r["logger"] != want || r["level"] != "ERROR" {
+			t.Errorf("record %d = %v, want logger %q", i, r, want)
+		}
+	}
+}
+
+func TestScopedInstrumentationExceptionRecordThroughBridge(t *testing.T) {
+	logsTest(t)
+	rec := &failureLogRecorder{}
+	otlpLogExporter = func(context.Context, *signalExport) (sdklog.Exporter, error) { return rec, nil }
+	shutdown := setupLogs(t, WithEndpoint("http://127.0.0.1:1"))
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+	stop := captureStdout(t)
+	tr := exclog.TracerProvider(tp, exclog.WithScope("StaffOps.OtelHelper.Test", "9.9.9")).Tracer("instr")
+	for i := 0; i < 2; i++ { // the second record reuses the cached scoped bridge
+		_, span := tr.Start(context.Background(), "db")
+		span.RecordError(a36Err{})
+		span.End()
+	}
+	exclog.Record(context.Background(), errors.New("unscoped"))
+	exclog.Record(context.Background(), errors.New("no version"), exclog.WithScope("StaffOps.OtelHelper.Other", ""))
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if out := stop(); out != "" {
+		t.Errorf("logs exporter active: nothing on stdout, got %q", out)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.recs) != 4 {
+		t.Fatalf("want 4 exported records, got %d", len(rec.recs))
+	}
+	for i, want := range []string{"StaffOps.OtelHelper.Test 9.9.9", "StaffOps.OtelHelper.Test 9.9.9", "otel-helper ", "StaffOps.OtelHelper.Other "} {
+		s := rec.recs[i].InstrumentationScope()
+		if got := s.Name + " " + s.Version; got != want {
+			t.Errorf("record %d scope = %q, want %q", i, got, want)
+		}
+	}
+}
+
+// The scoped bridge falls back to the helper's handler without a provider.
+func TestLogBridgeScopedHandlerFallback(t *testing.T) {
+	b := &logBridge{handler: slog.NewTextHandler(io.Discard, nil)}
+	if b.scopedHandler(logScope{name: "x"}) != b.handler || b.scopedHandler(logScope{}) != b.handler {
+		t.Error("a bridge without a provider must use its own handler")
 	}
 }

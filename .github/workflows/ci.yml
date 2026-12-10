@@ -110,12 +110,23 @@ jobs:
         run: |
           # demo: the demo apps' module (specs/demo-environment DE3a; unit tests only).
           # ext/otelsql/mysqltest: test-only module (specs/semconv-v1.45 SM7), never released.
-          for d in ext/otelaws ext/otelredis ext/otelsql ext/otelsql/mysqltest demo; do
-            (cd "$d" && go build ./... && go vet ./... && go test ./...)
+          # ext/otelmongo (specs/mongodb-instrumentation MT4): its MongoDB tests and the
+          # mongo_command parity cases run against the replica set of the mongo step
+          # (PARITY_MONGO_URI; PARITY_REQUIRE_MONGO makes a missing URI a failure). It
+          # writes a coverage profile for the next step.
+          for d in ext/otelaws ext/otelmongo ext/otelredis ext/otelsql ext/otelsql/mysqltest demo; do
+            cover=""
+            [ "$d" = ext/otelmongo ] && cover="-coverprofile=coverage.out -covermode=atomic"
+            (cd "$d" && go build ./... && go vet ./... && go test $cover ./...)
           done
           for d in example/go-custom-signals ../testing/e2e/go-smoke; do
             (cd "$d" && go build -o /dev/null ./... && go vet ./...)
           done
+      - name: Go ext coverage gate (>= 90%; ext/otelmongo, MT4)
+        run: |
+          total=$(cd ext/otelmongo && go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $3); print $3}')
+          echo "ext/otelmongo coverage: ${total}%"
+          awk -v t="$total" 'BEGIN { exit !(t >= 90) }'
       - name: Ext modules against their required core version, without the replace (A36, B27)
         # An ext module that imports the core replaces it with ../.. on the
         # branch; a consumer gets the required core tag instead (release skill:
@@ -125,14 +136,14 @@ jobs:
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/go/ext/') }}
         run: |
           rc=0
-          for m in otelaws otelredis otelsql; do sh ext/check-core.sh "$m" || rc=1; done
+          for m in otelaws otelmongo otelredis otelsql; do sh ext/check-core.sh "$m" || rc=1; done
           exit $rc
       - name: govulncheck (reachable vulnerabilities fail the job)
         # Results don't depend on the toolchain minor; one leg is enough.
         if: matrix.go == '1.27.x'
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          for d in . ext/otelaws ext/otelredis ext/otelsql ext/otelsql/mysqltest demo example/go-custom-signals ../testing/e2e/go-smoke; do
+          for d in . ext/otelaws ext/otelmongo ext/otelredis ext/otelsql ext/otelsql/mysqltest demo example/go-custom-signals ../testing/e2e/go-smoke; do
             echo "== $d"; (cd "$d" && "$(go env GOPATH)/bin/govulncheck" ./...)
           done
       - name: Fake receiver logs
@@ -144,7 +155,9 @@ jobs:
         if: always()
         with:
           name: go-coverage-${{ matrix.go }}
-          path: go/coverage.out
+          path: |
+            go/coverage.out
+            go/ext/otelmongo/coverage.out
 
   dotnet-test:
     name: .NET ${{ matrix.dotnet }}${{ matrix.mysqlconnector && format(' MySqlConnector {0}', matrix.mysqlconnector) || '' }} (test + coverage)

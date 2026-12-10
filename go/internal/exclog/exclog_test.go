@@ -229,3 +229,35 @@ func TestCallbackPanicsAreReportedThroughContained(t *testing.T) {
 	span.RecordError(errors.New("z")) // nil hook: silent
 	span.End()
 }
+
+// MG8 / owner ruling Q14 (specs/mongodb-instrumentation, task MT4): WithScope
+// writes the records through EmitScoped with the scope; an empty name, or a
+// core without EmitScoped, writes them through Emit.
+func TestWithScopeUsesEmitScoped(t *testing.T) {
+	calls := stubEmit(t, "T")
+	var scoped []string
+	prev := EmitScoped
+	EmitScoped = func(_ context.Context, err error, attrs []attribute.KeyValue, name, version string) string {
+		scoped = append(scoped, fmt.Sprintf("%s@%s:%s:%d", name, version, err.Error(), len(attrs)))
+		return "S"
+	}
+	t.Cleanup(func() { EmitScoped = prev })
+	sys := WithRecordAttributes(attribute.String("db.system.name", "mongodb"))
+	exp, tr := provider(t, sdktrace.AlwaysSample(), sys, WithScope("pkg.Scope", "1.2.3"))
+	_, span := tr.Start(context.Background(), "op")
+	span.RecordError(errors.New("x"))
+	span.End()
+	Record(context.Background(), errors.New("y"), WithScope("pkg.Scope", "1.2.3"))
+	if want := "[pkg.Scope@1.2.3:x:1 pkg.Scope@1.2.3:y:0]"; fmt.Sprint(scoped) != want || len(*calls) != 0 {
+		t.Errorf("scoped = %v, Emit calls = %d; want %s and none", scoped, len(*calls), want)
+	}
+	if v := exp.GetSpans()[0].Events[0].Attributes[0].Value.AsString(); v != "S" {
+		t.Errorf("exception.type = %q, want EmitScoped's", v)
+	}
+	Record(context.Background(), errors.New("z"), WithScope("", "1"))
+	EmitScoped = nil
+	Record(context.Background(), errors.New("w"), WithScope("pkg.Scope", "1"))
+	if len(*calls) != 2 || len(scoped) != 2 {
+		t.Errorf("Emit calls = %d (want 2: empty name, no EmitScoped), scoped = %v", len(*calls), scoped)
+	}
+}

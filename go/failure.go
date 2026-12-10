@@ -188,9 +188,20 @@ func applyFailure(ctx context.Context, span trace.Span, f failure) {
 // recovered panic this still runs on the panicking stack, so it includes the
 // panic site.
 func emitFailureRecord(ctx context.Context, f failure, extra ...slog.Attr) {
+	emitFailureRecordIn(ctx, logScope{}, f, extra...)
+}
+
+// emitFailureRecordIn is emitFailureRecord under scope (the helper's for an
+// empty name): the bridge's instrumentation scope, and the stdout logger.
+func emitFailureRecordIn(ctx context.Context, scope logScope, f failure, extra ...slog.Attr) {
 	h := newSwitchHandler(&installedLogLevel, newStdoutJSONHandler(&installedLogLevel))
+	h.scope = scope
+	logger := helperScopeName
+	if scope.name != "" {
+		logger = scope.name
+	}
 	// The held-back scope logger is written on stdout only, never exported.
-	h.scopeLogger, h.hasScopeLogger = slog.StringValue(helperScopeName), true
+	h.scopeLogger, h.hasScopeLogger = slog.StringValue(logger), true
 	if !h.Enabled(ctx, slog.LevelError) {
 		return
 	}

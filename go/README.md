@@ -139,7 +139,7 @@ back to the generic one, then to the default.
 | `OTEL_PROPAGATORS` | `tracecontext,baggage` | `tracecontext`, `baggage`, `none`. `b3`, `b3multi`, `jaeger`, `xray`, `ottrace` are warned and skipped |
 | `OTEL_SDK_DISABLED` | `false` | `true` installs no-op providers (no exporters, no `/metrics` listener) and logs one INFO line; propagation still works |
 | `OTEL_CONFIG_FILE` / `OTEL_EXPERIMENTAL_CONFIG_FILE` | _(unset)_ | Declarative configuration is **not supported**: ignored with one warning per process naming the variable (never the path) |
-| `OTEL_SEMCONV_STABILITY_OPT_IN` | _(unset)_ | `database` / `database/dup` (`ext/otelsql`, `ext/otelredis`, `ext/otelaws`); `messaging` / `messaging/dup` and `rpc` / `rpc/dup` (`ext/otelaws`: SQS/SNS system key and AWS RPC keys, older keys kept by default). No token changes gRPC spans or metrics since otelgrpc v0.73: `rpc/old` gives one warning per process, `rpc/dup` one INFO line |
+| `OTEL_SEMCONV_STABILITY_OPT_IN` | _(unset)_ | `database` / `database/dup` (`ext/otelsql`, `ext/otelredis`, `ext/otelaws`, `ext/otelmongo`); `messaging` / `messaging/dup` and `rpc` / `rpc/dup` (`ext/otelaws`: SQS/SNS system key and AWS RPC keys, older keys kept by default). No token changes gRPC spans or metrics since otelgrpc v0.73: `rpc/old` gives one warning per process, `rpc/dup` one INFO line |
 | `OTEL_GO_X_HTTP_METRICS_OPTIN` | _(unset)_ | otelhttp's own experimental list of opt-in metric names, read when a handler or a transport is built. The names you list are kept whatever `OTEL_HELPER_HTTP_OPT_IN_METRICS` says; `WithHTTPOptInMetrics` wins over both. When the opt-in metrics are on, the helper adds its names to this variable in the process environment, between the entries `otelhelper-added` and `otelhelper-end` (otelhttp ignores both). A child process inherits them: a helper there does not take them for the user's; a child that uses otelhttp without the helper records those metrics unless you remove the variable from its environment |
 | `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE` | _(unset)_ | Read by the SDK's periodic reader (otel v1.48): the most data points per metric export |
 
@@ -692,10 +692,11 @@ remain visible — exclude them in SLI queries
 
 ## Opt-in extensions (`ext/`)
 
-Separate Go modules, so core stays free of AWS/Redis/SQL dependencies:
+Separate Go modules, so core stays free of AWS/MongoDB/Redis/SQL dependencies:
 
 ```bash
 go get github.com/staffops/otel-libs/go/ext/otelaws
+go get github.com/staffops/otel-libs/go/ext/otelmongo
 go get github.com/staffops/otel-libs/go/ext/otelredis
 go get github.com/staffops/otel-libs/go/ext/otelsql
 ```
@@ -711,18 +712,25 @@ if err := otelredis.Instrument(rdb); err != nil { ... } // tracing is already in
 db, closeDB, err := otelsql.Open("pgx", dsn)
 if err != nil { ... }
 defer closeDB() // instead of db.Close(): unregisters the pool-metrics callback, then closes
+
+// MongoDB driver v2: wrapper types built by Connect (after otelhelper.Setup)
+client, err := otelmongo.Connect(ctx, "mongodb://db.example.com:27017/?replicaSet=rs0")
+if err != nil { ... }
+orders := client.Database("shop").Collection("orders") // *otelmongo.Collection
 ```
 
 | Module | What it instruments |
 |--------|---------------------|
 | `ext/otelaws` | AWS SDK v2 calls (S3, SQS, DynamoDB, …): spans `<Service>.<Operation>`, CLIENT except SQS/SNS send and publish (PRODUCER) and SQS receive (CONSUMER), with the legacy `rpc.system=aws-api`, `rpc.service`, `rpc.method=<Operation>` (`OTEL_SEMCONV_STABILITY_OPT_IN=rpc`: `rpc.system.name`, `rpc.method=<Service>/<Operation>`; `rpc/dup`: both), `server.address`/`server.port` of the request, `messaging.system.name` `aws.sqs` / `aws.sns` plus the older `messaging.system` `aws_sqs` / `aws.sns` (dropped when `OTEL_SEMCONV_STABILITY_OPT_IN` contains `messaging` without `messaging/dup`), `aws.sns.topic.arn` on SNS publish (it holds the AWS account id), `messaging.operation.name` = the AWS operation (`Publish`, `SendMessage`), DynamoDB `db.operation.name` and `db.system.name=aws.dynamodb` plus the legacy `db.system=dynamodb` (same opt-in rule as `ext/otelsql`) |
+| `ext/otelmongo` | MongoDB Go driver v2 (≥ v2.5.0; pinned v2.10.2): one CLIENT span and one `db.client.operation.duration` point per API call, retries included, named `{operation} {collection}`, with `db.system.name=mongodb` (plus the legacy `db.system`, same opt-in rule as `ext/otelsql`), `db.namespace`, `db.collection.name`, `db.operation.name` (the command the call sends), `server.address` / `server.port` from the connection string, `network.peer.*` of the last attempt; a span per `getMore`, transactions, failures and the attempt event, see below. No query text |
 | `ext/otelredis` | go-redis commands: spans named by the uppercased command (`SET`, `CLUSTER INFO`; a pipeline `SET GET`; the dial span `connect`) with `db.system.name=redis`, `db.operation.name` as go-redis provides it (`set`), no command values (`db.statement`) and no connection string; `db.client.connections.*` pool metrics (Prometheus `db_client_connections_usage`, `_max`, `_idle_max`, `_idle_min`, `_waits_total`, `_timeouts_total`, `_hits_total`, `_misses_total`, …) |
 | `ext/otelsql` | `database/sql`: one CLIENT span and one `db.client.operation.duration` point per statement, the exemplar on that span, and `db.sql.*` pool metrics, see below. `db.system.name` from the driver: `pgx`, `pgx/v5`, `postgres` → `postgresql`; `sqlite`, `sqlite3` → `sqlite`; `mysql`; `sqlserver`, `mssql` → `microsoft.sql_server`; else `other_sql`. The legacy `db.system` key is emitted too until 1.0, unless `OTEL_SEMCONV_STABILITY_OPT_IN` contains `database` without `database/dup`. `db.namespace` (and legacy `db.name` with the legacy keys) = the database name, see below. Failed operations carry `db.response.status_code` / `error.type`, see below. A pool-metrics registration failure is returned by `Open` (the DB is closed) |
 
 **Instrumentation scope** (specs/semconv-v1.45 SV11, task SM14). Every span
 and metric instrument of an ext module is under one scope, the same name in
-Go, Python and Node.js: `StaffOps.OtelHelper.Sql`, `StaffOps.OtelHelper.Redis`
-or `StaffOps.OtelHelper.AWS` (exported as `ScopeName`), with the module's
+Go, Python and Node.js: `StaffOps.OtelHelper.Sql`, `StaffOps.OtelHelper.Redis`,
+`StaffOps.OtelHelper.AWS` or `StaffOps.OtelHelper.Mongo` (exported as `ScopeName`; for
+`ext/otelmongo` the failure records too, owner ruling Q14), with the module's
 version (`Version`, e.g. `0.3.0-rc.3`) as the scope version. Before, they kept
 the upstream names: `github.com/XSAM/otelsql` (spans, `db.sql.*`),
 `github.com/redis/go-redis/extra/redisotel` (spans and pool metrics, version
@@ -997,6 +1005,86 @@ its own span, point and record.
 ([design D14](https://github.com/StaffOps/otel-libs/blob/main/specs/config-contract-v0.3/design.md#d14--go-ext-modules-api-a10-validation),
 [D16](https://github.com/StaffOps/otel-libs/blob/main/specs/config-contract-v0.3/design.md#d16--protocol-span-error-attributes-r12-tasks-a38-a40-a44-a46-a43-upstream))
 
+#### `ext/otelmongo`: MongoDB (specs/mongodb-instrumentation, MT4)
+
+The v2 driver has no operation hook, so the module mirrors its API: `Client`,
+`Database`, `Collection`, `IndexView`, `SearchIndexView`, `Cursor`, `ChangeStream`
+and `Session` have the driver types' methods (`TestWrapperMethodSetsMatchTheDriver`
+fails when a driver bump adds or removes one), and `Unwrap()` returns the driver
+value, uninstrumented. Change your `*mongo.*` types to these. Build the client with
+`otelmongo.Connect(ctx, uri, opts...)`:
+
+| Option | Effect |
+|--------|--------|
+| `WithClientOptions(...*options.ClientOptions)` | Driver client options, applied after `uri`; a `SetMonitor` among them still gets every command event (the helper's monitor runs first) |
+| `WithTracerProvider`, `WithMeterProvider` | Default: the global providers when `Connect` runs, so call it after `otelhelper.Setup` |
+| `WithoutMetricTarget()` | Drops `db.namespace` and `db.collection.name` from the metric (spans keep them): a database or collection per tenant |
+
+`uri` is the configured address of every span and point: one endpoint gives
+`server.address` (and `server.port` off 27017); several give the hosts sorted and
+comma-joined (at most five, with ports when one is not 27017); `mongodb+srv://host`
+for SRV; never the credentials or the query. An empty or unreadable `uri` is an
+error before the driver is called (contract R8).
+
+**Spans** (semconv v1.45.0). One CLIENT span per API call, from before server
+selection to the return, so retries and pool checkout are inside it.
+`db.operation.name` is the command sent: `insert` (`InsertOne`, `InsertMany`),
+`update` (`Update*`, `ReplaceOne`), `delete`, `find` (`Find`, `FindOne`),
+`findAndModify` (`FindOneAnd*`), `aggregate` (`Aggregate`, `CountDocuments`,
+`Watch`), `count` (`EstimatedDocumentCount`), `create` (`CreateCollection`,
+`CreateView`), `drop`, `dropDatabase`, the index and search-index commands, a
+`RunCommand`'s first key (the cardinality of the commands you run). A collection
+`BulkWrite` is `insert` / `update` / `delete` when every model has the same type
+(`[UpdateOne, UpdateMany]` is mixed), else `bulkWrite`; with two models or more it
+carries `db.operation.batch.size` (`InsertMany` does not). `Client.BulkWrite` is
+`bulkWrite admin`. An empty bulk is refused by the driver: no span.
+
+**Cursors.** Each `getMore` that `Next`, `TryNext` or `All` sends is a span
+`getMore {collection}`, a sibling of the cursor-creating span (same parent), with
+`db.mongodb.cursor_id` (also on the creating span while the cursor stays open) and a
+span link to it. A call served from the buffered batch has no span; `All` is one
+span. An idle change stream or tailable cursor has about one `getMore` span per
+await period (`maxAwaitTimeMS`): group `db_operation_name="getMore"` in dashboards.
+A change-stream resume ends the failed `getMore` span with its error (and one
+record) and starts an `aggregate` span; later `getMore` spans link to it.
+`killCursors` and `endSessions` have no span.
+
+**Transactions.** `Session.CommitTransaction` / `AbortTransaction`: one span
+`commitTransaction admin` / `abortTransaction admin` when a command is sent, retries
+included; an abort is never ERROR (the driver swallows abort errors).
+`Session.WithTransaction` is an INTERNAL span `transaction` without `db.*`
+attributes (no database edge), the parent of the callback's operations and of the
+commits the driver sends. Pass the session with `otelmongo.NewSessionContext(ctx,
+sess)`; in `UseSession` and `WithTransaction` callbacks `otelmongo.SessionFromContext`
+returns it.
+
+**Failures** (ADR-014, ADR-016). ERROR without a description; a server code in
+`db.response.status_code` and `error.type` (for a bulk the write error with the
+lowest request index, then the write-concern error); without one (a network error,
+`mongo.ErrorCodes` reporting `[0]`, a deadline the client hits first) `error.type` is
+the Go type, e.g. `go.mongodb.org/mongo-driver/v2/mongo.CommandError`.
+`mongo.ErrNoDocuments` and `context.Canceled` are not failures; a timeout is. The
+exception event keeps `exception.type`; the text goes to one ERROR record in the
+span's context, under the scope `StaffOps.OtelHelper.Mongo` (on stdout: `"logger":
+"StaffOps.OtelHelper.Mongo"`), sampled or not, with `db.system.name` and the codes. A
+sensitive command (`createUser`, `saslStart`, …) records no text. A failed attempt
+the driver retried is a span event `otelhelper.db.attempt_failed` (`error.type`, the
+code, the attempt's `network.peer.*`; no message): a recovered call stays Unset.
+
+**Metric.** `db.client.operation.duration` once per call, equal to the span's
+duration, recorded in the span's context (its exemplar opens the operation span, not
+the caller's), with `db.system.name`, `db.namespace`, `db.collection.name`,
+`db.operation.name`, `server.address` / `server.port` and, on a failure,
+`error.type` / `db.response.status_code`. Never `network.peer.*`, cursor ids or the
+legacy `db.system`. An exemplar (and a record's Loki → Tempo link) resolves only when
+the gateway's tail sampler keeps the trace.
+
+**Not instrumented** (recorded gaps). GridFS (`Database.GridFSBucket` returns the
+driver's bucket) and client-side encryption (`mongo.ClientEncryption` takes a driver
+client from `Unwrap()`). Libraries, ODMs and helpers that take or build
+`*mongo.Client` / `*mongo.Collection` themselves bypass the wrappers: their calls
+emit nothing. The module requires the core module, as `ext/otelsql`.
+
 ---
 
 ## Migration from 0.2.0
@@ -1015,7 +1103,7 @@ changes" table). The changes most likely to need action:
 | Credentials in the endpoint URL (`https://user:pw@host`) | Stripped with a warning: use `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20<base64>` |
 | Header keys like `x+y` | Skipped with a warning (keys must match `[A-Za-z0-9._-]+`); keys compared case-insensitively |
 | `OTEL_EXPORTER_OTLP_TIMEOUT` ignored (10 s fixed) | Honored, in milliseconds |
-| `WithExtraInstrumentation`, `HasInstrumentation`, `OTEL_HELPER_EXTRA_INSTRUMENTATION` | Removed / no effect: import `ext/otelsql`, `ext/otelredis`, `ext/otelaws` |
+| `WithExtraInstrumentation`, `HasInstrumentation`, `OTEL_HELPER_EXTRA_INSTRUMENTATION` | Removed / no effect: import `ext/otelsql`, `ext/otelredis`, `ext/otelaws` (MongoDB: `ext/otelmongo`, new in 0.3.0) |
 | `otelsql.Open` returned `(db, err)` | Returns `(db, closeDB, err)`: `defer closeDB()` |
 | `*Interceptor()` gRPC functions | `grpc.NewServer(otelhelper.GRPCServerOption())`, `grpc.NewClient(target, otelhelper.GRPCDialOption())` |
 | `http.server.duration` (ms), `rpc.server.duration` (ms), `process.runtime.go.*` | `http.server.request.duration` (s), `rpc.server.call.duration` (s), `go.*` runtime metrics — update queries; no setting brings the old names back (`rpc/dup`, `rpc/old` and `OTEL_GO_X_DEPRECATED_RUNTIME_METRICS` have no effect) |
@@ -1078,6 +1166,7 @@ go/
 ├── instrumentation.go # pointer to the ext/ modules
 ├── doc.go             # package documentation
 ├── *_test.go          # unit + parity tests (TESTS.md)
-├── ext/               # otelaws, otelredis, otelsql (separate modules)
+├── ext/               # otelaws, otelmongo, otelredis, otelsql (separate modules)
+├── internal/          # exclog (instrumentation records), scopefilter, paritytest (fixture helpers, tests only)
 └── example/           # go-api, go-backend, go-process, go-custom-signals
 ```

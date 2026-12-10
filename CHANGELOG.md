@@ -3308,6 +3308,32 @@ renamed span or a dropped metric.
 
 ### Go — detailed changes
 
+- **Added (Go): `go/ext/otelmongo` (MongoDB Go driver v2 >= v2.5.0; task
+  MT4, 2026-12-10; specs/mongodb-instrumentation).**
+  - Wrapper types (`Client`, `Database`, `Collection`, `IndexView`,
+    `SearchIndexView`, `Cursor`, `ChangeStream`, `Session`) built by
+    `otelmongo.Connect(ctx, uri, opts...)`; driver client options go through
+    `WithClientOptions(...)`.
+  - One CLIENT span per API call, retries included, named
+    `{operation} {collection}`, semconv v1.45.0 keys. `server.address` /
+    `server.port` come from the connection string (no credentials, no
+    query); `network.peer.*` is the last attempt's server. A retried attempt
+    is a span event `otelhelper.db.attempt_failed`.
+  - Cursors: a span per `getMore`, linked to the cursor-creating span, with
+    `db.mongodb.cursor_id`. Transactions: commit and abort spans;
+    `WithTransaction` is an INTERNAL span `transaction`.
+  - Failures: ERROR with the server code in `db.response.status_code` /
+    `error.type` (bulk: lowest index first). `ErrNoDocuments` and
+    cancellation are not failures. One correlated ERROR record per failure
+    under scope `StaffOps.OtelHelper.Mongo`; sensitive commands record no
+    text.
+  - `db.client.operation.duration` once per call, the operation span as
+    exemplar; `WithoutMetricTarget()` drops namespace and collection. No
+    query text. GridFS, `ClientEncryption` and libraries using driver types
+    directly are not instrumented. The Go `mongo_command` parity cases pass.
+  - Internal: `internal/exclog.WithScope` / `EmitScoped` (records under an
+    instrumentation's own scope) and `internal/paritytest` (fixture helpers
+    shared by the core and ext runners).
 - **Added (Go): `WithDisabledTracers(patterns)` (specs/scope-filter, A65,
   task SFT4, 2026-12-10).**
   - Tracers whose name matches a pattern record nothing. Patterns use the

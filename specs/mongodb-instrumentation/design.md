@@ -687,6 +687,21 @@ link: rejected where a link is possible (a link is navigable in Tempo).
     take or return `*mongo.Client` / `*mongo.Collection` (or build their own
     client) bypass the wrappers and emit nothing; documented in the package
     README and the known-gaps page.
+  - *Amended 2026-12-10 (task MT4, as built):* (a) `Connect(ctx, uri,
+    opts ...otelmongo.Option)`: the driver's client options come through
+    `WithClientOptions(...)` (Go has one variadic type per call; the
+    instrumentation options `WithTracerProvider`, `WithMeterProvider`,
+    `WithoutMetricTarget` share the list), applied after `uri`; the helper's
+    monitor calls the application's monitor of the merged options. (b) The
+    commits and aborts that `WithTransaction` and `EndSession` send are spans
+    the monitor creates (as cursor batches), under the INTERNAL span; inside
+    `WithTransaction` they start when sent, not backdated. A commit after the
+    callback ran again is counted as a retry of the failed commit (attempt
+    event), a recorded approximation. (c) Explicit `CommitTransaction` /
+    `AbortTransaction` also create their span at the first command, so a
+    transaction that sent nothing has none; a call that fails before any
+    command (no transaction started) still has one ERROR span. (d) The metric
+    carries no legacy `db.system` (MG6 lists its attributes; spans keep it).
   - Cost: consumers change their own `*mongo.*` types to the wrappers (an
     API change in their code); a driver method added upstream needs a
     wrapper release (the reflection test makes it a CI failure, not a
@@ -1435,7 +1450,9 @@ OpenTelemetry package, `AGENTS.md` principle 1).
 > without a compiler (the owner's no-toolchain rule of 2026-12-10), the move of
 > `go/parity_match_test.go` could not be checked (deferral accepted by the
 > coordinator, MT3 review, 2026-12-10). MT4: the moved package needs its own tests
-> or `-coverpkg` handling so the core coverage gate (90%) holds;
+> or `-coverpkg` handling so the core coverage gate (90%) holds (*done 2026-12-10,
+> MT4: `go/internal/paritytest` with `paritytest_test.go`; the Go runner is
+> `go/ext/otelmongo/parity_test.go`, readers in `parity/README.md`*);
 > (i) `mongo.getmore_sibling` uses 5 documents with batch size 2: `find` and two
 > `getMore`, no trailing empty one (the last batch is partial, so the server closes
 > the cursor), replacing the "`batchSize: 1`" of the bullet below, whose exhausted
