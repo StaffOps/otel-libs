@@ -175,6 +175,7 @@ func Setup(ctx context.Context, opts ...Option) (Shutdown, error) {
 		// language (design D1 row "OTEL_SDK_DISABLED INFO", A19).
 		diagLogger.Info("otelhelper: OTEL_SDK_DISABLED=true: telemetry disabled, only propagators installed")
 		otel.SetTracerProvider(nooptrace.NewTracerProvider())
+		installedFilter.Store(nil)
 		otel.SetMeterProvider(noopmetric.NewMeterProvider())
 		otel.SetLoggerProvider(nooplog.NewLoggerProvider())
 		otel.SetTextMapPropagator(options.propagator)
@@ -250,9 +251,14 @@ func Setup(ctx context.Context, opts ...Option) (Shutdown, error) {
 	stopQuiet() // providers built: the SDK will not parse the variable again
 	// Everything built: install.
 	if tp != nil {
-		otel.SetTracerProvider(tp)
+		// WithDisabledTracers: the filter around tp, or tp itself without a
+		// usable pattern (specs/scope-filter SF1, SF-D6.a).
+		global, filter := tracerProviderFor(tp, options.DisabledTracers)
+		otel.SetTracerProvider(global)
+		installedFilter.Store(filter)
 	} else {
 		otel.SetTracerProvider(nooptrace.NewTracerProvider())
+		installedFilter.Store(nil)
 	}
 	if mp != nil {
 		otel.SetMeterProvider(mp)

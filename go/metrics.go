@@ -302,29 +302,7 @@ func trimPatterns(patterns []string) []string {
 // characters ("." and "/" included), "?" exactly one character, every other
 // character is literal (no "[...]" classes, no escapes).
 func globMatch(pattern, name string) bool {
-	p, n := []rune(pattern), []rune(name)
-	pi, ni := 0, 0
-	star, mark := -1, 0
-	for ni < len(n) {
-		switch {
-		case pi < len(p) && p[pi] == '*':
-			star, mark = pi, ni
-			pi++
-		case pi < len(p) && (p[pi] == '?' || p[pi] == n[ni]):
-			pi++
-			ni++
-		case star >= 0:
-			pi = star + 1
-			mark++
-			ni = mark
-		default:
-			return false
-		}
-	}
-	for pi < len(p) && p[pi] == '*' {
-		pi++
-	}
-	return pi == len(p)
+	return globMatchRunes([]rune(pattern), []rune(name))
 }
 
 // newOTLPMetricExporter mirrors newOTLPTraceExporter for metrics.

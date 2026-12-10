@@ -1014,7 +1014,11 @@ func tracesPipeline(t *testing.T, exp *countingExporter) (*sdktrace.TracerProvid
 	if err != nil {
 		t.Fatal(err)
 	}
-	return otel.GetTracerProvider().(*sdktrace.TracerProvider), s
+	tp, ok := SDKTracerProvider()
+	if !ok {
+		t.Fatal("no SDK tracer provider installed")
+	}
+	return tp, s
 }
 
 func endSpans(tp trace.TracerProvider, n int) {

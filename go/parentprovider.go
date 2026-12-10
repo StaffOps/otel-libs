@@ -83,6 +83,11 @@ type serverTracer struct {
 // as a start attribute (handler.go serveHTTP, RequestTraceAttrs): it is rewritten
 // before the SDK's Start, so samplers and processors never see the raw query.
 func (t serverTracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	// The same filter check as the client transport (specs/scope-filter
+	// SF-D6.a): the provider chosen from the request context can be an SDK one.
+	if off := disabledByFilter(t.name); off != nil {
+		return off.Start(ctx, name, opts...)
+	}
 	tp, ok := ctx.Value(serverProviderKey{}).(trace.TracerProvider)
 	if !ok {
 		tp = otel.GetTracerProvider()

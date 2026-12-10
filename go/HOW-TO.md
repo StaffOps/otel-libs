@@ -198,6 +198,53 @@ presigned URL included. It is defense in depth: a custom `RoundTripper`'s
 error and a body read or write error can quote the URL as well, and the helper
 controls none of that text. Log `err` yourself when you need the detail.
 
+### Generated clients that trace on their own (Kiota): `WithDisabledTracers`
+
+Kiota's Go runtime starts spans through the global provider for each request,
+middleware handler and serialization step, with no switch to turn them off.
+Under them the helper's client span is a child of a Kiota span. Disable the
+Kiota tracers instead of dropping their spans at the Collector, which would
+leave the client span pointing at a parent that was never exported:
+
+```go
+shutdown, err := otelhelper.Setup(ctx,
+	otelhelper.WithServiceName("orders-api"),
+	otelhelper.WithDisabledTracers([]string{
+		"github.com/microsoft/kiota-http-go",
+		"github.com/microsoft/kiota-abstractions-go",
+	}),
+)
+if err != nil {
+	log.Fatal(err)
+}
+defer shutdown(context.Background())
+
+// Kiota's middleware pipeline on top of the helper's transport
+// (khttp = github.com/microsoft/kiota-http-go).
+httpClient := khttp.GetDefaultClient()
+httpClient.Transport = khttp.NewCustomTransportWithParentTransport(
+	otelhelper.NewHTTPTransport(nil), khttp.GetDefaultMiddlewares()...)
+adapter, err := khttp.NewNetHttpRequestAdapterWithParseNodeFactoryAndSerializationWriterFactoryAndHttpClient(
+	authProvider, parseNodeFactory, serializationWriterFactory, httpClient)
+```
+
+The client span `POST` is then a child of your own span (or of the remote
+parent, or a root), and the server span a child of the client span through
+`traceparent`. `Setup` writes `otelhelper: disabled tracers: "github.com/microsoft/kiota-http-go", ...`
+once. Patterns use the metric-pattern glob (`github.com/microsoft/kiota-*` covers
+both); the rules, the protected `StaffOps.OtelHelper.*` names and the
+limitations are in the [README](README.md#disabled-tracers-withdisabledtracers).
+
+With the option set, the global provider is a wrapper. To reach the SDK
+provider (registering a span processor, flushing in a test), use
+`SDKTracerProvider()` instead of a type assertion:
+
+```go
+if tp, ok := otelhelper.SDKTracerProvider(); ok {
+	tp.RegisterSpanProcessor(sdktrace.NewSimpleSpanProcessor(exporter))
+}
+```
+
 ---
 
 ## 2. gRPC

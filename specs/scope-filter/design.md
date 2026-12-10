@@ -404,6 +404,43 @@ escape hatch for applications); only the `Unwrap()` method on the unexported
 type (r2; applications would need an anonymous-interface assertion to reach
 it).
 
+> *Clarified and corrected 2026-12-10 (SFT4, implementing this decision):*
+> 1. *Corrected 2026-12-10:* the wrapper forwards `Shutdown` too, not only `ForceFlush`. r4 said "not
+>    `Shutdown`, which the pipeline owns". The pipeline still calls `tp.Shutdown`; forwarding keeps
+>    an application's `interface{ Shutdown(context.Context) error }` assertion on the global
+>    working as it does on the unwrapped SDK provider (the SDK's `Shutdown` is idempotent,
+>    `sdk/trace/provider.go:355-363` at v1.48.0), so the option does not silently skip a shutdown.
+> 2. *Clarified:* the matcher check is in `serverTracer.Start` (`NewHTTPHandler`) as well as in
+>    `redactingTracer.Start`: both may take the provider from the request context, which can be an
+>    SDK one, so a listed otelhttp scope would otherwise survive under an SDK parent. The check reads
+>    the filter the last successful `Setup` installed (`installedFilter`), set or cleared on every
+>    install (traces off and `OTEL_SDK_DISABLED` clear it).
+> 3. *Clarified (SF-D12):* "the parent span is not marked" also covers the HTTP server metric:
+>    `applyFailure` given a disabled span writes only the record and skips `SetStatus`,
+>    `error.type` and `noteServerFailure`, whose `error.type` would otherwise be set when the
+>    disabled span carries the server span's context.
+> 4. *Observed:* after A67 the helper's client span survives under a disabled span even if that
+>    span reported a no-op provider (`parentProvider` falls back to the global provider, which is
+>    the filter); the filter-reporting provider is still implemented and tested
+>    (`TestDisabledSpanKeepsParent`), and a mutation run confirmed only that test notices its loss.
+> 5. The matcher keeps no per-name cache (Kiota asks for a tracer at each span start; a cache keyed
+>    by library-chosen names would grow without bound); the INFO line and warnings are written on
+>    every successful `Setup`, after everything is built.
+> 6. *Departure 4, owner ruling 2026-12-10 (SFT4 review):* with otelhttp's scope listed, a
+>    panicking handler under `NewHTTPHandler` still writes its one ADR-014 record
+>    (`recordHandlerPanic`, `go/httppanic.go:49-102`), in the disabled server span's context (the
+>    inbound parent's ids, all zero without one). It is the only trace of the panic, and "failures
+>    must be loud" wins over SF4's "no record for a disabled span"; recorded as a dated exception
+>    in SF-D12 and tested by `TestDisabledServerSpanPanicKeepsRecord`. With that scope listed the
+>    server metric's `error.type` falls back to the status code (a `RecordFailure` value on the
+>    disabled server span is not kept, item 3), as with traces off; a panic with no status sent
+>    keeps the panic's type (`TestDisabledServerSpanMetricErrorType`).
+> 7. Review fixes of the same date: the matcher precomputes the pattern runes and matches an ASCII
+>    name without allocating, and the filter hands out one disabled tracer built at construction
+>    (`TestTracerMatcherASCIINoAlloc`); `SDKTracerProvider()` reads the current global (documented
+>    exactly in the Go README); `NewHTTPTransport` / `NewHTTPHandler` keep the last `Setup`'s list
+>    when the application replaces the global without a new `Setup` (documented).
+
 ### SF-D6.b — Python: override `get_tracer` in `HelperTracerProvider`
 
 **Choice.** `HelperTracerProvider.get_tracer` checks the name first and
@@ -859,6 +896,12 @@ still do. Per language:
   tell "disabled source" from "argument omitted". An application that does
   not want the parent marked uses `WithSpan`, or guards the
   call with `if (activity is not null)`, which also drops the record.
+
+> *Exception, owner ruling 2026-12-10 (SFT4 review), Go:* the record of a panicking HTTP handler
+> under a disabled server span (otelhttp's scope listed) is still written, once, in that span's
+> context (the inbound parent's ids, zero without one): it is the only trace of the panic, so
+> "failures must be loud" applies (SF-D6.a note of 2026-12-10, departure 4). SFT5–SFT7 check
+> whether their languages have the same path and follow the same ruling.
 
 **Justification.** An instrumentation record exists to carry detail its span
 keeps out (ADR-014); with the span gone, the parent's own instrumentation

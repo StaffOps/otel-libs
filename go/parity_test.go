@@ -411,20 +411,12 @@ func runChild(t *testing.T, cases []parityCase, id string, recv *fakeReceiver) {
 }
 
 func runCaseKind(t *testing.T, c parityCase, recv *fakeReceiver) map[string]any {
-	opts, unsupported, pending := codeOptions(c.Code, recv)
+	opts, unsupported := codeOptions(c.Code, recv)
 	if len(unsupported) > 0 {
 		return map[string]any{"adapter_error": "unsupported code key(s) " + strings.Join(unsupported, ", ")}
 	}
 	diag, helperDiag := startCapture()
-	var snap map[string]any
-	switch {
-	case pending != nil:
-		// A code key whose Go API does not exist yet (scope-filter SFT3): a
-		// setup error naming the task, so the case is a behavior mismatch.
-		snap = map[string]any{"error": pending.Error()}
-	default:
-		snap = runKind(t, c, opts, recv)
-	}
+	snap := runKind(t, c, opts, recv)
 	if s, ok := snap["adapter_error"]; ok {
 		return map[string]any{"adapter_error": s}
 	}
@@ -465,9 +457,8 @@ func runKind(t *testing.T, c parityCase, opts []Option, recv *fakeReceiver) map[
 // codeOptions maps the fixture's snake_case code keys to functional options.
 // An unknown key or a value of the wrong type (e.g. a non-integer number for
 // an integer option) is reported as unsupported: an adapter error, never a
-// panic and never a silent conversion. pending is the error of a key whose Go
-// API does not exist yet (parityDisabledTracersOption).
-func codeOptions(code map[string]any, recv *fakeReceiver) (opts []Option, unsupported []string, pending error) {
+// panic and never a silent conversion.
+func codeOptions(code map[string]any, recv *fakeReceiver) (opts []Option, unsupported []string) {
 	for _, k := range sortedKeys(code) {
 		v := code[k]
 		bad := func() { unsupported = append(unsupported, fmt.Sprintf("%s (value %T)", k, v)) }
@@ -577,12 +568,10 @@ func codeOptions(code map[string]any, recv *fakeReceiver) (opts []Option, unsupp
 				ok = ok && isStr
 				list = append(list, s)
 			}
-			if !ok {
-				bad()
-			} else if o, err := parityDisabledTracersOption(list); err != nil {
-				pending = err
+			if ok {
+				opts = append(opts, parityDisabledTracersOption(list))
 			} else {
-				opts = append(opts, o)
+				bad()
 			}
 		case "health_paths":
 			items, ok := v.([]any)
@@ -614,7 +603,7 @@ func codeOptions(code map[string]any, recv *fakeReceiver) (opts []Option, unsupp
 			unsupported = append(unsupported, k)
 		}
 	}
-	return opts, unsupported, pending
+	return opts, unsupported
 }
 
 func setupForCase(opts []Option) (Shutdown, map[string]any) {
@@ -893,9 +882,9 @@ func runPropagation(opts []Option, input map[string]any) map[string]any {
 // recordSpans attaches an in-memory exporter to the helper-installed provider.
 func recordSpans(t *testing.T) *tracetest.InMemoryExporter {
 	t.Helper()
-	tp, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider)
+	tp, ok := SDKTracerProvider()
 	if !ok {
-		t.Fatalf("global tracer provider is %T, want *sdktrace.TracerProvider", otel.GetTracerProvider())
+		t.Fatalf("global tracer provider is %T, want the helper's SDK provider", otel.GetTracerProvider())
 	}
 	exp := tracetest.NewInMemoryExporter()
 	tp.RegisterSpanProcessor(sdktrace.NewSimpleSpanProcessor(exp))

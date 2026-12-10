@@ -3245,6 +3245,34 @@ renamed span or a dropped metric.
 
 ### Go — detailed changes
 
+- **Added (Go): `WithDisabledTracers(patterns)` (specs/scope-filter, A65,
+  task SFT4, 2026-12-10).**
+  - Tracers whose name matches a pattern record nothing. Patterns use the
+    metric-pattern glob, anchored and case-sensitive.
+  - A disabled tracer returns a non-recording span with the parent's span
+    context. Child spans, the injected `traceparent`, log records and
+    exemplars keep the original parent; the helper's HTTP client span under a
+    disabled Kiota span is recorded with the caller's span as parent.
+  - Names starting with `StaffOps.OtelHelper.` are never disabled. A pattern
+    that can match one is warned, and so is a pattern made only of `*`. One
+    INFO line, `disabled tracers: ...`, per `Setup`.
+  - No environment variable. Traces only. Without a usable pattern nothing
+    changes.
+  - New `SDKTracerProvider()` returns the current global's SDK provider,
+    unwrapped. While a pattern is set the global is a wrapper (it forwards
+    `ForceFlush` / `Shutdown`, plus `Unwrap()`), so use it instead of
+    `otel.GetTracerProvider().(*sdktrace.TracerProvider)`.
+  - Under a disabled tracer, ext instrumentations write no failure record.
+    `WithSpan` / `RecordFailure` still write one, with the parent's ids,
+    without marking the parent or the HTTP server metric's `error.type`.
+  - A panicking handler under a disabled server span (otelhttp's scope
+    listed) still writes its one record (owner ruling 2026-12-10). With that
+    scope listed, the server metric's `error.type` is the status code, or the
+    panic's type when no status was sent.
+  - Migration note: a pattern on an ext module's former upstream scope name
+    (`github.com/XSAM/otelsql`, `github.com/redis/go-redis/extra/redisotel`,
+    contrib otelaws) does not affect that module, whose spans now carry
+    `StaffOps.OtelHelper.<Package>`.
 - **Go HTTP client: `error.type` on the client metric, and client span name
   `{method}` (tasks A56, A58, 2026-11-30; soak gaps AG16, AG19).**
   - **Fixed, `error.type` (A56):** `NewHTTPTransport` now records `error.type`

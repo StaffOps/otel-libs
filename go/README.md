@@ -189,6 +189,7 @@ Options passed to `Setup` win over every environment variable.
 | `WithDisabledSignals(signals)` | `traces`, `metrics`, `logs` (other names fail `Setup`); `nil` = use env, `[]string{}` = none |
 | `WithSampleRatio(ratio)` | Root-span ratio in [0, 1] → `ParentBased(TraceIDRatioBased)`, any value (1.0 included) beats `OTEL_TRACES_SAMPLER`; NaN / out of range fails `Setup` |
 | `WithHealthPaths(paths...)` | Replace the [health path list](#health-checks-spans-dropped-metrics-kept); `WithHealthPaths()` = none. Paths must be ASCII, start with `/`, no `?` `#` `,` |
+| `WithDisabledTracers(patterns)` | Tracers whose name matches a pattern record nothing and keep the parent context ([disabled tracers](#disabled-tracers-withdisabledtracers)); `nil`, `[]string{}` or only blank items = off. No environment variable |
 | `WithDebug()` | Debug mode (see `OTEL_HELPER_DEBUG_LEVEL`) |
 
 **Removed in 0.3.0:** `WithExtraInstrumentation`, `Options.HasInstrumentation`
@@ -538,9 +539,97 @@ Prometheus exposition of the helper's dedicated registry (not the
 | Prometheus deliberately off (`OTEL_SDK_DISABLED=true`, or `OTEL_METRICS_EXPORTER` without `prometheus`) | `200`, empty body |
 | Prometheus reader active | `200`, metrics |
 
+### Disabled tracers: `WithDisabledTracers(patterns)`
+
+For a library that traces through the global provider with no switch of its
+own, such as a Kiota client (specs/scope-filter, task SFT4):
+
+```go
+shutdown, err := otelhelper.Setup(ctx, otelhelper.WithDisabledTracers([]string{
+	"github.com/microsoft/kiota-http-go",
+	"github.com/microsoft/kiota-abstractions-go",
+}))
+```
+
+- **Matching.** A pattern matches the tracer name (the instrumentation scope
+  name): `*` any run of characters (`.` and `/` included), `?` exactly one
+  character, every other character literal, anchored at both ends,
+  case-sensitive. The tracer's version, schema URL and attributes do not count.
+  Items are trimmed, blank items ignored, duplicates collapsed.
+- **What a disabled tracer does.** It records and exports nothing. Its `Start`
+  returns a new non-recording span carrying the parent's span context (the
+  span in `ctx`, local or remote; an empty one without a parent or with
+  `trace.WithNewRoot()`). A span started under it from another tracer gets the
+  original parent, `traceparent` injected under it carries the parent's span
+  id, and log records and metric exemplars carry the parent's ids: nothing in
+  the tree points at a span that was not exported. Calls on the span (`End`,
+  attributes, status, `RecordError`) change nothing, the parent included.
+- **The helper's HTTP spans.** `NewHTTPTransport` records its client span
+  under a disabled Kiota span with the caller's span as parent, and the server
+  span is its child. Listing otelhttp's scope
+  (`go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`) disables the
+  client and server spans of `NewHTTPTransport` and `NewHTTPHandler`, also under
+  an SDK parent.
+- **Failure records.** The ext instrumentations write no ADR-014 record for a
+  disabled span. `WithSpan` and `RecordFailure` given one still write their one
+  record, with the parent's trace and span ids, and mark neither the parent
+  span nor the HTTP server metric's `error.type`. A handler panic under a
+  disabled server span (otelhttp's scope listed) still writes its one record,
+  the only trace of the panic (owner ruling, 2026-12-10); its ids are the
+  inbound parent's, all zero without one.
+- **Server metric with otelhttp's scope listed.** `http.server.request.duration`
+  is still recorded. Its `error.type` falls back to the status code (`500`), as
+  with traces off: a `RecordFailure` value set on a disabled server span is not
+  kept. A handler panic with no status sent still gives the panic's type.
+- **Protected names.** Tracers whose name starts with `StaffOps.OtelHelper.`
+  (the ext modules' scopes) are never disabled. A pattern that can match one
+  (`*`, `StaffOps.*`) is warned at `Setup` (`helper scope stays enabled`), and
+  a pattern made only of `*` gets a second warning (`disables every tracer`). A
+  pattern on an ext module's former upstream scope name
+  (`github.com/XSAM/otelsql`, `github.com/redis/go-redis/extra/redisotel`, the
+  contrib otelaws name) has no effect on that module's spans, which carry the
+  helper's name; it still disables an application's own use of that library.
+  Upstream scopes the core installs (otelhttp, otelgrpc) and the default
+  `otel-helper` scope are not protected.
+- **Diagnostics.** With at least one usable pattern and traces on, `Setup`
+  writes one INFO line, `otelhelper: disabled tracers: "<pattern>", ...`, plus
+  the warnings above, on every `Setup`. With traces or the SDK disabled the
+  option is accepted and silent.
+- **Scope.** Traces only: meters and loggers of a matching name are unaffected.
+
+Limitations (design SF-D6.a):
+
+- While a pattern is set, the global provider is a wrapper, so
+  `otel.GetTracerProvider().(*sdktrace.TracerProvider)` fails. Use
+  `otelhelper.SDKTracerProvider()`. It reads the current global and returns its
+  SDK provider, unwrapped: the global itself when it is a
+  `*sdktrace.TracerProvider`, else what its
+  `Unwrap() *sdktrace.TracerProvider` returns. It does not consult the helper's
+  state: after the helper's `Shutdown` it returns the shut-down provider with
+  `true`, and if the application replaced the global with its own SDK provider,
+  or with a type that has that `Unwrap`, it returns that provider with `true`.
+  It returns `false` before `Setup` and with traces or the SDK disabled. The
+  wrapper forwards `ForceFlush` and `Shutdown`. Without a usable pattern the
+  SDK provider itself is installed.
+- `NewHTTPTransport` and `NewHTTPHandler` apply the list of the last
+  successful `Setup`, not the current global: if the application replaces the
+  global provider without another `Setup`, these two still disable otelhttp's
+  scope when it was listed. The next `Setup` replaces or clears the list.
+- A library that takes its tracer from an SDK parent span's
+  `TracerProvider()` gets the unwrapped SDK provider and bypasses the filter
+  (the helper's own HTTP transport and handler check the filter first; Kiota
+  uses the global provider).
+- A tracer is bound when it is obtained, so a cached tracer keeps the binding
+  of the `Setup` it was obtained under: one obtained before the first `Setup`
+  is bound to that first `Setup`'s provider (the API delegates once), and one
+  obtained from the global after any `Setup` keeps that `Setup`'s provider and
+  list. After that `Shutdown` it exports nothing, and a later `Setup` with
+  another list does not reach it. Obtain tracers after `Setup` (Kiota asks the
+  global at every span start, so it follows the current one).
+
 ### Other exports
 
-`DefaultHealthPaths()`, the `DeploymentEnvironment` constants (`LOCAL`, `DEV`,
+`SDKTracerProvider()` (above), `DefaultHealthPaths()`, the `DeploymentEnvironment` constants (`LOCAL`, `DEV`,
 `HML`, `PRD`), `ProtocolGRPC` / `ProtocolHTTP`, `CompressionGzip` /
 `CompressionNone`, and the `Env*` constants naming every variable above.
 

@@ -220,6 +220,14 @@ type redactingTracer struct {
 }
 
 func (t redactingTracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	// A listed otelhttp scope is disabled before a provider is taken from the
+	// parent span: an SDK parent's provider would bypass the global filter
+	// (specs/scope-filter SF-D6.a). A disabled parent reports the filter, which
+	// parentProvider keeps (A67), so the client span is recorded under the
+	// original parent.
+	if off := disabledByFilter(t.name); off != nil {
+		return off.Start(ctx, name, opts...)
+	}
 	ctx, span := parentProvider(trace.SpanFromContext(ctx)).Tracer(t.name, t.opts...).Start(ctx, name, opts...)
 	// otelhttp sets url.full with span.SetAttributes after Start
 	// (transport.go RoundTrip: RequestTraceAttrs); the context keeps the SDK span.

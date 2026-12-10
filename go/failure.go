@@ -16,6 +16,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/staffops/otel-libs/go/internal/scopefilter"
 )
 
 // Application span failure status (R11, ADR-016, design D15). A failed span
@@ -166,6 +168,13 @@ func describeValue(value any) failure {
 
 // applyFailure marks span and emits the record.
 func applyFailure(ctx context.Context, span trace.Span, f failure) {
+	if scopefilter.IsDisabled(span) {
+		// A span of a disabled tracer carries its parent's span context: the
+		// record keeps those ids, but nothing marks the parent, not even the
+		// HTTP server metric's error.type (specs/scope-filter SF4, SF-D12).
+		emitFailureRecord(ctx, f)
+		return
+	}
 	span.SetStatus(codes.Error, "")
 	span.SetAttributes(semconv.ErrorTypeKey.String(f.typ))
 	noteServerFailure(ctx, span, f.typ) // the HTTP metric's value, sampled or not (D16)

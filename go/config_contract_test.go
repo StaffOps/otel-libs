@@ -1064,7 +1064,7 @@ func TestSetupSDKDisabled(t *testing.T) {
 	if err := shutdown(context.Background()); err != nil {
 		t.Errorf("shutdown: %v", err)
 	}
-	if _, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider); ok {
+	if _, ok := SDKTracerProvider(); ok {
 		t.Error("an SDK TracerProvider was installed with OTEL_SDK_DISABLED=true")
 	}
 	if _, ok := otel.GetLoggerProvider().(*sdklog.LoggerProvider); ok {

@@ -43,6 +43,8 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/staffops/otel-libs/go/internal/scopefilter"
 )
 
 // Emit writes the record for err in ctx with the extra record attributes
@@ -164,6 +166,11 @@ type tracer struct {
 
 func (t tracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
 	ctx, s := t.Tracer.Start(ctx, name, opts...)
+	if scopefilter.IsDisabled(s) {
+		// A disabled tracer's span (specs/scope-filter SF-D12): no record, the
+		// span's parent ids would be borrowed.
+		return ctx, s
+	}
 	// The returned context keeps the SDK span (so the SDK still counts its
 	// children): the rule applies to the span value the instrumentation
 	// records on, which is what XSAM and redisotel do.

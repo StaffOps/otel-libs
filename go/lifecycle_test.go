@@ -116,7 +116,7 @@ func spyTraces(log *shutdownLog) {
 // propagator and MetricsHandler as they were.
 func assertUntouched(t *testing.T) {
 	t.Helper()
-	if tp, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider); ok {
+	if tp, ok := SDKTracerProvider(); ok {
 		_, span := tp.Tracer("t").Start(context.Background(), "probe")
 		t.Errorf("global TracerProvider is an SDK provider after failed Setup (span.IsRecording=%v)", span.IsRecording())
 	}

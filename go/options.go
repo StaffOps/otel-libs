@@ -74,6 +74,10 @@ type Options struct {
 	// DefaultHealthPaths(); empty = no HTTP path is dropped. gRPC
 	// grpc.health.v1.Health/* (Check, Watch, List) is always dropped.
 	HealthPaths []string
+	// DisabledTracers lists tracer-name patterns whose tracers record nothing
+	// (WithDisabledTracers; specs/scope-filter SF1). Nil or no usable item =
+	// the feature is off. No environment variable sets it (SF6).
+	DisabledTracers []string
 
 	// Flags recording that a value came from code (sentinels, G10/R8).
 	insecureExplicit   bool
@@ -213,6 +217,30 @@ func WithDisabledSignals(signals []string) Option {
 // disables nothing and still overrides the env; nil means "not set" (env).
 func WithDisabledMetrics(patterns []string) Option {
 	return func(o *Options) { o.DisabledMetrics = patterns; o.disabledMetricsSet = patterns != nil }
+}
+
+// WithDisabledTracers disables the tracers whose name (the instrumentation
+// scope name) matches a pattern: "*" matches any run of characters ("." and "/"
+// included), "?" exactly one, every other character is literal, anchored at both
+// ends, case-sensitive. A disabled tracer records and exports nothing and
+// returns a non-recording span that carries the parent's span context, so a
+// span started under it (the helper's HTTP client span included) gets the
+// original parent, an injected traceparent and log records carry the parent's
+// ids, and nothing in the trace tree is orphaned. Use it for libraries that
+// trace through the global provider with no switch of their own (Kiota:
+// "github.com/microsoft/kiota-http-go", "github.com/microsoft/kiota-abstractions-go").
+//
+// Items are trimmed; blank items are ignored and duplicates collapsed. Nil or
+// a list with no usable item changes nothing: the SDK TracerProvider is
+// installed as the global one, as without the option. Otherwise the global
+// provider is a wrapper: use SDKTracerProvider instead of asserting
+// otel.GetTracerProvider() to *sdktrace.TracerProvider. Names starting with
+// "StaffOps.OtelHelper." (the helper's own packages) are never disabled. The
+// option applies to traces only (meters and loggers are unaffected) and is
+// read by Setup only: tracers obtained before the first Setup keep that
+// Setup's list. No environment variable sets it.
+func WithDisabledTracers(patterns []string) Option {
+	return func(o *Options) { o.DisabledTracers = patterns }
 }
 
 // WithHTTPOptInMetrics turns the HTTP opt-in metrics on or off (see

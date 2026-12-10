@@ -16,6 +16,7 @@ func resetGlobals() {
 	activeLogBridge.Store(nil)
 	installedLogLevel.Set(slog.LevelInfo)
 	installedHealthPaths.Store(nil)
+	installedFilter.Store(nil)
 	setPromRegistry(nil)
 }
 

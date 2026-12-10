@@ -56,7 +56,7 @@ other than the three; a `child_parent` / `injected_parent` value outside its set
 
 | Driver | Span reader | Meter reader |
 |---|---|---|
-| Go | in-memory exporter registered on the installed SDK provider through `paritySDKTracerProvider()`, a stub that type-asserts the global; task SFT4 replaces its body with the exported `SDKTracerProvider()` (SF-D6.a), because the filter wraps the global | the installed `MeterProvider`'s first pipeline reader, reached by reflection and collected with the public `sdkmetric.Reader.Collect` |
+| Go | in-memory exporter registered on the installed SDK provider through the exported `SDKTracerProvider()` (SF-D6.a; the filter wraps the global). *Updated 2026-12-10 (SFT4):* until SFT4 this was the stub `paritySDKTracerProvider()`, which type-asserted the global | the installed `MeterProvider`'s first pipeline reader, reached by reflection and collected with the public `sdkmetric.Reader.Collect` |
 | Python | in-memory exporter added to the installed provider after setup (the `sampler` / `http_server` seam) | an `InMemoryMetricReader` appended to the `metric_readers` of the SDK `MeterProvider` the helper builds (`MeterProvider.__init__` wrapped in the driver process, `library_meter` cases only) |
 | Node.js | the `spanProcessors` setup option (the `http_server` seam) | `/testing` `getProviders().meterProvider._sharedState.metricCollectors[0].collect()` (SDK 3.0 internals: readers are accepted only at construction and the helper has no reader option) |
 | .NET | the driver's in-memory processor; `parity.app` and, with `subscribe`, `scope` are added to `AdditionalActivitySources` before the code options (so `on_*` cases test the filter, not a missing subscription) | a `BaseExportingMetricReader` added with `ConfigureOpenTelemetryMeterProvider`, collected on demand; `scope` added to `AdditionalMeters` |
@@ -81,7 +81,9 @@ here. The negative controls flip to XPASS (strict, so the build fails until thei
 status is flipped) as soon as the Python field or the .NET property exists, even
 before the behavior is right. The Go stub does not forward by itself: until SFT4
 replaces it, the Go cases stay `xfail:SFT4`, and only the `PARITY_RELEASE` gate
-(`TestParityNoTaskSkipsAtRelease`) stops a release that forgot to. The `off_*`
+(`TestParityNoTaskSkipsAtRelease`) stops a release that forgot to. *Updated
+2026-12-10 (SFT4):* Go now maps the key to `WithDisabledTracers(list)` and its
+cases pass; the adapter's pending-error path is removed. The `off_*`
 twins carry no code key and pass in every language. A malformed value is still an
 adapter error, and so is a .NET `DisabledTracers` member that is not a writable
 `List<string>` (checked at map time).
