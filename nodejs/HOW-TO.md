@@ -1297,11 +1297,9 @@ What you get per call:
   `histogram_quantile(0.99, sum by (le, db_operation_name, db_collection_name) (rate(db_client_operation_duration_seconds_bucket{db_system_name="mongodb"}[5m])))`.
   Dashboards that show `getMore` should group or exclude it: an idle change
   stream sends one per await period.
-- **Create clients and connect after `setup()`.** The package turns on the
-  driver's command monitoring for each client it sees before the client
-  connects (the source of `network.peer.*`, the attempt events and the cursor
-  ids); a client connected earlier keeps its pools and lacks them (one
-  diagnostics line). Require the driver after `mongoInstrumentation()`: a driver
+- `network.peer.*`, the attempt events and the cursor ids come from the patched
+  `Connection.prototype.command`; the driver's command monitoring
+  (`monitorCommands`) is left as you set it. Require the driver after `mongoInstrumentation()`: a driver
   required earlier is patched on the first enable only when no other
   instrumentation existed when it was loaded (else it stays unpatched, silently;
   the shared require hook caches the file).

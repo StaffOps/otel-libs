@@ -21,12 +21,11 @@
  * Span-less wrappers: `Collection.prototype.insertMany` sets the flag that
  * keeps `db.operation.batch.size` off an `insertMany` (owner Q20);
  * `ClientSession.prototype.withTransaction` marks its aborts (Unset whatever
- * they return); `MongoClient.prototype.connect` turns command monitoring on
- * before the pools exist.
+ * they return). The commands of an operation come from the patched
+ * `Connection.prototype.command` (`events.ts`).
  */
 import { context } from '@opentelemetry/api';
 import { reportContained } from '@staffops/otel-helper/internal/contrib';
-import { monitorClient } from './events';
 import { bulkFacts, CLEANUP, operationFacts, type OperationFacts } from './names';
 import { activeOperation, newOperation, type Operation, type OperationKind } from './operation';
 import { cursorIdOf, read, readText } from './read';
@@ -81,7 +80,6 @@ export function wrapExecuteOperation(original: Callable): Callable {
     try {
       if (activeTelemetry() !== undefined) facts = operationFacts(operation);
       if (facts !== undefined && !CLEANUP.has(facts.name.toLowerCase())) {
-        monitorClient(client);
         owner = activeOperation(ctx);
         if (owner === undefined) {
           op = newOperation('single', facts, client, ctx);
@@ -131,7 +129,6 @@ function ownerOperation(kind: OperationKind, facts: OperationFacts, client: unkn
   try {
     const ctx = context.active();
     if (activeTelemetry() === undefined || activeOperation(ctx) !== undefined) return undefined;
-    monitorClient(client);
     const op = newOperation(kind, facts, client, ctx, batch, unsetAbort);
     if (kind !== 'session') op?.start();
     return op;
@@ -204,10 +201,9 @@ export function wrapSessionCall(name: 'commitTransaction' | 'abortTransaction', 
 
 /** A commit or abort: the span exists once an inner call started it; a failure before any command gets one. */
 async function runSession(op: Operation, call: () => unknown): Promise<unknown> {
+  let result: unknown;
   try {
-    const result = await context.with(op.context, call);
-    op.end(false, undefined);
-    return result;
+    result = await context.with(op.context, call);
   } catch (error) {
     try {
       if (op.span === undefined) op.start();
@@ -217,6 +213,8 @@ async function runSession(op: Operation, call: () => unknown): Promise<unknown> 
     op.end(true, error);
     throw error;
   }
+  op.end(false, undefined);
+  return result;
 }
 
 /** Runs `call` with `key` set in the context (span-less wrappers). */
@@ -235,12 +233,4 @@ export function wrapInsertMany(original: Callable): Callable {
 /** `ClientSession.prototype.withTransaction`: its aborts end Unset. */
 export function wrapWithTransaction(original: Callable): Callable {
   return flagged(WITH_TRANSACTION_KEY, original);
-}
-
-/** `MongoClient.prototype.connect`: command monitoring before the pools exist. */
-export function wrapConnect(original: Callable): Callable {
-  return function connect(this: unknown, ...args: unknown[]): unknown {
-    if (activeTelemetry() !== undefined) monitorClient(this);
-    return original.apply(this, args);
-  };
 }

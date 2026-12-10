@@ -3,7 +3,7 @@
 // task MT6; no server): one span per call, inner-span suppression in bulks,
 // client bulks and commit / abort, attempt events, cursor ids and links,
 // failures, records, cancellation, sensitive commands, the metric and its
-// target option, the private context key, command monitoring. The real
+// target option, the private context key, the patched connection command. The real
 // driver: server.test.cjs; the shared cases: parity/cases.json.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -18,6 +18,7 @@ const state = require('../dist/internal/state.js');
 const {
   MongoBulkWriteError, MongoClientBulkWriteError, MongoNetworkError, MongoServerError,
   captureRecords, fakeClient, fakeOperation, points, start, started, writeError,
+  send,
 } = require('./fixtures/fakes.cjs');
 
 const instrumentation = mongoInstrumentation();
@@ -45,11 +46,10 @@ async function inApp(fn) {
 
 const attrs = (span) => ({ ...span.attributes });
 
-test('MG2: one CLIENT span per executeOperation call, configured address, peer and cursor from the command events', async () => {
+test('MG2: one CLIENT span per executeOperation call, configured address, peer and cursor from the patched command', async () => {
   const client = fakeClient();
   const execute = patches.wrapExecuteOperation(async function original(c, op) {
-    c.emit('commandStarted', started('find'));
-    c.emit('commandSucceeded', { commandName: 'find', reply: { cursor: { id: 77, firstBatch: [] } }, address: 'db1.example.com:27018' });
+    await send(started('find'), { reply: { cursor: { id: 77, firstBatch: [] } } });
     return { op: op.commandName };
   });
   let result;
@@ -57,7 +57,8 @@ test('MG2: one CLIENT span per executeOperation call, configured address, peer a
     result = await execute(client, fakeOperation('find'));
   });
   assert.deepEqual(result, { op: 'find' });
-  assert.equal(client.monitorCommands, true, 'command monitoring turned on before the pools exist');
+  assert.equal(client.monitorCommands, false, 'command monitoring is never turned on (owner ruling 2026-12-10)');
+  assert.equal(client.listeners.commandStarted.length, 0);
   assert.equal(rec.spans.length, 1);
   const [span] = rec.spans;
   assert.equal(span.name, 'find items');
@@ -77,9 +78,9 @@ test('MG2: one CLIENT span per executeOperation call, configured address, peer a
 test('MG2: getMore spans are siblings with the cursor id and a link to the creating span; the last batch forgets it', async () => {
   const client = fakeClient();
   const execute = patches.wrapExecuteOperation(async function original(c, op) {
-    c.emit('commandStarted', started(op.commandName));
-    const id = op.commandName === 'find' ? { toString: () => '9007199254740993' } : 0;
-    c.emit('commandSucceeded', { commandName: op.commandName, reply: { cursor: { id } } });
+    // find: a CursorResponse-like reply (its lazy `id`); getMore: a plain reply with cursor.id 0.
+    const reply = op.commandName === 'find' ? { id: { toString: () => '9007199254740993' } } : { cursor: { id: 0 } };
+    await send(started(op.commandName), { reply });
   });
   await inApp(async () => {
     await execute(client, fakeOperation('find'));
@@ -96,11 +97,9 @@ test('MG2: getMore spans are siblings with the cursor id and a link to the creat
 
 test('MG2 attempt events: a retried failure is one event with the code and the peer, no message; the span stays Unset', async () => {
   const client = fakeClient();
-  const execute = patches.wrapExecuteOperation(async function original(c) {
-    c.emit('commandStarted', started('find', {}, 'db1.example.com:27017'));
-    c.emit('commandFailed', { commandName: 'find', failure: new MongoServerError('host unreachable with a value', 6), address: 'db1.example.com:27017' });
-    c.emit('commandStarted', started('find', {}, 'db2.example.com:27017'));
-    c.emit('commandSucceeded', { commandName: 'find', reply: { ok: 1 } });
+  const execute = patches.wrapExecuteOperation(async function original() {
+    await send(started('find'), { address: 'db1.example.com:27017', error: new MongoServerError('host unreachable with a value', 6) }).catch(() => undefined);
+    await send(started('find'), { address: 'db2.example.com:27017' });
   });
   const { records } = await captureRecords(() => inApp(() => execute(client, fakeOperation('find'))));
   const [span] = rec.spans;
@@ -207,28 +206,29 @@ test('MG2: a copied context of an ended call starts its own span; its events tou
   const first = patches.wrapExecuteOperation(async () => {
     copied = context.active();
   });
-  const second = patches.wrapExecuteOperation(async (c) => {
-    c.emit('commandStarted', started('insert', {}, 'db9.example.com:27017'));
+  const second = patches.wrapExecuteOperation(async () => {
+    await send(started('insert'), { address: 'db9.example.com:27017' });
   });
   await inApp(async () => {
     await first(client, fakeOperation('find'));
   });
   assert.equal(activeOperation(copied), undefined, 'the operation is marked done when it ends');
   await context.with(copied, () => second(client, fakeOperation('insert')));
-  events.onCommandStarted(started('find'));
+  assert.deepEqual(await send(started('find')), { ok: 1 }, 'a command outside any operation runs untouched');
   assert.equal(rec.spans.length, 2);
   assert.equal(rec.spans[1].name, 'insert items');
   assert.equal(rec.spans[1].attributes['network.peer.address'], 'db9.example.com');
-  assert.equal(rec.spans[0].attributes['network.peer.address'], 'db1.example.com', 'from the operation server (no event in its call)');
+  assert.equal(rec.spans[0].attributes['network.peer.address'], 'db1.example.com', 'from the operation server (no command in its call)');
 });
 
-test('MG2: handshake and cleanup command events never name or touch an operation; a collection from the first command', async () => {
+test('MG2: handshake and cleanup commands never name or touch an operation; a collection from the first command', async () => {
   const client = fakeClient();
-  const execute = patches.wrapExecuteOperation(async (c) => {
-    c.emit('commandStarted', { commandName: 'hello', command: { hello: 1 }, address: 'h.example.com:27017' });
-    c.emit('commandStarted', { commandName: 'killCursors', command: { killCursors: 'items' }, address: 'h.example.com:27017' });
-    c.emit('commandStarted', { commandName: 'create', command: { create: 'c2' }, address: 'db1.example.com:27017' });
-    c.emit('commandStarted', { commandName: undefined });
+  const execute = patches.wrapExecuteOperation(async () => {
+    await send({ hello: 1 }, { address: 'h.example.com:27017' });
+    await send({ saslStart: 1 }, { address: 'h.example.com:27017' });
+    await send({ killCursors: 'items' }, { address: 'h.example.com:27017' });
+    await send({ create: 'c2' }, { address: 'db1.example.com:27017' });
+    await send(undefined);
   });
   await inApp(() => execute(client, { commandName: 'create', ns: { db: 'shop', collection: '$cmd' } }));
   const [span] = rec.spans;
@@ -240,8 +240,7 @@ test('MG2: handshake and cleanup command events never name or touch an operation
 test('MG-D2 / Q20: a collection bulk is one span over its batches (inner calls start none), lowest-index code, insertMany without batch size', async () => {
   const client = fakeClient();
   const inner = patches.wrapExecuteOperation(async (c, op) => {
-    c.emit('commandStarted', started(op.commandName, { txnNumber: 1 }));
-    c.emit('commandSucceeded', { commandName: op.commandName, reply: { ok: 1 } });
+    await send(started(op.commandName, { txnNumber: 1 }));
   });
   const bulkOf = (batches, executed = false) => ({
     s: { executed, namespace: { db: 'shop', collection: 'items' } },
@@ -292,15 +291,14 @@ test('MG-D5: a network error inside a bulk reads MongoNetworkError (the wrapped 
 
 test('MG2 attempt events in a bulk: a retry only with the same txnNumber outside a transaction; the next batch is not one', async () => {
   const client = fakeClient();
-  const inner = patches.wrapExecuteOperation(async (c) => {
-    c.emit('commandStarted', started('insert', { txnNumber: { toString: () => '5' } }));
-    c.emit('commandFailed', { commandName: 'insert', failure: new MongoServerError('retryable', 91), address: 'db1.example.com:27017' });
-    c.emit('commandStarted', started('insert', { txnNumber: { toString: () => '5' } }));
-    c.emit('commandSucceeded', { commandName: 'insert', reply: { ok: 1 } });
-    c.emit('commandFailed', { commandName: 'insert', failure: new MongoServerError('x', 91) });
-    c.emit('commandStarted', started('insert', { txnNumber: { toString: () => '6' } }));
-    c.emit('commandFailed', { commandName: 'insert', failure: new MongoServerError('x', 91) });
-    c.emit('commandStarted', started('insert', { txnNumber: { toString: () => '6' }, autocommit: false }));
+  const inner = patches.wrapExecuteOperation(async () => {
+    const quiet = (p) => p.catch(() => undefined);
+    const txn = (n, extra = {}) => started('insert', { txnNumber: { toString: () => n }, ...extra });
+    await quiet(send(txn('5'), { error: new MongoServerError('retryable', 91) }));
+    await send(txn('5')); // a retry: same txnNumber
+    await quiet(send(txn('6'), { error: new MongoServerError('x', 91) }));
+    await quiet(send(txn('7'), { error: new MongoServerError('x', 91) })); // the next batch, not a retry
+    await send(txn('7', { autocommit: false })); // inside a transaction: never a bulk retry
   });
   const execute = patches.wrapBulkExecute(async () => inner(client, fakeOperation('insert')));
   const bulk = { s: { executed: false, namespace: { db: 'shop', collection: 'items' } }, batches: [{ batchType: 1, operations: [{}, {}] }], collection: { client } };
@@ -334,14 +332,11 @@ test('MG-D2: a client bulkWrite is one span `bulkWrite admin` with its size, its
 test('MG-D2 transactions: a retried commit is one span with one attempt event, started at its first command; an empty one has none', async () => {
   const client = fakeClient();
   let attempt = 0;
-  const inner = patches.wrapExecuteOperation(async (c) => {
+  const inner = patches.wrapExecuteOperation(async () => {
     attempt += 1;
-    c.emit('commandStarted', started('commitTransaction', { txnNumber: 1 }));
-    if (attempt === 1) {
-      c.emit('commandFailed', { commandName: 'commitTransaction', failure: new MongoServerError('retry', 91) });
-      throw new MongoServerError('retry', 91);
-    }
-    c.emit('commandSucceeded', { commandName: 'commitTransaction', reply: { ok: 1 } });
+    const cmd = { commitTransaction: 1, txnNumber: 1 };
+    if (attempt === 1) await send(cmd, { error: new MongoServerError('retry', 91) });
+    else await send(cmd);
   });
   const commitCommand = { commandName: 'runCommand', ns: { db: 'admin', collection: '$cmd' }, command: { commitTransaction: 1 } };
   const commit = patches.wrapSessionCall('commitTransaction', async function original() {
@@ -423,7 +418,7 @@ test('MG5 / MG6: unsampled calls still write the record and the point', async ()
   assert.equal((await points())[0].attributes['error.type'], '2');
 });
 
-test('fallbacks without command events: the cursor id from the result, the peer from the operation server; a single port is kept', async () => {
+test('fallbacks without commands: the cursor id from the result, the peer from the operation server; a single port is kept', async () => {
   const client = fakeClient({ on: false, hosts: [{ host: 'db.example.com', port: 27999 }] });
   const execute = patches.wrapExecuteOperation(async () => ({ id: { toString: () => '41' } }));
   await inApp(() => execute(client, fakeOperation('aggregate', { collection: '$cmd', target: 'items' })));
@@ -451,40 +446,27 @@ test('span name fallbacks: namespace, then the configured address with its port,
   }
 });
 
-test('command monitoring: turned on for a client before it connects; a client connected earlier keeps its pools (one line)', async () => {
-  const fresh = fakeClient();
-  const connect = patches.wrapConnect(async function original() {
-    return this;
+test('the patched connection command: argument-agnostic, untouched when the package is off, a sync throw is a failed attempt', async () => {
+  const client = fakeClient();
+  const command = events.wrapConnectionCommand(function original(_ns, cmd) {
+    if (cmd.find === 'sync') throw new MongoServerError('sync', 6);
+    return Promise.resolve({ ok: 1, n: cmd.find });
   });
-  assert.equal(await connect.call(fresh), fresh);
-  assert.equal(fresh.monitorCommands, true);
-  assert.equal(fresh.listeners.commandStarted.length, 1);
-  await connect.call(fresh);
-  assert.equal(fresh.listeners.commandStarted.length, 1, 'once per client');
-  const early = fakeClient({ connected: true });
-  events.monitorClient(early);
-  assert.equal(early.monitorCommands, false);
-  assert.equal(early.listeners.commandStarted.length, 0);
-  assert.ok(rec.diagnostics.some((l) => l.includes('connected before mongoInstrumentation()')), rec.diagnostics.join('\n'));
-  const monitoring = fakeClient({ connected: true, monitor: true });
-  events.monitorClient(monitoring);
-  assert.equal(monitoring.listeners.commandStarted.length, 1, 'the application turned it on: the listeners are attached');
-  const throwing = fakeClient();
-  throwing.on = () => {
-    throw new Error('no');
-  };
-  events.monitorClient(throwing);
-  assert.ok(rec.diagnostics.some((l) => l.includes('could not be turned on')));
-  events.monitorClient(null);
-  events.monitorClient(fakeClient({ on: false }));
+  const execute = patches.wrapExecuteOperation(async () => {
+    await command.call({ address: 'db1.example.com:27017' }, {}, { find: 'sync' }).catch(() => undefined);
+    return command.call({ address: 'db2.example.com:27017' }, {}, { find: 'items' }, {}, undefined, 'extra');
+  });
+  assert.deepEqual(await inApp(() => execute(client, fakeOperation('find'))), { ok: 1, n: 'items' });
+  assert.deepEqual(rec.spans[0].events.map((e) => e.name), ['otelhelper.db.attempt_failed']);
+  await helper.shutdown();
+  assert.deepEqual(await command.call({ address: 'x' }, {}, { find: 'items' }), { ok: 1, n: 'items' });
 });
 
 test('helper failures never reach the call: a throwing rule is contained, the call runs', async () => {
   const client = fakeClient();
-  const execute = patches.wrapExecuteOperation(async (c) => {
-    c.emit('commandStarted', { commandName: 'find', get command() { throw new Error('rule'); } });
-    c.emit('commandSucceeded', { commandName: 'find', get reply() { throw new Error('rule'); } });
-    c.emit('commandFailed', { commandName: 'find', failure: new MongoServerError('x', 1) });
+  const execute = patches.wrapExecuteOperation(async () => {
+    await send(started('find'), { reply: { get id() { throw new Error('rule'); } } });
+    await send(started('find'), { error: new MongoServerError('x', 1) }).catch(() => undefined);
     return 'ok';
   });
   assert.equal(await inApp(() => execute(client, fakeOperation('find'))).then(() => 'done'), 'done');
@@ -504,10 +486,7 @@ test('flagged wrappers run untraced when the package is off', async () => {
     return context.active();
   });
   assert.equal(insertMany(), context.active());
-  const connect = patches.wrapConnect(async () => 'connected');
   const client = fakeClient();
-  assert.equal(await connect.call(client), 'connected');
-  assert.equal(client.monitorCommands, false);
   const session = patches.wrapSessionCall('commitTransaction', async () => 'committed');
   assert.equal(await session.call({ client }), 'committed');
   const clientBulk = patches.wrapClientBulkExecute(async () => 'bulk');
@@ -531,7 +510,7 @@ test('helper failures are contained: a span or histogram that throws never reach
   try {
     const client = fakeClient({ on: false });
     const execute = patches.wrapExecuteOperation(async (c, op) => {
-      events.onCommandStarted(started(op.commandName));
+      await send(started(op.commandName));
       return { id: 5 };
     });
     // The span's methods throw: events, fallbacks and the end are contained.
@@ -551,7 +530,7 @@ test('helper failures are contained: a span or histogram that throws never reach
       throw new Error('commit');
     }).call({ client }), /commit/);
     assert.ok(rec.diagnostics.some((l) => l.includes('is not traced because a span rule failed')), rec.diagnostics.join('\n'));
-    assert.ok(rec.diagnostics.some((l) => l.includes('command event was not recorded')), rec.diagnostics.join('\n'));
+    assert.ok(rec.diagnostics.some((l) => l.includes('command was not recorded')), rec.diagnostics.join('\n'));
   } finally {
     state.bindTelemetry(previous);
   }

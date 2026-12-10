@@ -35,7 +35,7 @@ function fakeModules() {
     'lib/operations/client_bulk_write/executor.js': { ClientBulkWriteExecutor: proto('execute') },
     'lib/sessions.js': { ClientSession: proto('commitTransaction', 'abortTransaction', 'withTransaction') },
     'lib/collection.js': { Collection: proto('insertMany') },
-    'lib/mongo_client.js': { MongoClient: proto('connect') },
+    'lib/cmap/connection.js': { Connection: proto('command') },
   };
 }
 
@@ -79,7 +79,7 @@ test('patch targets: every target of a file wrapped in range, restored by unpatc
   child.unpatchFile('lib/collection.js', {});
   assert.deepEqual(mi.FILES, [
     'lib/operations/execute_operation.js', 'lib/bulk/common.js', 'lib/operations/client_bulk_write/executor.js',
-    'lib/sessions.js', 'lib/collection.js', 'lib/mongo_client.js',
+    'lib/sessions.js', 'lib/collection.js', 'lib/cmap/connection.js',
   ]);
 });
 

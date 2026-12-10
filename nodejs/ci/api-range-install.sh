@@ -6,6 +6,8 @@
 # app's own @grpc/grpc-js, check the tree is valid, that the packages which
 # must be shared have exactly one copy (`npm ls` exits 0 with duplicates, so
 # paths are counted), and that both `require` and `import` load the core.
+# -mongo (specs/mongodb-instrumentation MT6) is installed next to the newest mongodb of
+# its tested range and must patch it.
 # The -pino and -winston packages (B10d fix round, 2026-11-03) are installed
 # next to their peer floors, pino 10.0.0 and winston 3.10.0, and must write a
 # record through the library at that floor.
@@ -27,13 +29,13 @@ echo "api peer range: $range -> newest admitted: $newest"
 
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
-npm pack ./packages/otel-helper ./packages/otel-helper-sql ./packages/otel-helper-redis ./packages/otel-helper-aws ./packages/otel-helper-pino ./packages/otel-helper-winston \
+npm pack ./packages/otel-helper ./packages/otel-helper-sql ./packages/otel-helper-redis ./packages/otel-helper-aws ./packages/otel-helper-pino ./packages/otel-helper-winston ./packages/otel-helper-mongo \
   --pack-destination "$dir" --loglevel=error >/dev/null
 cd "$dir"
 printf '{ "name": "api-range-consumer", "private": true }\n' > package.json
 npm install --ignore-scripts --no-audit --no-fund --loglevel=error ./staffops-otel-helper-[0-9]*.tgz ./staffops-otel-helper-sql-*.tgz \
-  ./staffops-otel-helper-redis-*.tgz ./staffops-otel-helper-aws-*.tgz ./staffops-otel-helper-pino-*.tgz ./staffops-otel-helper-winston-*.tgz \
-  "@opentelemetry/api@$newest" "@grpc/grpc-js@^1.14.5" "pg@^8" "redis@^6" "ioredis@^6" "@aws-sdk/client-s3@^3" "@aws-sdk/client-sqs@^3" "pino@10.0.0" "winston@3.10.0"
+  ./staffops-otel-helper-redis-*.tgz ./staffops-otel-helper-aws-*.tgz ./staffops-otel-helper-pino-*.tgz ./staffops-otel-helper-winston-*.tgz ./staffops-otel-helper-mongo-*.tgz \
+  "@opentelemetry/api@$newest" "@grpc/grpc-js@^1.14.5" "pg@^8" "redis@^6" "ioredis@^6" "@aws-sdk/client-s3@^3" "@aws-sdk/client-sqs@^3" "pino@10.0.0" "winston@3.10.0" "mongodb@~7.10.0"
 npm ls --all >/dev/null
 # The api package does not export ./package.json; read the installed file.
 installed="$(node -p "JSON.parse(require('fs').readFileSync('node_modules/@opentelemetry/api/package.json', 'utf8')).version")"
@@ -78,6 +80,19 @@ OTEL_HELPER_METRICS_PORT=0 node -e "
   shutdown().then(() => console.log('-redis instruments redis and ioredis: OK'));
 "
 node --input-type=module -e "import { redisInstrumentation } from '@staffops/otel-helper-redis'; if (typeof redisInstrumentation !== 'function') process.exit(1)"
+# The installed -mongo really patches the installed mongodb (MT6): executeOperation and
+# Connection.prototype.command (the commands of an operation, owner ruling 2026-12-10).
+OTEL_HELPER_METRICS_PORT=0 node -e "
+  const { setup, shutdown } = require('@staffops/otel-helper');
+  const i = require('@staffops/otel-helper-mongo').mongoInstrumentation();
+  setup({ serviceName: 'api-range', instrumentations: [i] });
+  require('mongodb');
+  const lib = (f) => require(require.resolve('mongodb/lib/' + f));
+  if (lib('operations/execute_operation.js').executeOperation.__wrapped !== true) { console.error('FAIL: mongodb executeOperation not instrumented'); process.exit(1); }
+  if (lib('cmap/connection.js').Connection.prototype.command.__wrapped !== true) { console.error('FAIL: mongodb Connection.command not instrumented'); process.exit(1); }
+  shutdown().then(() => console.log('-mongo instruments mongodb: OK'));
+"
+node --input-type=module -e "import { mongoInstrumentation } from '@staffops/otel-helper-mongo'; if (typeof mongoInstrumentation !== 'function') process.exit(1)"
 # The installed -aws really instruments the newest AWS SDK v3 clients (B10c): one
 # SDK span per send() against a local endpoint (fake credentials), and no HTTP
 # span under it.

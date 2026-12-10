@@ -855,18 +855,24 @@ link: rejected where a link is possible (a link is navigable in Tempo).
   succeeded**: the configured address is read from `client.options`, which `new MongoClient()` parses
   before any connection (`lib/mongo_client.js`): `srvHost` first (the driver later overwrites
   `options.hosts` with the resolved members), else the seed list `options.hosts` (`HostAddress`, host
-  lower-cased by the driver, as Python; Go keeps the case). No MT12 for Node.js. (c) **Command-event
-  spike: works by the source**, CI confirms: `Connection.sendCommand` emits `commandStarted` /
-  `commandSucceeded` / `commandFailed` synchronously inside the attempt that `executeOperation` runs, and
-  the pool, server and topology relay them synchronously to the client (`lib/cmap/connection.js`,
-  `lib/sdam/server.js`, `lib/sdam/topology.js`), so the listener sees the operation's context under the
-  private key. The events need `monitorCommands`, which the driver copies into each connection pool when
-  the topology is built: the package sets `client.monitorCommands = true` (the driver's public setter) on
-  every client it sees before the client connects (the patched `connect`, the first patched call) and
-  attaches its listeners once per client; a client connected earlier keeps its pools (one diagnostics
-  line; `network.peer.*` then comes from `operation.server`, which `executeOperation` sets per attempt,
-  and there are no attempt events). The parity cases `mongo.find_network_peer` and
-  `mongo.retry_attempt_event` are `pass`. (d) **Names and keys at span start** from the operation:
+  lower-cased by the driver, as Python; Go keeps the case). No MT12 for Node.js. (c) **Commands of an operation**
+  (*superseded the same day by the owner ruling below*: the first build turned `monitorCommands` on and
+  listened to the command events). As built after the ruling: the package patches
+  `Connection.prototype.command(ns, cmd, options, responseType)`, async in every 7.x release (7.0.0
+  `lib/cmap/connection.js:341`, 7.10.0 `:346`), which each attempt awaits (`lib/sdam/server.js:208,227`),
+  so it runs in the operation's async context under the private key. It reads `this.address`
+  (`network.peer.*`), the command's first key, `cmd.txnNumber` (the bulk retry rule), the thrown error
+  (attempt events) and, for a cursor command only, the reply's cursor id (`CursorResponse.id`, which the
+  cursor reads too; a plain reply's `cursor.id`). Handshake, authentication and cleanup commands are
+  filtered by name. `CryptoConnection.prototype.command` calls `super.command`, so an encrypted command is
+  seen once. `network.peer.*` falls back to `operation.server`. The parity cases
+  `mongo.find_network_peer` and `mongo.retry_attempt_event` are `pass`.
+  *Owner ruling 2026-12-10 (review of a7ff9e2, HIGH H1):* **never turn command monitoring on** for
+  application clients. With `monitorCommands` on, mongodb 7.x deserializes every reply a second time to
+  build the event (`lib/cmap/connection.js:323-330`): double CPU and memory per batch, up to 16 MiB; it
+  also overrode an explicit `false` and stayed on after shutdown. The `connect` wrapper and the listeners
+  are removed; the patched files are `execute_operation.js`, `bulk/common.js`,
+  `client_bulk_write/executor.js`, `sessions.js`, `collection.js` and `cmap/connection.js`. (d) **Names and keys at span start** from the operation:
   `commandName` (the driver's own contract: "must match the first key of the command object sent to the
   server", `src/operations/operation.ts`), `runCommand` → the first key of `operation.command`,
   `db.namespace` = `operation.ns.db`, the collection from the operation's fields for collection commands

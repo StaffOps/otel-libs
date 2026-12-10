@@ -77,12 +77,14 @@ Caveats:
   internal driver functions (`executeOperation`, the bulk executors, the
   session's commit and abort); for another version it writes one diagnostics
   line and patches nothing, and your app is not affected.
-- **Command monitoring is turned on** (`monitorCommands`) for every client the
-  package sees before it connects: that is where `network.peer.*`, the attempt
-  events and the cursor ids come from. `client.monitorCommands` then reads
-  `true`. A client connected before `setup()` keeps its pools: its spans have
-  `network.peer.*` from the selected server only and no attempt events (one
-  diagnostics line). Connect your clients after `setup()`.
+- **Command monitoring stays as you set it**: `network.peer.*`, the attempt
+  events and the cursor ids come from the patched `Connection.prototype.command`,
+  not from `monitorCommands` (which would make the driver deserialize every
+  reply a second time). Clients connected before `setup()` are covered too.
+- **Auto-encryption**: the driver's own internal clients (key vault,
+  `mongocryptd`) run their operations through the same patched paths, so they
+  get spans of their own (one per call they make), and an encrypted command is
+  recorded once, after encryption.
 - **Auto-connect before a bulk**: on a client that is not connected yet,
   `Collection.bulkWrite` and `insertMany` connect before the bulk point, so the
   connect time is outside that span, and a failed connect raises without a

@@ -32,8 +32,9 @@
  *
  * The package patches internal driver functions (the driver has no operation
  * hook): the installed `mongodb` must be in the tested range, else one
- * diagnostics line and nothing is patched. It turns the driver's command
- * monitoring on for the clients it sees before they connect.
+ * diagnostics line and nothing is patched. The commands of an operation
+ * (attempts, `network.peer.*`, cursor ids) come from the patched
+ * `Connection.prototype.command`; command monitoring is never turned on.
  */
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import { installedDriverVersion, legacyKeysMode, registry, reportUnsupported } from './internal/mongo-instrumentation';

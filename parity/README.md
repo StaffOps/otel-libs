@@ -366,9 +366,9 @@ each case's note names the ruling), on the recorded lists:
 
 Two MG-D8 table rows are not statuses: Node.js `network.peer.*` and the attempt
 event (`mongo.find_network_peer`, `mongo.retry_attempt_event`) pass (*MT6, 2026-12-10:*
-the driver emits its command events synchronously inside the attempt, in the operation's
-async context, and the package turns `monitorCommands` on for clients it sees before they
-connect; `network.peer.*` falls back to the operation's last server);
+the package patches `Connection.prototype.command`, which each attempt awaits inside the
+operation's async context; *owner ruling 2026-12-10:* command monitoring is never turned on;
+`network.peer.*` falls back to the operation's last server);
 Python's `client_bulk` (pymongo ≥ 4.9) and Node.js's (drivers with the API) are
 handled by MT5 / MT6 on the legs whose driver lacks the API. *Python (MT5,
 2026-12-10):* no leg lacks it, the `[mongo]` floor is pymongo 4.17; the Python statuses

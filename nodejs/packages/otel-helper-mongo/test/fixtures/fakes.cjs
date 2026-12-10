@@ -1,10 +1,11 @@
 'use strict';
-// Driver-shaped fakes for the unit tests (no server): a client with the
-// command-monitoring events, operations, bulk objects and the driver's error
-// shapes (mongodb 7.x lib/error.js, lib/bulk/common.js), and the helper set up
+// Driver-shaped fakes for the unit tests (no server): a client, a connection
+// whose command() goes through the package's wrapper, operations, bulk objects
+// and the driver's error shapes (mongodb 7.x lib/error.js, lib/bulk/common.js), and the helper set up
 // with a start-order span recorder and the package enabled.
 const helper = require('@staffops/otel-helper');
 const testing = require('@staffops/otel-helper/testing');
+const { wrapConnectionCommand } = require('../../dist/internal/events.js');
 
 const SCOPE = 'StaffOps.OtelHelper.Mongo';
 
@@ -82,9 +83,22 @@ function writeError(index, code, errmsg) {
   return { index, code, errmsg, op: { _id: 'document-value' } };
 }
 
-/** A command event as the driver emits it. */
-function started(commandName, command = {}, address = 'db1.example.com:27018') {
-  return { commandName, command: { [commandName]: 'items', ...command }, address, databaseName: 'shop' };
+/** A command document as an operation builds it: `{ <name>: 'items', ...extra }`. */
+function started(commandName, extra = {}) {
+  return { [commandName]: 'items', ...extra };
+}
+
+/**
+ * Sends `cmd` over a connection at `address` through the package's
+ * `Connection.prototype.command` wrapper (owner ruling 2026-12-10): resolves
+ * `reply`, or rejects `error`.
+ */
+function send(cmd, { address = 'db1.example.com:27018', reply = { ok: 1 }, error } = {}) {
+  const command = wrapConnectionCommand(async () => {
+    if (error !== undefined) throw error;
+    return reply;
+  });
+  return command.call({ address }, { db: 'shop' }, cmd, {}, undefined);
 }
 
 /** The spans of the package, in start order (a SpanProcessor). */
@@ -149,5 +163,5 @@ async function captureRecords(fn) {
 
 module.exports = {
   SCOPE, MongoBulkWriteError, MongoClientBulkWriteError, MongoNetworkError, MongoServerError,
-  captureRecords, fakeClient, fakeOperation, points, recorder, start, started, writeError,
+  captureRecords, fakeClient, fakeOperation, points, recorder, send, start, started, writeError,
 };

@@ -83,6 +83,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go }}
+          # The newest patch of the line: govulncheck fails on a cached older patch
+          # with a fixed standard-library vulnerability (GO-2026-7037, 1.27.4 vs 1.27.5).
+          check-latest: true
           cache-dependency-path: |
             go/**/go.sum
             testing/e2e/go-smoke/go.sum
@@ -397,9 +400,9 @@ jobs:
   node-test:
     name: Node.js ${{ matrix.node }} (lint + build + test + coverage)
     runs-on: ubuntu-latest
-    # Parity children time out after 120 s each; this bounds a hung leg. 60 since MT6: the Node.js 24 leg also
-    # runs @staffops/otel-helper-mongo on every supported driver minor (its own 30-minute step).
-    timeout-minutes: 60
+    # Parity children time out after 120 s each; this bounds a hung leg. The mongodb driver minors run in
+    # node-mongo (one leg each, MT6 review M4).
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -506,27 +509,6 @@ jobs:
           # @staffops/otel-helper-mongo (MT6): its server tests use PARITY_MONGO_URI of the mongo step.
           MONGO_TEST_REQUIRE: '1'
         run: npm test
-      # specs/mongodb-instrumentation MT6 (design MG-D3): @staffops/otel-helper-mongo on the newest patch of every
-      # supported mongodb driver minor (nodejs/ci/mongodb-minors.txt): the package's tests (its server tests against
-      # the replica set of the mongo step) and the mongo_command parity cases. The step above ran the locked driver
-      # (the newest minor, with the coverage gate); the patched driver internals do not depend on the Node.js
-      # version, so one leg runs the matrix.
-      - name: MongoDB package on every supported driver minor (newest patches)
-        if: matrix.node == '24'
-        # Eleven minors x (the package's tests + the mongo parity cases); bounds a hung server or driver.
-        timeout-minutes: 30
-        env:
-          MONGO_TEST_REQUIRE: '1'
-        run: |
-          while read -r v; do
-            case "$v" in ''|'#'*) continue ;; esac
-            echo "::group::mongodb $v"
-            npm install --no-save --ignore-scripts --no-audit --no-fund "mongodb@$v"
-            node -p "'mongodb ' + require('mongodb/package.json').version"
-            node --test --test-timeout=300000 --test-concurrency=1 packages/otel-helper-mongo/test/*.test.cjs packages/otel-helper-mongo/test/*.test.mjs
-            node --test --test-timeout=300000 --test-name-pattern 'mongo\.' test/parity/runner.test.cjs
-            echo "::endgroup::"
-          done < ci/mongodb-minors.txt
       - name: Fake receiver logs
         if: failure()
         run: |
@@ -537,6 +519,71 @@ jobs:
         with:
           name: node-coverage-${{ matrix.node }}
           path: nodejs/packages/*/coverage/lcov.info
+
+  node-mongo-minors:
+    # specs/mongodb-instrumentation MT6 (design MG-D3): the supported mongodb driver minors
+    # (nodejs/ci/mongodb-minors.txt, newest patch of each), as the matrix of node-mongo.
+    name: mongodb driver minors (list)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      minors: ${{ steps.list.outputs.minors }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: list
+        run: |
+          minors=$(grep -v -e '^#' -e '^[[:space:]]*$' nodejs/ci/mongodb-minors.txt | jq -R . | jq -cs .)
+          [ "$minors" != "[]" ] || { echo "::error::nodejs/ci/mongodb-minors.txt lists no version"; exit 1; }
+          echo "minors=$minors" >> "$GITHUB_OUTPUT"
+
+  node-mongo:
+    # @staffops/otel-helper-mongo on the newest patch of every supported mongodb driver minor (MT6, review M4:
+    # one leg per minor, fail-fast off): the package's tests (its server tests against the replica set of the
+    # mongo step) and the mongo_command parity cases. node-test runs the locked driver (the newest minor) with
+    # the coverage gate; the patched driver internals do not depend on the Node.js version, so one line here.
+    name: Node.js 24 + mongodb ${{ matrix.mongodb }}
+    needs: [node-mongo-minors]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mongodb: ${{ fromJSON(needs.node-mongo-minors.outputs.minors) }}
+    defaults:
+      run:
+        working-directory: nodejs
+    env:
+      MONGODB_VERSION: ${{ matrix.mongodb }}
+      MONGO_TEST_REQUIRE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # MongoDB replica set for the package's server tests and the mongo_command parity cases (MG-D8, MT3).
+      - uses: ./.github/actions/mongo
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: nodejs/package-lock.json
+      # Dependency lifecycle scripts never run (also set in nodejs/.npmrc).
+      - run: npm ci --ignore-scripts </dev/null
+      - run: npm run build </dev/null
+      - name: The driver under test
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund "mongodb@$MONGODB_VERSION" </dev/null
+          installed=$(node -p "require('mongodb/package.json').version" </dev/null)
+          echo "mongodb $installed"
+          [ "$installed" = "$MONGODB_VERSION" ] || { echo "::error::installed mongodb $installed, expected $MONGODB_VERSION"; exit 1; }
+      - name: Package tests
+        run: node --test --test-timeout=300000 --test-concurrency=1 packages/otel-helper-mongo/test/*.test.cjs packages/otel-helper-mongo/test/*.test.mjs </dev/null
+      - name: mongo_command parity cases
+        run: node --test --test-timeout=300000 --test-name-pattern 'mongo\.' test/parity/runner.test.cjs </dev/null
+      - name: MongoDB logs
+        if: failure()
+        run: docker logs mongo 2>&1 | tail -n 200 || true
 
   node-api-range:
     # D-JS2: the core peer-depends on the api range the SDK 3.0 packages declare;
@@ -831,9 +878,9 @@ jobs:
     # language's suite — versions diverge per language (ADR-004).
     name: Build Node.js packages (once; version check + publish dry-run)
     runs-on: ubuntu-latest
-    needs: [node-test]
+    needs: [node-test, node-mongo]
     outputs:
-      # sha256sum lines of the six tarballs: the publish jobs check them (M2).
+      # sha256sum lines of the seven tarballs: the publish jobs check them (M2).
       sha256: ${{ steps.pack.outputs.sha256 }}
     defaults:
       run:
@@ -1129,7 +1176,7 @@ jobs:
           gh release upload "$REF_NAME" dist/* --clobber \
             || gh release create "$REF_NAME" dist/* --generate-notes "${pre[@]}"
 
-  # Requirement JS10, design D-JS11: the same six tarballs (built once by
+  # Requirement JS10, design D-JS11: the same seven tarballs (built once by
   # build-lib-node) go to npmjs — trusted publishing (OIDC, no token) with
   # provenance — and then to GitHub Packages (GITHUB_TOKEN), in two jobs so the
   # OIDC token and the packages token never share a job (security M3). The
@@ -1169,7 +1216,7 @@ jobs:
         with:
           name: node-packages
           path: nodejs/tarballs
-      # M2: exactly the six tarballs build-lib-node packed, byte for byte, then
+      # M2: exactly the seven tarballs build-lib-node packed, byte for byte, then
       # the tag against every version location and inside each tarball.
       - name: Tarballs are the ones build-lib-node recorded; tag matches every version
         id: version
@@ -1234,7 +1281,7 @@ jobs:
         with:
           name: node-packages
           path: nodejs/tarballs
-      # M2: exactly the six tarballs build-lib-node packed, byte for byte, then
+      # M2: exactly the seven tarballs build-lib-node packed, byte for byte, then
       # the tag against every version location and inside each tarball.
       - name: Tarballs are the ones build-lib-node recorded; tag matches every version
         id: version

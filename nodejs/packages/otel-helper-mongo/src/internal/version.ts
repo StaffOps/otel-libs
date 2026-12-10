@@ -6,7 +6,7 @@
  * `lib/operations/client_bulk_write/executor.js`
  * `ClientBulkWriteExecutor.prototype.execute`, `lib/sessions.js` commit,
  * abort and `withTransaction`, `lib/collection.js` `insertMany`,
- * `lib/mongo_client.js` `connect`) have the same shape in every release from
+ * `lib/cmap/connection.js` `Connection.prototype.command`) have the same shape in every release from
  * 7.0.0 to 7.10.0 (read 2026-12-10 from the npm tarballs of the newest patch
  * of each minor). 6.x is left out: before 6.19 `executeOperation` does not
  * record the attempt's server on the operation, and 6.19 to 6.22 would add

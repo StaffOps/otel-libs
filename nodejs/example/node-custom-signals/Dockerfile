@@ -26,6 +26,7 @@ COPY packages/otel-helper-pino/package.json packages/otel-helper-pino/
 COPY packages/otel-helper-redis/package.json packages/otel-helper-redis/
 COPY packages/otel-helper-sql/package.json packages/otel-helper-sql/
 COPY packages/otel-helper-winston/package.json packages/otel-helper-winston/
+COPY packages/otel-helper-mongo/package.json packages/otel-helper-mongo/
 # The whole workspace: the core build needs the root typescript and @types/node.
 RUN npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY packages/ ./packages/

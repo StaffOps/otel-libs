@@ -973,10 +973,15 @@ function mongoSpanRecorder() {
   };
 }
 
-/** The host of PARITY_MONGO_URI ("configured", parity/README.md): one host, the default port dropped, lower case as the driver. */
+/**
+ * The host of PARITY_MONGO_URI ("configured", parity/README.md): the URI names one host on the
+ * default port (the cases assert that server.port is absent), lower case as the driver; a seed
+ * list is an adapter error, not a mismatch (review L5, 2026-12-10).
+ */
 function mongoUriHost(uri) {
   const hosts = uri.split('://').slice(1).join('://').split('/')[0].split('?')[0];
   const host = hosts.slice(hosts.lastIndexOf('@') + 1);
+  if (host.includes(',')) throw new AdapterError('PARITY_MONGO_URI must name one host (parity/README.md, mongo_command "Gate")');
   return (host.endsWith(':27017') ? host.slice(0, -':27017'.length) : host).toLowerCase();
 }
 

@@ -1,69 +1,76 @@
 /**
- * Command monitoring (the MT6 spike, design MG-D3): `network.peer.*` of each
- * attempt, the attempt events, the cursor id a reply creates and the
- * collection of a call whose operation does not name it.
+ * The commands of an operation (design MG-D3, owner ruling 2026-12-10): the
+ * patched `Connection.prototype.command(ns, cmd, options, responseType)`
+ * gives `network.peer.*` of each attempt, the attempt events, the cursor id a
+ * reply creates and the collection of a call whose operation does not name it.
  *
- * The driver emits `commandStarted` / `commandSucceeded` / `commandFailed`
- * synchronously from `Connection.sendCommand`, which the attempt runs inside
- * `executeOperation`, and relays them synchronously (pool, server, topology,
- * client; mongodb 7.x `lib/cmap/connection.js`, `lib/sdam/server.js`,
- * `lib/sdam/topology.js`): the listener runs in the async context of the
- * operation, so the private context key finds its operation. A command
- * outside any helper operation (a heartbeat, a handshake, a `killCursors`)
- * touches no span.
+ * `command` is async in every 7.x release (7.0.0 `lib/cmap/connection.js:341`,
+ * 7.10.0 `:346`) and the attempt that `executeOperation` runs awaits it
+ * (`lib/sdam/server.js`), so it runs in the operation's async context and the
+ * private context key finds its operation. A command outside any helper
+ * operation (a heartbeat, a handshake, a `killCursors`) touches no span; the
+ * handshake and authentication commands and the cleanup commands are filtered
+ * by name. `CryptoConnection.prototype.command` calls `super.command`, so an
+ * encrypted command is seen once, after encryption.
  *
- * The events need `monitorCommands`, which the driver reads when it builds a
- * client's connection pools: {@link monitorClient} turns it on for a client
- * that is not connected yet (the patched `connect`, the first patched call) and
- * attaches the listeners once per client. A client connected before the
- * package was enabled keeps its pools: its spans get `network.peer.*` from the
- * selected server at the end of the call and no attempt events (one
- * diagnostics line per process).
+ * Command monitoring (`monitorCommands`) is never turned on: with it the driver
+ * deserializes every reply a second time to build its events (owner ruling
+ * 2026-12-10). Nothing here reads a reply beyond what the driver reads itself:
+ * only the cursor id of a cursor command (`CursorResponse.id`, which the
+ * cursor reads too).
  */
 import { context, type Attributes } from '@opentelemetry/api';
-import { reportContained, reportOnce } from '@staffops/otel-helper/internal/contrib';
+import { reportContained } from '@staffops/otel-helper/internal/contrib';
 import { peerOf } from './address';
 import { failureKeys, unwrapped } from './errors';
 import { CLEANUP, commandCollection, HANDSHAKE } from './names';
 import { activeOperation, type Operation } from './operation';
-import { forgetCursor } from './state';
-import { cursorIdOf, idText, read, readText } from './read';
+import { activeTelemetry, forgetCursor } from './state';
+import { cursorIdOf, firstKey, idText, read } from './read';
 
 const NAME = '@staffops/otel-helper-mongo';
+/** The commands whose reply creates a cursor the package links `getMore` spans to, lower case. */
+const CURSOR_CREATORS: ReadonlySet<string> = new Set(['find', 'aggregate', 'listindexes', 'listcollections']);
 
-/** The operation an event belongs to and the command's name, or undefined (no live operation, an ignored command). */
-function relevant(event: unknown): { readonly op: Operation; readonly name: string; readonly lower: string } | undefined {
+/** A command of a live operation: the operation, the command's name and the connection's address. */
+export interface Command {
+  readonly op: Operation;
+  readonly name: string;
+  readonly lower: string;
+  readonly command: unknown;
+  readonly address: unknown;
+}
+
+/** The live operation a command belongs to, or undefined (no live operation, an ignored command). */
+export function commandOf(connection: unknown, command: unknown): Command | undefined {
   const op = activeOperation(context.active());
   if (op?.span === undefined) return undefined;
-  const name = readText(event, 'commandName');
+  const name = firstKey(command);
   if (name === undefined) return undefined;
   const lower = name.toLowerCase();
   if ((HANDSHAKE.has(lower) || CLEANUP.has(lower)) && lower !== op.name.toLowerCase()) return undefined;
-  return { op, name, lower };
+  return { op, name, lower, command, address: read(connection, 'address') };
 }
 
-/** Runs a listener body; a failure is contained (never into the driver's emit). */
+/** Runs a rule; a failure is contained (never into the driver's call). */
 function contained(site: string, body: () => void): void {
   try {
     body();
   } catch (err) {
-    reportContained(`mongo:event:${site}`, err, `${NAME}: a MongoDB command event was not recorded; the call is not affected`);
+    reportContained(`mongo:command:${site}`, err, `${NAME}: a MongoDB command was not recorded; the call is not affected`);
   }
 }
 
-/** `commandStarted`: the attempt event of a retried failure, the attempt's peer, the collection of the first command. */
-export function onCommandStarted(event: unknown): void {
+/** Before the command: the attempt event of a retried failure, the attempt's peer, the collection of the first command. */
+export function commandStarted(c: Command): void {
   contained('started', () => {
-    const found = relevant(event);
-    if (found === undefined) return;
-    const { op, name } = found;
+    const { op, name, command } = c;
     const span = op.span;
     if (span === undefined) return;
-    const command = read(event, 'command');
     op.commandStarted(name, idText(read(command, 'txnNumber')), command);
-    const peer = peerOf(read(event, 'address'));
+    const peer = peerOf(c.address);
     if (Object.keys(peer).length > 0) {
-      op.peerFromEvent = true;
+      op.peerFromCommand = true;
       span.setAttributes(peer);
     }
     if (!op.named) {
@@ -80,63 +87,63 @@ export function onCommandStarted(event: unknown): void {
   });
 }
 
-/** `commandSucceeded`: the cursor a reply creates; the last `getMore` of a cursor forgets its link. */
-export function onCommandSucceeded(event: unknown): void {
+/** The reply's cursor id (`CursorResponse.id`, or a plain reply's `cursor.id`). */
+function replyCursorId(reply: unknown): unknown {
+  return read(reply, 'id') ?? read(read(reply, 'cursor'), 'id');
+}
+
+/** After a reply: the cursor a cursor command creates; the last `getMore` of a cursor forgets its link. */
+export function commandSucceeded(c: Command, reply: unknown): void {
   contained('succeeded', () => {
-    const found = relevant(event);
-    if (found === undefined) return;
-    const { op, lower } = found;
-    const id = read(read(read(event, 'reply'), 'cursor'), 'id');
+    const { op, lower } = c;
     if (lower === 'getmore') {
-      if (op.cursorId !== undefined && idText(id) !== undefined && cursorIdOf(id) === undefined) forgetCursor(op.cursorId);
+      if (op.cursorId === undefined) return;
+      const id = replyCursorId(reply);
+      if (idText(id) !== undefined && cursorIdOf(id) === undefined) forgetCursor(op.cursorId);
       return;
     }
-    if (op.kind === 'single') op.createdCursor(id);
+    if (op.kind === 'single' && op.cursorId === undefined && CURSOR_CREATORS.has(lower)) op.createdCursor(replyCursorId(reply));
   });
 }
 
-/** `commandFailed`: remembered until the next command shows whether it was retried (MG-D2 attempt events). */
-export function onCommandFailed(event: unknown): void {
+/** After a failure: remembered until the next command shows whether it was retried (MG-D2 attempt events). */
+export function commandFailed(c: Command, error: unknown): void {
   contained('failed', () => {
-    const found = relevant(event);
-    if (found === undefined) return;
-    const { op, name } = found;
-    const keys = failureKeys(unwrapped(read(event, 'failure')));
+    const keys = failureKeys(unwrapped(error));
     const attributes: Attributes = { 'error.type': keys.type };
     if (keys.code !== undefined) attributes['db.response.status_code'] = keys.code;
-    Object.assign(attributes, peerOf(read(event, 'address')));
-    op.attemptFailed(name, attributes);
+    Object.assign(attributes, peerOf(c.address));
+    c.op.attemptFailed(c.name, attributes);
   });
 }
 
-const monitored = new WeakSet<object>();
+/** Any function the driver exports (called with its own `this` and arguments). */
+type Callable = (this: unknown, ...args: unknown[]) => unknown;
 
-/**
- * Turns command monitoring on for `client` (when it has no pools yet) and
- * attaches the listeners, once per client. Never throws.
- */
-export function monitorClient(client: unknown): void {
-  if (typeof client !== 'object' || client === null || monitored.has(client)) return;
-  monitored.add(client);
-  try {
-    const on = read(client, 'on');
-    if (typeof on !== 'function') return;
-    const connected = read(client, 'topology') !== undefined && read(client, 'topology') !== null;
-    if (read(client, 'monitorCommands') !== true) {
-      if (connected) {
-        reportOnce(
-          'mongo:connected-before',
-          `${NAME}: a MongoDB client connected before mongoInstrumentation() was enabled is used: its spans have network.peer.* from the selected server only and no attempt events; connect clients after setup()`,
-        );
-        return;
-      }
-      (client as { monitorCommands: boolean }).monitorCommands = true;
+/** `Connection.prototype.command(ns, cmd, options, responseType)`: argument-agnostic, `cmd` read by position. */
+export function wrapConnectionCommand(original: Callable): Callable {
+  return function command(this: unknown, ...args: unknown[]): unknown {
+    let found: Command | undefined;
+    try {
+      if (activeTelemetry() !== undefined) found = commandOf(this, args[1]);
+    } catch (err) {
+      reportContained('mongo:command:of', err, `${NAME}: a MongoDB command was not recorded; the call is not affected`);
+      found = undefined;
     }
-    const subscribe = on as (this: unknown, event: string, listener: (event: unknown) => void) => unknown;
-    subscribe.call(client, 'commandStarted', onCommandStarted);
-    subscribe.call(client, 'commandSucceeded', onCommandSucceeded);
-    subscribe.call(client, 'commandFailed', onCommandFailed);
-  } catch (err) {
-    reportContained('mongo:monitor', err, `${NAME}: MongoDB command monitoring could not be turned on for a client: its spans have no attempt events`);
+    if (found === undefined) return original.apply(this, args);
+    return recorded(found, () => original.apply(this, args));
+  };
+}
+
+async function recorded(c: Command, call: () => unknown): Promise<unknown> {
+  commandStarted(c);
+  let reply: unknown;
+  try {
+    reply = await call();
+  } catch (error) {
+    commandFailed(c, error);
+    throw error;
   }
+  commandSucceeded(c, reply);
+  return reply;
 }

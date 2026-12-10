@@ -1,6 +1,6 @@
 /**
  * One operation span (design MG-D2): created by a patch point, written by the
- * command events of its own call only, ended with the outcome of the call
+ * commands of its own call only, ended with the outcome of the call
  * (MG-D5), with its record (ADR-014, MG5) and its duration point (MG-D6).
  */
 import { performance } from 'node:perf_hooks';
@@ -56,8 +56,8 @@ export class Operation {
   done = false;
   /** The first command was seen (its collection may name the span). */
   named = false;
-  /** `network.peer.*` came from a command event (else from the operation's server at the end). */
-  peerFromEvent = false;
+  /** `network.peer.*` came from a patched command (else from the operation's server at the end). */
+  peerFromCommand = false;
   pending: PendingAttempt | undefined;
   /** `txnNumber` of the last command started. */
   txn: string | undefined;
@@ -125,14 +125,14 @@ export class Operation {
     if (trace.isSpanContextValid(spanContext)) rememberCursor(cursor.text, spanContext);
   }
 
-  /** The cursor id of a cursor-creating call's result (`CursorResponse.id`), when no command event gave it. */
+  /** The cursor id of a cursor-creating call's result (`CursorResponse.id`), when no command reply gave it. */
   resultCursor(result: unknown): void {
     if (this.kind === 'single' && CURSOR_CREATORS.has(this.name.toLowerCase())) this.createdCursor(read(result, 'id'));
   }
 
-  /** `network.peer.*` from the operation's last server, when no command event gave them. */
+  /** `network.peer.*` from the operation's last server, when no command gave them. */
   serverPeer(operation: unknown): void {
-    if (this.peerFromEvent || this.span === undefined) return;
+    if (this.peerFromCommand || this.span === undefined) return;
     const peer = peerOf(read(read(read(operation, 'server'), 'description'), 'address'));
     if (Object.keys(peer).length > 0) this.span.setAttributes(peer);
   }
@@ -152,7 +152,7 @@ export class Operation {
   commandStarted(name: string, txn: string | undefined, command: unknown): void {
     const pending = this.pending;
     this.pending = undefined;
-    if (pending !== undefined && pending.name === name && this.isRetry(pending.txn, txn, command)) {
+    if (pending?.name === name && this.isRetry(pending.txn, txn, command)) {
       this.span?.addEvent(ATTEMPT_EVENT, pending.attributes, pending.time);
     }
     this.txn = txn;

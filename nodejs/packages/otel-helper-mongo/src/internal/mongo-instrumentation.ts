@@ -8,8 +8,8 @@
  *
  * The instrumentation is the package's own `InstrumentationBase` (official
  * `@opentelemetry/instrumentation`): contrib `instrumentation-mongodb` is not
- * used (owner Q18; it makes one span per command). It patches seven driver
- * files with `InstrumentationNodeModuleFile` (`patches.ts`); each patch checks
+ * used (owner Q18; it makes one span per command). It patches six driver
+ * files with `InstrumentationNodeModuleFile` (`patches.ts`, `events.ts`); each patch checks
  * the installed driver version first (`version.ts`): outside the tested
  * range, one diagnostics line and nothing patched.
  */
@@ -20,7 +20,8 @@ import type { Histogram } from '@opentelemetry/api';
 import { InstrumentationBase, InstrumentationNodeModuleDefinition, InstrumentationNodeModuleFile } from '@opentelemetry/instrumentation';
 import { appDirectories, contribRegistry, MONGO_SCOPE, reportOnce } from '@staffops/otel-helper/internal/contrib';
 import { legacyKeysMode, SCHEMA_URL } from '@staffops/otel-helper/internal/db';
-import { wrapBulkExecute, wrapClientBulkExecute, wrapConnect, wrapExecuteOperation, wrapInsertMany, wrapSessionCall, wrapWithTransaction, type Callable } from './patches';
+import { wrapConnectionCommand } from './events';
+import { wrapBulkExecute, wrapClientBulkExecute, wrapExecuteOperation, wrapInsertMany, wrapSessionCall, wrapWithTransaction, type Callable } from './patches';
 import { read } from './read';
 import { bindTelemetry } from './state';
 import { SUPPORTED_TEXT, supportedVersion } from './version';
@@ -56,7 +57,8 @@ export const TARGETS: readonly Target[] = Object.freeze([
   { file: 'lib/sessions.js', holder: prototypeOf('ClientSession'), name: 'abortTransaction', wrap: (o: Callable) => wrapSessionCall('abortTransaction', o) },
   { file: 'lib/sessions.js', holder: prototypeOf('ClientSession'), name: 'withTransaction', wrap: wrapWithTransaction },
   { file: 'lib/collection.js', holder: prototypeOf('Collection'), name: 'insertMany', wrap: wrapInsertMany },
-  { file: 'lib/mongo_client.js', holder: prototypeOf('MongoClient'), name: 'connect', wrap: wrapConnect },
+  // The commands of an operation (owner ruling 2026-12-10: no command monitoring).
+  { file: 'lib/cmap/connection.js', holder: prototypeOf('Connection'), name: 'command', wrap: wrapConnectionCommand },
 ]);
 
 /** The files, in the order they are patched (and required again when cached). */
@@ -77,7 +79,8 @@ function reportMissing(target: string): void {
 
 /** The package's own instrumentation of the `mongodb` driver. */
 export class MongoDriverInstrumentation extends InstrumentationBase {
-  private histogramValue: Histogram | undefined;
+  // `declare`: no class field, so the value `_updateMetricInstruments` sets during `super()` is kept.
+  private declare histogramValue: Histogram | undefined;
 
   constructor() {
     super(NAME, VERSION, { enabled: true });

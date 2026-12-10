@@ -466,9 +466,7 @@ The ones you meet first:
   instrumented.
 - No runtime metrics and no exemplars.
 - MongoDB (`@staffops/otel-helper-mongo`): the driver 7.0 to 7.10 only (another
-  version: one diagnostics line, nothing patched); the package turns on the
-  driver's command monitoring for clients it sees before they connect;
-  `insertMany` / `bulkWrite` on a client that is not connected yet connect before
+  version: one diagnostics line, nothing patched); `insertMany` / `bulkWrite` on a client that is not connected yet connect before
   their span starts ([HOW-TO §9 MongoDB](HOW-TO.md#mongodb-staffopsotel-helper-mongo)).
 - Span start times have millisecond resolution: `@opentelemetry/sdk-trace`
   3.0.0 starts a span at `Date.now()` and adds the `performance.now()` delta

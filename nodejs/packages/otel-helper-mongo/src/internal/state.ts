@@ -6,7 +6,7 @@
  */
 import { createContextKey, type Histogram, type SpanContext, type Tracer } from '@opentelemetry/api';
 
-/** The operation the current call belongs to (MG-D2 private key): inner-span suppression and command-event target. */
+/** The operation the current call belongs to (MG-D2 private key): inner-span suppression and command target. */
 export const OPERATION_KEY = createContextKey('@staffops/otel-helper-mongo operation');
 /** Set by the `Collection.prototype.insertMany` wrapper for the bulk patch point (owner Q20). */
 export const INSERT_MANY_KEY = createContextKey('@staffops/otel-helper-mongo insertMany');

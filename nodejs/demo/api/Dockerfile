@@ -19,6 +19,7 @@ COPY nodejs/packages/otel-helper-pino/package.json packages/otel-helper-pino/
 COPY nodejs/packages/otel-helper-redis/package.json packages/otel-helper-redis/
 COPY nodejs/packages/otel-helper-sql/package.json packages/otel-helper-sql/
 COPY nodejs/packages/otel-helper-winston/package.json packages/otel-helper-winston/
+COPY nodejs/packages/otel-helper-mongo/package.json packages/otel-helper-mongo/
 RUN npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY nodejs/packages/ ./packages/
 # The core first: the opt-in packages compile against its types. npm pack does

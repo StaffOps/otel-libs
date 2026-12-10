@@ -12707,7 +12707,7 @@
       "id": "mongo.find_network_peer",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "MG2: the last attempt's server in network.peer.address / network.peer.port (spans only, never on the metric). Node.js: from the attempt's command event, else the operation's last server (MT6, 2026-12-10: the command events run in the operation's async context; status pass).",
+      "note": "MG2: the last attempt's server in network.peer.address / network.peer.port (spans only, never on the metric). Node.js: from the attempt's patched Connection.prototype.command, else the operation's last server (MT6, owner ruling 2026-12-10: no command monitoring; status pass).",
       "env": {},
       "code": {},
       "input": {
@@ -12816,7 +12816,7 @@
       "id": "mongo.retry_attempt_event",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "MG2 / owner Q16, Q19: one otelhelper.db.attempt_failed event for the failed attempt, with error.type, the code and the attempt's network.peer.*, no message or stack. Node.js from the driver's command events, which run in the operation's async context (MT6 spike, 2026-12-10; status pass).",
+      "note": "MG2 / owner Q16, Q19: one otelhelper.db.attempt_failed event for the failed attempt, with error.type, the code and the attempt's network.peer.*, no message or stack. Node.js from the patched Connection.prototype.command, which runs in the operation's async context (MT6, owner ruling 2026-12-10: no command monitoring; status pass).",
       "env": {},
       "code": {},
       "input": {
