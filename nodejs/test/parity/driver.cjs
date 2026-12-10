@@ -938,13 +938,431 @@ async function kindFork(c) {
   return snap;
 }
 
-// ── mongo_command (design MG-D8 of specs/mongodb-instrumentation, task MT3, 2026-12-10) ──
-// Placeholder until MT6 adds @staffops/otel-helper-mongo and replaces it with the scenario runner and readers of
-// parity/README.md ("mongo_command"). Until then a setup error naming the task, so every case is a behavior mismatch
-// (strict xfail:MT6) — never adapter_pending, which fails a case that is not skipped. The harness spawns it only
-// with PARITY_MONGO_URI set.
-async function kindMongoCommand() {
-  return { error: 'mongo_command: there is no @staffops/otel-helper-mongo package yet (task MT6 of specs/mongodb-instrumentation)' };
+// ── mongo_command (design MG-D8 of specs/mongodb-instrumentation; MT3 fixture, MT6 runner, 2026-12-10) ──
+// Order and readers of parity/README.md ("mongo_command"). Seeding with a client closed before the package is
+// enabled (the patches are on the driver's modules and prototypes, so a client built before them is patched too);
+// spans through a start-order span processor passed to setup() (`spanProcessors`); records from the helper's stdout
+// JSON channel (no logs exporter is configured, so a record takes that channel, its scope in the `logger` field, as
+// the Go runner); the metric from the installed SDK MeterProvider's first metric collector (the scope_filter seam).
+const MG_DB = 'parity_mongo';
+const MG_COLL = 'items';
+const MG_COLL2 = 'items2';
+const MG_SCOPE = 'StaffOps.OtelHelper.Mongo';
+const MG_SPAN_KINDS = ['INTERNAL', 'SERVER', 'CLIENT', 'PRODUCER', 'CONSUMER'];
+const MG_STDOUT_RESERVED = new Set(['time', 'level', 'msg', 'logger', 'trace_id', 'span_id']);
+
+/** The package's spans in start order (a SpanProcessor). `onFirst` runs at the next span start (the watch label). */
+function mongoSpanRecorder() {
+  const spans = [];
+  let onFirst;
+  return {
+    spans,
+    nextStart(fn) {
+      onFirst = fn;
+    },
+    onStart(span) {
+      if (span.instrumentationScope?.name !== MG_SCOPE) return;
+      spans.push(span);
+      const fn = onFirst;
+      onFirst = undefined;
+      fn?.(spans.length);
+    },
+    onEnd() {},
+    forceFlush: async () => {},
+    shutdown: async () => {},
+  };
+}
+
+/** The host of PARITY_MONGO_URI ("configured", parity/README.md): one host, the default port dropped, lower case as the driver. */
+function mongoUriHost(uri) {
+  const hosts = uri.split('://').slice(1).join('://').split('/')[0].split('?')[0];
+  const host = hosts.slice(hosts.lastIndexOf('@') + 1);
+  return (host.endsWith(':27017') ? host.slice(0, -':27017'.length) : host).toLowerCase();
+}
+
+async function mongoSeed(client, scenario, appName, failpoint) {
+  const admin = client.db('admin');
+  await admin.command({ configureFailPoint: 'failCommand', mode: 'off' });
+  const db = client.db(MG_DB);
+  await db.dropDatabase();
+  const state = {};
+  const counts = {
+    find: 3, cleanup_commands: 3, operation_name_table: 3, find_one: 1, find_one_cancelled: 1,
+    insert_many_ordered_duplicate: 1, insert_many_unordered_duplicate: 1, bulk_write_mixed_ordered_duplicate: 1,
+    bulk_write_unordered_duplicate_update: 1, cursor_batches: 5, count_names: 2, client_bulk_write_errors: 1, change_stream_resume: 1,
+  };
+  let docs = Array.from({ length: counts[scenario] ?? 0 }, (_, i) => ({ _id: i + 1 }));
+  if (scenario === 'bulk_names_and_size') docs = [{ _id: 1, n: 0 }, { _id: 2, n: 0 }];
+  if (scenario === 'client_bulk_write_errors') await db.createCollection(MG_COLL2, { validator: { $jsonSchema: { required: ['x'] } } });
+  if (scenario === 'change_stream_resume') {
+    const reply = await db.command({ ping: 1 });
+    if (reply.operationTime === undefined) throw new AdapterError('mongo seed: ping reply has no operationTime (not a replica set?)');
+    state.opTime = reply.operationTime;
+  }
+  if (docs.length > 0) await db.collection(MG_COLL).insertMany(docs);
+  if (failpoint) await admin.command({ configureFailPoint: 'failCommand', mode: failpoint.mode, data: { ...failpoint.data, appName } });
+  return state;
+}
+
+async function mongoQuiet(call) {
+  try {
+    await call();
+  } catch {
+    // The call's own error is what the case measures.
+  }
+}
+
+/** One call per label of the shared operation-name table (MG-D2), in the fixture's order. */
+async function mongoOperationTable(client, recorder, labels) {
+  const db = client.db(MG_DB);
+  const coll = db.collection(MG_COLL);
+  const label = async (name, call) => {
+    const first = recorder.spans.length;
+    await mongoQuiet(call);
+    labels[name] = [first, recorder.spans.length];
+  };
+  const calls = [
+    ['find', async () => {
+      const cursor = coll.find({});
+      await cursor.next();
+      await cursor.close();
+    }],
+    ['findOne', () => coll.findOne({ _id: 1 })],
+    ['insertOne', () => coll.insertOne({ _id: 10 })],
+    ['insertMany', () => coll.insertMany([{ _id: 11 }, { _id: 12 }])],
+    ['updateOne', () => coll.updateOne({ _id: 1 }, { $set: { n: 1 } })],
+    ['updateMany', () => coll.updateMany({}, { $set: { n: 2 } })],
+    ['replaceOne', () => coll.replaceOne({ _id: 1 }, { n: 3 })],
+    ['deleteOne', () => coll.deleteOne({ _id: 10 })],
+    ['deleteMany', () => coll.deleteMany({ _id: { $in: [11, 12] } })],
+    ['findOneAndUpdate', () => coll.findOneAndUpdate({ _id: 1 }, { $set: { n: 4 } })],
+    ['findOneAndReplace', () => coll.findOneAndReplace({ _id: 1 }, { n: 5 })],
+    ['findOneAndDelete', () => coll.findOneAndDelete({ _id: 3 })],
+    ['countDocuments', () => coll.countDocuments({})],
+    ['estimatedDocumentCount', () => coll.estimatedDocumentCount()],
+    ['distinct', () => coll.distinct('_id')],
+    ['aggregate', () => coll.aggregate([]).toArray()],
+    ['createIndex', () => coll.createIndex({ n: 1 })],
+    ['listIndexes', () => coll.listIndexes().toArray()],
+    ['dropIndex', () => coll.dropIndex('n_1')],
+    ['listCollections', () => db.listCollections().toArray()],
+    ['listDatabases', () => client.db('admin').admin().listDatabases()],
+    ['createCollection', () => db.createCollection('c2')],
+    ['createView', () => db.createCollection('v2', { viewOn: MG_COLL, pipeline: [] })],
+    ['renameCollection', () => db.collection('c2').rename('c3')],
+    ['dropCollection', () => db.dropCollection('c3')],
+    ['bulkWriteOneType', () => coll.bulkWrite([{ insertOne: { document: { _id: 20 } } }, { insertOne: { document: { _id: 21 } } }])],
+    ['bulkWriteMixed', () => coll.bulkWrite([{ insertOne: { document: { _id: 22 } } }, { updateOne: { filter: { _id: 22 }, update: { $set: { n: 1 } } } }])],
+    ['runCommand', () => db.command({ ping: 1 })],
+  ];
+  for (const [name, call] of calls) await label(name, call);
+  // watch: the driver's watch() sends nothing; the change stream's aggregate goes out at its first iteration, which
+  // then sends a getMore at once (mongodb 7.x AbstractCursor.fetchBatch). The label covers the watch's aggregate:
+  // from the watch() call to the start of the first span (parity/README.md, Node.js note of 2026-12-10).
+  {
+    const first = recorder.spans.length;
+    let end;
+    recorder.nextStart((count) => {
+      end = count;
+    });
+    const stream = coll.watch([], { maxAwaitTimeMS: 1 });
+    await mongoQuiet(() => stream.tryNext());
+    await mongoQuiet(() => stream.close());
+    recorder.nextStart(undefined);
+    labels.watch = [first, end ?? recorder.spans.length];
+  }
+  for (const [i, outcome] of ['commitTransaction', 'abortTransaction'].entries()) {
+    const session = client.startSession();
+    try {
+      session.startTransaction();
+      await coll.insertOne({ _id: 30 + i }, { session });
+      await label(outcome, () => (outcome === 'commitTransaction' ? session.commitTransaction() : session.abortTransaction()));
+    } finally {
+      await session.endSession();
+    }
+  }
+}
+
+/** Waits (at most `ms`) until every recorded span has ended: a cancelled call's command can outlive the caller. */
+async function mongoSpansEnded(recorder, ms) {
+  const deadline = Date.now() + ms;
+  while (recorder.spans.some((s) => !s.ended) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+}
+
+/** Runs the scenario's calls (step 3). Returns an adapter problem, or ''. */
+async function mongoScenario(scenario, input, client, recorder, labels, state) {
+  const coll = client.db(MG_DB).collection(MG_COLL);
+  switch (scenario) {
+    case 'find': {
+      const cursor = coll.find({}).sort({ _id: 1 }).batchSize(2);
+      await cursor.next();
+      await cursor.next();
+      await cursor.close();
+      break;
+    }
+    case 'find_one':
+      await mongoQuiet(() => coll.findOne({ _id: 1 }, input.client_timeout_ms === undefined ? {} : { timeoutMS: input.client_timeout_ms }));
+      break;
+    case 'find_one_cancelled': {
+      const controller = new AbortController();
+      const call = mongoQuiet(() => coll.findOne({ _id: 1 }, { signal: controller.signal }));
+      const timer = setTimeout(() => controller.abort(), 200);
+      await call;
+      clearTimeout(timer);
+      await mongoSpansEnded(recorder, 5000);
+      break;
+    }
+    case 'cursor_batches':
+      await coll.find({}).sort({ _id: 1 }).batchSize(2).toArray();
+      break;
+    case 'insert_many_ordered_duplicate':
+      await mongoQuiet(() => coll.insertMany([{ _id: 2 }, { _id: 1 }, { _id: 3 }]));
+      break;
+    case 'insert_many_unordered_duplicate':
+      await mongoQuiet(() => coll.insertMany([{ _id: 1 }, { _id: 2 }, { _id: 2 }], { ordered: false }));
+      break;
+    case 'bulk_write_mixed_ordered_duplicate':
+      await mongoQuiet(() => coll.bulkWrite([{ insertOne: { document: { _id: 2 } } }, { updateOne: { filter: { _id: 2 }, update: { $set: { n: 1 } } } }, { insertOne: { document: { _id: 1 } } }]));
+      break;
+    case 'bulk_write_unordered_duplicate_update':
+      await mongoQuiet(() => coll.bulkWrite([{ insertOne: { document: { _id: 1 } } }, { updateOne: { filter: { _id: 1 }, update: { $set: { n: 1 } } } }], { ordered: false }));
+      break;
+    case 'insert_many_two_batches':
+      await coll.insertMany(Array.from({ length: 100001 }, (_, i) => ({ _id: i })));
+      break;
+    case 'bulk_names_and_size': {
+      const update = (id) => ({ updateOne: { filter: { _id: id }, update: { $set: { n: 2 } } } });
+      const replace = (id) => ({ replaceOne: { filter: { _id: id }, replacement: { n: 1 } } });
+      for (const models of [
+        [{ insertOne: { document: { _id: 10 } } }, { insertOne: { document: { _id: 11 } } }],
+        [update(1), update(2)],
+        [replace(1), replace(2)],
+        [update(1), { updateMany: { filter: {}, update: { $set: { n: 2 } } } }],
+        [update(1), replace(2)],
+        [{ insertOne: { document: { _id: 12 } } }],
+      ]) await coll.bulkWrite(models);
+      await coll.insertMany([{ _id: 13 }, { _id: 14 }]);
+      break;
+    }
+    case 'client_bulk_write':
+      await client.bulkWrite([
+        { name: 'insertOne', namespace: `${MG_DB}.${MG_COLL}`, document: { _id: 1 } },
+        { name: 'insertOne', namespace: `${MG_DB}.${MG_COLL2}`, document: { _id: 1 } },
+      ]);
+      break;
+    case 'client_bulk_write_errors':
+      await mongoQuiet(() => client.bulkWrite([
+        { name: 'insertOne', namespace: `${MG_DB}.${MG_COLL2}`, document: { _id: 5 } },
+        { name: 'insertOne', namespace: `${MG_DB}.${MG_COLL}`, document: { _id: 1 } },
+      ], { ordered: false }));
+      break;
+    case 'change_stream_resume': {
+      const stream = coll.watch([], { batchSize: 0, startAtOperationTime: state.opTime });
+      const deadline = Date.now() + 30_000;
+      let change = null;
+      try {
+        while (change === null && Date.now() < deadline) change = await stream.tryNext();
+      } finally {
+        await stream.close();
+      }
+      if (change === null) return 'change stream: no event within 30 s';
+      break;
+    }
+    case 'count_names':
+      await coll.countDocuments({});
+      await coll.estimatedDocumentCount();
+      break;
+    case 'cleanup_commands': {
+      const cursor = coll.find({}).batchSize(1);
+      await cursor.next();
+      await cursor.close();
+      const session = client.startSession();
+      await coll.findOne({ _id: 1 }, { session });
+      await session.endSession();
+      await client.close();
+      break;
+    }
+    case 'sensitive_command':
+      await mongoQuiet(() => client.db(MG_DB).command({ createUser: 'parity_user', pwd: 'parity-test-only', roles: [] }));
+      break;
+    case 'operation_name_table':
+      await mongoOperationTable(client, recorder, labels);
+      break;
+    default:
+      return `unknown scenario ${JSON.stringify(scenario)}`;
+  }
+  return '';
+}
+
+function mongoSnapshot(recorder, parent, address, lines, metricData, labels, scenario) {
+  const spans = recorder.spans;
+  const index = new Map(spans.map((s, i) => [s.spanContext().spanId, i]));
+  const parentId = parent?.spanContext().spanId;
+  const ref = (spanId, named) => {
+    if (!spanId || spanId === INVALID_SPAN_ID) return named;
+    if (parentId !== undefined && spanId === parentId) return 'app';
+    return index.has(spanId) ? `span:${index.get(spanId)}` : 'other';
+  };
+  const cursors = new Map();
+  const cursorRef = (value) => {
+    if (typeof value !== 'number' || !Number.isInteger(value)) return `<non-int:${typeof value}>`;
+    if (value === 0) return 'cursor:0';
+    if (!cursors.has(value)) cursors.set(value, cursors.size + 1);
+    return `cursor:${cursors.get(value)}`;
+  };
+  const attrMap = (attributes) => {
+    const out = {};
+    for (const [k, v] of Object.entries(attributes ?? {})) out[k] = k === 'db.mongodb.cursor_id' ? cursorRef(v) : v;
+    return out;
+  };
+  const serverField = (attrs) => (attrs['server.address'] === undefined ? 'absent' : attrs['server.address'] === address ? 'configured' : 'other');
+  const consistent = (attrs) => {
+    const code = attrs['db.response.status_code'];
+    return code === undefined || (typeof code === 'string' && /^[0-9]+$/.test(code) && attrs['error.type'] === code);
+  };
+  const seconds = ([s, ns]) => s + ns / 1e9;
+  const snap = { span_names: spans.map((s) => s.name), spans: {} };
+  spans.forEach((s, i) => {
+    const attrs = attrMap(s.attributes);
+    snap.spans[String(i)] = {
+      name: s.name,
+      kind: MG_SPAN_KINDS[s.kind] ?? String(s.kind),
+      scope: s.instrumentationScope.name,
+      status: STATUS_NAMES[s.status.code] ?? String(s.status.code),
+      status_description: s.status.message ?? '',
+      server_address: serverField(attrs),
+      status_code_consistent: consistent(attrs),
+      attributes: attrs,
+      event_names: s.events.map((e) => e.name),
+      events: Object.fromEntries(s.events.map((e, j) => [String(j), { name: e.name, attributes: attrMap(e.attributes) }])),
+      links: s.links.map((l) => ref(l.context.spanId, 'other')),
+      parent: ref(s.parentSpanContext?.spanId, 'root'),
+      duration_s: seconds(s.endTime ?? s.startTime) - seconds(s.startTime),
+    };
+  });
+  if (parent !== undefined) snap.app_span_attribute_keys = Object.keys(parent.attributes ?? {}).sort();
+  const records = {};
+  let n = 0;
+  for (const line of lines) {
+    if (line.logger !== MG_SCOPE) continue;
+    const attributes = {};
+    for (const [k, v] of Object.entries(line)) if (!MG_STDOUT_RESERVED.has(k)) attributes[k] = v;
+    records[String(n)] = { scope: line.logger, severity: String(line.level ?? '').toUpperCase(), body: line.msg, attributes: attrMap(attributes), context: ref(line.span_id, 'none') };
+    n += 1;
+  }
+  snap.records = records;
+  snap.record_count = n;
+  let metric = { count: 0 };
+  for (const sm of metricData?.scopeMetrics ?? []) {
+    if (sm.scope.name !== MG_SCOPE) continue;
+    for (const m of sm.metrics) {
+      if (m.descriptor.name !== 'db.client.operation.duration') continue;
+      const series = m.dataPoints.map((p) => {
+        const attrs = attrMap(p.attributes);
+        const key = Object.entries(attrs).map(([k, v]) => `${k}=${v}`).sort().join('\x00');
+        const exemplar = p.exemplars?.[0]?.spanId ? ref(p.exemplars[0].spanId, 'none') : 'none';
+        return [key, { attributes: attrs, count: p.value.count, server_address: serverField(attrs), exemplar }];
+      }).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      metric = {
+        scope: sm.scope.name,
+        unit: m.descriptor.unit,
+        count: series.reduce((sum, [, v]) => sum + v.count, 0),
+        series: Object.fromEntries(series.map(([, v], i) => [String(i), v])),
+      };
+    }
+  }
+  snap.metric = metric;
+  if (scenario === 'operation_name_table') {
+    const table = {};
+    for (const [name, [first, end]] of Object.entries(labels)) {
+      const names = spans.slice(first, end).map((s) => s.attributes['db.operation.name']).filter((v) => v !== undefined).map(String);
+      table[name] = names.length > 0 ? names.join(',') : '<none>';
+    }
+    snap.operation_names = table;
+  }
+  return snap;
+}
+
+async function kindMongoCommand(c) {
+  const snap = {};
+  const input = c.input ?? {};
+  const scenario = input.scenario;
+  const uri = process.env.PARITY_MONGO_URI;
+  const appName = `parity-${c.id}`.slice(0, 128);
+  let mongodb;
+  let mongo;
+  try {
+    mongodb = require('mongodb');
+    mongo = require('@staffops/otel-helper-mongo');
+  } catch (err) {
+    return { error: `mongo_command: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}` };
+  }
+  // (1) seed with a client closed before the package is enabled.
+  let state;
+  const seeding = new mongodb.MongoClient(uri);
+  try {
+    state = await mongoSeed(seeding, scenario, appName, input.failpoint);
+  } catch (err) {
+    if (err instanceof AdapterError) throw err;
+    throw new AdapterError(`mongo seed: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`);
+  } finally {
+    await seeding.close();
+  }
+  // (2) the helper with the case's environment, the package, the client. Records: the stdout channel, captured.
+  const recorder = mongoSpanRecorder();
+  const chunks = [];
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk, ...rest) => {
+    chunks.push(String(chunk));
+    return write(chunk, ...rest);
+  };
+  let client;
+  let parent;
+  const labels = {};
+  try {
+    const resolved = setupCase(c, snap, { spanProcessors: [recorder], instrumentations: [mongo.mongoInstrumentation({ metricTarget: input.metric_target ?? true })] });
+    if (resolved === undefined) return snap;
+    const collector = testingApi.getProviders?.()?.meterProvider?._sharedState?.metricCollectors?.[0];
+    if (collector === undefined) throw new AdapterError('meter reader: the installed MeterProvider has no metric collector (SDK internals changed?)');
+    client = new mongodb.MongoClient(uri, { appName, retryReads: input.retry_reads ?? true });
+    // (3) the scenario under parity-parent.
+    const { trace, context, ROOT_CONTEXT } = api();
+    let base = ROOT_CONTEXT;
+    if ((input.parent ?? 'app') !== 'none') {
+      parent = trace.getTracer('parity.app').startSpan('parity-parent', {}, ROOT_CONTEXT);
+      base = trace.setSpan(ROOT_CONTEXT, parent);
+    }
+    let problem;
+    try {
+      problem = await context.with(base, () => mongoScenario(scenario, input, client, recorder, labels, state));
+    } catch (err) {
+      problem = `scenario ${scenario}: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`;
+    } finally {
+      parent?.end();
+    }
+    if (problem) throw new AdapterError(problem);
+    // (4) the snapshot, then the clean-up.
+    const { resourceMetrics } = await collector.collect();
+    const lines = chunks.join('').split('\n').filter((l) => l.startsWith('{"time":')).map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return {};
+      }
+    });
+    Object.assign(snap, mongoSnapshot(recorder, parent, mongoUriHost(uri), lines, resourceMetrics, labels, scenario));
+  } finally {
+    process.stdout.write = write;
+    await mongoQuiet(() => client?.close());
+    await shutdown();
+    const cleanup = new mongodb.MongoClient(uri);
+    await mongoQuiet(async () => {
+      await cleanup.db('admin').command({ configureFailPoint: 'failCommand', mode: 'off' });
+      await cleanup.db(MG_DB).dropDatabase();
+    });
+    await mongoQuiet(() => cleanup.close());
+  }
+  return snap;
 }
 
 const KINDS = {

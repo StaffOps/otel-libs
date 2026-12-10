@@ -840,6 +840,61 @@ link: rejected where a link is possible (a link is navigable in Tempo).
   spec review, checked). `network.peer.*` and attempt events
   need command events in the operation's async context (`monitorCommands`,
   MT6 spike), else recorded gaps.
+  *Amended 2026-12-10 (task MT6, as built; read at mongodb 6.10.0 to 6.22.0 and the newest patch of
+  every 7.x minor, 7.0.0 to 7.10.0, nothing run):* (a) **tested range**: minors 7.0–7.10. The patch points
+  have the same shape in all of them (`exports.executeOperation = executeOperation`, every caller reading
+  `execute_operation_1.executeOperation` at call time; `BulkOperationBase.prototype.execute` with the
+  public `batches` getter; `ClientBulkWriteExecutor.prototype.execute`; `ClientSession.prototype`
+  `commitTransaction` / `abortTransaction` / `withTransaction`; `Collection.prototype.insertMany` calling
+  `this.bulkWrite`; `MongoClient.prototype.connect`). 6.x is left out: before 6.19 `executeOperation`
+  does not keep the attempt's server on the operation (`operation.server = server` first in 6.19.0
+  `lib/operations/execute_operation.js`), and 6.19–6.22 would add four CI legs for a line in
+  maintenance (owner choice to widen). The gate is in each file patch (`supportedVersions: ['*']`, the
+  version checked by the patch: one diagnostics line, nothing patched) and at `mongoInstrumentation()`
+  when the app's `mongodb/package.json` resolves; a pre-release is outside the range. (b) **Q2 spike
+  succeeded**: the configured address is read from `client.options`, which `new MongoClient()` parses
+  before any connection (`lib/mongo_client.js`): `srvHost` first (the driver later overwrites
+  `options.hosts` with the resolved members), else the seed list `options.hosts` (`HostAddress`, host
+  lower-cased by the driver, as Python; Go keeps the case). No MT12 for Node.js. (c) **Command-event
+  spike: works by the source**, CI confirms: `Connection.sendCommand` emits `commandStarted` /
+  `commandSucceeded` / `commandFailed` synchronously inside the attempt that `executeOperation` runs, and
+  the pool, server and topology relay them synchronously to the client (`lib/cmap/connection.js`,
+  `lib/sdam/server.js`, `lib/sdam/topology.js`), so the listener sees the operation's context under the
+  private key. The events need `monitorCommands`, which the driver copies into each connection pool when
+  the topology is built: the package sets `client.monitorCommands = true` (the driver's public setter) on
+  every client it sees before the client connects (the patched `connect`, the first patched call) and
+  attaches its listeners once per client; a client connected earlier keeps its pools (one diagnostics
+  line; `network.peer.*` then comes from `operation.server`, which `executeOperation` sets per attempt,
+  and there are no attempt events). The parity cases `mongo.find_network_peer` and
+  `mongo.retry_attempt_event` are `pass`. (d) **Names and keys at span start** from the operation:
+  `commandName` (the driver's own contract: "must match the first key of the command object sent to the
+  server", `src/operations/operation.ts`), `runCommand` → the first key of `operation.command`,
+  `db.namespace` = `operation.ns.db`, the collection from the operation's fields for collection commands
+  only; a call whose operation does not name its collection (`create`) takes it from its first command
+  event (the span renamed, as Python). A `getMore` gets its cursor id and its link at start
+  (`operation.cursorId`); the creating span's cursor id comes from its reply (command event) or from the
+  call's result (`CursorResponse.id`); the link map is keyed by the cursor id, bounded at 4096. Cursor ids
+  above 2^53 lose precision as span attributes (JavaScript numbers), the link keeps the exact id
+  (recorded). (e) **Commit and abort** are named by the patched method, never by a label; their span starts
+  at the first inner `executeOperation`; a call that fails before any command gets one ERROR span (Go rule
+  (c)); an abort the driver swallows is Unset, and any abort inside `withTransaction` (a span-less wrapper
+  sets a private key) is Unset whatever it returns (Go rule (g)). (f) **Records** under the package scope:
+  the core's DB channel takes the logger name (`emitScopedFailureRecord`, logger and scope
+  `StaffOps.OtelHelper.Mongo`; the OTel logger has no scope version, a recorded difference from Python),
+  the text from server messages only (the lowest-index write error's `errmsg`, then the write-concern
+  error's, then a client bulk's `cause`; never `errInfo`, `keyValue` or documents), through the core's
+  credential masking; a sensitive command's record has no text and its stack header is the type only
+  (Node.js stacks carry no source lines). (g) **Unwrapping**: a `MongoBulkWriteError` whose
+  `errorResponse` is an `Error` is read as that error (type, code, cancellation, text, stack). A driver
+  error that carries a server reply keeps its code (`code`, else `errorResponse.code`); only errors named
+  `Mongo*` give codes (a `DOMException`'s own `code` never counts). (h) An operation is marked done when
+  it ends: a context copied during the call neither suppresses later spans nor receives command facts.
+  (i) The duration histogram is created in `_updateMetricInstruments` (no exemplars, MG6); the metric
+  carries no legacy `db.system` (as Go and Python). (j) `setup()` refuses contrib
+  `@opentelemetry/instrumentation-mongodb` next to the package (its name is in `coveredInstrumentations`).
+  (k) GridFS (7.10.0 `lib/gridfs/index.js`, `upload.js`, `download.js`) calls only collection methods
+  (`insertOne`, `find`, `deleteMany`, `createIndex`, `listIndexes`, `drop`): one span per inner operation,
+  through the patched paths.
 - **.NET — the native operation span** (MG-D7; scope `MongoDB.Driver`
   documented, owner Q17).
 

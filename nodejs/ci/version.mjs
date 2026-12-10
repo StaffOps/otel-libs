@@ -1,5 +1,5 @@
 // Release version tool for the Node.js packages (task B13, requirement JS10).
-// Every place that carries the release version must agree, so the six packages
+// Every place that carries the release version must agree, so the seven packages
 // are always published with identical versions and exact peer pins on the core:
 //   - packages/*/package.json `version`;
 //   - the opt-in packages' `peerDependencies["@staffops/otel-helper"]` (exact);
@@ -39,9 +39,9 @@
 //   node ci/version.mjs tarballs <version | nodejs/vX.Y.Z>    # tarball names, publish order (core first)
 //   node ci/version.mjs verify-sums <version | tag> --tarballs <dir> --sums <file>
 //   node ci/version.mjs registry-state <tarball> --registry <url> [--userconfig <file>]
-// `check --tarballs <dir>` also reads package/package.json inside each of the six
+// `check --tarballs <dir>` also reads package/package.json inside each of the seven
 // npm pack tarballs (name, version, core peer). `verify-sums` requires a
-// sha256sum-format file listing exactly the six tarballs, every hash matching,
+// sha256sum-format file listing exactly the seven tarballs, every hash matching,
 // and no other .tgz in the directory. `registry-state` prints `absent`, `same`
 // (the registry holds this version with this tarball's sha512 integrity) or
 // `different` (it holds this version with other bytes); it fails when the
@@ -62,6 +62,8 @@ export const PACKAGES = [
   'otel-helper-aws',
   'otel-helper-pino',
   'otel-helper-winston',
+  // specs/mongodb-instrumentation MT6 (ADR-017 / ADR-018: the set grows from six to seven, in lockstep).
+  'otel-helper-mongo',
 ];
 
 /** Source files holding `export const VERSION = '<version>'`, per package directory. */
@@ -72,6 +74,7 @@ export const VERSION_CONSTANTS = {
   'otel-helper-aws': 'src/internal/aws-instrumentation.ts',
   'otel-helper-pino': 'src/version.ts',
   'otel-helper-winston': 'src/version.ts',
+  'otel-helper-mongo': 'src/internal/mongo-instrumentation.ts',
 };
 
 const USAGE = 'usage: node ci/version.mjs <check | set | examples | dist-tag | tarballs | verify-sums | registry-state> <version | nodejs/vX.Y.Z | tarball> [--root <dir>] [--tarballs <dir>] [--sums <file>] [--registry <url>] [--userconfig <file>]';
@@ -444,7 +447,7 @@ export function set(root, version) {
 /** sha256 of a file, hex. */
 const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
-/** Problems with a sha256sum-format file for the six tarballs of `version` in `dir`. */
+/** Problems with a sha256sum-format file for the seven tarballs of `version` in `dir`. */
 export function verifySums(dir, version, sumsFile) {
   const problems = [];
   const listed = new Map();
@@ -464,7 +467,7 @@ export function verifySums(dir, version, sumsFile) {
     else if (!existsSync(file)) problems.push(`${name}: listed but absent from ${dir}`);
     else if (sha256(file) !== listed.get(name)) problems.push(`${name}: sha256 differs from the one build-lib-node recorded`);
   }
-  for (const name of listed.keys()) if (!expected.includes(name)) problems.push(`${name}: listed but not one of the six release tarballs`);
+  for (const name of listed.keys()) if (!expected.includes(name)) problems.push(`${name}: listed but not one of the seven release tarballs`);
   if (isDir(dir)) {
     for (const name of readdirSync(dir)) if (name.endsWith('.tgz') && !expected.includes(name)) problems.push(`${name}: unexpected tarball in ${dir}`);
   }
@@ -560,7 +563,7 @@ export function main(argv, log = console.log, err = console.error) {
       const problems = verifySums(opts.tarballs, version, opts.sums);
       for (const p of problems) err(`MISMATCH ${p}`);
       if (problems.length) return 1;
-      log(`ok   the six tarballs match the recorded sha256 sums`);
+      log(`ok   the seven tarballs match the recorded sha256 sums`);
       return 0;
     }
     case 'registry-state':

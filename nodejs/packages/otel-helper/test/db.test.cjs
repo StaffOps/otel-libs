@@ -28,8 +28,10 @@ test('internal/db exports exactly what the opt-in DB packages use', () => {
     'SCHEMA_URL',
     'dbMeterProvider',
     'dbTracerProvider',
+    'emitScopedFailureRecord',
     'errorTypeOf',
     'facade',
+    'framedStack',
     'isCancellation',
     'isRecording',
     'legacyKeysEnabled',
@@ -718,4 +720,38 @@ test('A52: skipRecord can write later, in the context of the span, for another e
     ['too many', 'RangeError', '_OTHER', undefined, 'redis', span.spanContext().spanId],
     ['CLUSTERDOWN x', 'Error', 'CLUSTERDOWN', 'CLUSTERDOWN', 'redis', undefined],
   ]);
+});
+
+test('MT6 (-mongo): framedStack is the given header and the frames only, bounded; undefined without a stack', () => {
+  const err = new Error('secret line one\nsecret line two');
+  const stack = db.framedStack(err, 'MongoServerError: kept');
+  const lines = stack.split('\n');
+  assert.equal(lines[0], 'MongoServerError: kept');
+  assert.ok(lines.length > 1 && lines.slice(1).every((l) => /^\s+at /.test(l)), stack);
+  assert.ok(!stack.includes('secret'));
+  assert.equal(db.framedStack('text', 'h'), undefined);
+  assert.equal(db.framedStack(Object.assign(new Error('x'), { stack: 42 }), 'h'), undefined);
+  const thrower = new Error('x');
+  Object.defineProperty(thrower, 'stack', { get() { throw new Error('getter'); } });
+  assert.equal(db.framedStack(thrower, 'h'), undefined);
+  const long = new Error('m');
+  long.stack = `Error: m\n${Array.from({ length: 400 }, (_, i) => `    at frame${i} (/app/file${i}.js:1:1)`).join('\n')}`;
+  const bounded = db.framedStack(long, 'Error').split('\n');
+  assert.equal(bounded.at(-1), '    ...frames elided by otel-helper...');
+  assert.ok(bounded.length < 401);
+  const noMessage = new Error('');
+  noMessage.stack = 'Error\n    at x (/a.js:1:1)';
+  assert.deepEqual(db.framedStack(noMessage, 'T').split('\n'), ['T', '    at x (/a.js:1:1)']);
+});
+
+test('MT6 (-mongo): emitScopedFailureRecord writes one record under the given logger, in the given context', () => {
+  const ctx = api.trace.setSpanContext(api.ROOT_CONTEXT, { traceId: '0af7651916cd43dd8448eb211c80319c', spanId: 'b7ad6b7169203331', traceFlags: 1 });
+  const [line, ...rest] = captureRecords(() => {
+    db.emitScopedFailureRecord('StaffOps.OtelHelper.Mongo', 'E11000 duplicate key', { 'exception.type': 'MongoServerError', 'exception.message': 'E11000 duplicate key', 'error.type': '11000' }, ctx);
+  });
+  assert.deepEqual(rest, []);
+  assert.equal(line.logger, 'StaffOps.OtelHelper.Mongo');
+  assert.equal(line.msg, 'E11000 duplicate key');
+  assert.equal(line['error.type'], '11000');
+  assert.equal(line.span_id, 'b7ad6b7169203331');
 });

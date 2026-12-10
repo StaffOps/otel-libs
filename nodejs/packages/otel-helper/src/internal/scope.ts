@@ -1,7 +1,7 @@
 /**
  * The instrumentation scope of the opt-in packages (specs/semconv-v1.45 SV11,
  * design SV-D11): every tracer and meter a contrib instrumentation of `-sql`,
- * `-redis` or `-aws` asks for is `StaffOps.OtelHelper.<Package>` with the
+ * `-redis` or `-aws` asks for (and the instrumentation of `-mongo`, which creates its own spans) is `StaffOps.OtelHelper.<Package>` with the
  * package version, the same names as Go and Python. The schema URL the contrib
  * asks for is kept on tracers; a package whose meters it rewrites declares the
  * semantic-conventions version it rewrites to (M3).
@@ -21,6 +21,8 @@ export const SQL_SCOPE = 'StaffOps.OtelHelper.Sql';
 export const REDIS_SCOPE = 'StaffOps.OtelHelper.Redis';
 /** @internal */
 export const AWS_SCOPE = 'StaffOps.OtelHelper.AWS';
+/** @internal (specs/mongodb-instrumentation MG8, design MG-D9: spans, the duration metric and the records of `-mongo`). */
+export const MONGO_SCOPE = 'StaffOps.OtelHelper.Mongo';
 
 /** `target` with `own` members; everything else forwarded, methods bound to `target`. */
 function forwarding<T extends object>(target: T, own: Partial<T>): T {

@@ -42,7 +42,7 @@ import type * as Setup from './internal/setup';
 
 export { report, reportContained, reportOnce } from './internal/diagnostics';
 export type { DiagnosticValue } from './internal/diagnostics';
-export { AWS_SCOPE, REDIS_SCOPE, rescopedMeterProvider, rescopedTracerProvider, SQL_SCOPE } from './internal/scope';
+export { AWS_SCOPE, MONGO_SCOPE, REDIS_SCOPE, rescopedMeterProvider, rescopedTracerProvider, SQL_SCOPE } from './internal/scope';
 
 /**
  * How a library report is emitted on the first enable, on the helper's

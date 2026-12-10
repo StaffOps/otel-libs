@@ -17,7 +17,7 @@ const contrib = require('@staffops/otel-helper/internal/contrib');
 const testing = require('@staffops/otel-helper/testing');
 
 test('internal/contrib exports exactly what the opt-in packages use', () => {
-  assert.deepEqual(Object.keys(contrib).filter((k) => k !== '__esModule').sort(), ['AWS_SCOPE', 'REDIS_SCOPE', 'SQL_SCOPE', 'appDirectories', 'contribLoadError', 'contribRegistry', 'report', 'reportContained', 'reportOnce', 'rescopedMeterProvider', 'rescopedTracerProvider', 'resolvesFromApp']);
+  assert.deepEqual(Object.keys(contrib).filter((k) => k !== '__esModule').sort(), ['AWS_SCOPE', 'MONGO_SCOPE', 'REDIS_SCOPE', 'SQL_SCOPE', 'appDirectories', 'contribLoadError', 'contribRegistry', 'report', 'reportContained', 'reportOnce', 'rescopedMeterProvider', 'rescopedTracerProvider', 'resolvesFromApp']);
 });
 
 /** A fake contrib instrumentation recording what the registry does to it. */

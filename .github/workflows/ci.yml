@@ -397,8 +397,9 @@ jobs:
   node-test:
     name: Node.js ${{ matrix.node }} (lint + build + test + coverage)
     runs-on: ubuntu-latest
-    # Parity children time out after 120 s each; this bounds a hung leg.
-    timeout-minutes: 30
+    # Parity children time out after 120 s each; this bounds a hung leg. 60 since MT6: the Node.js 24 leg also
+    # runs @staffops/otel-helper-mongo on every supported driver minor (its own 30-minute step).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -494,15 +495,38 @@ jobs:
         # Node 22 it fails and kills a test file still running after 5 min; on
         # Node 24 and 26 it names a test that never settles, but the file's
         # process lives on while it holds open handles, and this step timeout
-        # bounds that case (nodejs/TESTS.md).
-        timeout-minutes: 10
+        # bounds that case (nodejs/TESTS.md). 15 since MT6 (the -mongo server tests and 35 mongo parity cases).
+        timeout-minutes: 15
         env:
           SQL_TEST_POSTGRES: postgres://otel:otel-test-only@localhost:5432/otel_test
           SQL_TEST_MYSQL: mysql://otel:otel-test-only@localhost:3306/otel_test
           SQL_TEST_REQUIRE: '1'
           REDIS_TEST_URL: redis://default:otel-test-only@localhost:6379/0
           REDIS_TEST_REQUIRE: '1'
+          # @staffops/otel-helper-mongo (MT6): its server tests use PARITY_MONGO_URI of the mongo step.
+          MONGO_TEST_REQUIRE: '1'
         run: npm test
+      # specs/mongodb-instrumentation MT6 (design MG-D3): @staffops/otel-helper-mongo on the newest patch of every
+      # supported mongodb driver minor (nodejs/ci/mongodb-minors.txt): the package's tests (its server tests against
+      # the replica set of the mongo step) and the mongo_command parity cases. The step above ran the locked driver
+      # (the newest minor, with the coverage gate); the patched driver internals do not depend on the Node.js
+      # version, so one leg runs the matrix.
+      - name: MongoDB package on every supported driver minor (newest patches)
+        if: matrix.node == '24'
+        # Eleven minors x (the package's tests + the mongo parity cases); bounds a hung server or driver.
+        timeout-minutes: 30
+        env:
+          MONGO_TEST_REQUIRE: '1'
+        run: |
+          while read -r v; do
+            case "$v" in ''|'#'*) continue ;; esac
+            echo "::group::mongodb $v"
+            npm install --no-save --ignore-scripts --no-audit --no-fund "mongodb@$v"
+            node -p "'mongodb ' + require('mongodb/package.json').version"
+            node --test --test-timeout=300000 --test-concurrency=1 packages/otel-helper-mongo/test/*.test.cjs packages/otel-helper-mongo/test/*.test.mjs
+            node --test --test-timeout=300000 --test-name-pattern 'mongo\.' test/parity/runner.test.cjs
+            echo "::endgroup::"
+          done < ci/mongodb-minors.txt
       - name: Fake receiver logs
         if: failure()
         run: |

@@ -80,6 +80,8 @@ NODE_VERSION=26      docker compose -f testing/docker-compose.yml run --rm node-
 | `SQL_TEST_POSTGRES`, `SQL_TEST_MYSQL` | the compose databases | Connection URLs of the `-sql` database tests (throwaway credentials) |
 | `SQL_TEST_REQUIRE` | `1` | A missing database URL fails the suite instead of skipping |
 | `REDIS_TEST_URL`, `REDIS_TEST_REQUIRE` | the compose Redis, `1` | The same for `-redis` |
+| `MONGO_TEST_URL` (else `PARITY_MONGO_URI`), `MONGO_TEST_REQUIRE` (or `PARITY_REQUIRE_MONGO`) | _(unset)_ | The `-mongo` server tests: a replica set started with `--setParameter enableTestCommands=1` (failpoints; CI: `.github/actions/mongo`). Unset: they skip; the `-mongo` coverage gate then needs them, so run them where a replica set exists |
+| `PARITY_MONGO_URI`, `PARITY_REQUIRE_MONGO` | _(unset)_ | The `mongo_command` parity cases (parity/README.md); without the URI they skip |
 
 ### Run a subset
 
@@ -104,7 +106,10 @@ ten upstream gaps recorded in design D-JS14 —
 `skip:no-upstream-node-bin-padding` (1) and
 `skip:no-upstream-resource-proto-key` (1), plus the two `scope_filter`
 accepted differences (`skip:case-sensitive-languages`, `skip:python-only-variable`;
-the 20 `scope_filter` cases with the code key pass since task SFT6, 2026-12-10).
+the 20 `scope_filter` cases with the code key pass since task SFT6, 2026-12-10), and
+the two `mongo_command` accepted differences (`skip:no-upstream-node-exemplars`, and
+`skip:mongo-helper-span-scope` on the .NET-only twin; the other 33 `mongo_command` cases
+pass since task MT6, 2026-12-10, against `PARITY_MONGO_URI`, one at a time).
 Never delete a case to make the
 suite pass. The `export` cases need the fake receiver (`PARITY_REQUIRE_FAKEOTLP=1`
 fails them instead of skipping); the Node.js legs reach it by DNS name
@@ -185,6 +190,7 @@ The example apps run against the same Collector: see
 | `-aws` | `aws.test.cjs` (no SDK), `sdk.test.cjs` (real `@aws-sdk/client-*` against the fake endpoint, the secrets sweep; every span under `StaffOps.OtelHelper.AWS`, SM14), `records.test.cjs` (ADR-014, A53: failed calls, sampled and not; a response body is in no record), `package.test.cjs`, `esm.test.mjs` |
 | `-pino` | `pino.test.cjs` (real pino; OTLP records decoded from a local receiver), `package.test.cjs` (package contract), `esm.test.mjs` |
 | `-winston` | `winston.test.cjs` (real winston; the same receiver), `package.test.cjs`, `esm.test.mjs` |
+| `-mongo` | `helpers.test.cjs` (no server: the configured address, operation names and collections, bulk request types, failure codes and record texts, the version gate, the bounded cursor map), `patches.test.cjs` (no server: the patch points on driver-shaped fakes — one span per call, inner calls of bulks, client bulks and commit / abort without spans, attempt events, cursor ids and links, failures, records, cancellation, sensitive commands, the metric and its target option, copied contexts of ended calls, command monitoring, contained helper failures), `instrumentation.test.cjs` (options, the shared instance, the patch targets per driver file and their unpatch, the version gate, scope and buckets), `server.test.cjs` (real replica set: a retried find, an ordered bulk with a duplicate key, a large `insertMany`, a client `bulkWrite`, a retried commit, a network error inside a bulk, `getMore`, `always_off` with the traces exporter `none`, cancellation and cleanup commands), `package.test.cjs`, `esm.test.mjs`. CI also runs the server tests and the `mongo_command` parity cases on the newest patch of every supported driver minor (7.0 to 7.10, `ci/mongodb-minors.txt`) |
 
 ## Writing tests
 

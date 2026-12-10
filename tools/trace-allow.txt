@@ -81,5 +81,5 @@ SV10 pending SM10, SM13 (demo, soak inputs, CHANGELOG; the parity release gates 
 # they are not evidence yet; remove each entry when a package test or a passing case cites the id.
 # 2026-12-10 (MT4): the Go package tests cite MG1-MG6 and MG8 (go/ext/otelmongo/*_test.go,
 # go/exclog_test.go), so those entries are gone. MG7 stays until the cases pass in every language.
-MG7 pending MT6, MT9c (mongo_command parity cases pass per language; Go flipped in MT4, Python in MT5)
+MG7 pending MT9c (mongo_command parity cases pass per language; Go flipped in MT4, Python in MT5, Node.js in MT6)
 MG9 pending MT11 (demo leg; testing/k8s is not a citation path)

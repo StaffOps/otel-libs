@@ -5127,6 +5127,29 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Changed
 
+- **Node.js: `@staffops/otel-helper-mongo` (new opt-in package, task MT6,
+  2026-12-10; specs/mongodb-instrumentation).** `mongoInstrumentation()` for
+  the `mongodb` driver 7.0-7.10.
+  - One CLIENT span per API call, retries included; one span per bulk,
+    client bulk and retried commit; `getMore` sibling spans with
+    `db.mongodb.cursor_id` and a link; no spans for `killCursors` /
+    `endSessions`. Scope `StaffOps.OtelHelper.Mongo`.
+  - `server.address` is the configured address (host names lower-cased),
+    `network.peer.*` the last attempt's server. Retried attempts become
+    `otelhelper.db.attempt_failed` events. The package turns on
+    `monitorCommands` for clients before they connect (a client connected
+    earlier: one diagnostics line, no attempt events).
+  - Failures end ERROR with the server code in `db.response.status_code` /
+    `error.type` (lowest-index write error first) and one record with server
+    text only (none for sensitive commands); cancellation and swallowed
+    aborts stay Unset.
+  - `db.client.operation.duration` (no exemplars) and the `metricTarget`
+    option. Another driver version gets one diagnostics line and nothing is
+    patched. Require `mongodb` after `mongoInstrumentation()`.
+  - Core: `internal/db` gains `framedStack` / `emitScopedFailureRecord`,
+    `internal/contrib` gains `MONGO_SCOPE`.
+  - Migration from contrib `instrumentation-mongodb`: spans per call, not per
+    command; scope and names differ; `setup()` refuses both together.
 - **Node.js: `setup({ disabledTracers })` (specs/scope-filter, A65, task
   SFT6, 2026-12-10).**
   - A list of tracer-name patterns (the `disabledMetrics` glob,

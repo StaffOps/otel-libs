@@ -12,7 +12,8 @@
     "packages/otel-helper-redis",
     "packages/otel-helper-sql",
     "packages/otel-helper-pino",
-    "packages/otel-helper-winston"
+    "packages/otel-helper-winston",
+    "packages/otel-helper-mongo"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
@@ -38,6 +39,7 @@
     "express": "~5.3.0",
     "globals": "^17.13.0",
     "ioredis": "~6.0.0",
+    "mongodb": "~7.10.0",
     "mysql2": "~3.24.6",
     "pg": "~8.23.1",
     "pino": "~10.4.0",

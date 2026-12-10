@@ -782,8 +782,9 @@ production: it marks every inbound request.
 
 ## 9. Opt-in instrumentation packages
 
-Databases, Redis and the AWS SDK are separate packages. Each exports a
-factory whose result goes in `setup({ instrumentations })`:
+Databases, Redis, MongoDB and the AWS SDK are separate packages. Each exports a
+factory whose result goes in `setup({ instrumentations })` (MongoDB:
+`mongoInstrumentation()` of `@staffops/otel-helper-mongo`, [below](#mongodb-staffopsotel-helper-mongo)):
 
 ```js
 const { setup } = require('@staffops/otel-helper');
@@ -1248,6 +1249,75 @@ Body.on('end', () => context.with(saved, () => notifyDone())); // notifyDone()'s
 - Presigning (`getSignedUrl` of `@aws-sdk/s3-request-presigner`) records a
   CLIENT span (`S3.GetObject`) with no request behind it. Drop it at the
   Collector if it matters.
+
+### MongoDB (`@staffops/otel-helper-mongo`)
+
+Not released yet: the package is in the tree (task MT6 of
+[specs/mongodb-instrumentation](https://github.com/StaffOps/otel-libs/blob/main/specs/mongodb-instrumentation/design.md))
+and ships with the next Node.js release. The driver `mongodb` 7.0 to 7.10 is
+your app's dependency.
+
+```js
+const { setup } = require('@staffops/otel-helper');
+const { mongoInstrumentation } = require('@staffops/otel-helper-mongo');
+
+setup({ instrumentations: [mongoInstrumentation()] }); // { metricTarget: false } for a database-per-tenant schema
+
+const { MongoClient } = require('mongodb');
+const client = new MongoClient(process.env.MONGO_URL);
+await client.db('shop').collection('orders').findOne({ _id: 1 }); // span "find orders"
+```
+
+What you get per call:
+
+| Call | Spans | `db.operation.name` |
+|---|---|---|
+| `findOne`, `find().toArray()` (one batch) | 1 | `find` |
+| `find().toArray()` over three batches | `find` + 2 `getMore` siblings, linked to the `find` span | `find`, `getMore` |
+| `insertOne` / `insertMany` (any size, any number of server batches) | 1 | `insert` |
+| `bulkWrite([insertOne, insertOne])` / `[updateOne, updateMany]` | 1 | `insert` / `bulkWrite` |
+| `client.bulkWrite(models)` | 1, `bulkWrite admin` | `bulkWrite` |
+| `countDocuments` / `estimatedDocumentCount` | 1 | `aggregate` / `count` |
+| `db.command({ ping: 1 })` | 1 | `ping` |
+| `session.commitTransaction()`, retried by the driver | 1 | `commitTransaction` |
+| `watch()` then the first `tryNext()` | `aggregate` + `getMore` (the stream's first iteration sends both; `watch()` alone sends nothing) | |
+| closing a cursor, ending a session or the client | 0 (`killCursors`, `endSessions`) | |
+
+- A find recovered by a retry is **one** span, Unset, with one event
+  `otelhelper.db.attempt_failed` (`error.type`, `db.response.status_code`, the
+  failed attempt's `network.peer.*`). A failed call is ERROR without a
+  description, `error.type` = `db.response.status_code` = the server code
+  (`11000`, `2`), else the error's name; one ERROR record in the span's context
+  carries the server's message and the stack (none of the documents; no text at
+  all for `createUser` and the other sensitive commands).
+- Cancel with an `AbortSignal` (`{ signal }`): the span ends Unset, without a
+  record. `timeoutMS` is a failure (`MongoOperationTimeoutError`).
+- Find MongoDB failures in Loki with `{service_name="…"} | db_system_name="mongodb"`
+  (scope `StaffOps.OtelHelper.Mongo`), and the slow calls with
+  `histogram_quantile(0.99, sum by (le, db_operation_name, db_collection_name) (rate(db_client_operation_duration_seconds_bucket{db_system_name="mongodb"}[5m])))`.
+  Dashboards that show `getMore` should group or exclude it: an idle change
+  stream sends one per await period.
+- **Create clients and connect after `setup()`.** The package turns on the
+  driver's command monitoring for each client it sees before the client
+  connects (the source of `network.peer.*`, the attempt events and the cursor
+  ids); a client connected earlier keeps its pools and lacks them (one
+  diagnostics line). Require the driver after `mongoInstrumentation()`: a driver
+  required earlier is patched on the first enable only when no other
+  instrumentation existed when it was loaded (else it stays unpatched, silently;
+  the shared require hook caches the file).
+- The version gate: another driver version writes
+  `otelhelper: @staffops/otel-helper-mongo: MongoDB is not instrumented: the mongodb driver 6.22.0 is outside the tested versions 7.0 to 7.10; the application is not affected`
+  and patches nothing.
+- `server.address` is the address you configured, the same on every span of
+  the client (`db.example.com`, `a.example.com,b.example.com`,
+  `mongodb+srv://cluster.example.com`); the member that answered is
+  `network.peer.address`. Host names are lower case (the driver lower-cases
+  them; Go keeps the case).
+- Gaps (recorded in the package README and the root "Known emitted-telemetry
+  gaps"): no exemplars; `Collection.bulkWrite` / `insertMany` on a client that
+  is not connected yet connect before the span starts; cursor ids above 2^53
+  lose precision on the span (the link keeps the exact id); a bundled driver is
+  not patched.
 
 ---
 

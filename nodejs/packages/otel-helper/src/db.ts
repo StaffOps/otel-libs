@@ -41,6 +41,7 @@ import { emitFailureRecord } from './internal/logging';
 import { RENAMED_METRICS } from './internal/metrics-endpoint';
 import { ENV_SEMCONV_OPT_IN } from './internal/semconv';
 import { originalSpan, ownSpan } from './internal/spans';
+import { ELIDED, framesOf, MAX_FRAMES } from './internal/text-bound';
 
 /** @internal */
 export { ENV_SEMCONV_OPT_IN, optInMode, SCHEMA_URL, type OptInMode } from './internal/semconv';
@@ -514,6 +515,50 @@ function emit(ctx: Context, record: { readonly body: string; readonly attributes
   const attributes: Record<string, string | number> = { ...record.attributes };
   for (const [key, value] of Object.entries(extra)) if (value !== undefined) attributes[key] = value;
   emitFailureRecord(FAILURE_LOGGER, record.body, attributes, ctx);
+}
+
+/**
+ * The `exception.stacktrace` of a package that writes its own record text
+ * (`-mongo`, specs/mongodb-instrumentation MG5): `header`, then the frames of
+ * `error`'s stack without its message, at most {@link MAX_FRAMES} characters
+ * long (then one elided line), as `cleanedExceptionRecord`. Undefined when
+ * `error` is not an `Error` with a string stack. Never throws.
+ *
+ * @internal
+ */
+export function framedStack(error: unknown, header: string): string | undefined {
+  try {
+    if (!(error instanceof Error)) return undefined;
+    const stack: unknown = error.stack;
+    if (typeof stack !== 'string') return undefined;
+    const message: unknown = error.message;
+    const kept = [header];
+    let size = 0;
+    for (const frame of framesOf(stack, typeof message === 'string' ? message : '')) {
+      size += frame.length + 1;
+      if (size > MAX_FRAMES) {
+        kept.push(ELIDED);
+        break;
+      }
+      kept.push(frame);
+    }
+    return kept.join('\n');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Hands one failure record to the helper's log channel under logger (and
+ * instrumentation scope) `name`, in `ctx` (ADR-014): the body and
+ * `exception.message` are bounded as every failure record's. For a package
+ * that owns its record rules (`-mongo`: scope `StaffOps.OtelHelper.Mongo`,
+ * design MG-D9, owner Q14). Never throws.
+ *
+ * @internal
+ */
+export function emitScopedFailureRecord(name: string, body: string, attributes: Readonly<Record<string, string | number | boolean>>, ctx: Context): void {
+  emitFailureRecord(name, body, attributes, ctx);
 }
 
 /**

@@ -12591,7 +12591,7 @@
       "id": "mongo.find_attributes",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "MG-D8 find_attributes: one CLIENT span for find, name and keys, configured server.address (default port: no server.port), legacy db.system by the default opt-in, cursor id while the cursor stays open, no query text or summary; metric under the package scope. Span scope: the find_span_scope_* twins (.NET spans are MongoDB.Driver, owner Q17); network.peer.*: find_network_peer (Node.js per MT6's spike).",
+      "note": "MG-D8 find_attributes: one CLIENT span for find, name and keys, configured server.address (default port: no server.port), legacy db.system by the default opt-in, cursor id while the cursor stays open, no query text or summary; metric under the package scope. Span scope: the find_span_scope_* twins (.NET spans are MongoDB.Driver, owner Q17); network.peer.*: find_network_peer.",
       "env": {},
       "code": {},
       "input": {
@@ -12643,7 +12643,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12670,7 +12670,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "skip:dotnet-mongo-native-span-scope",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12707,7 +12707,7 @@
       "id": "mongo.find_network_peer",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "MG2: the last attempt's server in network.peer.address / network.peer.port (spans only, never on the metric). Node.js depends on MT6's command-event spike: pass, or an accepted-difference skip recorded with the spike's result (MG-D8 table).",
+      "note": "MG2: the last attempt's server in network.peer.address / network.peer.port (spans only, never on the metric). Node.js: from the attempt's command event, else the operation's last server (MT6, 2026-12-10: the command events run in the operation's async context; status pass).",
       "env": {},
       "code": {},
       "input": {
@@ -12745,7 +12745,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12809,14 +12809,14 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
       "id": "mongo.retry_attempt_event",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "MG2 / owner Q16, Q19: one otelhelper.db.attempt_failed event for the failed attempt, with error.type, the code and the attempt's network.peer.*, no message or stack. Node.js per MT6's command-event spike.",
+      "note": "MG2 / owner Q16, Q19: one otelhelper.db.attempt_failed event for the failed attempt, with error.type, the code and the attempt's network.peer.*, no message or stack. Node.js from the driver's command events, which run in the operation's async context (MT6 spike, 2026-12-10; status pass).",
       "env": {},
       "code": {},
       "input": {
@@ -12865,7 +12865,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12914,7 +12914,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12950,7 +12950,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-getmore-link",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12998,7 +12998,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13030,7 +13030,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13063,7 +13063,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13098,7 +13098,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13130,7 +13130,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13159,7 +13159,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13214,7 +13214,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13240,14 +13240,14 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-insert-batch-size",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
       "id": "mongo.client_bulk",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "MG-D8 client_bulk: a client bulkWrite over two collections (server >= 8.0): one span bulkWrite admin, db.namespace admin, no collection, batch size 2, no getMore span. Python needs pymongo >= 4.9 and Node.js a driver with the API (MG-D8 table; MT5 / MT6 own the legs without it).",
+      "note": "MG-D8 client_bulk: a client bulkWrite over two collections (server >= 8.0): one span bulkWrite admin, db.namespace admin, no collection, batch size 2, no getMore span. Python needs pymongo >= 4.9 and Node.js a driver with the API (MG-D8 table); no leg lacks it (pymongo floor 4.17, MT5; mongodb floor 7.0, MT6, 2026-12-10).",
       "env": {},
       "code": {},
       "input": {
@@ -13275,7 +13275,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13307,7 +13307,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13333,7 +13333,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-failed-bulk-size",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13388,7 +13388,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13436,7 +13436,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-getmore-link",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13471,7 +13471,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13497,7 +13497,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13525,7 +13525,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13594,7 +13594,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13642,7 +13642,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13691,7 +13691,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13741,7 +13741,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13779,7 +13779,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-sensitive-code",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13836,7 +13836,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13881,7 +13881,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13924,7 +13924,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -13969,7 +13969,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -14050,7 +14050,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:MT9c",
-        "nodejs": "xfail:MT6"
+        "nodejs": "pass"
       }
     }
   ]

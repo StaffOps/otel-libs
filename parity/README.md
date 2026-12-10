@@ -255,6 +255,20 @@ called by the Go, Python, Node.js and .NET jobs of `.github/workflows/ci.yml`; M
   `staffops_otel_helper.failure.mongo`; the metric through an `InMemoryMetricReader`
   appended to the helper's SDK `MeterProvider` (the `scope_filter` seam), so the
   helper's exemplar filter applies. `find_one_cancelled` uses an `AsyncMongoClient`.
+  *Node.js (MT6, 2026-12-10):* one driver process per case (`nodejs/test/parity/driver.cjs`
+  `kindMongoCommand`); seeding with a client closed before `setup()` enables the package
+  (the driver is already loaded: the package re-requires its cached files on the first
+  enable, so the patches are on the same modules and prototypes); spans through a
+  start-order span processor passed to `setup()` (`spanProcessors`); records from the
+  helper's stdout JSON channel (no logs exporter is configured: the scope is the `logger`
+  field, as the Go runner); the metric from the first metric collector of the installed
+  SDK `MeterProvider` (the `scope_filter` seam; no exemplars, `skip:no-upstream-node-exemplars`).
+  `find_one_cancelled` aborts an `AbortSignal` and waits (at most 5 s) for the find's span
+  to end, since the command can outlive the caller. Scenario `operation_name_table`, label
+  `watch`: the driver's `watch()` sends nothing, and the stream's first iteration sends the
+  `aggregate` and at once a `getMore` (mongodb 7.x `AbstractCursor.fetchBatch`); the label
+  covers the `watch()` call and the stream's first iteration up to the start of its first
+  span, the `aggregate`.
 
 Scenarios (database `parity_mongo`, collection `items`, a second collection
 `items2`; documents are `{_id: <int>}` unless stated; "seed" is step 1):
@@ -350,13 +364,18 @@ each case's note names the ruling), on the recorded lists:
 | `skip:dotnet-mongo-no-sensitive-code` | .NET | `mongo.sensitive_command_code` | no server code for a sensitive command (MG-D7) |
 | `skip:no-upstream-node-exemplars` | Node.js | `mongo.operation_duration_exemplar` | `@opentelemetry/sdk-metrics` has no exemplar support (MG6, MG-D6); `mongo.operation_duration_metric` asserts the rest of the point |
 
-Two MG-D8 table rows are not statuses yet: Node.js `network.peer.*` and the attempt
-event (`mongo.find_network_peer`, `mongo.retry_attempt_event`) pass, or get an
-accepted-difference skip recorded with the result of MT6's command-event spike;
+Two MG-D8 table rows are not statuses: Node.js `network.peer.*` and the attempt
+event (`mongo.find_network_peer`, `mongo.retry_attempt_event`) pass (*MT6, 2026-12-10:*
+the driver emits its command events synchronously inside the attempt, in the operation's
+async context, and the package turns `monitorCommands` on for clients it sees before they
+connect; `network.peer.*` falls back to the operation's last server);
 Python's `client_bulk` (pymongo ≥ 4.9) and Node.js's (drivers with the API) are
 handled by MT5 / MT6 on the legs whose driver lacks the API. *Python (MT5,
 2026-12-10):* no leg lacks it, the `[mongo]` floor is pymongo 4.17; the Python statuses
-of the kind are `pass` (the .NET-only twin keeps `skip:mongo-helper-span-scope`).
+of the kind are `pass` (the .NET-only twin keeps `skip:mongo-helper-span-scope`). *Node.js (MT6,
+2026-12-10):* the driver floor is mongodb 7.0, which has client `bulkWrite`; the Node.js statuses
+of the kind are `pass`, except the two accepted differences (`skip:mongo-helper-span-scope`,
+`skip:no-upstream-node-exemplars`).
 
 Every skip is either a **recorded difference**, on the exact list of its runner
 (Go `recordedSkips`, Python `_RECORDED_SKIPS`, Node.js `PERMANENT_SKIPS`, .NET

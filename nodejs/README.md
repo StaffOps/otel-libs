@@ -40,10 +40,11 @@ how to test the library is in [TESTS.md](TESTS.md).
 | [`@staffops/otel-helper-aws`](https://github.com/StaffOps/otel-libs/blob/main/nodejs/packages/otel-helper-aws/README.md) | `awsInstrumentation()`: every AWS SDK for JavaScript v3 client (`@aws-sdk/client-*`) | core (same version), `@opentelemetry/api` |
 | [`@staffops/otel-helper-pino`](https://github.com/StaffOps/otel-libs/blob/main/nodejs/packages/otel-helper-pino/README.md) | `createPinoDestination()`: pino records through the helper | core (same version), `pino` `^10.0.0` |
 | [`@staffops/otel-helper-winston`](https://github.com/StaffOps/otel-libs/blob/main/nodejs/packages/otel-helper-winston/README.md) | `OtelHelperTransport`: winston records through the helper | core (same version), `winston` `^3.10.0` |
+| [`@staffops/otel-helper-mongo`](https://github.com/StaffOps/otel-libs/blob/main/nodejs/packages/otel-helper-mongo/README.md) | `mongoInstrumentation()`: the `mongodb` driver 7.0 to 7.10, one span per call (not released yet: in the tree, first published with the next Node.js release) | core (same version), `@opentelemetry/api` |
 
-The core stays lightweight: databases, Redis, the AWS SDK and the log
+The core stays lightweight: databases, Redis, MongoDB, the AWS SDK and the log
 libraries are opt-in packages. The instrumented libraries themselves (`pg`,
-`redis`, `@aws-sdk/client-*`, `pino`, `winston`) stay your app's own
+`redis`, `mongodb`, `@aws-sdk/client-*`, `pino`, `winston`) stay your app's own
 dependencies.
 
 ## Installation
@@ -464,6 +465,11 @@ The ones you meet first:
 - Only two HTTP metrics (the default in every language since A30; `OTEL_HELPER_HTTP_OPT_IN_METRICS` has nothing to add in Node.js); `http.route` only with express; `node:http2` is not
   instrumented.
 - No runtime metrics and no exemplars.
+- MongoDB (`@staffops/otel-helper-mongo`): the driver 7.0 to 7.10 only (another
+  version: one diagnostics line, nothing patched); the package turns on the
+  driver's command monitoring for clients it sees before they connect;
+  `insertMany` / `bulkWrite` on a client that is not connected yet connect before
+  their span starts ([HOW-TO §9 MongoDB](HOW-TO.md#mongodb-staffopsotel-helper-mongo)).
 - Span start times have millisecond resolution: `@opentelemetry/sdk-trace`
   3.0.0 starts a span at `Date.now()` and adds the `performance.now()` delta
   only for its end (`dist/Span.cjs:44,54`), so `startTimeUnixNano` is always a
