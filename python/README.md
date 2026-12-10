@@ -49,6 +49,8 @@ FastAPI, HTTPX, requests, gRPC (sync and `grpc.aio`), system metrics and the
 `logging` bridge are part of the core install. SQL (SQLAlchemy and the drivers
 PyMySQL, mysqlclient, psycopg2, psycopg 3), Redis and botocore live in extras: `[sql]`, `[redis]`, `[aws]` or `[all]`, requested on the wheel
 (`pip install "staffops-otel-helper[sql] @ file://$(pwd)/staffops_otel_helper-<version>-py3-none-any.whl"`).
+MongoDB is the `[mongo]` extra (pymongo 4.13 to 4.20), **not** part of `[all]`: see
+[MongoDB (`[mongo]`)](#mongodb-mongo).
 
 ## Quick start
 
@@ -314,6 +316,59 @@ A statement passed as text is written to the span as it is, **also the `str` tha
 `mogrify()` or `as_string()` returned, with its values**. Details and limits:
 HOW-TO §9 "Raw database drivers".
 
+### MongoDB (`[mongo]`)
+
+`staffops_otel_helper.ext.mongo.instrument_mongo()` traces pymongo, sync and
+asyncio (specs/mongodb-instrumentation, task MT5). Call it **after**
+`setup_telemetry()` (or pass `tracer_provider=` / `meter_provider=`) and
+**before** creating clients:
+
+- **One CLIENT span per API call** (`find {collection}`, `insert {collection}`,
+  `bulkWrite {collection}`, `bulkWrite admin` for a client `bulk_write`,
+  `commitTransaction admin`), scope `StaffOps.OtelHelper.Mongo`, retries,
+  server selection and pool checkout inside it. A cursor batch your iteration
+  requests is its own `getMore {collection}` span, a sibling of the cursor's
+  span, with `db.mongodb.cursor_id` and a link to that span; iterating a
+  buffered batch sends nothing and has no span. `killCursors` and `endSessions`
+  have none. `create_collection(check_exists=True)` is two spans
+  (`listCollections`, `create`).
+- **Keys**: `db.system.name=mongodb` (and `db.system` unless
+  `OTEL_SEMCONV_STABILITY_OPT_IN` holds `database` without `database/dup`),
+  `db.namespace`, `db.collection.name`, `db.operation.name` = the command the
+  call sends (`aggregate` for `count_documents`, `count` for
+  `estimated_document_count`, `findAndModify` for `find_one_and_*`, the first key
+  of `db.command(...)`; for a bulk: `insert` / `update` / `delete` when every
+  request has one type, else `bulkWrite`), `db.operation.batch.size` for a
+  `bulk_write` of two requests or more (never for `insert_many`),
+  `server.address` = the client's configured address (seeds sorted and
+  comma-joined, at most five, `mongodb+srv://<host>` for SRV; `server.port` only
+  for one endpoint on another port than 27017), the last attempt's server in
+  `network.peer.address` / `network.peer.port`. No query text.
+- **Failures**: status ERROR without a description; `db.response.status_code` =
+  `error.type` = the server code (for a bulk the write error with the lowest
+  request index, then the write-concern error), else the exception's qualified
+  class name (`pymongo.errors.AutoReconnect`). The text and stack go to one
+  ERROR record in the span's context on `staffops_otel_helper.failure.mongo`,
+  exported under scope `StaffOps.OtelHelper.Mongo` (the stdout fallback's
+  `logger` field says the same); a sensitive command (`createUser`,
+  `saslStart`, …) records no text. A retried attempt is a span event
+  `otelhelper.db.attempt_failed` (code, type, peer; no message). The caller's
+  cancellation (`asyncio.CancelledError`, `KeyboardInterrupt`) and an
+  `abortTransaction` error the driver swallows are not failures.
+- **Metric** `db.client.operation.duration` (s) once per call, equal to the
+  span's duration, recorded in the span's context (its exemplar is the
+  operation span), sampled or not; `metric_target=False` drops
+  `db.namespace` and `db.collection.name` from the metric only.
+
+Recorded gaps: a call that sends no command (server selection fails) has no
+`db.namespace` / `db.collection.name` / `network.peer.*` and is named
+`{op} {server.address}` from pymongo's operation label; namespace and collection
+come from the first command, after the span starts; a client created before
+`instrument_mongo()` has none of the command facts (one diagnostics line);
+pymongo outside 4.13–4.20 is not patched (one diagnostics line). The record of
+an unsampled call, or of a trace the gateway drops, does not resolve from Loki
+to Tempo. Details, the full rules and examples: HOW-TO §9 "MongoDB".
+
 ### Instrumentation scopes of the opt-ins (semantic conventions v1.45)
 
 The spans and metrics of `instrument_sql()`, `instrument_redis()` and
@@ -465,6 +520,7 @@ version; the rest depends on the OpenTelemetry version you install:
 | `metrics_app()` | ASGI app serving `/metrics` from the app's own server |
 | `DEFAULT_HEALTH_PATHS` | `/health /healthz /ready /readyz /live /livez /ping /metrics` |
 | `staffops_otel_helper.ext.{sql,redis,aws}` | `instrument_sql(engine=None)`, `instrument_redis()`, `instrument_aws()` → `bool` |
+| `staffops_otel_helper.ext.mongo` | `instrument_mongo(*, metric_target=True, tracer_provider=None, meter_provider=None)` → `bool` (`[mongo]` extra) |
 
 ## Upgrading from 0.2
 

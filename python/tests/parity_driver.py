@@ -799,13 +799,425 @@ def kind_scope_filter(case: dict) -> dict:
     return snap
 
 
-# ── mongo_command (design MG-D8 of specs/mongodb-instrumentation, task MT3, 2026-12-10) ──
-# Placeholder until MT5 adds the [mongo] extra and replaces it with the scenario runner and readers of
-# parity/README.md ("mongo_command"). Until then a setup error naming the task, so every case is a behavior mismatch
-# (strict xfail:MT5) and never an adapter error. The runner only spawns it with PARITY_MONGO_URI set.
-def kind_mongo_command(case: dict) -> dict:  # noqa: ARG001 - the scenario is not run yet
-    return {"error": "mongo_command: staffops_otel_helper has no MongoDB instrumentation yet "
-                     "(task MT5 of specs/mongodb-instrumentation)"}
+# ── mongo_command (design MG-D8 of specs/mongodb-instrumentation; MT3 fixture, MT5 runner, 2026-12-10) ──
+# Order and readers of parity/README.md ("mongo_command"). Seeding uses a client closed before
+# instrument_mongo() (the patches are per class); spans through a start-order processor on the installed
+# TracerProvider; records through the helper's own HelperLogHandler (the package-scope mapping of MG-D9) on an
+# in-memory logger provider, attached to the package's record logger; the metric through an InMemoryMetricReader
+# appended to the helper's SDK MeterProvider (the scope_filter seam), so the helper's exemplar filter applies.
+_MG_DB, _MG_COLL, _MG_COLL2 = "parity_mongo", "items", "items2"
+_MG_SCOPE = "StaffOps.OtelHelper.Mongo"
+
+
+class _MongoSpanRecorder:
+    """The package's recording spans in start order (SpanProcessor duck type)."""
+
+    def __init__(self) -> None:
+        self.spans: list = []
+        self._lock = threading.Lock()
+
+    def on_start(self, span, parent_context=None) -> None:  # noqa: ANN001
+        if span.instrumentation_scope is not None and span.instrumentation_scope.name == _MG_SCOPE:
+            with self._lock:
+                self.spans.append(span)
+
+    def on_end(self, span) -> None:  # noqa: ANN001
+        pass
+
+    def shutdown(self) -> None:
+        pass
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:  # noqa: ARG002
+        return True
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self.spans)
+
+
+def _mongo_uri_host(uri: str) -> str:
+    """The host of PARITY_MONGO_URI ("configured", parity/README.md): one host, the default port dropped."""
+    hosts = uri.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]
+    return hosts[:-len(":27017")] if hosts.endswith(":27017") else hosts
+
+
+def _mongo_failpoint(admin, app_name: str, fp: dict) -> None:
+    mode = fp.get("mode")
+    data = dict(fp.get("data") or {})
+    data["appName"] = app_name
+    admin.admin.command({"configureFailPoint": "failCommand", "mode": mode, "data": data})
+
+
+def _mongo_seed(admin, scenario: str) -> dict:
+    db = admin[_MG_DB]
+    state: dict = {}
+    ids = {"find": 3, "cleanup_commands": 3, "operation_name_table": 3, "find_one": 1, "find_one_cancelled": 1,
+           "insert_many_ordered_duplicate": 1, "insert_many_unordered_duplicate": 1,
+           "bulk_write_mixed_ordered_duplicate": 1, "bulk_write_unordered_duplicate_update": 1,
+           "cursor_batches": 5, "count_names": 2, "client_bulk_write_errors": 1, "change_stream_resume": 1}
+    docs = [{"_id": i} for i in range(1, ids.get(scenario, 0) + 1)]
+    if scenario == "bulk_names_and_size":
+        docs = [{"_id": 1, "n": 0}, {"_id": 2, "n": 0}]
+    elif scenario == "client_bulk_write_errors":
+        db.create_collection(_MG_COLL2, validator={"$jsonSchema": {"required": ["x"]}})
+    elif scenario == "change_stream_resume":
+        reply = db.command("ping")
+        if "operationTime" not in reply:
+            raise RuntimeError("ping reply has no operationTime (not a replica set?)")
+        state["op_time"] = reply["operationTime"]
+    if docs:
+        db[_MG_COLL].insert_many(docs)
+    return state
+
+
+def _mongo_label(recorder: _MongoSpanRecorder, labels: dict, name: str, call) -> None:  # noqa: ANN001
+    first = recorder.count()
+    try:
+        call()
+    except Exception:  # noqa: BLE001 - the call's own error is part of what is measured
+        pass
+    labels[name] = (first, recorder.count())
+
+
+def _mongo_operation_table(client, recorder: _MongoSpanRecorder, labels: dict) -> None:  # noqa: ANN001
+    from pymongo import InsertOne, UpdateOne
+
+    db = client[_MG_DB]
+    coll = db[_MG_COLL]
+
+    def find() -> None:
+        cursor = coll.find({})
+        next(cursor, None)
+        cursor.close()
+
+    def close(cursor) -> None:  # noqa: ANN001
+        cursor.close()
+
+    def watch() -> None:
+        coll.watch().close()  # the label covers the watch call only (parity/README.md, corrected 2026-12-10)
+
+    calls = [
+        ("find", find),
+        ("findOne", lambda: coll.find_one({"_id": 1})),
+        ("insertOne", lambda: coll.insert_one({"_id": 10})),
+        ("insertMany", lambda: coll.insert_many([{"_id": 11}, {"_id": 12}])),
+        ("updateOne", lambda: coll.update_one({"_id": 1}, {"$set": {"n": 1}})),
+        ("updateMany", lambda: coll.update_many({}, {"$set": {"n": 2}})),
+        ("replaceOne", lambda: coll.replace_one({"_id": 1}, {"n": 3})),
+        ("deleteOne", lambda: coll.delete_one({"_id": 10})),
+        ("deleteMany", lambda: coll.delete_many({"_id": {"$in": [11, 12]}})),
+        ("findOneAndUpdate", lambda: coll.find_one_and_update({"_id": 1}, {"$set": {"n": 4}})),
+        ("findOneAndReplace", lambda: coll.find_one_and_replace({"_id": 1}, {"n": 5})),
+        ("findOneAndDelete", lambda: coll.find_one_and_delete({"_id": 3})),
+        ("countDocuments", lambda: coll.count_documents({})),
+        ("estimatedDocumentCount", lambda: coll.estimated_document_count()),
+        ("distinct", lambda: coll.distinct("_id")),
+        ("aggregate", lambda: close(coll.aggregate([]))),
+        ("createIndex", lambda: coll.create_index([("n", 1)])),
+        ("listIndexes", lambda: close(coll.list_indexes())),
+        ("dropIndex", lambda: coll.drop_index("n_1")),
+        ("listCollections", lambda: close(db.list_collections())),
+        ("listDatabases", lambda: close(client.list_databases())),
+        ("createCollection", lambda: db.create_collection("c2", check_exists=False)),
+        ("createView", lambda: db.create_collection("v2", viewOn=_MG_COLL, pipeline=[], check_exists=False)),
+        ("renameCollection", lambda: db["c2"].rename("c3")),
+        ("dropCollection", lambda: db.drop_collection("c3")),
+        ("bulkWriteOneType", lambda: coll.bulk_write([InsertOne({"_id": 20}), InsertOne({"_id": 21})])),
+        ("bulkWriteMixed", lambda: coll.bulk_write([InsertOne({"_id": 22}), UpdateOne({"_id": 22}, {"$set": {"n": 1}})])),
+        ("runCommand", lambda: db.command({"ping": 1})),
+        ("watch", watch),
+    ]
+    for name, call in calls:
+        _mongo_label(recorder, labels, name, call)
+    for i, outcome in enumerate(("commitTransaction", "abortTransaction")):
+        with client.start_session() as session:
+            session.start_transaction()
+            coll.insert_one({"_id": 30 + i}, session=session)
+            _mongo_label(recorder, labels, outcome,
+                         session.commit_transaction if outcome == "commitTransaction" else session.abort_transaction)
+
+
+def _mongo_scenario(scenario: str, inp: dict, client, make_async, recorder, labels: dict, state: dict) -> str:  # noqa: ANN001,PLR0911,PLR0912
+    """Run the scenario's calls (step 3); their own errors are what is measured. Returns an adapter error or ''."""
+    import pymongo
+    from pymongo import InsertOne, ReplaceOne, UpdateMany, UpdateOne
+
+    def quiet(call) -> None:  # noqa: ANN001
+        try:
+            call()
+        except pymongo.errors.PyMongoError:
+            pass
+
+    coll = client[_MG_DB][_MG_COLL]
+    if scenario == "find":
+        cursor = coll.find({}).sort("_id", 1).batch_size(2)
+        next(cursor)
+        next(cursor)
+        cursor.close()
+    elif scenario == "find_one":
+        if "client_timeout_ms" in inp:
+            def call() -> None:
+                with pymongo.timeout(inp["client_timeout_ms"] / 1000):
+                    coll.find_one({"_id": 1})
+            quiet(call)
+        else:
+            quiet(lambda: coll.find_one({"_id": 1}))
+    elif scenario == "find_one_cancelled":
+        async def cancelled() -> None:
+            async_client = make_async()  # built inside the event loop that uses it
+            task = asyncio.ensure_future(async_client[_MG_DB][_MG_COLL].find_one({"_id": 1}))
+            await asyncio.sleep(0.2)
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, pymongo.errors.PyMongoError):
+                pass
+            await async_client.close()
+        asyncio.run(cancelled())
+    elif scenario == "cursor_batches":
+        list(coll.find({}).sort("_id", 1).batch_size(2))
+    elif scenario == "insert_many_ordered_duplicate":
+        quiet(lambda: coll.insert_many([{"_id": 2}, {"_id": 1}, {"_id": 3}]))
+    elif scenario == "insert_many_unordered_duplicate":
+        quiet(lambda: coll.insert_many([{"_id": 1}, {"_id": 2}, {"_id": 2}], ordered=False))
+    elif scenario == "bulk_write_mixed_ordered_duplicate":
+        quiet(lambda: coll.bulk_write([InsertOne({"_id": 2}), UpdateOne({"_id": 2}, {"$set": {"n": 1}}),
+                                       InsertOne({"_id": 1})]))
+    elif scenario == "bulk_write_unordered_duplicate_update":
+        quiet(lambda: coll.bulk_write([InsertOne({"_id": 1}), UpdateOne({"_id": 1}, {"$set": {"n": 1}})],
+                                      ordered=False))
+    elif scenario == "insert_many_two_batches":
+        coll.insert_many([{"_id": i} for i in range(100001)])
+    elif scenario == "bulk_names_and_size":
+        def update(i: int):  # noqa: ANN202
+            return UpdateOne({"_id": i}, {"$set": {"n": 2}})
+        for models in ([InsertOne({"_id": 10}), InsertOne({"_id": 11})], [update(1), update(2)],
+                       [ReplaceOne({"_id": 1}, {"n": 1}), ReplaceOne({"_id": 2}, {"n": 1})],
+                       [update(1), UpdateMany({}, {"$set": {"n": 2}})], [update(1), ReplaceOne({"_id": 2}, {"n": 1})],
+                       [InsertOne({"_id": 12})]):
+            coll.bulk_write(models)
+        coll.insert_many([{"_id": 13}, {"_id": 14}])
+    elif scenario == "client_bulk_write":
+        client.bulk_write([pymongo.InsertOne({"_id": 1}, namespace=f"{_MG_DB}.{_MG_COLL}"),
+                           pymongo.InsertOne({"_id": 1}, namespace=f"{_MG_DB}.{_MG_COLL2}")])
+    elif scenario == "client_bulk_write_errors":
+        quiet(lambda: client.bulk_write([pymongo.InsertOne({"_id": 5}, namespace=f"{_MG_DB}.{_MG_COLL2}"),
+                                         pymongo.InsertOne({"_id": 1}, namespace=f"{_MG_DB}.{_MG_COLL}")],
+                                        ordered=False))
+    elif scenario == "change_stream_resume":
+        with coll.watch(batch_size=0, start_at_operation_time=state["op_time"]) as stream:
+            deadline, change = time.monotonic() + 30, None
+            while change is None and time.monotonic() < deadline:
+                change = stream.try_next()
+        if change is None:
+            return "change stream: no event within 30 s"
+    elif scenario == "count_names":
+        coll.count_documents({})
+        coll.estimated_document_count()
+    elif scenario == "cleanup_commands":
+        cursor = coll.find({}).batch_size(1)
+        next(cursor)
+        cursor.close()
+        with client.start_session() as session:
+            coll.find_one({"_id": 1}, session=session)
+        client.close()
+    elif scenario == "sensitive_command":
+        quiet(lambda: client[_MG_DB].command({"createUser": "parity_user", "pwd": "parity-test-only", "roles": []}))
+    elif scenario == "operation_name_table":
+        _mongo_operation_table(client, recorder, labels)
+    else:
+        return f"unknown scenario {scenario!r}"
+    return ""
+
+
+def _mongo_snapshot(recorder: _MongoSpanRecorder, parent, address: str | None, records: list, reader,  # noqa: ANN001
+                    labels: dict, scenario: str) -> dict:
+    spans = list(recorder.spans)
+    index = {s.context.span_id: i for i, s in enumerate(spans)}
+    parent_id = parent.get_span_context().span_id if parent is not None else None
+
+    def ref(span_id, named: str) -> str:  # noqa: ANN001
+        if not span_id:
+            return named
+        if parent_id is not None and span_id == parent_id:
+            return "app"
+        return f"span:{index[span_id]}" if span_id in index else "other"
+
+    cursors: dict = {}
+
+    def cursor_ref(value) -> str:  # noqa: ANN001
+        if not isinstance(value, int) or isinstance(value, bool):
+            return f"<non-int:{type(value).__name__.lower()}>"
+        if value == 0:
+            return "cursor:0"
+        return f"cursor:{cursors.setdefault(value, len(cursors) + 1)}"
+
+    def attr_map(attributes) -> dict:  # noqa: ANN001
+        out = {}
+        for key, value in (attributes or {}).items():
+            out[key] = cursor_ref(value) if key == "db.mongodb.cursor_id" else (
+                list(value) if isinstance(value, tuple) else value)
+        return out
+
+    def server_field(attrs: dict) -> str:
+        if "server.address" not in attrs:
+            return "absent"
+        return "configured" if attrs["server.address"] == address else "other"
+
+    def consistent(attrs: dict) -> bool:
+        code = attrs.get("db.response.status_code")
+        if code is None:
+            return True
+        return isinstance(code, str) and code.isascii() and code.isdigit() and attrs.get("error.type") == code
+
+    snap: dict = {"span_names": [s.name for s in spans], "spans": {}}
+    for i, s in enumerate(spans):
+        attrs = attr_map(s.attributes)
+        snap["spans"][str(i)] = {
+            "name": s.name, "kind": s.kind.name, "scope": s.instrumentation_scope.name,
+            "status": s.status.status_code.name, "status_description": s.status.description or "",
+            "server_address": server_field(attrs), "status_code_consistent": consistent(attrs), "attributes": attrs,
+            "event_names": [e.name for e in s.events],
+            "events": {str(j): {"name": e.name, "attributes": attr_map(e.attributes)} for j, e in enumerate(s.events)},
+            "links": [ref(link.context.span_id, "other") for link in s.links],
+            "parent": ref(s.parent.span_id if s.parent is not None else 0, "root"),
+            "duration_s": ((s.end_time or s.start_time) - s.start_time) / 1e9,
+        }
+    if parent is not None and hasattr(parent, "attributes"):
+        snap["app_span_attribute_keys"] = sorted(parent.attributes or {})
+    out_records = {}
+    for i, data in enumerate(records):
+        record = getattr(data, "log_record", data)
+        scope = getattr(data, "instrumentation_scope", None)
+        span_id = getattr(record, "span_id", 0) or 0
+        out_records[str(i)] = {
+            "scope": scope.name if scope is not None else None, "severity": record.severity_text,
+            "body": record.body, "attributes": attr_map(record.attributes), "context": ref(span_id, "none"),
+        }
+    snap["records"] = out_records
+    snap["record_count"] = len(out_records)
+    metric: dict = {"count": 0}
+    data = reader.get_metrics_data()
+    for rm in (data.resource_metrics if data else ()):
+        for sm in rm.scope_metrics:
+            if sm.scope.name != _MG_SCOPE:
+                continue
+            for m in sm.metrics:
+                if m.name != "db.client.operation.duration":
+                    continue
+                series = []
+                for point in m.data.data_points:
+                    attrs = attr_map(point.attributes)
+                    key = "\x00".join(sorted(f"{k}={v}" for k, v in attrs.items()))
+                    exemplar = "none"
+                    if point.exemplars and point.exemplars[0].span_id:
+                        exemplar = ref(point.exemplars[0].span_id, "none")
+                    series.append((key, {"attributes": attrs, "count": point.count,
+                                         "server_address": server_field(attrs), "exemplar": exemplar}))
+                series.sort(key=lambda item: item[0])
+                metric = {"scope": sm.scope.name, "unit": m.unit, "count": sum(v["count"] for _, v in series),
+                          "series": {str(i): v for i, (_, v) in enumerate(series)}}
+    snap["metric"] = metric
+    if scenario == "operation_name_table":
+        table = {}
+        for label, (first, end) in labels.items():
+            names = [str(s.attributes["db.operation.name"]) for s in spans[first:end]
+                     if "db.operation.name" in (s.attributes or {})]
+            table[label] = ",".join(names) if names else "<none>"
+        snap["operation_names"] = table
+    return snap
+
+
+def kind_mongo_command(case: dict) -> dict:  # noqa: PLR0915
+    from opentelemetry import trace
+
+    try:
+        import pymongo
+        from staffops_otel_helper.ext import mongo as helper_mongo
+    except ImportError as exc:
+        return {"error": f"mongo_command: {type(exc).__name__}: {exc}"}
+    uri = os.environ["PARITY_MONGO_URI"]
+    inp = case.get("input") or {}
+    scenario = inp.get("scenario", "")
+    app_name = ("parity-" + case["id"])[:128]
+    # (1) seed with a client closed before the patches exist.
+    admin = pymongo.MongoClient(uri)
+    try:
+        admin.admin.command({"configureFailPoint": "failCommand", "mode": "off"})
+        admin.drop_database(_MG_DB)
+        state = _mongo_seed(admin, scenario)
+        if inp.get("failpoint"):
+            _mongo_failpoint(admin, app_name, inp["failpoint"])
+    except Exception as exc:  # noqa: BLE001
+        return {"adapter_error": f"mongo seed: {type(exc).__name__}: {exc}"}
+    finally:
+        admin.close()
+    address = _mongo_uri_host(uri)
+
+    # (2) the helper with the case's environment, the package, the client.
+    reader = _add_metric_reader()
+    _, snap = _setup(case)
+    if "error" in snap:
+        _flush_and_shutdown()
+        return snap
+    if not reader.parity_attached:
+        return {"adapter_error": "meter reader: the helper built no SDK MeterProvider (the wrapped __init__ never ran)"}
+    recorder = _MongoSpanRecorder()
+    provider = trace.get_tracer_provider()
+    if not hasattr(provider, "add_span_processor"):
+        return {"adapter_error": "span reader: the installed TracerProvider takes no span processor"}
+    provider.add_span_processor(recorder)
+    from staffops_otel_helper._otel_logs import import_logs_module
+    from staffops_otel_helper.logging_setup import HelperLogHandler
+
+    sdk_logs = import_logs_module("opentelemetry.sdk.logs")
+    log_export = import_logs_module("opentelemetry.sdk.logs.export")
+    memory = (getattr(log_export, "InMemoryLogRecordExporter", None) or log_export.InMemoryLogExporter)()
+    logger_provider = sdk_logs.LoggerProvider()
+    logger_provider.add_log_record_processor(log_export.SimpleLogRecordProcessor(memory))
+    record_logger = logging.getLogger("staffops_otel_helper.failure.mongo")
+    record_logger.addHandler(HelperLogHandler(logging.NOTSET, logger_provider, False))
+    if not helper_mongo.instrument_mongo(metric_target=inp.get("metric_target", True)):
+        return {"error": "mongo_command: instrument_mongo() returned False (see the diagnostics)"}
+    options = {"appname": app_name, "retryReads": inp.get("retry_reads", True)}
+    client = pymongo.MongoClient(uri, **options)
+
+    def make_async():  # noqa: ANN202
+        return pymongo.AsyncMongoClient(uri, **options)
+
+    # (3) the scenario under parity-parent.
+    parent = None
+    labels: dict = {}
+    if inp.get("parent", "app") != "none":
+        parent = trace.get_tracer("parity.app").start_span("parity-parent")
+    try:
+        if parent is not None:
+            with trace.use_span(parent, end_on_exit=False):
+                problem = _mongo_scenario(scenario, inp, client, make_async, recorder, labels, state)
+        else:
+            problem = _mongo_scenario(scenario, inp, client, make_async, recorder, labels, state)
+    except Exception as exc:  # noqa: BLE001 - a call the scenario does not expect to fail
+        problem = f"scenario {scenario}: {type(exc).__name__}: {exc}"
+    finally:
+        if parent is not None:
+            parent.end()
+    if problem:
+        return {"adapter_error": problem}
+
+    # (4) the snapshot, then the clean-up (uninstrumented).
+    out = _mongo_snapshot(recorder, parent, address, memory.get_finished_logs(), reader, labels, scenario)
+    snap.update(out)
+    helper_mongo._uninstrument()
+    try:
+        client.close()
+        cleanup = pymongo.MongoClient(uri)
+        cleanup.admin.command({"configureFailPoint": "failCommand", "mode": "off"})
+        cleanup.drop_database(_MG_DB)
+        cleanup.close()
+    except Exception:  # noqa: BLE001 - the next case starts by resetting both
+        pass
+    _flush_and_shutdown()
+    return snap
 
 
 KINDS = {

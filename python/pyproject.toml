@@ -44,6 +44,10 @@ sql = [
     "opentelemetry-instrumentation-psycopg>=0.63b0,<0.68b0",
     "opentelemetry-instrumentation-psycopg2>=0.63b0,<0.68b0",
 ]
+# MongoDB (specs/mongodb-instrumentation MT5): pymongo itself, no contrib (owner Q18, 2026-12-04). Not in
+# "all" (owner ruling, MG1). The range is the tested minors: instrument_mongo() also checks the installed
+# version at run time (outside it: one diagnostics line, nothing patched). Apache-2.0.
+mongo = ["pymongo>=4.13,<4.21"]
 all = ["staffops-otel-helper[aws,redis,sql]"]
 dev = [
     "pytest>=7.0",

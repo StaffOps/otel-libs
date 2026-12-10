@@ -160,14 +160,18 @@ def _stacktrace(exc: BaseException) -> str:
         return ""
 
 
-def emit_exception_record(span: Span, message: str, attributes: dict) -> None:
+def emit_exception_record(span: Span, message: str, attributes: dict, logger: logging.Logger | None = None) -> None:
     """One ERROR record on the D15 channel, in ``span``'s context (recording or not).
 
     The body is ``message``; ``attributes`` (``exception.type``,
     ``exception.message``, ``exception.stacktrace``, any subset) go through
     ``extra=``. Shared by the failure rule and the DB client spans of
-    ``ext.sql``, ``ext.redis`` and ``ext.aws`` (ADR-014, tasks A36, A52, A53). Never
+    ``ext.sql``, ``ext.redis``, ``ext.aws`` and ``ext.mongo`` (ADR-014, tasks A36, A52, A53, MT5). Never
     raises into the caller: an internal error is one diagnostics line.
+
+    ``logger``: a child of the failure logger (``staffops_otel_helper.failure.<package>``) whose records
+    carry the package scope (``_scope.RECORD_LOGGERS``, specs/mongodb-instrumentation MG-D9, owner Q14);
+    default: the failure logger itself.
 
     The body and ``exception.message`` have at most 4096 characters, the stack
     12 KiB (task A71, :mod:`_text_bound`): the one place every record passes.
@@ -181,12 +185,14 @@ def emit_exception_record(span: Span, message: str, attributes: dict) -> None:
             attributes["exception.stacktrace"] = cut_middle(attributes["exception.stacktrace"])
         # The helper owns this logger: neither an app dictConfig(disable_existing_loggers=True) without a
         # logs exporter nor a level set on the staffops_otel_helper diagnostics logger may drop records (D15).
-        if _log.disabled:
-            _log.disabled = False
-        if _log.level == logging.NOTSET:
-            _log.setLevel(logging.DEBUG)
+        channel = logger if logger is not None else _log
+        for owned in {_log, channel}:
+            if owned.disabled:
+                owned.disabled = False
+            if owned.level == logging.NOTSET:
+                owned.setLevel(logging.DEBUG)
         with trace.use_span(span, end_on_exit=False, record_exception=False, set_status_on_exception=False):
-            _log.error(message, extra=attributes)
+            channel.error(message, extra=attributes)
     except Exception as internal:  # noqa: BLE001 - never raise into the failing code path
         _diag.warning("[OtelHelper] Could not write an exception log record (%s).", type(internal).__name__)
 

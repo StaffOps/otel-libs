@@ -12641,7 +12641,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -12668,7 +12668,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "skip:dotnet-mongo-native-span-scope",
         "nodejs": "xfail:MT6"
       }
@@ -12743,7 +12743,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -12807,7 +12807,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -12863,7 +12863,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -12912,7 +12912,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -12948,7 +12948,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-getmore-link",
         "nodejs": "xfail:MT6"
       }
@@ -12996,7 +12996,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13028,7 +13028,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13061,7 +13061,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13096,7 +13096,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13128,7 +13128,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13157,7 +13157,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13212,7 +13212,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13238,7 +13238,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-insert-batch-size",
         "nodejs": "xfail:MT6"
       }
@@ -13273,7 +13273,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13305,7 +13305,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13331,7 +13331,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-failed-bulk-size",
         "nodejs": "xfail:MT6"
       }
@@ -13386,7 +13386,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13434,7 +13434,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-getmore-link",
         "nodejs": "xfail:MT6"
       }
@@ -13469,7 +13469,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13495,7 +13495,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13523,7 +13523,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13592,7 +13592,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13640,7 +13640,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13689,7 +13689,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13739,7 +13739,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13777,7 +13777,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "skip:dotnet-mongo-no-sensitive-code",
         "nodejs": "xfail:MT6"
       }
@@ -13834,7 +13834,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13879,7 +13879,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13922,7 +13922,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13967,7 +13967,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }
@@ -13996,7 +13996,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "skip:no-upstream-node-exemplars"
       }
@@ -14048,7 +14048,7 @@
       },
       "status": {
         "go": "pass",
-        "python": "xfail:MT5",
+        "python": "pass",
         "dotnet": "xfail:MT9c",
         "nodejs": "xfail:MT6"
       }

@@ -247,6 +247,14 @@ called by the Go, Python, Node.js and .NET jobs of `.github/workflows/ci.yml`; M
   with `otelmongo.WithMeterProvider` (an SDK provider's readers are fixed when it is
   built, so the installed one cannot take an in-memory reader). The cases run in the
   test process, one at a time, each between `otelhelper.Setup` and its `Shutdown`.
+  *Python (MT5, 2026-12-10):* one driver process per case (`python/tests/parity_driver.py`
+  `kind_mongo_command`); seeding with a pymongo client closed before `instrument_mongo()`;
+  spans through a start-order span processor added to the helper's `TracerProvider`;
+  records through the helper's own `HelperLogHandler` (the package-scope mapping of
+  MG-D9) on an in-memory logger provider, attached to the package's record logger
+  `staffops_otel_helper.failure.mongo`; the metric through an `InMemoryMetricReader`
+  appended to the helper's SDK `MeterProvider` (the `scope_filter` seam), so the
+  helper's exemplar filter applies. `find_one_cancelled` uses an `AsyncMongoClient`.
 
 Scenarios (database `parity_mongo`, collection `items`, a second collection
 `items2`; documents are `{_id: <int>}` unless stated; "seed" is step 1):
@@ -346,7 +354,9 @@ Two MG-D8 table rows are not statuses yet: Node.js `network.peer.*` and the atte
 event (`mongo.find_network_peer`, `mongo.retry_attempt_event`) pass, or get an
 accepted-difference skip recorded with the result of MT6's command-event spike;
 Python's `client_bulk` (pymongo ≥ 4.9) and Node.js's (drivers with the API) are
-handled by MT5 / MT6 on the legs whose driver lacks the API.
+handled by MT5 / MT6 on the legs whose driver lacks the API. *Python (MT5,
+2026-12-10):* no leg lacks it, the `[mongo]` floor is pymongo 4.13; the Python statuses
+of the kind are `pass` (the .NET-only twin keeps `skip:mongo-helper-span-scope`).
 
 Every skip is either a **recorded difference**, on the exact list of its runner
 (Go `recordedSkips`, Python `_RECORDED_SKIPS`, Node.js `PERMANENT_SKIPS`, .NET

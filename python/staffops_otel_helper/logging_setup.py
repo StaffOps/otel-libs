@@ -10,6 +10,7 @@ stdout through a console fallback installed as ``logging.lastResort`` (see
 
 from __future__ import annotations
 
+import copy
 import inspect
 import logging
 import logging.config
@@ -20,7 +21,7 @@ from dataclasses import dataclass, field
 from opentelemetry.instrumentation.logging.handler import LoggingHandler
 from opentelemetry.sdk.resources import Resource
 
-from staffops_otel_helper import _console
+from staffops_otel_helper import _console, _scope
 from staffops_otel_helper._exporters import build_otlp_exporter
 from staffops_otel_helper._otel_logs import import_logs_module
 from staffops_otel_helper.config import TelemetryOptions, _env, ascii_lower, get_default_log_level
@@ -80,6 +81,26 @@ class HelperLogHandler(LoggingHandler):
             return False
         self._last.ref = weakref.ref(record)
         return bool(super().handle(record))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """A record of a package failure channel (``_scope.RECORD_LOGGERS``) goes out under the package scope.
+
+        specs/mongodb-instrumentation MG-D9, owner Q14 (2026-12-07): the scope is the package's
+        (``StaffOps.OtelHelper.Mongo``) with the helper's version, not the logger name. A copy of the
+        record is translated, so other handlers see it unchanged; any failure of this path falls back
+        to the upstream emit under the scope name without a version.
+        """
+        scope = _scope.RECORD_LOGGERS.get(record.name)
+        if scope is None:
+            super().emit(record)
+            return
+        clone = copy.copy(record)
+        clone.name = scope
+        try:
+            logger = self._logger_provider.get_logger(scope, _scope.version() or None)
+            logger.emit(self._translate(clone))
+        except Exception:  # noqa: BLE001 - private upstream members (0.63b0-0.67b1): the public path instead
+            super().emit(clone)
 
 
 def build_logging_level(options: TelemetryOptions) -> int:

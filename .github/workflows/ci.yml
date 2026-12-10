@@ -361,6 +361,26 @@ jobs:
           --cov-report=term-missing
           --cov-report=xml:coverage.xml
           --cov-fail-under=90
+      # specs/mongodb-instrumentation MT5 (design MG-D3): the [mongo] extra on the newest patch of every
+      # supported pymongo minor (python/ci/pymongo-minors.txt), MongoDB tests and mongo_command parity cases.
+      # The step above ran the leg's own pymongo (lower: the floor; latest: the newest for this Python) with
+      # the coverage gate; this loop runs on the latest legs only, without coverage.
+      - name: MongoDB extra on every supported pymongo minor (newest patches)
+        if: matrix.deps == 'latest'
+        env:
+          PARITY_COVERAGE_DATA: ''
+        run: |
+          while IFS= read -r req; do
+            case "$req" in ''|'#'*) continue ;; esac
+            if ! python -c 'import sys; from packaging.requirements import Requirement; m = Requirement(sys.argv[1]).marker; sys.exit(0 if m is None or m.evaluate() else 1)' "$req"; then
+              echo "skip on this Python: $req"
+              continue
+            fi
+            pip install -q "${req%%;*}"
+            python -c 'import pymongo; print("pymongo", pymongo.__version__)'
+            pytest tests/test_mt5_mongo_unit.py tests/test_mt5_mongo_server.py -q --no-cov -p no:cacheprovider
+            pytest tests/test_parity.py -k mongo -q --no-cov -p no:cacheprovider
+          done < ci/pymongo-minors.txt
       - name: Fake receiver logs
         if: failure()
         run: |

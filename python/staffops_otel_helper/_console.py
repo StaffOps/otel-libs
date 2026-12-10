@@ -25,6 +25,8 @@ import traceback
 
 from opentelemetry import trace
 
+from staffops_otel_helper import _scope
+
 # Self-diagnostics of the helper and of the OTel SDK reach stderr at INFO and above.
 _DIAGNOSTIC_LOGGERS = ("staffops_otel_helper", "opentelemetry")
 DIAGNOSTIC_LEVEL = logging.INFO
@@ -159,7 +161,7 @@ class JSONFormatter(logging.Formatter):
             "time": _rfc3339_ms(record.created),
             "level": _slog_level(record.levelno),
             "msg": record.getMessage(),
-            "logger": record.name,
+            "logger": _scope.RECORD_LOGGERS.get(record.name, record.name),  # package scope (MG-D9, Q14)
         }
         span_context = trace.get_current_span().get_span_context()
         if span_context.is_valid:  # contract A23 amendment 2026-11-11: right after logger, attributes dropped

@@ -52,6 +52,27 @@ need `SQL_TEST_POSTGRES` and `SQL_TEST_MYSQL` (the second also `REDIS_TEST_URL`)
 skip without them; with `SQL_TEST_REQUIRE=1` (compose, CI) a missing database or
 driver fails.
 
+### MongoDB tests (`[mongo]`, task MT5)
+
+`ci/test-drivers.txt` also installs pymongo (the `[mongo]` range), so every leg
+runs the MongoDB tests and counts `staffops_otel_helper/ext/mongo.py` in the
+coverage gate (specs/mongodb-instrumentation Q10):
+
+| File | Needs | Covers |
+|---|---|---|
+| `tests/test_mt5_mongo_unit.py` | pymongo only | configured address, request types, failure-code order, version gate and patch-target checks, `ImportError` hint, options, record scope mapping, and the span / record / metric shape of calls that send no command (a client on a closed port, sync and asyncio, bulks included), cancellation, swallowed abort, attempt events, contained helper failures (a stand-in driver) |
+| `tests/test_mt5_mongo_server.py` | `PARITY_MONGO_URI` | a real replica set, sync and asyncio: span shape, scope, metric and exemplar; retry recovered (one span, one attempt event); ordered / unordered `insert_many` duplicate key; mixed `bulk_write`; `create_collection(check_exists=True)` (two spans); `getMore` siblings and links; unsampled record and point; cancellation; command, client and deadline errors; sensitive command; commit and swallowed abort; no cleanup spans; client `bulk_write`; change-stream resume |
+
+The server is a single-member replica set with failpoints: CI's
+`.github/actions/mongo` step (`mongod --replSet rs0 --setParameter
+enableTestCommands=1`, then `rs.initiate()`) exports `PARITY_MONGO_URI` and
+`PARITY_REQUIRE_MONGO=1`. Without the URI the server tests and the
+`mongo_command` parity cases skip; with `PARITY_REQUIRE_MONGO` they fail. The
+`latest` legs also run both files and `test_parity.py -k mongo` once per line of
+`ci/pymongo-minors.txt` (the newest patch of every supported pymongo minor,
+without coverage). The tests drop and reuse database `parity_mt5`; the parity
+cases use `parity_mongo`.
+
 ### Run a subset
 
 ```bash

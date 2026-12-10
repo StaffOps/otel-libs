@@ -13,3 +13,7 @@ asyncmy>=0.2.9,<1
 asyncpg>=0.29.0,<1
 # The asyncio engine of the same tests (SQLAlchemy 2.0 installs greenlet itself only on some Pythons).
 sqlalchemy[asyncio]
+# The [mongo] extra's pymongo, on every leg (specs/mongodb-instrumentation MT5, Q10): the MongoDB tests and the
+# mongo_command parity cases run everywhere and ext/mongo.py counts in the coverage gate. Same range as
+# pyproject.toml's mongo extra (tests/test_mt5_mongo_unit.py compares them). Apache-2.0.
+pymongo>=4.13,<4.21

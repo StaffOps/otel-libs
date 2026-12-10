@@ -4160,6 +4160,31 @@ Behavior changes, with migration notes:
 
 ### Python — detailed changes
 
+- **Added (Python): `[mongo]` extra (task MT5, 2026-12-10;
+  specs/mongodb-instrumentation).**
+  `staffops_otel_helper.ext.mongo.instrument_mongo(*, metric_target=True,
+  tracer_provider=None, meter_provider=None)` traces pymongo 4.13-4.20, the
+  sync and the asyncio client, without contrib.
+  - One CLIENT span per API call, retries included, under scope
+    `StaffOps.OtelHelper.Mongo`. Each caller-driven `getMore` is its own span
+    with `db.mongodb.cursor_id` and a link to the cursor-creating span.
+    `killCursors` and `endSessions` get no span. Retried attempts are
+    `otelhelper.db.attempt_failed` events.
+  - `server.address` is the client's configured address (host names
+    lower-cased, as pymongo stores them). `db.operation.name` is the command
+    the call sends. `db.operation.batch.size` for a `bulk_write` of two or
+    more requests, never for `insert_many`.
+  - Failures: ERROR with no description; `db.response.status_code` and
+    `error.type` carry the server code (bulk: lowest-index write error
+    first), else the qualified class name. The text goes to one ERROR record
+    exported under the package scope.
+  - `db.client.operation.duration` with the operation span as exemplar.
+  - Not part of `[all]`; pymongo outside 4.13-4.20 is not patched (one
+    diagnostics line). Core: records on `staffops_otel_helper.failure.mongo`
+    are exported as `StaffOps.OtelHelper.Mongo`, over OTLP and in the stdout
+    fallback's `logger` field.
+  - Migration from contrib `opentelemetry-instrumentation-pymongo`: spans
+    are per call, not per command; scope and names differ.
 - **Added (Python): `TelemetryOptions.disabled_tracers` (specs/scope-filter,
   A65, task SFT5, 2026-12-10).**
   - Tracers whose name matches a pattern record nothing, also module-level

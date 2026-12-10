@@ -746,6 +746,33 @@ link: rejected where a link is possible (a link is navigable in Tempo).
   its first operation (the client's listener list lacks the helper's), one
   diagnostics line, documented (spec M9). Namespace before server
   selection: MG-D2 (from the bulk object, else a recorded gap).
+  *Amended 2026-12-10 (task MT5, as built; read at pymongo 4.13.0, 4.13.2, 4.14.1, 4.15.5, 4.16.0,
+  4.17.0, 4.18.3, 4.19.0, 4.20.0 and 4.20.2, nothing run):* (a) **tested range**: minors 4.13–4.20
+  (`pymongo>=4.13,<4.21`; 4.13 is the first whose `AsyncMongoClient` is out of beta — 4.12.1
+  `asynchronous/mongo_client.py:197` "currently in beta"; 4.19 and 4.20 need Python ≥ 3.11, so the 3.10 leg
+  stops at 4.18). Over that range `_retry_internal(self, func, session, bulk, operation, …)` keeps its first
+  four parameters (the later ones are added at the end; `_retry_with_session` passes them by keyword,
+  `_retryable_read` and the commit / abort path by position), `_Bulk` / `_AsyncBulk` / `_ClientBulk` /
+  `_AsyncClientBulk` `.execute` keep their signatures, `_Bulk.ops` holds `(op_type, document)` with
+  `multi` / `limit` and `_ClientBulk.ops` `(kind, document)`, and `abort_transaction` swallows
+  `(OperationFailure, ConnectionFailure)`. (b) **Q2 spike succeeded**: the configured address is read from the
+  client every patch point reaches (`self`, `bulk.collection.database.client`, `bulk.client`):
+  `_resolve_srv_info["is_srv"]` / `["fqdn"]` for SRV, else `_resolve_srv_info["seeds"]` (`_seeds`), both set in
+  `__init__` before any DNS lookup in every version above; pymongo lower-cases host names when it parses them
+  (`uri_parser_shared.parse_host`), so Python reports `DB.example.com` as `db.example.com` where Go keeps the
+  case (recorded). No MT12 for Python. (c) **Records under the package scope** (Q14): the record channel is
+  the child logger `staffops_otel_helper.failure.mongo`; the helper's `HelperLogHandler` exports its records
+  under `StaffOps.OtelHelper.Mongo` with the helper's version, and the stdout fallback writes that name in its
+  `logger` field (`_scope.RECORD_LOGGERS`). (d) **First command**: handshake and authentication commands
+  (`hello`, `isMaster`, `saslStart`, `saslContinue`, `authenticate`, `getnonce`) and `killCursors` /
+  `endSessions` never name an operation unless the call itself is that command; `db.collection.name` only for
+  collection commands (a `createUser` value is a user name). (e) **getMore links** are added when the
+  `getMore` command starts (`Span.add_link`, API ≥ 1.23), from a map of up to 4096 open cursors keyed by
+  server and cursor id. (f) The listener check of spec M9 reports once per process, not once per client.
+  (g) A second `instrument_mongo()` replaces the options; options `tracer_provider` / `meter_provider` were
+  added (Go has `WithTracerProvider` / `WithMeterProvider`). (h) Exhaust cursors read later batches without a
+  command: such a batch is a `getMore` span without the command facts (recorded). (i) GridFS (`gridfs`
+  4.20.2) calls only collection methods: one span per inner operation, through the patched paths.
 - **Node.js — patches on the driver, contrib not used (accepted, Q18; r4.2
   adds points 3 and 4, accepted by the owner 2026-12-07, and the `insertMany`
   flag, accepted with Q20 the same day).** The helper's own `InstrumentationBase` (official

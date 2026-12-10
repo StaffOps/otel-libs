@@ -1204,6 +1204,126 @@ To turn the drivers off, instrument one engine (`instrument_sql(engine=...)`), o
 call `PyMySQLInstrumentor().uninstrument()` (`MySQLClientInstrumentor`,
 `Psycopg2Instrumentor`, `PsycopgInstrumentor`) after the setup.
 
+### MongoDB
+
+The `[mongo]` extra installs pymongo (4.13 to 4.20); it is not in `[all]`, and
+`OTEL_HELPER_EXTRA_INSTRUMENTATION` has no `MONGO` entry. Instrument once,
+after the setup and before the first client:
+
+```python
+from pymongo import MongoClient
+
+from staffops_otel_helper import setup_telemetry
+from staffops_otel_helper.ext.mongo import instrument_mongo
+
+setup_telemetry()
+instrument_mongo()  # metric_target=False drops db.namespace / db.collection.name from the metric only
+
+client = MongoClient("mongodb://db.example.com:27017/?replicaSet=rs0")
+orders = client["shop"]["orders"]
+orders.insert_one({"_id": 1})                  # span "insert orders"
+for order in orders.find({}).batch_size(100):  # "find orders", then one "getMore orders" per batch
+    ...
+```
+
+`AsyncMongoClient` is traced the same way. `instrument_mongo()` returns `True`
+when pymongo is patched; `False`, with one diagnostics line on
+`staffops_otel_helper.ext.mongo` and nothing patched, when the installed pymongo
+is outside the tested minors or lacks a patched function. A second call replaces
+the options. Without pymongo it raises `ImportError` naming the extra.
+
+**How it works.** pymongo has no operation hook and contrib's pymongo
+instrumentation (not used) makes one span per command, so the helper wraps two
+private paths: `MongoClient._retry_internal` / `AsyncMongoClient._retry_internal`
+(every retryable read and write, each cursor batch, commit and abort, with server
+selection and retries inside) and the bulk `execute` of `insert_many`,
+`bulk_write` and the client `bulk_write`, which raise their errors outside the
+first path. While a helper span is active, no second one starts. The wrappers
+take any arguments and read only pymongo's operation label and the bulk object.
+The helper's `CommandListener`, registered by `instrument_mongo()`, writes the
+first command's name, database and collection, `network.peer.*`, the cursor id
+and the attempt events onto the helper's span only: a command outside a helper
+operation (a `killCursors`, a background check) never touches your current span.
+
+**Span rules** (specs/mongodb-instrumentation MG-D2):
+
+| What | Value |
+|---|---|
+| Name | `{db.operation.name} {db.collection.name}`, else `{…} {db.namespace}`, else `{…} {server.address[:server.port]}` |
+| `db.operation.name` | the command the call sends: `find` (also `find_one`), `insert` (`insert_one`, `insert_many`), `update` (`update_*`, `replace_one`), `delete`, `findAndModify` (`find_one_and_*`), `aggregate` (`aggregate`, `count_documents`, `watch`), `count` (`estimated_document_count`), `getMore`, `createIndexes`, `dropIndexes`, `listIndexes`, `listCollections`, `listDatabases`, `create` (collection or view), `drop`, `renameCollection`, `commitTransaction`, `abortTransaction`, the first key of `db.command(...)` |
+| Bulk name | `insert` / `update` / `delete` when every request is the same of `InsertOne`, `UpdateOne`, `UpdateMany`, `ReplaceOne`, `DeleteOne`, `DeleteMany`; otherwise `bulkWrite`; a client `bulk_write` is `bulkWrite admin` (`db.namespace=admin`, no collection) |
+| `db.operation.batch.size` | the number of requests of a `bulk_write` (collection or client) with two or more; never on `insert_many` |
+| `db.collection.name` | the collection a collection command targets (`find`, `insert`, `aggregate` on a collection, `getMore`'s `collection`, …); none for database commands (`listCollections`, `createUser`, `ping`) |
+| `server.address` / `server.port` | the client's configured seeds (pymongo's parsed host list, lower case): one endpoint → its host, and its port when not 27017; several → sorted, comma-joined, at most five, with ports when one is not 27017; SRV → `mongodb+srv://<host>` |
+| `network.peer.address` / `.port` | the server of the last command sent |
+| `db.mongodb.cursor_id` | the cursor the call created (non-zero) or the `getMore` continued; each `getMore` span links to the span that created the cursor (an in-process map of up to 4096 open cursors) |
+
+**Failures** (MG-D5). A call that raises ends ERROR without a description.
+`db.response.status_code` and `error.type` hold the server code as a string:
+`OperationFailure.code`; for `BulkWriteError` the write error with the lowest
+index, then the first write-concern error; for `ClientBulkWriteException` the
+same, then its `error` (an exception's code, else its class name; a reply's
+code). Without a server code `error.type` is the exception's
+`module.qualname` (`pymongo.errors.ServerSelectionTimeoutError`). The span gets
+an `exception` event with `exception.type` only; the message and the stack go to
+one ERROR record in the span's context, written once, sampled or not, on the
+logger `staffops_otel_helper.failure.mongo` with `db.system.name`,
+`db.response.status_code` and `error.type`; exported through OTLP under the
+scope `StaffOps.OtelHelper.Mongo` with the helper's version, and on the stdout
+fallback with `"logger": "StaffOps.OtelHelper.Mongo"`. A sensitive command
+(`authenticate`, `saslStart`, `saslContinue`, `getnonce`, `createUser`,
+`updateUser`, `copydb*`, a `hello` with `speculativeAuthenticate`) records an
+empty body and message and a stack without text. A duplicate-key message quotes
+the key: it is in the record, never on the span.
+
+Not failures: the caller's cancellation (`asyncio.CancelledError`, and on the
+sync client `KeyboardInterrupt` / `SystemExit`): span Unset, no record, a point
+without `error.type`; an `abortTransaction` error, which pymongo swallows: Unset.
+A timeout (`pymongo.timeout()`, `maxTimeMS`, code 50) is a failure.
+
+**Retries.** An attempt that sent a command, failed, and was retried leaves one
+span event `otelhelper.db.attempt_failed` with `error.type`,
+`db.response.status_code` (when the server sent a code) and that attempt's
+`network.peer.*`, never a message. In a bulk, a command after a failed one is a
+retry only with the same command name and the same `txnNumber`, outside a
+transaction. An attempt that failed before sending (server selection, pool
+checkout) leaves no event.
+
+**Metric.** `db.client.operation.duration` (seconds, buckets 0.001 … 10) once
+per call, equal to the span's duration, recorded inside the span's context (the
+exemplar is the operation span when it is sampled), with `db.system.name`,
+`db.namespace`, `db.collection.name`, `db.operation.name`, `server.address` /
+`server.port` and, on a failure, `error.type` / `db.response.status_code`;
+never `network.peer.*`, cursor ids or the legacy `db.system`. Scope
+`StaffOps.OtelHelper.Mongo`, schema URL 1.45.0.
+
+**Recorded gaps and limits.**
+
+- A call whose server selection or pool checkout fails sends no command: its
+  span has no `db.namespace`, `db.collection.name`, `network.peer.*` or code,
+  is named `{op} {server.address}` with `op` taken from pymongo's operation
+  label (`rename` → `renameCollection`, `count_documents` → `count`), and lands
+  in no `db.namespace` node of the service graph. A bulk always has its
+  namespace and collection.
+- Namespace, collection and the operation name of a non-bulk call are set
+  from the first command, after the span starts (semconv asks for them at
+  start).
+- A client created before `instrument_mongo()` lacks the listener: its spans
+  have only the label's name and the configured address (one diagnostics line
+  per process). Create clients after the call.
+- `create_collection(check_exists=True)` is two spans (`listCollections`, then
+  `create`). Iterating a cursor (`list(cursor)` included) is one `getMore` span
+  per batch; an idle change stream has about one `getMore` span per await
+  period (`max_await_time_ms`).
+- Exhaust cursors (`CursorType.EXHAUST`) read later batches without sending a
+  command: each such batch is a `getMore` span without the command facts.
+- GridFS goes through the patched paths: one span per inner operation.
+- Libraries that call pymongo go through the same paths and are traced; code
+  that patches the same private functions after the helper may hide its spans.
+- The record of an unsampled call, or of a trace the gateway's tail sampler
+  drops, carries ids of a trace the backend does not keep: Loki → Tempo does not
+  resolve for it, and neither does such a metric exemplar.
+
 ### Deprecated: `OTEL_HELPER_EXTRA_INSTRUMENTATION`
 
 Still effective in 0.3 and removed in 1.0. It turns extension instrumentors on
