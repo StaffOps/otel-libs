@@ -810,7 +810,7 @@ _MG_SCOPE = "StaffOps.OtelHelper.Mongo"
 
 
 class _MongoSpanRecorder:
-    """The package's recording spans in start order (SpanProcessor duck type)."""
+    """The package's recording spans in start order (made a SpanProcessor by :func:`_new_mongo_span_recorder`)."""
 
     def __init__(self) -> None:
         self.spans: list = []
@@ -833,6 +833,19 @@ class _MongoSpanRecorder:
     def count(self) -> int:
         with self._lock:
             return len(self.spans)
+
+
+def _new_mongo_span_recorder() -> _MongoSpanRecorder:
+    """The recorder as a real SDK ``SpanProcessor`` (MT5 CI, 2026-12-10): SDK 1.42's multiplexer calls the private
+    hook ``_on_ending`` on every processor without a guard (sdk/trace/__init__.py:179-182) and the base class
+    supplies it (:111); 1.46 guards the call (:206-212), so a duck-typed recorder only failed on the lower leg.
+    Imported here, after the helper, as every other SDK import of this driver."""
+    from opentelemetry.sdk.trace import SpanProcessor
+
+    class _Recorder(_MongoSpanRecorder, SpanProcessor):
+        pass
+
+    return _Recorder()
 
 
 def _mongo_uri_host(uri: str) -> str:
@@ -1162,7 +1175,7 @@ def kind_mongo_command(case: dict) -> dict:  # noqa: PLR0915
         return snap
     if not reader.parity_attached:
         return {"adapter_error": "meter reader: the helper built no SDK MeterProvider (the wrapped __init__ never ran)"}
-    recorder = _MongoSpanRecorder()
+    recorder = _new_mongo_span_recorder()
     provider = trace.get_tracer_provider()
     if not hasattr(provider, "add_span_processor"):
         return {"adapter_error": "span reader: the installed TracerProvider takes no span processor"}

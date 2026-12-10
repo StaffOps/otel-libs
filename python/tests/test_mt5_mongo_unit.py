@@ -439,7 +439,10 @@ def test_record_scope_falls_back_to_the_public_emit(monkeypatch):
     with Telemetry(True) as t:
         monkeypatch.setattr(_scope, "version", lambda: (_ for _ in ()).throw(RuntimeError("x")))
         logging.getLogger("staffops_otel_helper.failure.mongo").error("boom")
-        assert t.record_scopes() == [(SCOPE, None)]
+        # The public path asks get_logger(name) without a version: API 1.42 defaults it to "" (_logs/_internal
+        # get_logger, instrumenting_library_version: str = ""), 1.46 to None; either way no version (MT5 CI).
+        ((name, version),) = t.record_scopes()
+        assert name == SCOPE and not version
 
 
 # ── wrappers with a stand-in driver (branches no server reaches) ──────────
