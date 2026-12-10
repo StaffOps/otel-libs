@@ -49,7 +49,7 @@ FastAPI, HTTPX, requests, gRPC (sync and `grpc.aio`), system metrics and the
 `logging` bridge are part of the core install. SQL (SQLAlchemy and the drivers
 PyMySQL, mysqlclient, psycopg2, psycopg 3), Redis and botocore live in extras: `[sql]`, `[redis]`, `[aws]` or `[all]`, requested on the wheel
 (`pip install "staffops-otel-helper[sql] @ file://$(pwd)/staffops_otel_helper-<version>-py3-none-any.whl"`).
-MongoDB is the `[mongo]` extra (pymongo 4.13 to 4.20), **not** part of `[all]`: see
+MongoDB is the `[mongo]` extra (pymongo 4.17 to 4.20), **not** part of `[all]`: see
 [MongoDB (`[mongo]`)](#mongodb-mongo).
 
 ## Quick start
@@ -347,7 +347,8 @@ asyncio (specs/mongodb-instrumentation, task MT5). Call it **after**
 - **Failures**: status ERROR without a description; `db.response.status_code` =
   `error.type` = the server code (for a bulk the write error with the lowest
   request index, then the write-concern error), else the exception's qualified
-  class name (`pymongo.errors.AutoReconnect`). The text and stack go to one
+  class name (`pymongo.errors.AutoReconnect`). The server's message (never a
+  document) and the stack go to one
   ERROR record in the span's context on `staffops_otel_helper.failure.mongo`,
   exported under scope `StaffOps.OtelHelper.Mongo` (the stdout fallback's
   `logger` field says the same); a sensitive command (`createUser`,
@@ -365,7 +366,9 @@ Recorded gaps: a call that sends no command (server selection fails) has no
 `{op} {server.address}` from pymongo's operation label; namespace and collection
 come from the first command, after the span starts; a client created before
 `instrument_mongo()` has none of the command facts (one diagnostics line);
-pymongo outside 4.13–4.20 is not patched (one diagnostics line). The record of
+pymongo outside 4.17–4.20 is not patched (one diagnostics line); later exhaust-cursor
+batches have no span before pymongo 4.20.1; commands of pymongo's internal
+encryption clients count toward the application call. The record of
 an unsampled call, or of a trace the gateway drops, does not resolve from Loki
 to Tempo. Details, the full rules and examples: HOW-TO §9 "MongoDB".
 

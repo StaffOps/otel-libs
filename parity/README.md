@@ -355,7 +355,7 @@ event (`mongo.find_network_peer`, `mongo.retry_attempt_event`) pass, or get an
 accepted-difference skip recorded with the result of MT6's command-event spike;
 Python's `client_bulk` (pymongo ≥ 4.9) and Node.js's (drivers with the API) are
 handled by MT5 / MT6 on the legs whose driver lacks the API. *Python (MT5,
-2026-12-10):* no leg lacks it, the `[mongo]` floor is pymongo 4.13; the Python statuses
+2026-12-10):* no leg lacks it, the `[mongo]` floor is pymongo 4.17; the Python statuses
 of the kind are `pass` (the .NET-only twin keeps `skip:mongo-helper-span-scope`).
 
 Every skip is either a **recorded difference**, on the exact list of its runner

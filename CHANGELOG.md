@@ -4163,7 +4163,7 @@ Behavior changes, with migration notes:
 - **Added (Python): `[mongo]` extra (task MT5, 2026-12-10;
   specs/mongodb-instrumentation).**
   `staffops_otel_helper.ext.mongo.instrument_mongo(*, metric_target=True,
-  tracer_provider=None, meter_provider=None)` traces pymongo 4.13-4.20, the
+  tracer_provider=None, meter_provider=None)` traces pymongo 4.17-4.20, the
   sync and the asyncio client, without contrib.
   - One CLIENT span per API call, retries included, under scope
     `StaffOps.OtelHelper.Mongo`. Each caller-driven `getMore` is its own span
@@ -4179,7 +4179,7 @@ Behavior changes, with migration notes:
     first), else the qualified class name. The text goes to one ERROR record
     exported under the package scope.
   - `db.client.operation.duration` with the operation span as exemplar.
-  - Not part of `[all]`; pymongo outside 4.13-4.20 is not patched (one
+  - Not part of `[all]`; pymongo outside 4.17-4.20 is not patched (one
     diagnostics line). Core: records on `staffops_otel_helper.failure.mongo`
     are exported as `StaffOps.OtelHelper.Mongo`, over OTLP and in the stdout
     fallback's `logger` field.

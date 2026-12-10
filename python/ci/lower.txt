@@ -26,7 +26,7 @@ idna==3.7
 # Test-only dev dependency (pyproject [dev]), oldest allowed:
 sqlalchemy==2.0.31
 # [mongo] extra floor (specs/mongodb-instrumentation MT5): installed on every leg through ci/test-drivers.txt.
-pymongo==4.13.0
+pymongo==4.17.0
 # Test-only (A26, 2026-11-03): redis-py floor of the [dev] range.
 redis==5.0.0
 # Test-only (A27, 2026-11-03): botocore floor of the [dev] range.

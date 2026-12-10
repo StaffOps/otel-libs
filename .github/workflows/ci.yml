@@ -367,6 +367,8 @@ jobs:
       # the coverage gate; this loop runs on the latest legs only, without coverage.
       - name: MongoDB extra on every supported pymongo minor (newest patches)
         if: matrix.deps == 'latest'
+        # Eight minors x (two test files + the mongo parity cases); bounds a hung server or driver.
+        timeout-minutes: 30
         env:
           PARITY_COVERAGE_DATA: ''
         run: |

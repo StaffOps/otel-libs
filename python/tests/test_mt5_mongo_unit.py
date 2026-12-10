@@ -79,8 +79,13 @@ def test_extra_range_matches_the_ci_files_and_the_gate():
     got = [tuple(int(p) for p in m.split("==")[1].split(".")[:2]) for m in minors]
     want = [(4, m) for m in range(low[1], cap[1])]
     assert got == want, "one newest patch per supported minor"
-    meta = [r for r in requires("staffops-otel-helper") if r.startswith("pymongo")]
-    assert meta and all('extra == "mongo"' in r for r in meta)
+    # Installed metadata normalizes the specifier order and the marker quotes (MT5 CI, 2026-12-10): parse it.
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+
+    meta = [Requirement(r) for r in requires("staffops-otel-helper") if r.startswith("pymongo")]
+    assert len(meta) == 1 and meta[0].specifier == SpecifierSet(f">={low[0]}.{low[1]},<{cap[0]}.{cap[1]}")
+    assert meta[0].marker.evaluate({"extra": "mongo"}) and not meta[0].marker.evaluate({"extra": "all"})
 
 
 # ── pure rules ────────────────────────────────────────────────────────────
@@ -129,7 +134,9 @@ def test_request_types_and_bulk_names():
                  ([UpdateOne({}, {"$set": {"n": 1}}), UpdateMany({}, {"$set": {"n": 2}})], "bulkWrite"),
                  ([UpdateOne({}, {"$set": {"n": 1}}), ReplaceOne({}, {"n": 2})], "bulkWrite"),
                  ([UpdateMany({}, [{"$set": {"n": 1}}]), UpdateMany({}, {"$set": {"n": 2}})], "update"),
-                 ([DeleteOne({}), DeleteMany({})], "delete"),
+                 ([DeleteOne({}), DeleteOne({})], "delete"),
+                 ([DeleteMany({}), DeleteMany({})], "delete"),
+                 ([DeleteOne({}), DeleteMany({})], "bulkWrite"),  # two of the six types, as UpdateOne + UpdateMany
                  ([InsertOne({}), DeleteOne({})], "bulkWrite")]
         from pymongo.synchronous.bulk import _Bulk
 
@@ -159,6 +166,9 @@ def test_failure_codes_in_the_mg_d5_order():
     assert F(errors.OperationFailure("x", 0), errors) == (None, "pymongo.errors.OperationFailure")
     assert F(errors.AutoReconnect("x"), errors) == (None, "pymongo.errors.AutoReconnect")
     assert F(errors.ServerSelectionTimeoutError("x"), errors) == (None, "pymongo.errors.ServerSelectionTimeoutError")
+    # NotPrimaryError: an AutoReconnect whose details are the server reply (MT5 review, item 5; Go: mongo.ErrorCodes)
+    assert F(errors.NotPrimaryError("not primary", {"ok": 0, "code": 10107, "errmsg": "not primary"}), errors) == \
+        ("10107", "10107")
     bwe = errors.BulkWriteError({"writeErrors": [{"index": 2, "code": 121}, {"index": 0, "code": 11000}],
                                  "writeConcernErrors": [{"code": 64}]})
     assert F(bwe, errors) == ("11000", "11000")
@@ -215,7 +225,7 @@ def _originals():
             _Bulk.__dict__["execute"], Collection.__dict__["insert_many"])
 
 
-@pytest.mark.parametrize("version", [(4, 12, 1), (4, 21, 0), (5, 0, 0), None])
+@pytest.mark.parametrize("version", [(4, 16, 0), (4, 12, 1), (4, 21, 0), (5, 0, 0), None])
 def test_version_gate(monkeypatch, caplog, version):
     """MG-D3: outside the tested minors one diagnostics line, nothing patched, the application unaffected."""
     before = _originals()
@@ -224,7 +234,7 @@ def test_version_gate(monkeypatch, caplog, version):
         assert mongo.instrument_mongo() is False
         assert mongo.instrument_mongo() is False
     lines = [r.getMessage() for r in caplog.records if r.name == "staffops_otel_helper.ext.mongo"]
-    assert len(lines) == 1 and "outside the tested versions 4.13 to 4.20.x" in lines[0]
+    assert len(lines) == 1 and "outside the tested versions 4.17 to 4.20.x" in lines[0]
     assert _originals() == before and mongo._settings[0] is None
 
 
@@ -305,6 +315,7 @@ def test_server_selection_failure_has_the_reduced_shape(tel):
     assert record.attributes["db.system.name"] == "mongodb" and "db.response.status_code" not in record.attributes
     assert record.body and record.attributes["exception.stacktrace"].startswith("Traceback")
     assert tel.record_scopes() == [(SCOPE, _scope.version() or None)]
+    assert [r.instrumentation_scope.schema_url for r in tel.logs.get_finished_logs()] == [_scope.SCHEMA_URL]
     if not tel.sampled:
         assert tel.mongo_spans() == [] and not point.exemplars
         return
@@ -438,7 +449,9 @@ class _Client:
 
     def __init__(self):
         self._resolve_srv_info = {"is_srv": False, "seeds": {("db.example.com", 27017)}}
-        self._event_listeners = type("L", (), {"event_listeners": [mongo._listener[0]]})()
+        listener = mongo._listener[0]
+        # pymongo 4.17-4.20: _EventListeners.event_listeners is a method (monitoring.py:1494 / :1476), not a property.
+        self._event_listeners = type("L", (), {"event_listeners": lambda _self: [listener]})()
 
 
 class _Event:
@@ -580,3 +593,113 @@ def test_uninstrumented_wrappers_pass_through():
     assert wrapped(_Client(), None, None, None, "find") == "plain"
     assert mongo._wrap_bulk(lambda self: "plain", mongo._client_bulk)(object()) == "plain"
     mongo._on_started(_Event("find"))  # no settings: ignored
+
+
+# ── MT5 review (2026-12-10) ───────────────────────────────────────────────
+
+def test_record_text_holds_server_messages_only():
+    """Item 2: no ", full error:" details, no bulk ``op`` document or ``errInfo`` in the record text."""
+    secret = "doc-" + "value-7"
+    failure = errors.OperationFailure("E11000 duplicate key", 11000,
+                                      {"ok": 0, "code": 11000, "errmsg": "E11000 dup", "keyValue": {"k": secret}})
+    assert mongo.record_message(failure, errors) == "E11000 dup"
+    assert mongo.record_message(errors.OperationFailure("plain"), errors) == "plain"
+    bulk = errors.BulkWriteError({"writeErrors": [{"index": 1, "code": 121, "errmsg": "later", "op": {"x": secret}},
+                                                  {"index": 0, "code": 11000, "errmsg": "first",
+                                                   "op": {"_id": secret}, "errInfo": {"v": secret}}],
+                                  "writeConcernErrors": []})
+    assert mongo.record_message(bulk, errors) == "batch op errors occurred: first"
+    assert mongo.record_message(errors.BulkWriteError({"writeErrors": [], "writeConcernErrors": [{"errmsg": "wc"}]}),
+                                errors) == "batch op errors occurred: wc"
+    assert mongo.record_message(errors.BulkWriteError({}), errors) == "batch op errors occurred"
+    inner = errors.NotPrimaryError("not primary", {"errmsg": "not primary", "code": 10107, "x": secret})
+    client_bulk = errors.ClientBulkWriteException({"writeErrors": [], "writeConcernErrors": [], "error": inner}, False)
+    assert mongo.record_message(client_bulk, errors) == "batch op errors occurred: not primary"
+    assert mongo.record_message(errors.ClientBulkWriteException({"error": {"errmsg": "boom"}}, False), errors) == \
+        "batch op errors occurred: boom"
+
+
+def test_bulk_record_has_no_document(sampled):
+    """Item 2 through the wrapper: body, exception.message and the stack carry no document value."""
+    secret = "doc-" + "value-8"
+    details = {"writeErrors": [{"index": 0, "code": 11000, "errmsg": "E11000 dup", "op": {"_id": secret}}],
+               "writeConcernErrors": [], "nInserted": 0, "nUpserted": 0, "nMatched": 0, "nModified": 0,
+               "nRemoved": 0, "upserted": []}
+
+    def call(self, func, session, bulk, operation):
+        raise errors.BulkWriteError(details)
+    _raises(lambda: mongo._wrap_retry(call)(_Client(), None, None, None, "insert"))
+    (record,) = sampled.records()
+    for text in (record.body, record.attributes["exception.message"], record.attributes["exception.stacktrace"]):
+        assert secret not in text and "'op'" not in text
+    assert record.body == "batch op errors occurred: E11000 dup"
+    assert record.attributes["exception.stacktrace"].rstrip().endswith("batch op errors occurred: E11000 dup")
+
+
+def test_commit_labelled_abort_is_still_a_commit(sampled):
+    """Item 3: pymongo 4.13 / 4.14 passed the label _Op.ABORT for commit too (client_session.py:858); the command
+    name comes from _finish_transaction_with_retry whatever the label, so a commit that fails before sending is
+    ERROR and recorded (the label shape is kept in the test although the floor is now 4.17)."""
+    from pymongo.operations import _Op
+
+    def retry_internal(self, func, session, bulk, operation, **kwargs):
+        raise errors.ServerSelectionTimeoutError("no server")
+    wrapped = mongo._wrap_retry(retry_internal)
+
+    class Session:
+        def _finish_transaction_with_retry(self, command_name):
+            return wrapped(_Client(), None, self, None, retryable=True, operation=_Op.ABORT)
+    finish = mongo._wrap_finish(Session._finish_transaction_with_retry)
+    assert isinstance(_raises(lambda: finish(Session(), "commitTransaction")), errors.ServerSelectionTimeoutError)
+    assert isinstance(_raises(lambda: finish(Session(), command_name="abortTransaction")), errors.PyMongoError)
+    commit, abort = sampled.mongo_spans()
+    assert commit.name == "commitTransaction db.example.com" and commit.status.status_code.name == "ERROR"
+    assert commit.attributes["error.type"] == "pymongo.errors.ServerSelectionTimeoutError"
+    assert abort.name == "abortTransaction db.example.com" and abort.status.status_code.name == "UNSET"
+    assert len(sampled.records()) == 1
+
+    async def run():
+        async def retry_async(self, func, session, bulk, operation, **kwargs):
+            raise errors.ServerSelectionTimeoutError("no server")
+        inner = mongo._wrap_retry_async(retry_async)
+
+        class AsyncSession:
+            async def _finish_transaction_with_retry(self, command_name):
+                return await inner(_Client(), None, self, None, retryable=True, operation=_Op.ABORT)
+        await mongo._wrap_finish_async(AsyncSession._finish_transaction_with_retry)(AsyncSession(), "commitTransaction")
+    assert isinstance(_raises(lambda: asyncio.run(run())), errors.ServerSelectionTimeoutError)
+    assert sampled.mongo_spans()[-1].name == "commitTransaction db.example.com"
+
+
+def test_a_context_copied_from_an_ended_call_starts_its_own_span(sampled):
+    """Item 7: a task created during a call copies the context, _ACTIVE included; once the call ended, its own
+    calls get spans and its command events touch no ended span."""
+    import contextvars
+
+    copies = []
+
+    def first(self, func, session, bulk, operation):
+        copies.append(contextvars.copy_context())
+        return 1
+    mongo._wrap_retry(first)(_Client(), None, None, None, "find")
+
+    def second(self, func, session, bulk, operation):
+        mongo._on_started(_Event("count", command={"count": "items"}))
+        return 2
+    assert copies[0].run(lambda: mongo._wrap_retry(second)(_Client(), None, None, None, "count")) == 2
+    copies[0].run(lambda: mongo._on_started(_Event("find", command={"find": "late"})))
+    names = [s.name for s in sampled.mongo_spans()]
+    assert names == ["find db.example.com", "count items"]
+
+
+def test_sensitive_stack_has_no_source_lines(sampled):
+    """Item 9: a sensitive command written inline: its arguments never reach the stack."""
+    def call(self, func, session, bulk, operation):
+        mongo._on_started(_Event("createUser", command={}))
+        raise errors.OperationFailure("bad", 2, {"errmsg": "bad", "code": 2, "pwd": "inline-literal-9"})  # noqa: E501
+    _raises(lambda: mongo._wrap_retry(call)(_Client(), None, None, None, "createUser"))
+    (record,) = sampled.records()
+    stack = record.attributes["exception.stacktrace"]
+    assert "inline-literal-9" not in stack and record.body == "" and record.attributes["exception.message"] == ""
+    assert stack.startswith("Traceback") and '  File "' in stack
+    assert not any(line.startswith("    ") for line in stack.splitlines())

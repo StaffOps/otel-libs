@@ -45,7 +45,6 @@ from staffops_otel_helper import _scope
 from staffops_otel_helper._diag import warn_contained, warn_once_per_process
 from staffops_otel_helper._failure import (
     _qualified,
-    db_exception_attributes,
     db_stacktrace,
     emit_exception_record,
     error_type,
@@ -64,9 +63,11 @@ METRIC_NAME = "db.client.operation.duration"
 BUCKETS = (0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0)
 #: The span event of a failed attempt that was retried (owner Q16 and Q19, design MG-D2).
 ATTEMPT_EVENT = "otelhelper.db.attempt_failed"
-#: Tested pymongo minor versions, inclusive: 4.13 is the first with the asyncio API out of beta
-#: (4.12 ``AsyncMongoClient`` docstring: "currently in beta"); 4.20 the newest on 2026-12-10.
-SUPPORTED = ((4, 13), (4, 20))
+#: Tested pymongo minor versions, inclusive. 4.17 is the first where every command-sending collection and
+#: database method runs through ``_retry_internal`` (4.16.0 still checks out a connection directly in
+#: ``Collection._create``, ``create_indexes``, ``drop_indexes``, ``rename``, ``Database.command``,
+#: ``drop_collection``, ``MongoClient.drop_database``: no span there; MT5 CI, 2026-12-10); 4.20 the newest.
+SUPPORTED = ((4, 17), (4, 20))
 _SYSTEM = "mongodb"
 _DEFAULT_PORT = 27017
 _MAX_ENDPOINTS = 5
@@ -99,6 +100,10 @@ _ACTIVE: contextvars.ContextVar = contextvars.ContextVar("staffops_otel_helper_m
 #: Set by the public insert_many wrappers for the bulk patch point (owner Q20).
 _INSERT_MANY: contextvars.ContextVar = contextvars.ContextVar("staffops_otel_helper_mongo_insert_many",
                                                               default=False)
+#: The command a ``_finish_transaction_with_retry`` call sends (``commitTransaction`` / ``abortTransaction``):
+#: pymongo 4.13 and 4.14 passed the label ``_Op.ABORT`` for both (``client_session.py:858``); kept from 4.17 on,
+#: so the name never depends on the label (MT5 review 2026-12-10).
+_FINISH: contextvars.ContextVar = contextvars.ContextVar("staffops_otel_helper_mongo_finish", default=None)
 
 _lock = threading.Lock()
 _settings: list = [None]  # the active _Settings; None: not instrumented (patches inert)
@@ -292,8 +297,10 @@ def failure_info(exc: BaseException, errors: Any) -> tuple[str | None, str]:
         return None, error_type(exc)
     if isinstance(failure, type) and isinstance(exc, failure):
         code = _positive_code(getattr(exc, "code", None))
-        if code is not None:
-            return code, code
+    else:  # NotPrimaryError (an AutoReconnect) keeps the server reply in details: its code, as Go's mongo.ErrorCodes
+        code = _positive_code(_get(details, "code"))
+    if code is not None:
+        return code, code
     return None, error_type(exc)
 
 
@@ -373,7 +380,7 @@ class _Operation:
 
     __slots__ = ("settings", "span", "start_ns", "label", "op_name", "namespace", "collection", "batch",
                  "address", "port", "sensitive", "fixed", "bulk", "named", "pending", "txn", "cursor_id",
-                 "peer")
+                 "peer", "done")
 
     def __init__(self, settings: _Settings, client: Any, label: str | None) -> None:
         self.settings = settings
@@ -390,6 +397,7 @@ class _Operation:
         self.peer: dict = {}
         self.span = None
         self.start_ns = 0
+        self.done = False  # ended: a context copied from the call (a task it created) must not see it as active
 
     def name(self) -> str:
         """semconv v1.45 span name: {op} {collection} -> {op} {namespace} -> {op} {server.address[:port]} -> {op}."""
@@ -506,9 +514,15 @@ class _Operation:
 
 # ── the command listener ──────────────────────────────────────────────────
 
+def _active() -> _Operation | None:
+    """The operation the current call belongs to; an ended one (a copied context, MT5 review 2026-12-10) is none."""
+    operation = _ACTIVE.get()
+    return None if operation is None or operation.done else operation
+
+
 def _relevant(event: Any) -> tuple[_Operation, str, str] | None:
     """The active operation and the command name, or None: no helper operation, or a command it ignores."""
-    operation = _ACTIVE.get()
+    operation = _active()
     if operation is None or _settings[0] is None:
         return None
     name = getattr(event, "command_name", None)
@@ -579,7 +593,8 @@ def _check_listener(client: Any) -> None:
     if state.get("_staffops_mongo_listener") is not None:
         return
     try:
-        present = listener in client._event_listeners.event_listeners
+        listeners = client._event_listeners.event_listeners  # a method in pymongo 4.13-4.20 (monitoring.py)
+        present = listener in (listeners() if callable(listeners) else listeners)
     except Exception:  # noqa: BLE001 - an unknown client layout: not reported
         present = True
     state["_staffops_mongo_listener"] = present
@@ -596,11 +611,12 @@ def _check_listener(client: Any) -> None:
 def _start(client: Any, label: Any, bulk: dict | None = None) -> _Operation | None:
     """A new operation span, or None (not instrumented, inside another helper operation, a helper failure)."""
     settings = _settings[0]
-    if settings is None or _ACTIVE.get() is not None:
+    if settings is None or _active() is not None:
         return None
     try:
         _check_listener(client)
-        operation = _Operation(settings, client, _label_text(label))
+        finish = _FINISH.get() if bulk is None else None
+        operation = _Operation(settings, client, finish if isinstance(finish, str) and finish else _label_text(label))
         if bulk is not None:
             operation.op_name, operation.namespace, operation.collection = bulk["name"], bulk["db"], bulk["coll"]
             operation.batch = bulk["batch"]
@@ -621,15 +637,80 @@ def _current(operation: _Operation) -> Any:
                           set_status_on_exception=False)
 
 
+_FULL_ERROR = ", full error: "
+_BULK_TEXT = "batch op errors occurred"
+
+
+def _server_text(entries: Any, order: str) -> str | None:
+    """The ``errmsg`` of the entry with the lowest request index (list or index-keyed mapping)."""
+    if isinstance(entries, Mapping):
+        try:
+            entries = [entries[k] for k in sorted(entries)]
+        except Exception:  # noqa: BLE001
+            entries = list(entries.values())
+    elif isinstance(entries, (list, tuple)):
+        try:
+            entries = sorted(entries, key=lambda e: _get(e, order) if isinstance(_get(e, order), int) else 0)
+        except Exception:  # noqa: BLE001
+            entries = list(entries)
+    else:
+        return None
+    for entry in entries:
+        text = _get(entry, "errmsg")
+        return text if isinstance(text, str) else None
+    return None
+
+
+def record_message(exc: BaseException, errors: Any, depth: int = 0) -> str:
+    """The record text of a pymongo error: server messages only, never a document (MT5 review 2026-12-10).
+
+    ``str()`` of an ``OperationFailure`` appends ``, full error: {details}``, and the details of a bulk error
+    hold each failed request (``op``: the inserted document, the update) and ``errInfo``. So: a reply's
+    ``errmsg``; for a bulk error ``batch op errors occurred: `` and the ``errmsg`` of the lowest-index write
+    error, else of the first write-concern error, else the client bulk's ``error``; otherwise the text before
+    ``, full error:``. Go's ``BulkWriteException.Error()`` also lists server messages only.
+    """
+    details = getattr(exc, "details", None)
+    bulk_types = tuple(t for t in (getattr(errors, "BulkWriteError", None),
+                                   getattr(errors, "ClientBulkWriteException", None)) if isinstance(t, type))
+    if bulk_types and isinstance(exc, bulk_types):
+        client = getattr(errors, "ClientBulkWriteException", None)
+        order = "idx" if isinstance(client, type) and isinstance(exc, client) else "index"
+        text = _server_text(_get(details, "writeErrors"), order) or _server_text(_get(details, "writeConcernErrors"), "")
+        if text is None and order == "idx":
+            inner = _get(details, "error")
+            if isinstance(inner, BaseException) and depth < 4:
+                text = record_message(inner, errors, depth + 1)
+            elif isinstance(_get(inner, "errmsg"), str):
+                text = _get(inner, "errmsg")
+        return f"{_BULK_TEXT}: {text}" if text else _BULK_TEXT
+    text = _get(details, "errmsg")
+    if isinstance(text, str) and text:
+        return text
+    try:
+        text = str(exc)
+    except Exception:  # noqa: BLE001 - a raising __str__
+        return f"[unprintable {type(exc).__name__}]"
+    return text.split(_FULL_ERROR, 1)[0]
+
+
+def _without_source(stack: str) -> str:
+    """A formatted stack without its source lines (indented four spaces) and carets: a sensitive command's
+    arguments can be written inline in the calling line (MT5 review 2026-12-10)."""
+    return "\n".join(line for line in stack.splitlines() if not line.startswith("    "))
+
+
 def _emit_record(operation: _Operation, exc: BaseException, failure: dict) -> None:
     """One ERROR record in the span's context (ADR-014, MG5); a sensitive command records no text (MG3)."""
     type_value = error_type(exc)
     if operation.sensitive:
         message = ""
         attributes = {"exception.type": type_value, "exception.message": "",
-                      "exception.stacktrace": db_stacktrace(exc, text=False)}
+                      "exception.stacktrace": _without_source(db_stacktrace(exc, text=False))}
     else:
-        message, attributes = db_exception_attributes(exc, type_value)
+        message = record_message(exc, operation.settings.errors)
+        attributes = {"exception.type": type_value, "exception.message": message,
+                      "exception.stacktrace": db_stacktrace(exc, clean=lambda _text: message)}
     attributes["db.system.name"] = _SYSTEM
     attributes.update(failure)
     emit_exception_record(operation.span, message, attributes, logger=_record_log)
@@ -637,6 +718,7 @@ def _emit_record(operation: _Operation, exc: BaseException, failure: dict) -> No
 
 def _end(operation: _Operation, token: Any, exc: BaseException | None) -> None:
     """End the span with the outcome of ``exc`` (MG-D5), write the record and the point (MG-D6). Never raises."""
+    operation.done = True
     try:
         _ACTIVE.reset(token)
     except Exception:  # noqa: BLE001 - a token of another context: the variable is left as it is
@@ -744,7 +826,7 @@ def _client_bulk(bulk: Any) -> tuple[Any, dict] | None:
 
 
 def _bulk_operation(bulk: Any, facts: Any) -> _Operation | None:
-    if _settings[0] is None or _ACTIVE.get() is not None:
+    if _settings[0] is None or _active() is not None:
         return None
     try:
         found = facts(bulk)
@@ -800,6 +882,28 @@ def _wrap_insert_many_async(original: Any) -> Any:
     return insert_many
 
 
+def _wrap_finish(original: Any) -> Any:
+    @functools.wraps(original)
+    def _finish_transaction_with_retry(self: Any, *args: Any, **kwargs: Any) -> Any:
+        token = _FINISH.set(kwargs.get("command_name", args[0] if args else None))
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            _FINISH.reset(token)
+    return _finish_transaction_with_retry
+
+
+def _wrap_finish_async(original: Any) -> Any:
+    @functools.wraps(original)
+    async def _finish_transaction_with_retry(self: Any, *args: Any, **kwargs: Any) -> Any:
+        token = _FINISH.set(kwargs.get("command_name", args[0] if args else None))
+        try:
+            return await original(self, *args, **kwargs)
+        finally:
+            _FINISH.reset(token)
+    return _finish_transaction_with_retry
+
+
 #: (module, class, attribute, asynchronous, wrapper factory)
 _TARGETS = (
     ("pymongo.synchronous.mongo_client", "MongoClient", "_retry_internal", False, _wrap_retry),
@@ -811,7 +915,15 @@ _TARGETS = (
      lambda o: _wrap_bulk_async(o, _client_bulk)),
     ("pymongo.synchronous.collection", "Collection", "insert_many", False, _wrap_insert_many),
     ("pymongo.asynchronous.collection", "AsyncCollection", "insert_many", True, _wrap_insert_many_async),
+    ("pymongo.synchronous.client_session", "ClientSession", "_finish_transaction_with_retry", False, _wrap_finish),
+    ("pymongo.asynchronous.client_session", "AsyncClientSession", "_finish_transaction_with_retry", True,
+     _wrap_finish_async),
 )
+
+
+#: The leading parameters the wrappers read by position, checked at patch time.
+_SIGNATURES = {"_retry_internal": ["self", "func", "session", "bulk", "operation"],
+               "_finish_transaction_with_retry": ["self", "command_name"]}
 
 
 def _resolve_targets() -> list:
@@ -826,10 +938,9 @@ def _resolve_targets() -> list:
         original = _patched.get((cls, attribute), original)
         if not callable(original) or inspect.iscoroutinefunction(original) is not asynchronous:
             raise LookupError(f"{class_name}.{attribute}")
-        if attribute == "_retry_internal":
-            names = list(inspect.signature(original).parameters)[:5]
-            if names != ["self", "func", "session", "bulk", "operation"]:
-                raise LookupError(f"{class_name}.{attribute} signature")
+        expected = _SIGNATURES.get(attribute)
+        if expected is not None and list(inspect.signature(original).parameters)[:len(expected)] != expected:
+            raise LookupError(f"{class_name}.{attribute} signature")
         found.append((cls, attribute, original, factory))
     return found
 

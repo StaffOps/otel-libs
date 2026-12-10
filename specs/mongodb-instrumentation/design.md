@@ -773,6 +773,32 @@ link: rejected where a link is possible (a link is navigable in Tempo).
   added (Go has `WithTracerProvider` / `WithMeterProvider`). (h) Exhaust cursors read later batches without a
   command: such a batch is a `getMore` span without the command facts (recorded). (i) GridFS (`gridfs`
   4.20.2) calls only collection methods: one span per inner operation, through the patched paths.
+  *Corrected 2026-12-10 (MT5 review):* (h) was wrong. Later exhaust batches are read over the pinned
+  connection: pymongo 4.13 to 4.20.0 do it in `_run_operation`'s `if operation.conn_mgr:` branch, outside
+  `_retry_internal`, so those batches have **no span**; from 4.20.1 `_run_operation` passes `conn_mgr` to
+  `_retryable_read` (no `conn_mgr` branch left), so each batch is a `getMore` span with the command facts
+  (pymongo publishes a started event for a `moreToCome` read too: 4.13.0 `server.py:186-200`, 4.20.2
+  `command_runner.py:166-176`); recorded, tested per version. (j) pymongo 4.13 and 4.14 call
+  `_retry_internal(…, operation=_Op.ABORT)` for commit and abort alike (4.13.0 `client_session.py:858`), so
+  `ClientSession._finish_transaction_with_retry(self, command_name)` (sync and async, same signature in 4.13–4.20)
+  is wrapped to name the span; only an abort is treated as swallowed. (k) Record text: server messages only
+  (`errmsg`; bulk errors `batch op errors occurred: ` + the lowest-index write error's, else the write-concern
+  error's), never `str(exc)`, whose `, full error: {details}` carries documents (`op`, `errInfo`); the stack's
+  message line is that text, and a sensitive command's stack has no source lines. (l) `NotPrimaryError` (an
+  `AutoReconnect`) keeps the server reply in `details`: its code is `db.response.status_code`, as Go's
+  `mongo.ErrorCodes`. (m) The listener is process-wide: commands pymongo's internal clients send inside an
+  application call (client-side encryption: key vault, mongocryptd) count as that call's commands (recorded gap).
+  (n) An operation is marked done when it ends: a context copied during the call (a task it created) neither
+  suppresses later spans nor receives command facts. (o) `_EventListeners.event_listeners` is a method in
+  4.13–4.20 (`monitoring.py:1494` / `:1476`): the listener check calls it. (p) **Floor raised to 4.17** (MT5 CI
+  on pymongo 4.13.0, 2026-12-10: `create_collection` gave only the `listCollections` span and `db.command` none):
+  up to 4.16.0, `Collection._create`, `create_indexes`, `drop_indexes`, the search-index methods, `rename`,
+  `Database.command` / `cursor_command`, `drop_collection` and `MongoClient.drop_database` check out a
+  connection directly (`_conn_for_writes` / `_conn_for_reads`; 4.16.0 `collection.py:656,2240,2490,3120`,
+  `database.py:934,1022,1250`, `mongo_client.py:2431`), outside `_retry_internal`, so those calls had no span;
+  4.17.0 routes all of them through it (no such call left outside `mongo_client.py`'s own retry, cleanup and
+  bulk paths). The range of (a) is therefore minors 4.17–4.20 (`pymongo>=4.17,<4.21`); the commit / abort label
+  of (j) no longer occurs in the range, and the wrapper stays so the name never depends on the label.
 - **Node.js — patches on the driver, contrib not used (accepted, Q18; r4.2
   adds points 3 and 4, accepted by the owner 2026-12-07, and the `insertMany`
   flag, accepted with Q20 the same day).** The helper's own `InstrumentationBase` (official

@@ -1206,7 +1206,7 @@ call `PyMySQLInstrumentor().uninstrument()` (`MySQLClientInstrumentor`,
 
 ### MongoDB
 
-The `[mongo]` extra installs pymongo (4.13 to 4.20); it is not in `[all]`, and
+The `[mongo]` extra installs pymongo (4.17 to 4.20); it is not in `[all]`, and
 `OTEL_HELPER_EXTRA_INSTRUMENTATION` has no `MONGO` entry. Instrument once,
 after the setup and before the first client:
 
@@ -1269,12 +1269,16 @@ an `exception` event with `exception.type` only; the message and the stack go to
 one ERROR record in the span's context, written once, sampled or not, on the
 logger `staffops_otel_helper.failure.mongo` with `db.system.name`,
 `db.response.status_code` and `error.type`; exported through OTLP under the
-scope `StaffOps.OtelHelper.Mongo` with the helper's version, and on the stdout
+scope `StaffOps.OtelHelper.Mongo` with the helper's version and schema URL 1.45.0, and on the stdout
 fallback with `"logger": "StaffOps.OtelHelper.Mongo"`. A sensitive command
 (`authenticate`, `saslStart`, `saslContinue`, `getnonce`, `createUser`,
 `updateUser`, `copydb*`, a `hello` with `speculativeAuthenticate`) records an
-empty body and message and a stack without text. A duplicate-key message quotes
-the key: it is in the record, never on the span.
+empty body and message and a stack without text or source lines. The record text
+is the server's message only (`errmsg`; for a bulk error `batch op errors occurred: `
+and the message of the lowest-index write error, else of the write-concern
+error), never pymongo's `, full error: {…}` suffix, a failed request's document
+(`op`) or `errInfo`; the stack's message line is the same text. A duplicate-key
+message quotes the key: it is in the record, never on the span.
 
 Not failures: the caller's cancellation (`asyncio.CancelledError`, and on the
 sync client `KeyboardInterrupt` / `SystemExit`): span Unset, no record, a point
@@ -1315,8 +1319,21 @@ never `network.peer.*`, cursor ids or the legacy `db.system`. Scope
   `create`). Iterating a cursor (`list(cursor)` included) is one `getMore` span
   per batch; an idle change stream has about one `getMore` span per await
   period (`max_await_time_ms`).
-- Exhaust cursors (`CursorType.EXHAUST`) read later batches without sending a
-  command: each such batch is a `getMore` span without the command facts.
+- Exhaust cursors (`CursorType.EXHAUST`) read their later batches over the
+  pinned connection. pymongo 4.17 to 4.20.0 does that outside the patched path:
+  those batches have **no span** (only the `find`). From 4.20.1 they pass through
+  it: each batch is a `getMore {collection}` span with the cursor id (corrected
+  2026-12-10, MT5 review).
+- One listener serves every client of the process, so commands pymongo sends
+  through its own internal clients (client-side field level encryption: the key
+  vault `find`, mongocryptd) inside an application call are counted as that
+  call's commands: they can name an operation that sent no command of its own
+  and give its `network.peer.*` (recorded gap, MT5 review 2026-12-10).
+- Commit and abort are named from the session call, not from pymongo's internal
+  label (4.13 and 4.14 labelled both `abortTransaction`).
+- pymongo before 4.17 sends `create`, `createIndexes`, `dropIndexes`,
+  `renameCollection`, `drop`, `dropDatabase` and `db.command(...)` outside the
+  patched path (no span), which is why 4.17 is the floor.
 - GridFS goes through the patched paths: one span per inner operation.
 - Libraries that call pymongo go through the same paths and are traced; code
   that patches the same private functions after the helper may hide its spans.

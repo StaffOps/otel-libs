@@ -294,23 +294,34 @@ def test_command_error_client_error_and_deadline(env):
     env.fail(["find"], closeConnection=True)
     mongo.instrument_mongo(tracer_provider=tel.tracer_provider, meter_provider=tel.meter_provider)
     assert isinstance(_run(lambda: coll.find_one({"_id": 1})), errors.AutoReconnect)
+    client.close()
     mongo._uninstrument()
     env.fail(["find"], blockConnection=True, blockTimeMS=1000)
     mongo.instrument_mongo(tracer_provider=tel.tracer_provider, meter_provider=tel.meter_provider)
+    # A fresh client, as parity case mongo.client_error_deadline: after the closed connection above, the old
+    # client's deadline could fire while reconnecting, before any command (MT5 CI, 2026-12-10).
+    fresh = env.client(retryReads=False)
 
     def deadline():
         with pymongo.timeout(0.3):
-            coll.find_one({"_id": 1})
+            fresh[DB]["items"].find_one({"_id": 1})
     assert isinstance(_run(deadline), errors.PyMongoError)
-    client.close()
+    fresh.close()
     first, second, third = tel.mongo_spans()
     _failed(first, "2")
+    assert first.attributes["db.namespace"] == DB
     assert second.attributes["error.type"].startswith("pymongo.errors.") and \
         "db.response.status_code" not in second.attributes
-    assert third.attributes["db.namespace"] == DB and third.status.status_code.name == "ERROR"
+    assert third.status.status_code.name == "ERROR"
     code = third.attributes.get("db.response.status_code")
     assert (code == "50" == third.attributes["error.type"]) or \
         (code is None and third.attributes["error.type"].startswith("pymongo.errors."))
+    # MG-D2: the command started -> the namespace; a deadline before any command -> the reduced shape.
+    if "db.namespace" in third.attributes:
+        assert third.attributes["db.namespace"] == DB and third.name == "find items"
+    else:
+        address = mongo.configured_address(fresh)[0]
+        assert code is None and third.name == f"find {address}" and "network.peer.address" not in third.attributes
     assert len(tel.records()) == 3
 
 
@@ -416,3 +427,44 @@ def test_client_created_before_instrument(env, caplog):
     (span,) = tel.mongo_spans()
     assert span.name.startswith("find ") and "db.namespace" not in span.attributes
     assert any("created before instrument_mongo()" in r.getMessage() for r in caplog.records)
+
+
+# ── MT5 review (2026-12-10) ───────────────────────────────────────────────
+
+def test_records_carry_no_document(env):
+    """Item 2: a duplicate key in insert_many and a validation failure: no document value, no `op` or `errInfo`
+    in the body, exception.message or the stack (server messages only, as Go's BulkWriteException.Error())."""
+    env.admin[DB].create_collection("items2", validator={"$jsonSchema": {"required": ["x"]}})
+    env.seed(1)
+    tel = env.instrument()
+    client = env.client()
+    secret = "doc-" + "value-11"
+    payload = [{"_id": 2, "s": secret}, {"_id": 1, "s": secret}]
+    assert isinstance(_run(lambda: client[DB]["items"].insert_many(payload)), errors.BulkWriteError)
+    bad = {"_id": 9, "s": secret}
+    assert isinstance(_run(lambda: client[DB]["items2"].insert_one(bad)), errors.WriteError)
+    client.close()
+    records = tel.records()
+    assert len(records) == 2
+    for record in records:
+        for text in (record.body, record.attributes["exception.message"], record.attributes["exception.stacktrace"]):
+            assert secret not in text and "'op'" not in text and "errInfo" not in text and "full error" not in text
+    assert records[0].body.startswith("batch op errors occurred: E11000")
+
+
+def test_exhaust_cursor_batches_per_pymongo_version(env):
+    """Item 4: pymongo 4.17 to 4.20.0 read later exhaust batches over the pinned connection without
+    _retry_internal (mongo_client.py `if operation.conn_mgr:`), so they have no span; from 4.20.1 they pass
+    through _retryable_read and each batch is a getMore span (the command event is published for each)."""
+    env.seed(1, 2, 3, 4, 5)
+    tel = env.instrument()
+    client = env.client()
+    docs = list(client[DB]["items"].find({}, cursor_type=pymongo.CursorType.EXHAUST).sort("_id", 1).batch_size(2))
+    client.close()
+    assert len(docs) == 5
+    names = [s.name for s in tel.mongo_spans()]
+    assert names[0] == "find items"
+    if tuple(pymongo.version_tuple[:3]) >= (4, 20, 1):
+        assert len(names) >= 2 and set(names[1:]) == {"getMore items"}, names
+    else:
+        assert names == ["find items"], names

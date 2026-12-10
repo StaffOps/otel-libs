@@ -86,7 +86,7 @@ class HelperLogHandler(LoggingHandler):
         """A record of a package failure channel (``_scope.RECORD_LOGGERS``) goes out under the package scope.
 
         specs/mongodb-instrumentation MG-D9, owner Q14 (2026-12-07): the scope is the package's
-        (``StaffOps.OtelHelper.Mongo``) with the helper's version, not the logger name. A copy of the
+        (``StaffOps.OtelHelper.Mongo``) with the helper's version and schema URL 1.45.0, not the logger name. A copy of the
         record is translated, so other handlers see it unchanged; any failure of this path falls back
         to the upstream emit under the scope name without a version.
         """
@@ -96,10 +96,21 @@ class HelperLogHandler(LoggingHandler):
             return
         clone = copy.copy(record)
         clone.name = scope
+        # Upstream's recursion guard (a ContextVar in 0.63b0-0.67b1, opentelemetry-python#3858), kept on this path.
+        guard = getattr(self, "_is_emitting", None)
+        if guard is not None and guard.get():
+            return
+        token = guard.set(True) if guard is not None else None
+        failed = False
         try:
-            logger = self._logger_provider.get_logger(scope, _scope.version() or None)
+            logger = self._logger_provider.get_logger(scope, _scope.version() or None, schema_url=_scope.SCHEMA_URL)
             logger.emit(self._translate(clone))
         except Exception:  # noqa: BLE001 - private upstream members (0.63b0-0.67b1): the public path instead
+            failed = True
+        finally:
+            if token is not None:
+                guard.reset(token)
+        if failed:
             super().emit(clone)
 
 
