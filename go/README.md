@@ -843,6 +843,47 @@ is the database given at connect time; a later `USE other` is not reflected
 `postgresql.md` allows the database alone). The name goes on every span, on
 `db.client.operation.duration` and on the `db.sql.*` pool metrics.
 
+#### `ext/otelsql`: `server.address` and `server.port` (semconv-v1.45 B84, 2026-12-10)
+
+Spans and `db.client.operation.duration` points carry the configured
+endpoint, resolved once per `Open`, in this order:
+
+1. `otelsql.WithServerAddress(host, port)` (an empty host is ignored; a port
+   outside 1–65535 is not recorded). Use it for a pgx
+   `stdlib.RegisterConnConfig` key: `WithServerAddress(cfg.Host, int(cfg.Port))`;
+2. the DSN (standard library only, as for `db.namespace`):
+   - PostgreSQL URL: the host and port of the authority (userinfo split off
+     by `net/url`; libpq's percent-encoded socket host read too), with
+     `?host=` / `?port=` winning, as in pgx;
+   - PostgreSQL keyword form: `host=` and `port=` (`hostaddr=` is not read:
+     pgx v5.13 ignores it);
+   - go-sql-driver/mysql: `tcp(host[:port])` (IPv6 in brackets) and
+     `unix(/path/to/socket)`;
+3. for the PostgreSQL drivers, `PGHOST` / `PGPORT` for what the DSN leaves
+   out — not when it names a `service=` or `PGSERVICE` is set (the service
+   file decides);
+4. else neither attribute, and no diagnostics line.
+
+A TCP endpoint without a port gets the driver's default (`5432`, `3306`), as
+the Python, Node.js and .NET helpers record it (owner ruling 2026-12-10:
+SQL `server.port` is always written; semantic conventions v1.45 say a default
+port SHOULD NOT be set, `docs/db/database-spans.md` "Database server address").
+A PostgreSQL socket directory (`host=/var/run/postgresql`) becomes the socket's
+path, `/var/run/postgresql/.s.PGSQL.5432` (the directory cleaned as pgx joins
+it: `/tmp//` → `/tmp/.s.PGSQL.5432`), and a MySQL `unix(…)` address its path,
+both without `server.port` (as Node.js, B64). No attribute for a host list
+(`host=a,b`, `postgres://a:5432,b:5432/db`), a port that is not a number, a
+DSN the parse cannot read, another MySQL network (a registered dialer), a
+driver's implicit default address (`/orders`, no `PGHOST`), SQL Server,
+SQLite and other drivers. A host from steps 2–3 holding `@ , = ? # ; ( ) { } '`
+or whitespace is dropped, and so is every endpoint of a PostgreSQL URL whose
+password holds an unencoded `/`, `?` or `#` (`postgres://admin:12345/rest@db/x`:
+`net/url` would read `admin:12345` as host and port; detected by an `@` after
+the authority); a MySQL DSN is split at its last `@`, as the driver splits it.
+So userinfo, query parameters and the rest of the DSN never reach an
+attribute. The `db.sql.*` pool metrics do not carry the two
+keys (their series are unchanged).
+
 A failed operation (status ERROR, no description, as before):
 
 | Driver error | Span | `db.client.operation.duration` |

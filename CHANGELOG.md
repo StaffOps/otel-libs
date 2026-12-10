@@ -2952,6 +2952,29 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **Go `ext/otelsql` (task SM10 follow-up, 2026-12-10; semconv-v1.45
+  B84):** DB spans and `db.client.operation.duration` points carry
+  `server.address` and `server.port`: new option
+  `otelsql.WithServerAddress(host, port)`, else the host and port of a
+  PostgreSQL URL or keyword DSN (`host=` / `port=`; `?host=` / `?port=` win in
+  a URL; `hostaddr=` is not read) or a go-sql-driver/mysql `tcp(…)` /
+  `unix(…)` address, else `PGHOST` / `PGPORT` for the PostgreSQL drivers
+  (`PGSERVICE` skips them, as `service=` does). A TCP endpoint without a port
+  gets the default (5432, 3306), as the Python, Node.js and .NET helpers
+  (owner ruling 2026-12-10: SQL `server.port` is always written); a socket is
+  its path without `server.port`; nothing when unknown. Userinfo and query
+  values never reach an attribute; a PostgreSQL URL whose password holds an
+  unencoded `/`, `?` or `#` gives no endpoint. The `db.sql.*` pool metrics
+  are unchanged; the duration series gain two labels. A pgx
+  `stdlib.RegisterConnConfig` key is not a DSN: pass `WithServerAddress`.
+- **Python (B85):** a SERVER span whose `server.address` is `host:port`
+  (contrib ASGI, port other than 80) gets the host in `server.address` and
+  the port in `server.port` (int) when absent; `[::1]:8080` -> `::1`. Was
+  `10.244.73.169:8080`.
+- **Node.js `-sql` (B86):** the ADR-014 record of a failed pg query
+  (callback, config callback, promise) carries `exception.stacktrace`,
+  bounded as every record (A71), as Go, Python and .NET. pg connect records
+  and the mysql2 streaming form still have none.
 - **Demo (task SM10, 2026-12-10; specs/semconv-v1.45 B12):** the demo
   PRODUCER and CONSUMER spans carry `messaging.system.name=redis` (semconv
   v1.45). `messaging.system=redis` stays next to it by default and is dropped

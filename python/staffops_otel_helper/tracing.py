@@ -35,7 +35,7 @@ from staffops_otel_helper.config import (
 from staffops_otel_helper._exception_detail import HelperTracerProvider
 from staffops_otel_helper._scope_filter import build_matcher
 from staffops_otel_helper._url_redaction import UrlQueryRedactionProcessor
-from staffops_otel_helper.processors import DebugProcessor, GrpcSpanNameProcessor
+from staffops_otel_helper.processors import DebugProcessor, GrpcSpanNameProcessor, ServerAddressProcessor
 
 # HTTP paths whose server spans the helper drops unless TelemetryOptions.health_paths
 # replaces the list (R7, design D5) — same list as Go's DefaultHealthPaths.
@@ -196,6 +196,8 @@ def build_tracer_provider(resource: Resource, options: TelemetryOptions) -> Trac
     # contrib gRPC spans renamed to the semconv name (A30).
     provider.add_span_processor(UrlQueryRedactionProcessor())
     provider.add_span_processor(GrpcSpanNameProcessor())
+    # server.address of a SERVER span is the host only; the port goes to server.port (B85).
+    provider.add_span_processor(ServerAddressProcessor())
     try:
         exporters = options.resolved_exporters("traces")
         plan = options.otlp_export("traces")

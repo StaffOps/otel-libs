@@ -97,6 +97,30 @@ export function mysql2PendingError(): unknown {
   return held?.error;
 }
 
+/** The error object of the pg query being ended right now (set only around upstream's setStatus). */
+let pgHeld: { error: unknown } | undefined;
+
+/**
+ * The error object of the pg failure being recorded (the A36 record's body and
+ * stack), or undefined: instrumentation-pg records only a sanitized text, so
+ * the query seam (`pg-rows.ts`) keeps the object and `duration.ts` holds it
+ * while upstream's `setStatus(ERROR)` reaches the core.
+ */
+export function pgPendingError(): unknown {
+  return pgHeld?.error;
+}
+
+/** Runs `run` with `error` as the {@link pgPendingError}; the previous one after. */
+export function holdingPgError<T>(error: unknown, run: () => T): T {
+  const previous = pgHeld;
+  pgHeld = error === undefined || error === null ? undefined : { error };
+  try {
+    return run();
+  } finally {
+    pgHeld = previous;
+  }
+}
+
 /** The name in instrumentation-pg's sanitized text (no quote in it). */
 const PG_SANITIZED_NAME = /^PostgreSQL error of type '([^']*)' occurred \(code: [^()]*\)$/;
 

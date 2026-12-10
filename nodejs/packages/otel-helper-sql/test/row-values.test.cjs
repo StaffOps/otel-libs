@@ -231,6 +231,23 @@ test('pg: other errors are reported as before, next to a type parser that works'
   assert.match(wide.err, /undefined/);
 });
 
+test('pg: a failed query\'s record carries the stack of pg\'s error in every form; after a rejected row value, the stack without its text (SM10 follow-up)', async () => {
+  // instrumentation-pg records only a sanitized text: without the query seam's error object the record has no stack.
+  for (const [name, form] of pgForms) {
+    assert.deepEqual(await pgCall((c) => form(c, { text: 'FAILS' })), { err: 'server text', ...failed('22012', 'server text') }, name);
+    assert.equal(records[0]['exception.type'], 'DatabaseError', name);
+    assert.match(records[0]['exception.stacktrace'], /^\w+: server text\n {4}at /, name);
+  }
+  const types = rejecting((value) => new TypeError(`cannot convert ${value}`));
+  for (const [name, form] of pgForms) {
+    assert.deepEqual(await pgCall((c) => form(c, { text: 'LATER', types })), { err: `cannot convert ${SECRET}`, ...failed('_OTHER', ROW_VALUE_MESSAGE) }, name);
+    const stack = records[0]['exception.stacktrace'];
+    assert.ok(typeof stack === 'string' && stack.startsWith(`TypeError: ${ROW_VALUE_MESSAGE}\n`), `${name}: ${stack}`);
+    assert.match(stack, /\n {4}at /, name);
+    assert.ok(!stack.includes(SECRET), name);
+  }
+});
+
 test('pg: a verdict belongs to one query: one error object in two clients at once', async () => {
   const shared = new Error(`cannot convert ${SECRET}`);
   const types = rejecting(() => shared);

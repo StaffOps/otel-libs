@@ -13,6 +13,13 @@ go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
 
+> *Amended 2026-12-10 (SM10 follow-ups; the observability review of the SM10 demo run and the
+> owner's rulings of that day):* Go `ext/otelsql` records `server.address` / `server.port` on DB
+> spans and `db.client.operation.duration` (B84); the Python helper splits a SERVER span's
+> `host:port` `server.address` (B85); Node.js pg failure records carry `exception.stacktrace`
+> (B86). "Demo, verify, soak" corrects where the service-graph edges come from (the gateway
+> Collector's `service_graph` connector, not Tempo). New breaking rows B84–B86.
+
 > *Amended 2026-12-09 (r14, SM15):* SV-D12 gains the measurement of every package (success,
 > failure, forced retry where the client retries) and the actions applied: Python SQLAlchemy
 > `connect`, Node.js `pg.connect` / `pg-pool.connect` and .NET Npgsql `CONNECT` / MySqlConnector
@@ -236,6 +243,8 @@ re-checked by the implementing task; a mismatch is a dated correction note here.
 > 6. The Tempo citation pointed at `servicegraphs.go` lines for the database
 >    attribute list; it is `DatabaseNameAttributes` in the processor config
 >    (`config.go` ~91), and Tempo `main` is not the deployed version (LOW).
+>    *(Corrected 2026-12-10, SM10 review F1: neither applies. The demo's edges come from the
+>    gateway Collector's `service_graph` connector; see "Demo, verify, soak".)*
 >    "microseconds" of XSAM work was a guess: unmeasured (LOW).
 > 7. Added: SV-D13 (other core-emitted keys, M13), the Go v1.48 effects in
 >    SV-D1 (H6), the Collector span-metrics dimensions (found in r2), the
@@ -2110,6 +2119,9 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B81 | *(r14.1, Q15, measured; corrected 2026-12-10, round 3)* Go redisotel: the handshake spans of a new connection (`HELLO`, `CLIENT`) belong to the command they run in and are exported only when that command fails (at most 16 per command); the dial (`connect`) is exported as before (it runs in go-redis's own goroutine, outside any command). The first command of a new connection: 4 → 2 spans against Redis 7.4 (`connect SET`), and no ERROR `CLIENT` span in a successful call | Go | `{name="HELLO" && span.db.system.name="redis"}`, `{name="CLIENT"}` on every new connection | only next to a failed command |
 | B82 | *(r14.1, Q16, measured; wording corrected 2026-12-10, round 3)* Node.js ioredis: the connects ioredis makes itself and its own handshake commands (`HELLO`, `CLIENT`, `INFO`, `AUTH`, `SELECT`, `READONLY`) are held per client and exported only when the client's next command fails (the first queued command to end decides), or at once for a failure with a record (at most 16 ended spans per client; an unended one is never dropped); first command 6 → 1 spans. They are exported as they were started: roots of their own traces (ioredis starts them with no caller span), not children of the command. An explicit `client.connect()` keeps its span | Node.js | root `connect` / `HELLO` / `INFO` traces per connection | only when a command of the client fails |
 | B83 | *(r14.1, Q17, measured)* Node.js mysql2: a `pool.query()` / `pool.execute()` whose pool gets no connection has one ERROR CLIENT span, one record and one `db.client.operation.duration` point (`error.type=_OTHER`), was nothing | Node.js | — | new failed series `db_client_operation_duration_seconds_count{db_system_name="mysql",error_type="_OTHER"}` |
+| B84 | *(2026-12-10, SM10 follow-up, owner ruling; unit-tested, not yet measured on k8s01)* Go `ext/otelsql`: DB spans and `db.client.operation.duration` points gain `server.address` and `server.port` (int): `WithServerAddress(host, port)` (new option), else the host and port of a PostgreSQL URL / keyword DSN or a go-sql-driver/mysql `tcp(…)` / `unix(…)` address, else `PGHOST` / `PGPORT` (PostgreSQL drivers, not with `service=`). A TCP endpoint without a port gets the driver default (5432, 3306), as Python, Node.js and .NET record it: **owner ruling 2026-12-10, SQL `server.port` is always written, the default port included** (v1.45 says a default port SHOULD NOT be set, `docs/db/database-spans.md` "Database server address"; the Mongo cases follow v1.45, MG-D8, no default port). `hostaddr=` is not read (pgx v5.13 ignores it); `PGSERVICE` skips `PGHOST` / `PGPORT` as `service=` does; a PostgreSQL URL whose password holds an unencoded `/`, `?` or `#` gives none (review H1: `net/url` reads part of the userinfo as host:port). A PostgreSQL socket directory is the socket's path (`<dir>/.s.PGSQL.<port>`, the directory cleaned as pgx joins it; as Node.js B64) and a MySQL `unix(…)` its path, both without `server.port`. None for host lists, unparsable DSNs, other MySQL networks, SQL Server, SQLite. The `db.sql.*` pool metrics are unchanged. The duration series gain two labels (series restart) | Go | `db_client_operation_duration_seconds_count{db_system_name="postgresql"}` (no `server_address`) | `…{server_address="demo-postgres",server_port="5432"}` |
+| B85 | *(2026-12-10, SM10 review, owner ruling; unit- and contrib-tested on both CI legs, not yet measured on k8s01)* Python: a SERVER span whose `server.address` is `host:port` — contrib ASGI (0.63b0–0.67b1) writes the socket's `server[0]:port` when the port is not 80 (`get_host_port_url_tuple`, `_set_http_host_server`; seen as `10.244.73.169:8080` in the SM10 run) — gets the host in `server.address` (an IPv6 address without brackets) and the port in `server.port` (int) when that is absent; span start attributes only, CLIENT spans untouched. The HTTP server metrics are unchanged (contrib's `_server_duration_attrs_new` and `_server_active_requests_count_attrs_new` hold neither key, `opentelemetry/instrumentation/_semconv.py` 0.67b1:157-178, 0.63b0:169-173) | Python | `{span.server.address=~".*:[0-9]+" && kind=server}` | `{span.server.address="10.244.73.169" && span.server.port=8080}` |
+| B86 | *(2026-12-10, SM10 review, owner ruling; tested on an in-process PostgreSQL wire stub and real PostgreSQL in CI)* Node.js `-sql`: the ADR-014 record of a failed pg query (callback, `callback` in the config object, promise) carries `exception.stacktrace` (pg's error object kept where pg hands it to the callback or rejects the promise, through the existing `_getClientQueryPatch` seam; bounded as every record, A71), as Go, Python and .NET; after a rejected row value the stack is a copy without the error's text. pg connect records and the mysql2 streaming form still have none (upstream hands no error object) | Node.js | Loki `{service_name=~"demo-node-.*"} \| json \| exception_stacktrace=""` on pg failures | the stack present |
 | B80 | *(r14, SM15, measured)* .NET: Npgsql's `CONNECT <database>` and MySqlConnector's `Open` activities are not exported when they succeed (no `ERROR`, `error.type` or `exception` event, no child span); MySqlConnector 2 → 1 spans per open + command, Npgsql 2 → 1 on a physical open. An exporter the application adds before `AddOtelHelper()` still exports them | .NET | `{name="Open" && resource.service.name="…"}`; `{name=~"CONNECT .*"}` | only failed opens |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
@@ -2164,6 +2176,22 @@ New expect keys land in the README schema and the four validators and runners
   `DatabaseNameAttributes` config (`config.go` ~91, `db.system` and
   `db.system.name`) — read on Tempo `main` 2026-12-04; the deployed version is
   unverified, so SM10's demo run (cells `e.edges`, `e.edge.db`) is the check.
+  *(Corrected 2026-12-10, SM10 observability review, finding F1: the edges
+  `e.edges` / `e.edge.db` read are not Tempo's. They come from the gateway
+  Collector's `service_graph` connector, opentelemetry-collector-contrib
+  v0.165.0 (`specs/demo-environment/design.md:46-47,68`); Tempo 3.1.1 runs no
+  metrics generator (`specs/soak-simulation/design.md:746-749`). In
+  `connector/servicegraphconnector/connector.go` at v0.165.0: the messaging edge
+  is the PRODUCER / CONSUMER pair (`:259-264`, `:301-309`, `ConnectionType = MessagingSystem`);
+  a CLIENT or PRODUCER span with a database name becomes a database edge whose
+  server is that name (`:274-278,295-299`); the name attributes are
+  `defaultDatabaseNameAttributes = {db.name, db.namespace}` (`:57`, applied when
+  the config sets none, `:123-124`), not `db.system`; the virtual-node peer
+  attributes `defaultPeerAttributes` include `db.system` and `db.system.name`
+  (`:51-55`, applied at `:119-120`). So the database edge needs `db.namespace` (or
+  the legacy `db.name`) on the CLIENT span, which every language's SQL span has.
+  The question of the deployed Tempo version no longer applies: SM10's demo run
+  passed `e.edges` and `e.edge.db` in all four languages against this connector.)*
 - Fixtures `testing/k8s/demo/fixtures/tempo-*.json` regenerated with
   `record_parity_fixture.py`. *(Corrected 2026-12-10, SM10: the Tempo fixtures
   are recorded by `verify.py record` (`testing/k8s/demofixtures.py`) from a live

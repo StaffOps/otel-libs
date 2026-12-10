@@ -25,8 +25,8 @@ import { withSocketAddress } from './address';
 import { startedCall, type QueryCall } from './calls';
 import { forwarding } from './forwarding';
 import type { Library } from './libraries';
-import { ROW_VALUE_MESSAGE } from './row-values';
-import { mysql2PendingError, mysqlStatusCode, pgExceptionType, pgStatusCode } from './status-codes';
+import { ROW_VALUE_MESSAGE, withoutText } from './row-values';
+import { holdingPgError, mysql2PendingError, mysqlStatusCode, pgExceptionType, pgStatusCode } from './status-codes';
 
 export const OPERATION_DURATION = 'db.client.operation.duration';
 /** The scope of the instruments this package owns (SV-D11). */
@@ -120,7 +120,10 @@ function timed(library: Library, span: Span, startAttributes: Attributes | undef
     if (call.row === 'converted') return own;
     // The held mysql2 error before the core's setStatus clears its slot.
     failure ??= failureLabels(library === 'pg' ? pgCode : mysqlStatusCode(mysql2PendingError()));
-    span.setStatus(call.row === 'incomplete' ? { ...status, message: ROW_VALUE_MESSAGE } : status);
+    const forwarded = call.row === 'incomplete' ? { ...status, message: ROW_VALUE_MESSAGE } : status;
+    // pg: the query's error object for the core's A36 record (its stack), held while the status goes on.
+    if (library === 'pg') holdingPgError(pgRecordError(call), () => span.setStatus(forwarded));
+    else span.setStatus(forwarded);
     return own;
   };
   own.end = (...args) => {
@@ -137,6 +140,17 @@ function timed(library: Library, span: Span, startAttributes: Attributes | undef
   };
   startedCall(call);
   return own;
+}
+
+/**
+ * The error object of a failed pg query for its record: as pg gave it, or,
+ * when a rejected row value came first (`incomplete`), a copy without its text
+ * (`withoutText`: the message is {@link ROW_VALUE_MESSAGE}, the frames are kept).
+ */
+function pgRecordError(call: QueryCall): unknown {
+  const { error } = call;
+  if (error === undefined || error === null) return undefined;
+  return call.row === 'incomplete' ? withoutText(Object(error) as object) : error;
 }
 
 function failureLabels(code: string | undefined): Attributes {

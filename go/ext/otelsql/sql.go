@@ -19,6 +19,12 @@
 // error.type: the PostgreSQL SQLSTATE or the MySQL server error number, or
 // error.type=_OTHER without one (design D16).
 //
+// Spans and db.client.operation.duration points carry server.address and
+// server.port: the endpoint configured by WithServerAddress, else read from
+// the DSN (PostgreSQL URL or keyword form, go-sql-driver/mysql tcp and unix
+// addresses) or PGHOST / PGPORT (see Open). The db.sql.* pool metrics do
+// not carry them (specs/semconv-v1.45 B84).
+//
 // A statement has one span, which carries db.query.summary — the operations
 // and tables of the text in order, as written, at most 255 characters, e.g.
 // "INSERT orders" or "SELECT orders customers" — and is named by it (semantic
@@ -66,6 +72,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/XSAM/otelsql"
@@ -87,6 +94,7 @@ type Option func(*config)
 
 type config struct {
 	namespace string
+	server    serverEndpoint
 }
 
 // WithDBNamespace sets db.namespace (and legacy db.name) on every span and
@@ -114,6 +122,22 @@ func WithDBNamespace(name string) Option {
 // else none, and one line on stderr naming the driver (never the DSN).
 // SQLite (sqlite, sqlite3) gets none from the DSN (a file path is not a
 // namespace) and no line.
+//
+// server.address and server.port are resolved in this order: WithServerAddress;
+// the host and port parsed from dataSourceName (PostgreSQL URL — ?host= and
+// ?port= win — or keyword form host= / port=; go-sql-driver/mysql
+// tcp(host[:port]) and unix(path)); for the postgresql drivers PGHOST and
+// PGPORT, unless the DSN or PGSERVICE names a service; else none. A TCP endpoint without
+// a port gets the driver's default (5432, 3306), as the Python, Node.js and
+// .NET helpers record it; a PostgreSQL socket directory becomes the socket's
+// path (<dir>/.s.PGSQL.<port>) and a MySQL unix address its path, both
+// without server.port. A host list, a DSN the parse cannot read, another
+// MySQL network and other drivers (SQL Server, SQLite) give neither
+// attribute and no line. Userinfo, query parameters and the rest of the DSN
+// never reach an attribute: a PostgreSQL URL whose password holds an
+// unencoded '/', '?' or '#' (net/url would read part of it as the host and
+// port) gives none, and a MySQL DSN is split at its last '@' as the driver
+// splits it.
 //
 // A failed operation's span gets db.response.status_code and error.type set
 // to the PostgreSQL SQLSTATE or the MySQL server error number, else
@@ -160,13 +184,16 @@ func Open(driverName, dataSourceName string, opts ...Option) (db *sql.DB, closeD
 		}
 	}
 	names := querySpanNames{system: system, fallback: querySpanName(map[string]string{"db.system.name": system, "db.namespace": ns})}
+	// server.address / server.port on spans and duration points only: the
+	// db.sql.* pool metrics keep their series (B84).
+	opKV := append(slices.Clip(kv), resolveServer(driverName, dataSourceName, cfg.server).attributes()...)
 	attrs := otelsql.WithAttributes(kv...)
 	// The global providers as XSAM would read them, wrapped: a pool opened
 	// before Setup still follows the helper's.
 	mp := otel.GetMeterProvider()
 	// XSAM's meter and the pool metrics under the helper's scope (SV-D11).
 	withMeters := otelsql.WithMeterProvider(noDurationMeterProvider{mp: rescopedMeterProvider{mp}})
-	db, err = openWrapped(driverName, dataSourceName, attrs,
+	db, err = openWrapped(driverName, dataSourceName, otelsql.WithAttributes(opKV...),
 		otelsql.WithTracerProvider(dbTracerProvider{
 			// RecordError → a type-only exception event + one correlated ERROR
 			// record (ADR-014, A36).
@@ -175,7 +202,7 @@ func Open(driverName, dataSourceName string, opts ...Option) (db *sql.DB, closeD
 				exclog.WithRecordAttributes(semconv.DBSystemNameKey.String(system)),
 				exclog.WithErrorAttributes(spanErrorAttributes)),
 			system:   system,
-			duration: newOperationDuration(mp, kv),
+			duration: newOperationDuration(mp, opKV),
 		}),
 		// Query spans: the semconv name and db.query.summary (design D16, A57).
 		otelsql.WithSpanNameFormatter(func(ctx context.Context, method otelsql.Method, query string) string {

@@ -19,6 +19,11 @@ export interface QueryCall {
   deferred: boolean;
   /** pg: what the rejection of this query is, set before upstream sees it; undefined: not a row value. */
   row: RowValue | undefined;
+  /**
+   * pg: the error object of a failed query, set before upstream sees it
+   * (instrumentation-pg hands the span only its text): the A36 record's stack.
+   */
+  error?: unknown;
 }
 
 let started: QueryCall | undefined;

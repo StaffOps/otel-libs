@@ -1,9 +1,9 @@
-"""Custom span processors: the debug marker (R9, ADR-006) and gRPC span names (A30)."""
+"""Custom span processors: the debug marker (R9, ADR-006), gRPC span names (A30) and server.address (B85)."""
 
 import logging
 
 from opentelemetry.sdk.trace import SpanProcessor, ReadableSpan
-from opentelemetry.trace import Span
+from opentelemetry.trace import Span, SpanKind
 
 from staffops_otel_helper._diag import warn_contained
 
@@ -76,6 +76,85 @@ class GrpcSpanNameProcessor(SpanProcessor):
             warn_contained(_log, "grpc-span-name", e,
                            "[OtelHelper] a gRPC span could not be renamed to its semantic-conventions name (%s); "
                            "it keeps the instrumentation's name.", type(e).__name__)
+
+    def on_end(self, span: ReadableSpan) -> None:
+        pass
+
+    def shutdown(self) -> None:
+        pass
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return True
+
+
+#: The largest TCP port.
+_MAX_PORT = 65535
+
+
+def split_server_address(value: object) -> tuple[str, int | None] | None:
+    """``(host, port)`` of a ``server.address`` written as ``host:port``, or None to leave it.
+
+    ``host:8080`` gives ``("host", 8080)``; ``[::1]:8080`` gives ``("::1", 8080)``;
+    ``[::1]`` gives ``("::1", None)`` (the brackets only). A value with no port
+    (``host``), a bare IPv6 address (``::1``: its last group is no port), an
+    empty host or a port that is not a decimal 1-65535 is left as it is (None).
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    if value.startswith("["):
+        end = value.find("]")
+        if end <= 1:
+            return None
+        host, rest = value[1:end], value[end + 1:]
+        if rest == "":
+            return host, None
+        if not rest.startswith(":"):
+            return None
+        port_text = rest[1:]
+    else:
+        host, sep, port_text = value.rpartition(":")
+        if not sep or not host or ":" in host:
+            return None  # no port, or a bare IPv6 address
+    if not (port_text.isascii() and port_text.isdigit()) or len(port_text) > 5:
+        return None
+    port = int(port_text)
+    if not 1 <= port <= _MAX_PORT:
+        return None
+    return host, port
+
+
+class ServerAddressProcessor(SpanProcessor):
+    """``server.address`` of a SERVER span is the host only (specs/semconv-v1.45 B85, SM10 follow-up).
+
+    contrib ASGI (FastAPI, Starlette; 0.63b0 to 0.67b1) writes ``server.address``
+    = the socket's ``server[0]:port`` when the port is not 80
+    (``get_host_port_url_tuple``, ``_set_http_host_server``), next to
+    ``server.port``; semantic conventions v1.45 define ``server.address`` as a
+    host name, IP address or socket path, and ``server.port`` apart. At span
+    start a ``host:port`` value is split: ``server.address`` gets the host
+    (an IPv6 address without its brackets) and ``server.port`` the port, as an
+    int, only when it is absent. Start attributes only (where contrib writes
+    them); CLIENT and other spans are left alone. The contrib HTTP server
+    metrics carry no ``server.address`` (``_server_duration_attrs_new``,
+    ``_server_active_requests_count_attrs_new``), so they need no change.
+    """
+
+    def on_start(self, span: Span, parent_context=None) -> None:
+        try:
+            if getattr(span, "kind", None) is not SpanKind.SERVER:
+                return
+            attributes = span.attributes or {}
+            split = split_server_address(attributes.get("server.address"))
+            if split is None:
+                return
+            host, port = split
+            span.set_attribute("server.address", host)
+            if port is not None and attributes.get("server.port") is None:
+                span.set_attribute("server.port", port)
+        except Exception as e:  # noqa: BLE001 - a span processor never raises into the instrumented call
+            warn_contained(_log, "server-address", e,
+                           "[OtelHelper] a server span's server.address could not be split into host and port (%s); "
+                           "it keeps the instrumentation's value.", type(e).__name__)
 
     def on_end(self, span: ReadableSpan) -> None:
         pass

@@ -464,6 +464,13 @@ The ones you meet first:
 - Only two HTTP metrics (the default in every language since A30; `OTEL_HELPER_HTTP_OPT_IN_METRICS` has nothing to add in Node.js); `http.route` only with express; `node:http2` is not
   instrumented.
 - No runtime metrics and no exemplars.
+- Span start times have millisecond resolution: `@opentelemetry/sdk-trace`
+  3.0.0 starts a span at `Date.now()` and adds the `performance.now()` delta
+  only for its end (`dist/Span.cjs:44,54`), so `startTimeUnixNano` is always a
+  whole millisecond (every span of the SM10 demo fixtures
+  `testing/k8s/demo/fixtures/tempo-node-*.json`, 2026-12-10) and durations stay
+  exact. Cosmetic (finding F5, LOW): a child that starts in the same millisecond
+  as its parent can be drawn at the parent's start; no attribute or metric changes.
 - A TracerProvider, MeterProvider or propagator registered before `setup()` is
   kept (warned) unless `replaceGlobals: true`; `setup()` after `shutdown()`
   rebuilds all three signals and keeps earlier tracers, meters and loggers

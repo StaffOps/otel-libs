@@ -383,7 +383,8 @@ test('A36 (ADR-014): a failed query quoting a value keeps no message or stack on
   const [pgLine, cbLine, promiseLine] = lines;
   assert.equal(pgLine.msg, 'invalid input syntax for type integer: "bound-secret-a36"');
   assert.equal(pgLine['exception.type'], 'DatabaseError', 'the event type (pg-protocol names it error)');
-  assert.equal(pgLine['exception.stacktrace'], undefined, 'instrumentation-pg hands the span no error object (documented gap)');
+  // instrumentation-pg hands the span no error object; the query seam keeps pg's (SM10 follow-up, 2026-12-10).
+  assert.match(pgLine['exception.stacktrace'], /^\w+: invalid input syntax for type integer: "bound-secret-a36"\n {4}at /);
   for (const line of [cbLine, promiseLine]) {
     assert.match(line.msg, /^Duplicate entry 'bound-secret-m36' for key '(a36_uniq\.)?uv'$/);
     assert.equal(line['exception.type'], 'Error');

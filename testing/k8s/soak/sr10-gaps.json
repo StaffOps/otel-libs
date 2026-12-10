@@ -1,6 +1,6 @@
 {
  "draft": false,
- "note": "SR10 allowlist (design K-D21). Final for the soak of 2026-11 (draft set to false 2026-11-27, owner rulings of 2026-11-26 and 2026-11-27). A difference passes only on an entry with status accepted that matches kind, role (or *), item (exact, or a prefix when match is prefix), the attribute for a label key, the span kind for a span, and covers every missing language; status unmeasured makes the item UNMEASURED by owner ruling, only for the run ids in its runs field; proposed and needs-row never pass (--sr10-accept-proposed previews proposed). Accepted gaps of the soak, not allowlisted on purpose: AG14 (A54) Python without db.client.operation.duration; AG15 (A55) .NET db.client.operation.duration without db.namespace / db.operation.name / error.type; AG16 (A56) Go http.client.request.duration without error.type (measured in Go; Python and Node.js not measured); AG18 (A57) SQL query span names; AG19 (A58) Go HTTP client span name. needs-row: the item waits for its row in docs/site/library/overview.md (A50 pass). 2026-12-10 (semconv-v1.45 SM10, design 'Demo, verify, soak'): the six rpc_response_status_code span-metrics entries are removed (no language has the key; the six rpc_grpc_status_code entries stay, Go and .NET have none); the four Go server_address / server_port entries on http_server_request_duration_seconds_{count,sum} are removed (otelhttp v0.73.0 leaves no difference; network_protocol_name stays); the two url_scheme entries list go and python. Client server_port, the Python pool metric rename (db_client_connections_usage to db_client_connection_count) and the rpc.status_code / messaging.system.name dimensions are ruled from the SM10 demo run before A66. 2026-12-10 (SM10 demo run, run 20261116t1812, images 6d6dc21; owner ruling of that day): the backend db_client_connections_usage entry is removed (no language emits it; Python now emits db_client_connection_count), db_client_connection_count lists only go as missing, and the two db_client_connection_max entries name db_client_connection_limit (Node.js and .NET).",
+ "note": "SR10 allowlist (design K-D21). Final for the soak of 2026-11 (draft set to false 2026-11-27, owner rulings of 2026-11-26 and 2026-11-27). A difference passes only on an entry with status accepted that matches kind, role (or *), item (exact, or a prefix when match is prefix), the attribute for a label key, the span kind for a span, and covers every missing language; status unmeasured makes the item UNMEASURED by owner ruling, only for the run ids in its runs field; proposed and needs-row never pass (--sr10-accept-proposed previews proposed). Accepted gaps of the soak, not allowlisted on purpose: AG14 (A54) Python without db.client.operation.duration (closed: refreshed 2026-12-10, see below); AG15 (A55) .NET db.client.operation.duration without db.namespace / db.operation.name / error.type (narrowed 2026-12-10 to db.operation.name, see below); AG16 (A56) Go http.client.request.duration without error.type (measured in Go; Python and Node.js not measured); AG18 (A57) SQL query span names; AG19 (A58) Go HTTP client span name. needs-row: the item waits for its row in docs/site/library/overview.md (A50 pass). 2026-12-10 (semconv-v1.45 SM10, design 'Demo, verify, soak'): the six rpc_response_status_code span-metrics entries are removed (no language has the key; the six rpc_grpc_status_code entries stay, Go and .NET have none); the four Go server_address / server_port entries on http_server_request_duration_seconds_{count,sum} are removed (otelhttp v0.73.0 leaves no difference; network_protocol_name stays); the two url_scheme entries list go and python. Client server_port, the Python pool metric rename (db_client_connections_usage to db_client_connection_count) and the rpc.status_code / messaging.system.name dimensions are ruled from the SM10 demo run before A66. 2026-12-10 (SM10 demo run, run 20261116t1812, images 6d6dc21; owner ruling of that day): the backend db_client_connections_usage entry is removed (no language emits it; Python now emits db_client_connection_count), db_client_connection_count lists only go as missing, and the two db_client_connection_max entries name db_client_connection_limit (Node.js and .NET). 2026-12-10 (SM10 observability review, findings F2 and Go addr; owner rulings of that day): the four Go server_address / server_port entries on db_client_operation_duration_seconds_{count,sum} are removed (ext/otelsql records server.address and server.port on spans and duration points, semconv-v1.45 B84; they were proposed, so no SR10 count changes). AG14/AG15 refreshed from the SM10 demo run: Python emits db.client.operation.duration (AG14 no longer applies), .NET carries db_namespace and error_type on it (AG15 keeps only db.operation.name). semconv v1.45 does not require db.operation.name on db.client.operation.duration: it is Conditionally Required 'If readily available and if there is a single operation name that describes the database call' and SHOULD NOT be extracted from db.query.text when the system allows several operations in one text (docs/db/database-metrics.md v1.45.0, notes [5] and [6]); Go omits it by owner ruling R1 (go/ext/otelsql/sql.go, Open doc).",
  "entries": [
   {
    "kind": "metric",
@@ -1603,32 +1603,6 @@
   {
    "kind": "metric attr",
    "role": "backend",
-   "item": "db_client_operation_duration_seconds_count",
-   "attribute": "server_address",
-   "langs_missing": [
-    "go"
-   ],
-   "status": "proposed",
-   "reason": "Go writes no server.address / server.port on the DB duration metric (a new minor row)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet: minor)",
-   "source": "round-2 refuter: of the 18 unlisted items"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
-   "item": "db_client_operation_duration_seconds_count",
-   "attribute": "server_port",
-   "langs_missing": [
-    "go"
-   ],
-   "status": "proposed",
-   "reason": "Go writes no server.address / server.port on the DB duration metric (a new minor row)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet: minor)",
-   "source": "round-2 refuter: of the 18 unlisted items"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
    "item": "db_client_operation_duration_seconds_sum",
    "attribute": "db_name",
    "langs_missing": [
@@ -1654,32 +1628,6 @@
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — .NET database db.system / db.system.name (branch, task C14a)",
    "source": "round-2 refuter: of the 18 unlisted items",
    "ruling": "owner 2026-11-26: accepted (gaps row exists)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
-   "item": "db_client_operation_duration_seconds_sum",
-   "attribute": "server_address",
-   "langs_missing": [
-    "go"
-   ],
-   "status": "proposed",
-   "reason": "Go writes no server.address / server.port on the DB duration metric (a new minor row)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet: minor)",
-   "source": "round-2 refuter: of the 18 unlisted items"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
-   "item": "db_client_operation_duration_seconds_sum",
-   "attribute": "server_port",
-   "langs_missing": [
-    "go"
-   ],
-   "status": "proposed",
-   "reason": "Go writes no server.address / server.port on the DB duration metric (a new minor row)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet: minor)",
-   "source": "round-2 refuter: of the 18 unlisted items"
   },
   {
    "kind": "span",

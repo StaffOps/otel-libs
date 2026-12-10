@@ -27,7 +27,7 @@ import { ATTR_DB_SYSTEM_NAME, dbTracerProvider as coreDbTracerProvider, isRecord
 import { forwarding } from './forwarding';
 import { durationTracerProvider, isQuerySpan } from './duration';
 import type { Library } from './libraries';
-import { mysql2PendingError, mysql2PendingStatusCode, pgExceptionType, pgStatusCode } from './status-codes';
+import { mysql2PendingError, mysql2PendingStatusCode, pgExceptionType, pgPendingError, pgStatusCode } from './status-codes';
 import { querySpanName, querySummary } from './summary';
 
 export { dbMeterProvider, type DbMeterOptions } from '@staffops/otel-helper/internal/db';
@@ -154,7 +154,8 @@ export function dbTracerProvider(provider: TracerProvider, opts: DbTracerOptions
     // ADR-014 (A36): type-only exception event, one correlated ERROR record per failed span.
     exceptionRecords: true,
     exceptionType: opts.statusCodes === 'pg' ? pgExceptionType : undefined,
-    pendingError: opts.statusCodes === 'mysql2' ? mysql2PendingError : undefined,
+    // The error object behind the record's stack: mysql2's held error, pg's from the query seam (SM10 follow-up).
+    pendingError: opts.statusCodes === 'mysql2' ? mysql2PendingError : opts.statusCodes === 'pg' ? pgPendingError : undefined,
   });
   return opts.duration === undefined ? spans : durationTracerProvider(spans, opts.duration);
 }

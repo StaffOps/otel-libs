@@ -12,6 +12,9 @@
  *   failed after it: that is `incomplete`.
  * - instrumentation-pg's private `_getClientQueryPatch`: the callback or the
  *   promise of a query gets the verdict on that query before upstream ends its span.
+ *   The same seam keeps the query's error object (`QueryCall.error`): upstream
+ *   records only a sanitized text, and the A36 record takes its stack from the
+ *   object (`duration.ts`, SM10 follow-up 2026-12-10).
  *
  * The methods stay patched when the instrumentation is disabled: they then only
  * pass on what they are given.
@@ -210,15 +213,26 @@ export function watchPgRows(instance: object): boolean {
     const patch = (original as (this: unknown) => (query: Query) => Query).call(this);
     return (query) => {
       const patched = patch(function watched(this: unknown, ...args: unknown[]): unknown {
+        // With instrumentation-pg's `enableTraceContextPropagation`, upstream first sends a
+        // `SET application_name` query through this same function (instrumentation.cjs:219-227 in 0.77), which
+        // takes the slot: the real query then has no call (no row verdict, no record stack).
+        // The helper never sets that option (review L4, 2026-12-10).
         const call = takeCall();
         if (call === undefined) return query.apply(this, args);
         watchQueries((this as { readonly constructor?: { readonly Query?: unknown } }).constructor?.Query);
         wrapCallback(args, (callback) =>
           function settled(this: unknown, ...results: unknown[]): unknown {
             call.row = takeSettling();
+            if (results[0] !== undefined && results[0] !== null) call.error = results[0];
             return callback.apply(this, results);
           });
-        const result = query.apply(this, args);
+        let result: unknown;
+        try {
+          result = query.apply(this, args);
+        } catch (err) {
+          call.error = err;
+          throw err;
+        }
         // Before upstream's own handlers on the same promise; the rejection still reaches the application.
         if (result instanceof Promise) {
           outstanding += 1;
@@ -228,6 +242,7 @@ export function watchPgRows(instance: object): boolean {
             },
             (err: unknown) => {
               call.row = takeUnread(err);
+              call.error = err;
               promiseRead();
             },
           );

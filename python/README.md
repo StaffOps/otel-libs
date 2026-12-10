@@ -248,7 +248,9 @@ Details, the memory states and the limits: HOW-TO §10.
 
 HTTPX and requests client spans carry `network.peer.address` and
 `network.peer.port` only when the URL's host is an IP address; a host name is in
-`server.address` only.
+`server.address` only. FastAPI (ASGI) server spans carry the host only in
+`server.address` and the port in `server.port` (contrib writes `host:port`;
+the helper splits it at span start, B85, 2026-12-10; HOW-TO §2).
 
 ### Error attributes on protocol spans (contract D16)
 

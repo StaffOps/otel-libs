@@ -897,11 +897,23 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
     `exception.type` by the `withSpan` rule (`Error` for mysql2 errors) and
     `err.stack` (built in mysql2's packet parser on a socket event, so it
     holds no frame of your code);
-  - pg (every form) and the mysql2 streaming form: the status message
-    (`err.message`, e.g. `invalid input syntax for type integer: "x"`), the
-    event's type (pg) or `Error`, and **no `exception.stacktrace`**:
-    instrumentation-pg 0.77 and the streaming path hand the span no error
-    object (gap).
+  - pg queries with a callback (also `callback` in the config object) or a
+    promise: pg's error object's `message` (e.g. `invalid input syntax for
+    type integer: "x"`), the event's type (`DatabaseError` for a server
+    error) and `err.stack`, bounded like every record's (at most 12 KiB as
+    written; a longer one keeps its header and frames, cut by whole lines,
+    task A71). instrumentation-pg 0.77 records only a sanitized text, so
+    the helper keeps the error object where pg hands it to the callback or
+    rejects the promise (the private `_getClientQueryPatch` seam it already
+    uses for row values). After a rejected row value (the record's text is
+    the fixed row-value message) the stack is a copy without the error's
+    text: its type line and frames. *(Since 2026-12-10, SM10 follow-up:
+    before, pg records had no `exception.stacktrace`.)*
+  - pg connects (`pg.connect`, `pg-pool.connect`) and the mysql2 streaming
+    form: the status message, the event's type (pg) or `Error`, and **no
+    `exception.stacktrace`**: instrumentation-pg hands those spans no error
+    object, and the streaming path ends its span from the `error` event
+    (gap).
 
   Every record also carries `db.system.name`, `db.response.status_code` and
   `error.type` as on the span (also for an unsampled span). A failed query

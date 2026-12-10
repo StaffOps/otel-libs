@@ -909,8 +909,10 @@ db, closeDB, err := otelsql.Open("pgx", dsn) // db.namespace from the DSN or PGD
 if err != nil { return err }
 defer closeDB() // not db.Close(): also unregisters the pool-metrics callback
 
-// pgx config registered with stdlib: the "DSN" is a key, so name the database.
-db, closeDB, err = otelsql.Open("pgx", stdlib.RegisterConnConfig(cfg), otelsql.WithDBNamespace(cfg.Database))
+// pgx config registered with stdlib: the "DSN" is a key, so name the database
+// and the endpoint (server.address / server.port).
+db, closeDB, err = otelsql.Open("pgx", stdlib.RegisterConnConfig(cfg),
+    otelsql.WithDBNamespace(cfg.Database), otelsql.WithServerAddress(cfg.Host, int(cfg.Port)))
 
 if err := otelredis.Instrument(rdb); err != nil { // once per client
     return err // tracing is already installed when the metrics step fails
@@ -1014,7 +1016,12 @@ SQL spans and metrics carry `db.namespace` (design D16): the
 keyword DSN, a go-sql-driver/mysql DSN or a SQL Server DSN, else `PGDATABASE`
 for the PostgreSQL drivers. When none is found, `Open` writes one stderr line
 naming the driver only (`otelhelper: db.namespace unknown for driver mysql;
-pass otelsql.WithDBNamespace`); SQLite gets none and no line. A failed query's
+pass otelsql.WithDBNamespace`); SQLite gets none and no line. They also carry
+`server.address` and `server.port` (since 2026-12-10, B84): the
+`WithServerAddress` endpoint, else the host and port of a PostgreSQL or
+go-sql-driver/mysql DSN, else `PGHOST` / `PGPORT` for the PostgreSQL drivers
+(the default port when none is given; a socket's path without a port; nothing,
+and no line, when unknown; README "`server.address` and `server.port`"). A failed query's
 span gets `db.response.status_code` and `error.type` = the SQLSTATE
 (`23505`) or the MySQL server error number (`1062`), else
 `error.type=_OTHER`; the duration metric gets the same `db.response.status_code`

@@ -104,6 +104,19 @@ response with HTTP trailers ends its server span at the last body message —
 as an unsampled request already did before (contrib tracks trailers only on a
 recording send span).
 
+**`server.address` is the host only** (semantic conventions v1.45; since
+2026-12-10, specs/semconv-v1.45 B85). contrib ASGI writes the socket's
+`host:port` there when the port is not 80 (e.g. `10.244.73.169:8080`, next
+to `server.port=8080`). The helper's TracerProvider splits it at span start,
+on every SERVER span: `server.address` gets the host (an IPv6 address without
+its brackets, `[::1]:8080` → `::1`) and `server.port` the port as an int,
+only when it is absent (a `server.port` already there is kept). A value with
+no port, a bare IPv6 address (`::1`) or a port that is not 1–65535 is left as
+it is; CLIENT spans and values written after the span started are not
+touched. In `http/dup` mode the old `http.host` keeps `host:port` (its
+definition). The HTTP server metrics are unchanged: contrib puts neither key
+on `http.server.request.duration` or `http.server.active_requests`.
+
 ### Health checks
 
 | Path | Server span | HTTP server metric |

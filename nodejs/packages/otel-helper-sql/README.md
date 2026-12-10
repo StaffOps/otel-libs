@@ -33,8 +33,10 @@ const pg = require('pg'); // after setup()
   only `exception.type` (pg; mysql2 records none), and one ERROR record in
   the span's context (logger `otel-helper`: OTLP, else a stdout JSON line
   with `trace_id` / `span_id`) carries the message, `db.system.name`,
-  `db.response.status_code`, `error.type`, and for mysql2 the stack
-  (ADR-014, task A36; pg hands the span no error object, so no stack).
+  `db.response.status_code`, `error.type`, and the error's stack
+  (ADR-014, task A36): mysql2's error object, and pg's, kept where pg hands
+  it to the query's callback or promise (instrumentation-pg records only a
+  sanitized text). pg connects and the mysql2 streaming form have no stack.
   mysql2 codes are read through a private method of
   instrumentation-mysql2; without it, `_OTHER` and one WARN line.
 - One span per call (specs/semconv-v1.45 SV12, task SM15): pg's `pg.connect`

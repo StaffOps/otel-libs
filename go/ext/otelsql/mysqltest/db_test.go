@@ -144,7 +144,9 @@ func (tel telemetry) points(t testing.TB) map[string]uint64 {
 		t.Fatal(err)
 	}
 	allowed := map[attribute.Key]bool{"db.system.name": true, "db.system": true, "db.namespace": true, "db.name": true,
-		"error.type": true, "db.response.status_code": true}
+		"error.type": true, "db.response.status_code": true,
+		// From the DSN's endpoint (semconv-v1.45 B84); none for SQLite.
+		"server.address": true, "server.port": true}
 	got := map[string]uint64{}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
