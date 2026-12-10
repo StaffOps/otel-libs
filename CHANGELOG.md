@@ -2929,6 +2929,40 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **One database client span per call (task SM15, 2026-12-10;
+  specs/semconv-v1.45 SV12, SV-D12, B78-B83).**
+  - **Connect spans only on failure:** Python SQLAlchemy `connect`, Node.js pg
+    `pg.connect` / `pg-pool.connect`, and .NET Npgsql `CONNECT <db>` and
+    MySqlConnector `Open` are exported only when the connect fails. A failed
+    connect keeps its ERROR span, `error.type` and one log record, sampled or
+    not (B78-B80). A successful Node.js `pool.query()` now has 1 span instead
+    of 2-3, a .NET command 1 instead of 2. A Node.js pool connect that fails
+    with its own `pg.connect`'s error is one span and one record, not two. A
+    span started inside a connect that fails is its sibling (a root with no
+    caller span). In .NET, an exporter added before `AddOtelHelper()` still
+    sees the opens; driver and DNS exemplars recorded during a dropped open
+    link to a span that is not exported (owner, 2026-12-09).
+  - **Go redisotel (B81):** the handshake spans of a new connection (`HELLO`,
+    `CLIENT`) belong to the command that needed the connection and are
+    exported only when that command fails, at most 16 per command. Dial spans
+    (`connect`) are exported as before: go-redis dials in its own goroutine and
+    may hand the connection to another command (owner, 2026-12-10). The first
+    command of a new connection has 2 spans instead of 4, and a successful
+    call no longer has an ERROR `CLIENT` span.
+  - **Node.js ioredis (B82):** the connects ioredis makes itself and its
+    handshake commands (`HELLO`, `CLIENT`, `INFO`, `AUTH`, `SELECT`,
+    `READONLY`) are held per client and exported only when the client's next
+    command fails (the first queued command to finish decides), or at once
+    for a failure that has a log record. At most 16 ended spans are kept per
+    client; an unended one is never dropped. Exported, they are root traces of
+    their own. An explicit `client.connect()` keeps its span.
+  - **Node.js mysql2 (B83):** a `pool.query()` / `pool.execute()` whose pool
+    cannot connect now has one ERROR span, one log record and one
+    `db.client.operation.duration` point (`error.type=_OTHER`); before it had
+    none. `PoolCluster` queries and the application's own `getConnection()`
+    are not covered.
+  - **Not measured:** .NET SqlClient (no SQL Server in the test setup; a
+    documented gap).
 - **One instrumentation scope per opt-in package, and schema URL 1.45.0
   (task SM14, 2026-12-09; specs/semconv-v1.45 SV11, SV-D11, B72-B77).**
   - **Go, Python, Node.js:** the spans and metrics of the SQL, Redis and AWS

@@ -327,9 +327,10 @@ func TestHandshakeWritesNoRecord(t *testing.T) {
 					failed++
 				}
 			}
-			if failed == 0 {
-				t.Error("no handshake command failed: the test no longer covers them")
-			}
+			// SV12 (Q15): a successful call drops its handshake spans, so a refused CLIENT command
+			// shows only on the Pub/Sub connection (outside a command) or not at all; the failed
+			// handshake of a failed call is covered by sm15_test.go ("first call fails": no record).
+			t.Logf("%d failed spans", failed)
 			if len(records) != 0 {
 				t.Errorf("records = %v, want none", records)
 			}

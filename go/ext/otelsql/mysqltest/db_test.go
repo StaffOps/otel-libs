@@ -384,6 +384,10 @@ func openHelper(t testing.TB, d database, dsn string) *sql.DB {
 // TestOneSpanAndPointPerCall compares the histogram's count, the spans and the
 // failure records with the calls the application made.
 func TestOneSpanAndPointPerCall(t *testing.T) {
+	// SV12 (SM15 measurement, design SV-D12 Go row): one CLIENT span and one
+	// point per statement call; a failed fetch adds its error-only sql.rows
+	// span; a successful prepare, fetch, connect or session reset adds none;
+	// a refused connect gives one ERROR span and one record, no point.
 	for dbName, mk := range databases {
 		for _, sampled := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/sampled=%v", dbName, sampled), func(t *testing.T) {

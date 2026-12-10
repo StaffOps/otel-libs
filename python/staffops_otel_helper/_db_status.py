@@ -68,6 +68,12 @@ listener (:func:`_sql_handle_error`) and ``start_as_current_span`` (the
 SQL statements also record ``db.client.operation.duration`` (task A54,
 :mod:`staffops_otel_helper._sql_metrics`), sampled or not, from the same
 SQLAlchemy listeners.
+
+contrib sqlalchemy's ``connect`` span (``Engine.connect``) is exported only when
+the call fails (specs/semconv-v1.45 SV12, task SM15): until then it is a pending
+span (:class:`_PendingConnect`) that keeps the start time and the attributes
+contrib sets; a failure starts the real span with them, and the ADR-014 rules
+above apply to it as before. Only the helper's SQLAlchemy tracer does this.
 """
 
 from __future__ import annotations
@@ -77,6 +83,7 @@ import logging
 import re
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -810,12 +817,44 @@ def _sent_by_cluster_client() -> bool:
     return False
 
 
-class _ErrorDescriptionDroppingTracer(trace.Tracer):
-    """Tracer for a DB instrumentation (SQLAlchemy, Redis): its spans drop the ERROR description."""
+class _PendingConnect(trace.NonRecordingSpan):
+    """contrib sqlalchemy's ``connect`` span while ``Engine.connect`` runs (SV12, SM15).
 
-    def __init__(self, tracer: trace.Tracer, redis: bool = False) -> None:
+    It is current during the call with the caller's span context, so a span
+    started inside has the caller's span as parent. It reports recording, so
+    contrib sets the attributes it would set on the real span, and keeps them.
+    The helper's ``handle_error`` listener arms it (a failed connect: the
+    dialect name); the arms are replayed on the real span. Nothing outlives the
+    call: the object is local to :meth:`_ErrorDescriptionDroppingTracer._connect_on_error`.
+    """
+
+    def __init__(self, parent: trace.SpanContext, attributes: Any) -> None:
+        super().__init__(parent)
+        self.attributes: dict = dict(attributes or {})
+        self.arms: list = []
+        setattr(self, _ARM, lambda *args, **kwargs: self.arms.append((args, kwargs)))
+
+    def is_recording(self) -> bool:
+        return True
+
+    def set_attribute(self, key: str, value: Any) -> None:
+        self.attributes[key] = value
+
+    def set_attributes(self, attributes: Any) -> None:
+        self.attributes.update(attributes)
+
+
+class _ErrorDescriptionDroppingTracer(trace.Tracer):
+    """Tracer for a DB instrumentation (SQLAlchemy, Redis): its spans drop the ERROR description.
+
+    ``connect_on_error``: contrib sqlalchemy's tracer, whose ``connect`` span is
+    exported only when the call fails (SV12, SM15).
+    """
+
+    def __init__(self, tracer: trace.Tracer, redis: bool = False, connect_on_error: bool = False) -> None:
         self._tracer = tracer
         self._redis = redis
+        self._connect_on_error = connect_on_error
 
     def start_span(self, *args: Any, **kwargs: Any) -> Span:
         span = _drop_error_description(self._tracer.start_span(*args, **kwargs), redis=self._redis)
@@ -836,6 +875,12 @@ class _ErrorDescriptionDroppingTracer(trace.Tracer):
         set_status_on_exception: bool = True,
         end_on_exit: bool = True,
     ) -> Iterator[Span]:
+        if self._connect_on_error and name == "connect" and kind is trace.SpanKind.CLIENT and end_on_exit \
+                and start_time is None:
+            with self._connect_on_error_only(name, context, kind, attributes, links, record_exception,
+                                             set_status_on_exception) as pending:
+                yield pending
+            return
         span = self.start_span(name=name, context=context, kind=kind, attributes=attributes, links=links,
                                start_time=start_time, record_exception=record_exception,
                                set_status_on_exception=set_status_on_exception)
@@ -857,6 +902,46 @@ class _ErrorDescriptionDroppingTracer(trace.Tracer):
                         arm(exc)
                 raise
             self._call_returned(current)
+
+    @contextmanager
+    def _connect_on_error_only(self, name: str, context: Any, kind: trace.SpanKind, attributes: Any, links: Any,
+                               record_exception: bool, set_status_on_exception: bool) -> Iterator[Span]:
+        """contrib sqlalchemy's ``connect`` span, exported only when the call fails (SV12, SM15).
+
+        A successful ``Engine.connect`` (a pool checkout, or a new connection)
+        has no span. A failure starts the real span with the call's start time,
+        the caller's context and contrib's attributes, then fails it exactly as
+        ``start_as_current_span`` does (``use_span``: the type-only event, ERROR,
+        ``error.type``, one record, sampled or not), so the failure is never
+        hidden.
+        """
+        started = time.time_ns()
+        pending = _PendingConnect(trace.get_current_span(context).get_span_context(), attributes)
+        try:
+            with trace.use_span(pending, end_on_exit=False, record_exception=False, set_status_on_exception=False):
+                yield pending
+        except BaseException as exc:
+            span = arm = None
+            try:
+                span = self.start_span(name=name, context=context, kind=kind, attributes=pending.attributes,
+                                       links=links, start_time=started, record_exception=record_exception,
+                                       set_status_on_exception=set_status_on_exception)
+                arm = getattr(span, _ARM, None)
+                for args, kwargs in pending.arms if callable(arm) else ():
+                    arm(*args, **kwargs)
+            except Exception as e:  # noqa: BLE001 - the application gets its own exception
+                warn_contained(
+                    _log, "sql:connect-span", e,
+                    "[OtelHelper] a failed SQLAlchemy connect may have no span or log record (%s).",
+                    type(e).__name__)
+            if span is None:
+                raise
+            with trace.use_span(span, end_on_exit=True, record_exception=record_exception,
+                                set_status_on_exception=set_status_on_exception) as current:
+                # As start_as_current_span: use_span records nothing on an unsampled span.
+                if not current.is_recording() and callable(arm):
+                    arm(exc)
+                raise
 
     @property
     def _reports_failures(self) -> bool:
@@ -884,15 +969,16 @@ class _ErrorDescriptionDroppingTracer(trace.Tracer):
 class _ErrorDescriptionDroppingTracerProvider(trace.TracerProvider):
     """Wraps the global TracerProvider (resolved lazily by the API proxy when it is not set yet)."""
 
-    def __init__(self, provider: trace.TracerProvider, redis: bool = False) -> None:
+    def __init__(self, provider: trace.TracerProvider, redis: bool = False, connect_on_error: bool = False) -> None:
         self._provider = provider
         self._redis = redis
+        self._connect_on_error = connect_on_error
 
     def get_tracer(self, *args: Any, **kwargs: Any) -> trace.Tracer:
         # Under the helper's scope, contrib's schema URL kept (specs/semconv-v1.45 SV-D11).
         scope = _scope.REDIS if self._redis else _scope.SQL
         return _ErrorDescriptionDroppingTracer(_scope.get_tracer(self._provider, scope, *args, **kwargs),
-                                               redis=self._redis)
+                                               redis=self._redis, connect_on_error=self._connect_on_error)
 
 
 def _sql_handle_error(context: Any) -> None:
@@ -973,8 +1059,12 @@ def install_sql_error_listener() -> None:
         _LISTENER_INSTALLED[0] = True
 
 
-def wrapped_instrument_kwargs(redis: bool = False) -> dict:
+def wrapped_instrument_kwargs(redis: bool = False, sqlalchemy: bool = False) -> dict:
     """``instrument()`` kwargs every helper path uses for contrib sqlalchemy and redis (A25 R1, A26).
+
+    ``sqlalchemy``: contrib sqlalchemy's own provider, whose ``connect`` span is
+    exported only when the call fails (SV12, SM15); the raw drivers (:mod:`_dbapi`)
+    use the plain SQL one.
 
     Shared by ``instrument_sql()``, ``instrument_redis()`` and the deprecated
     ``SQL`` / ``REDIS`` flags of ``setup_telemetry()``
@@ -986,7 +1076,8 @@ def wrapped_instrument_kwargs(redis: bool = False) -> dict:
         install_sql_error_listener()
     # Both providers re-scope to StaffOps.OtelHelper.Sql / .Redis (SV-D11): SQLAlchemy's pool metric goes
     # through the meter provider (contrib redis creates no meter; passed so a later one is re-scoped too).
-    return {"tracer_provider": _ErrorDescriptionDroppingTracerProvider(trace.get_tracer_provider(), redis=redis),
+    return {"tracer_provider": _ErrorDescriptionDroppingTracerProvider(trace.get_tracer_provider(), redis=redis,
+                                                                       connect_on_error=sqlalchemy and not redis),
             "meter_provider": _scope.RescopedMeterProvider(_scope.REDIS if redis else _scope.SQL)}
 
 

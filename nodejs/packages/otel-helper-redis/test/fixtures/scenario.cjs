@@ -42,7 +42,18 @@ function tagLibraries(children) {
     if (child.__sm14Tagged) continue;
     child.__sm14Tagged = true;
     const name = child.instrumentationName;
-    const tag = (span) => (LIBRARY_OF_SPAN.set(span.spanContext().spanId, name), span);
+    const tag = (span) => {
+      LIBRARY_OF_SPAN.set(span.spanContext().spanId, name);
+      // A connection span held until a command decides (SV12, Q16) gets its id when it is exported.
+      if (typeof span.export === 'function') {
+        const exportSpan = span.export.bind(span);
+        span.export = () => {
+          exportSpan();
+          LIBRARY_OF_SPAN.set(span.spanContext().spanId, name);
+        };
+      }
+      return span;
+    };
     const bind = child.setTracerProvider.bind(child);
     child.setTracerProvider = (provider) => bind(over(provider, {
       getTracer: (...args) => {

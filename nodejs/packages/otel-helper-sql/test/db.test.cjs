@@ -164,7 +164,8 @@ test('pg: query spans carry db.system.name and db.system, the statement as writt
   assert.equal(queries[0].attributes['db.namespace'], PG.db);
   assert.equal(queries[0].attributes['server.address'], PG.host);
   assert.equal(queries[0].attributes['db.operation.name'], undefined, 'span attributes as upstream (operation on the metric only)');
-  assert.ok(spans.some((s) => s.name === 'pg-pool.connect'), JSON.stringify(spans.map((s) => s.name)));
+  // SV12 (SM15): the pool's connect span is exported only when it fails.
+  assert.ok(!spans.some((s) => s.name === 'pg-pool.connect' || s.name === 'pg.connect'), JSON.stringify(spans.map((s) => s.name)));
   assertNoSecrets(spans, PG_URL, ['bound-secret-1']);
 });
 

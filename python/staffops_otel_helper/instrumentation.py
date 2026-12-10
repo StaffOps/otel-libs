@@ -187,7 +187,7 @@ def configure_instrumentations(options: TelemetryOptions, instrumented: list | N
                 # The same wrapped tracer as ext.sql.instrument_sql() (A25 R1): ERROR keeps its code, no description.
                 from staffops_otel_helper.ext import sql as _sql_ext
 
-                kwargs = _sql_ext.wrapped_instrument_kwargs()
+                kwargs = _sql_ext.wrapped_instrument_kwargs(sqlalchemy=True)
             elif class_name == "RedisInstrumentor":
                 # The same wrapped tracer as ext.redis.instrument_redis() (A26): ERROR keeps its code, no description.
                 kwargs = _db_status.wrapped_instrument_kwargs(redis=True)

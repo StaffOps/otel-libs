@@ -69,4 +69,3 @@ DR13 pending DE12 docs (A50 docs pass; code and CI part applied 2026-11-27)
 # (Requirement column); it deletes its line when its tests cite the id (added by SM0, 2026-12-07).
 SV9 pending SM11 (MySQL probe on k8s01; testing/k8s is not a citation path)
 SV10 pending SM10, SM13 (demo, soak inputs, CHANGELOG; the parity release gates are done by SM1)
-SV12 pending SM7, SM15 (one database span per API call)

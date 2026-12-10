@@ -1168,6 +1168,29 @@ Behaviours worth knowing:
   a plain `MeterProvider.ForceFlush()` does not record them.
 - A point the helper cannot record (an exception while reading the tags) is
   reported once as an `otelhelper:` warning, never silently dropped.
+- **One span per command (specs/semconv-v1.45 SV12, task SM15).** Npgsql
+  starts a `CONNECT <database>` activity for each physical open and
+  MySqlConnector an `Open` activity for every `OpenAsync`, pooled or not. The
+  sanitizing processor drops a successful one from export (it clears
+  `Recorded` when the activity ends, before the exporters the helper and you
+  add after `AddOtelHelper()`): measured against `sql-postgres` and
+  `sql-mysql`, a command on a new or pooled connection exports its span only,
+  where it exported two before (Npgsql on a new connection, MySqlConnector on
+  every open). A failed open (refused, wrong password `28P01` / `1045`) keeps
+  its ERROR span, `error.type` and one `StaffOps.OtelHelper.Database` record;
+  so does an open with a span under it (seen when that span ends: one that
+  ends after the open keeps a parent id that was never exported; neither driver
+  starts one). Known effect (measured): exemplars recorded while the open is
+  `Activity.Current` — MySqlConnector's `db.client.connections.pending_requests`,
+  `.wait_time` and `.create_time`, Npgsql's `db.client.operation.npgsql.bytes_read` and `.bytes_written`,
+  the runtime's `dns.lookup.duration` — name the dropped open, so such an
+  exemplar opens no span; keeping every open an exemplar names would keep every
+  MySqlConnector open. Log records of the call and the helper's
+  `db.client.operation.duration` exemplars name exported spans. StackExchange.Redis:
+  one span per command, a failed one included (still Unset, the documented gap).
+  **SqlClient is not measured** (owner ruling Q18: no SQL Server in the test
+  compose file): its configurable retry and a failed `Open` (the instrumentation
+  has no open activity) are a recorded gap.
 - SqlClient's duration goes through the helper's allowlist view: a view of
   your own that matches it adds a second stream (as for Npgsql's instruments).
 - Exemplars name the command's own DB span, for successes and failures and

@@ -666,6 +666,22 @@ with the same keys as `ext/otelsql` (below), `db.system.name=redis` included.
 - No record for what go-redis does on its own: the `connect` spans of its dials
   (up to five for each attempt; the command reports the failure) and the
   handshake of a connection (`HELLO`, `CLIENT`), which an older server refuses.
+- **One span per call (specs/semconv-v1.45 SV12, task SM15, owner ruling Q15
+  of 2026-12-09, review round 2):** a command has one span, also when go-redis
+  retries it (`MaxRetries`; redisotel's hook wraps the retry loop). The
+  handshake of a new connection (`HELLO`, `CLIENT`) runs inside the command that
+  needed it and belongs to that command: dropped when it succeeds, exported with
+  its own start times and errors when it fails (still one record, the
+  command's), at most 16 per command (only ended spans leave). Another
+  goroutine's command never decides it. The dials (`connect`) are exported as
+  before: go-redis dials in its own goroutine with `context.Background()`
+  (`internal/pool/pool.go` `queuedNewConn`) and may hand the connection to
+  another waiting command, so a dial belongs to no command. The pool's
+  background fill (`MinIdleConns`), a Pub/Sub connection and a cluster client's
+  topology questions are exported as before too. Measured: the first command of
+  a new connection has `connect` and its own span (was `connect CLIENT CLIENT
+  SET` against Redis 7.4, with an ERROR `CLIENT`); a failed first command shows
+  `connect HELLO CLIENT CLIENT GET`.
 - redisotel makes no span for `AUTH`, so a failed one has no record.
 - **Cluster clients and `Ring`:** redisotel has a span per node attempt. The
   record is the call's: one when it fails, with the error your code gets, and

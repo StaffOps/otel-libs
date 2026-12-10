@@ -14,6 +14,7 @@ import type * as IORedis from '@opentelemetry/instrumentation-ioredis';
 import type * as Redis from '@opentelemetry/instrumentation-redis';
 import { contribRegistry, REDIS_SCOPE } from '@staffops/otel-helper/internal/contrib';
 import { dbMeterProvider, dbTracerProvider, legacyKeysMode, recordFailureWithoutSpan, SCHEMA_URL, type DbTracerOptions } from '@staffops/otel-helper/internal/db';
+import { deferringTracerProvider } from './connection-spans';
 import type { Definition } from './definitions';
 import { isIgnored, oneSpanPerCommand, settleClusterCalls as settleIoredisCluster } from './ioredis';
 import { instrumentationLoadError, LIBRARIES, PACKAGES, type Library } from './libraries';
@@ -118,7 +119,11 @@ export const registry = contribRegistry<Library>({
   packages: PACKAGES,
   build,
   patchedFiles: PATCHED_FILES,
-  tracerProvider: (library, provider) => dbTracerProvider(provider, tracerOptions(library)),
+  tracerProvider: (library, provider) => {
+    const spans = dbTracerProvider(provider, tracerOptions(library));
+    // ioredis's own connection spans only when a command fails (specs/semconv-v1.45 SV12, Q16; `connection-spans.ts`).
+    return library === 'ioredis' ? deferringTracerProvider(spans) : spans;
+  },
   // Neither contrib records metrics today (design D-JS14); bound through the
   // same wrapper as `-sql` so a contrib release that adds them gets the
   // legacy key and the generation guard without a change here.

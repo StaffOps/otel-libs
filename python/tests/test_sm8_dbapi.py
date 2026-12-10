@@ -766,7 +766,8 @@ def test_the_first_connect_has_no_driver_span(driver, start):
     engine = sa.create_engine(sqlalchemy_url(driver.scheme))
     with engine.connect():
         pass
-    assert [s.name for s in telemetry.spans()] == ["connect"] and telemetry.count() == 0
+    # No driver span; and since SM15 (SV12) no SQLAlchemy connect span either: it succeeded.
+    assert [s.name for s in telemetry.spans()] == [] and telemetry.count() == 0
     engine.dispose()
 
 

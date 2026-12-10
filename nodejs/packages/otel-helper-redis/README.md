@@ -30,7 +30,11 @@ const { createClient } = require('redis'); // after setup()
   `db.operation.name` is the command as the client provides it (node-redis
   `SET`, ioredis `set`; not normalized, as semconv recommends).
 - One span per command, an ioredis command issued before `ready` included
-  (its span covers the wait for the connection).
+  (its span covers the wait for the connection), and a command ioredis retries.
+  node-redis has one `connect` span per `client.connect()`. ioredis's own
+  connection spans (`connect`, `HELLO`, `CLIENT`, `INFO`) are exported only
+  when the client's next command fails, or at once for a failure with a record
+  (specs/semconv-v1.45 SV12, ruling Q16; at most 16 held per client; HOW-TO).
 - A failed command keeps status ERROR without a description; `error.type`
   is the Redis reply code (`WRONGTYPE`, `ERR`), else `_OTHER`. The exception
   event has the type only; the server's text, without the arguments it quotes,

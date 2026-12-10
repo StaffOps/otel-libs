@@ -37,6 +37,14 @@ const pg = require('pg'); // after setup()
   (ADR-014, task A36; pg hands the span no error object, so no stack).
   mysql2 codes are read through a private method of
   instrumentation-mysql2; without it, `_OTHER` and one WARN line.
+- One span per call (specs/semconv-v1.45 SV12, task SM15): pg's `pg.connect`
+  and `pg-pool.connect` spans are exported only when the connect fails (one
+  ERROR span and one record; a pool connect failing with its `pg.connect`'s
+  error is that one span); a successful `pool.query()` has its query span
+  only. mysql2 has no connect span; a `pool.query()` / `pool.execute()` whose
+  pool cannot connect gets one helper ERROR span, one record and one point
+  (ruling Q17; HOW-TO). Not covered: an application's own `getConnection()`
+  and `PoolCluster` queries.
 - Metrics: `db.client.operation.duration` (seconds), one point per query span
   that ends, sampled or not, recorded by the helper for both drivers (scope
   `StaffOps.OtelHelper.Sql`; instrumentation-pg's own is off). A failure has

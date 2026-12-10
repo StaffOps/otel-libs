@@ -13,6 +13,16 @@ go-sql-driver/mysql v1.11.0 and Python contrib 0.63b0 / 0.67b1. Nothing was
 built or run against v0.73.0: r3 is a source reading. Every version and line is
 re-checked by the implementing task; a mismatch is a dated correction note here.
 
+> *Amended 2026-12-09 (r14, SM15):* SV-D12 gains the measurement of every package (success,
+> failure, forced retry where the client retries) and the actions applied: Python SQLAlchemy
+> `connect`, Node.js `pg.connect` / `pg-pool.connect` and .NET Npgsql `CONNECT` / MySqlConnector
+> `Open` are exported only when they fail; the Go `ext/otelsql` actions of SM7 are verified. The
+> gaps the measurement found go to the owner (Q15–Q19, tasks). New breaking rows B78–B80.
+> *(r14.1, same day: owner rulings Q15–Q19 and the independent review M1, M2, L1–L6.)* Go
+> redisotel and Node.js ioredis connection spans are exported only with a failed command; a mysql2
+> pool query that gets no connection has a helper span; SqlClient stays unmeasured; the pg
+> duplicate rule is accepted. New breaking rows B81–B83.
+
 > *Amended 2026-12-09 (r13, SM14):* SV-D11 gains the implementation it left open: where each
 > language re-scopes, the version source (.NET: the informational version), the schema URL of each
 > meter (the Python system-metrics meter now declares 1.45.0), the scope-keyed rules that follow the
@@ -1425,6 +1435,90 @@ planned action, records evidence here, and the owner rules what remains.
 | Go redisotel | one span per command if its hook wraps go-redis's retry loop; dial spans | unmeasured | measure with `MaxRetries` > 0 |
 | .NET StackExchange.Redis | one activity per command | unmeasured | measure |
 
+> *Measured 2026-12-09 (SM15, r14).* The table above is the plan; this is what one API call
+> exports, in Docker against the compose services (`postgres:17.11-alpine`, `mysql:8.4.11`,
+> `redis:7.4.12-alpine`, miniredis), under a sampled parent, before → after. "spans" counts the
+> CLIENT spans, "failed" the ERROR ones; "rec" the failure records; "pts" the
+> `db.client.operation.duration` points. Logs: the `SV12TABLE|` lines of the tests named.
+>
+> | Package | Call | Before (spans / failed / rec / pts) | After | Action |
+> |---|---|---|---|---|
+> | Go `ext/otelsql` | statement (new or pooled connection), MySQL with and without `interpolateParams`, PostgreSQL | 1 / 0 / 0 / 1 (SM7) | unchanged | verified: `OmitConnResetSession` (`sql.go:223`), error-only prepare, rows and connect spans (SM7). A failed fetch adds its `sql.rows` ERROR span (SV-D7 3c); a refused connect 1 / 1 / 1 / 0; a transaction has its begin and commit spans (separate API calls). `mysqltest/db_test.go` `TestOneSpanAndPointPerCall`, sampled and not |
+> | Go redisotel | first call of a new connection | Redis 7.4 with a password: `connect CLIENT CLIENT SET` 4 / 1 / 0; miniredis: `connect HELLO CLIENT CLIENT SET` 5 / 2 / 0 | unchanged | none planned: **gap → Q15** |
+> | Go redisotel | warm call; WRONGTYPE; `LOADING` then success (`MaxRetries: 1`); `LOADING` every attempt | 1 / 0 / 0; 1 / 1 / 1; 1 / 0 / 0; 1 / 1 / 1 | unchanged | none: the retry is inside the one span (redisotel's process hook wraps go-redis's retry loop) |
+> | Go redisotel | refused server, `MaxRetries: 1` | `connect` ×10 + `GET`: 11 / 11 / 1 | unchanged | **gap → Q15** (`ext/otelredis/sm15_test.go`) |
+> | Python SQLAlchemy | `engine.connect()` + `SELECT 1`, first and pooled connection (psycopg2, psycopg, PyMySQL, mysqlclient) | `connect SELECT` 2 / 0 / 0 / 1 | `SELECT` 1 / 0 / 0 / 1 | **applied**: the `connect` span is pending until the call fails (`_db_status.py` `_PendingConnect`, `_connect_on_error_only`) |
+> | Python SQLAlchemy | refused connect | `connect` 1 / 1 / 1 / 0 (unsampled: 0 / 0 / 1 / 0) | unchanged | failure kept: span, `error.type`, `db.system.name`, type-only event, record in its context |
+> | Python SQLAlchemy | failed statement | `connect SELECT …` 2 / 1 / 1 / 1 | 1 / 1 / 1 / 1 | as above |
+> | Python SQLAlchemy | asyncio engine (asyncpg, aiomysql): success, then refused connect | (connect spans as sync) | `SELECT`, `connect` ERROR: 2 / 1 / 1 / 1 | as above |
+> | Python redis | warm; WRONGTYPE; server closed the connection, retried (`Retry(NoBackoff(), 2)`); refused, two retries | 1 / 0 / 0; 1 / 1 / 1; 1 / 0 / 0; 1 / 1 / 1 | unchanged | none: contrib's span wraps `execute_command` and its retry; redis-py's handshake is not traced (`test_sm15_span_granularity.py`) |
+> | Node.js pg | `client.connect()` | `pg.connect` 1 / 0 / 0 / 0 | 0 | **applied**: `pg.connect` and `pg-pool.connect` pending until they fail (`connect-spans.ts`) |
+> | Node.js pg | `pool.query()` new connection; pooled; `pool.connect()` + query | 3 (`pg.connect pg-pool.connect SELECT`); 2; 2 — each 0 failed / 0 rec / 1 pt | 1 / 0 / 0 / 1 each | as above |
+> | Node.js pg | `pool.query()` failed statement | 2 / 1 / 1 / 1 | 1 / 1 / 1 / 1 | as above |
+> | Node.js pg | refused: `client.connect()`; `pool.query()`; `pool.connect(cb)`; unknown database | 1 / 1 / 1; 2 / 2 / 2; 2 / 2 / 2; 1 / 1 / 1 (`3D000`) | 1 / 1 / 1 each (`pg.connect`) | a pool connect failing with its `pg.connect`'s recorded text is that failure (one span, one record); another pool failure keeps its own span |
+> | Node.js mysql2 | connection query (connects), failed, `execute()`, pool first and warm | 1 / 0 / 0 / 1; 1 / 1 / 1 / 1; 1 / 0 / 0 / 1; 1 / 0 / 0 / 1 | unchanged | none |
+> | Node.js mysql2 | refused: `connection.query()`; `pool.query()` | 1 / 1 / 1 / 1; **0 / 0 / 0 / 0** | unchanged | **gap → Q17** (the pool failure has no span and no record, upstream) |
+> | Node.js redis (node-redis) | `client.connect()`; GET; WRONGTYPE; server closed the connection, then GET; refused `connect()` | `connect` 1 / 0 / 0; 1 / 0 / 0; 1 / 1 / 1; `GET` 1 / 0 / 0; `connect` 1 / 1 / 1 | unchanged | none (the connect span is the explicit call's) |
+> | Node.js ioredis | first call (lazy connect); GET; WRONGTYPE; server closed the connection, then GET; refused, `maxRetriesPerRequest: 2` | `connect HELLO CLIENT CLIENT INFO GET` 6 / 0 / 0; 1 / 0 / 0; 1 / 1 / 1; 6 (+ the other client's `CLIENT KILL`); `connect` ×7 in this run (one per reconnect attempt, timing-dependent) + one `GET` ERROR, 1 record | unchanged | **gap → Q16** (`otel-helper-redis/test/sm15.test.cjs`) |
+> | .NET Npgsql 10.0.3 | first open + `SELECT 1`; pooled open + `SELECT 1` | `CONNECT otel_test SELECT` 2 / 0 / 0 / 1; 1 / 0 / 0 / 1 | 1 / 0 / 0 / 1 each | **applied**: a successful `CONNECT` is dropped in the sanitizing processor (`DbConnectSpans.cs`) |
+> | .NET Npgsql | failed command; refused open; wrong password | 1 / 1 / 1 / 1; `CONNECT` 1 / 1 / 1 / 0; — | unchanged; wrong password `CONNECT` 1 / 1 / 1 / 0, `28P01` | failure kept |
+> | .NET MySqlConnector 2.6.2 | open + `SELECT 1`, first and pooled | `Open SELECT` 2 / 0 / 0 / — each (the before run did not drain MySqlConnector's deferred points) | 1 / 0 / 0 / 1 each | **applied**: a successful `Open` is dropped (as Npgsql) |
+> | .NET MySqlConnector | failed command; refused open; wrong password | `Open SELECT …` 2 / 1 / — / — (late record and point not flushed in the before run); `Open` 1 / 1 / 1 / 0; — | 1 / 1 / 1 / 1; unchanged; `Open` 1 / 1 / 1 / 0, `1045` | failure kept (3.0.0 leg: see tasks SM15) |
+> | .NET StackExchange.Redis | GET; WRONGTYPE | 1 / 0 / 0; 1 / 0 / 0 (Unset: the documented gap) | unchanged | none |
+> | .NET SqlClient | — | not measured: no SQL Server in the compose file, no SqlClient package in the test project | — | **Q18** |
+>
+> `db.client.operation.duration`: one point per statement call in every row measured (SV12's last
+> bullet), none for a connect; the Go and Python unsampled legs too (Go `TestOneSpanAndPointPerCall`,
+> Python `test_sm15_span_granularity.py` and `test_sm8_dbapi.py`). The rule never keys on an
+> attribute: Python on the helper's SQLAlchemy tracer and the span name, Node.js on the tracer the
+> helper binds to instrumentation-pg and the two names, .NET on the driver's source and its open
+> activity; an application's own `connect` / `pg.connect` / `Open` span with `db.system.name` is
+> exported (tests). A suppressed span had no child in any measurement; .NET keeps an open that has
+> one, Python and Node.js parent a span started inside a pending connect to the caller. No state
+> outlives a call (Python and Node.js: the pending object; .NET: a custom property on the open's
+> own activity).
+
+> *Owner rulings 2026-12-09 (Q15–Q19) and review round 1, applied the same day (r14.1).* Measured
+> after the change, same setup, spans / failed / rec / pts:
+>
+> | Package | Call | Before (r14) | After (r14.1) | Ruling / finding |
+> |---|---|---|---|---|
+> | Go redisotel | first call, new connection | Redis 7.4 `connect CLIENT CLIENT SET` 4 / 1 / 0; miniredis 5 / 2 / 0 | `connect SET` 2 / 0 / 0 (both) | **Q15** (*round 3, 2026-12-10*): the handshake is held by the command it runs in (`deferred.go`, its `*call`, at most 16, only ended spans leave) and exported only when that command fails. The dial is exported as before: go-redis dials in its own goroutine with `context.Background()` (`internal/pool/pool.go` `queuedNewConn`, v9.23.0) and may deliver the connection to another waiting command, so no command owns it (review round 2, M1/M2; owner ruling 2026-12-10: dials exported always, tasks Q15) |
+> | Go redisotel | first call fails (WRONGTYPE, miniredis) | — | `connect HELLO CLIENT CLIENT GET` 5 / 3 / 1 | Q15: the handshake exported with its errors; one record, the command's |
+> | Go redisotel | refused, `MaxRetries: 1` | 11 / 11 / 1 | unchanged (the dials are not held) | — |
+> | Go redisotel | background fill (`MinIdleConns`) and Pub/Sub dial, refused | — | an ERROR `connect`, no record, as before r14 | review M1 |
+> | Go redisotel | two goroutines: A blocked, B ends first | — | A fails, B succeeds: A's `HELLO` exported, B's dropped; A succeeds, B fails: B's only | review M2 (`TestSV12ConnectionSpansBelongToTheirCommand`, `-race`) |
+> | Node.js ioredis | new client + first GET; server closed the connection, then GET | 6 / 0 / 0; 7 (with the other client's `CLIENT KILL`) | `GET` 1 / 0 / 0; `CLIENT GET` 2 / 0 / 0 | **Q16**: connects ioredis makes itself and its own handshake commands (`HELLO`, `CLIENT`, `AUTH`, `INFO`, `SELECT`, `READONLY`; not a Cluster client's topology questions or `ASKING`) held per client (`connection-spans.ts`, at most 16) |
+> | Node.js ioredis | new client, first command fails | — | `connect HELLO CLIENT CLIENT INFO GET` 6 / 1 / 1 | Q16 |
+> | Node.js ioredis | explicit `client.connect()` (lazyConnect), then GET | — | `connect GET` 2 / 0 / 0 | the application's own connect keeps its span |
+> | Node.js ioredis | wrong password, no command | — | `connect HELLO CLIENT CLIENT` 4 / 3 / 1 | a failure with a record is exported at once (never hidden) |
+> | Node.js ioredis | refused, `maxRetriesPerRequest: 2` | 7 connects + GET, 1 failed, 1 rec | 3 connects + GET in this run, 1 / 1 (≤ 16 connects) | Q16 |
+> | Node.js mysql2 | refused `pool.query()` promise / callback, `pool.execute()`: sampled; unsampled | 0 / 0 / 0 / 0 | 1 / 1 / 1 / 1; 0 / 0 / 1 / 1 | **Q17**: `pool-failures.ts`, the span through the tracer bound to instrumentation-mysql2 (name, `error.type=_OTHER`, `server.*`, `db.namespace`, statement, record, point) |
+> | Node.js mysql2 | `pool.getConnection()` of the application, refused | 0 | 0 (not a query; documented) | Q17 covers the query path only |
+> | Node.js pg | refused `pool.query()` unsampled | — | 0 spans, 1 record (`db.system.name=postgresql`), 0 pts | review L2 |
+> | .NET SqlClient | — | not measured | not measured | **Q18**: a recorded gap (no SQL Server container; configurable retry and a failed `Open` unproved) |
+> | Node.js pg | pool connect failing with its `pg.connect`'s text | 1 span, 1 record | unchanged | **Q19** accepted |
+>
+> Review: **M1** (.NET) the open is classified before the sanitizing rules run, so a rule that throws
+> (and strips `db.query.text`) cannot make a command look like an open (test). **M2** (.NET,
+> measured): exemplars recorded while a dropped open is `Activity.Current` name a span that is never
+> exported — MySqlConnector `db.client.connections.pending_requests`, `.wait_time`, `.create_time`
+> (every open: the pool is checked inside `Open`), Npgsql `db.client.operation.npgsql.bytes_read` / `.bytes_written`
+> and `System.Net.NameResolution` `dns.lookup.duration` (first open). Keeping every open an
+> exemplar names would keep every MySqlConnector open, so this is the **documented effect** (gap,
+> not a fix; **owner ruling Q20, 2026-12-09: accepted as a documented known effect**): such an exemplar opens no span; the helper's `db.client.operation.duration` exemplars
+> and the call's log records name exported spans (test). **L1** a `pg.connect` stands for its pool
+> connect only once its span exists; **L3** a failure after a pending span ended is reported once;
+> **L4** a span started inside a connect that then fails is its sibling (the caller's child; with
+> no caller, a root of its own trace), Python and Node.js; **L5** (.NET) a child that ends after its
+> open finds it dropped (a parent id never exported; neither driver starts one); **L6** the Go
+> refused-dial test no longer pins the dial count. *(Round 3, 2026-12-10.)* Go: the held spans belong to the
+> command, not the client (no state outlives the command, so `Close` has nothing to release).
+> Node.js ioredis: an unended held span is never dropped from the buffer (only the oldest ended one
+> leaves); the first queued command to end decides for the connection work they share. Node.js
+> mysql2: a missing upstream `mysql2` definition is reported once; `PoolCluster` queries are not
+> covered (as `getConnection()`).
+
 **Justification.** Owner ruling; extra CLIENT spans with `db.system.name`
 inflate service-graph database edges and span metrics.
 
@@ -1987,6 +2081,12 @@ dashboard keys on those labels today (grep 2026-12-04).
 | B75 | *(r13)* Python system metrics: schema URL `1.11.0` → `1.45.0` (SM16 rewrote names, units and keys); the scope name and version are unchanged | Python | `otel_scope_schema_url="https://opentelemetry.io/schemas/1.11.0"` (where exported) | `…/schemas/1.45.0` |
 | B76 | *(r13)* Node.js: pg and mysql2 spans, pg pool metrics (`db.client.connection.count`, `.idle.*`, `.limit`, …) move to `StaffOps.OtelHelper.Sql`; redis and ioredis spans to `.Redis`; aws-sdk spans and Bedrock metrics to `.AWS`; the `-sql` and `-redis` meters declare schema URL 1.45.0 | Node.js | `db_client_connection_count{otel_scope_name="@opentelemetry/instrumentation-pg"}`; `{instrumentation:name="@opentelemetry/instrumentation-pg"}` | `…{otel_scope_name="StaffOps.OtelHelper.Sql"}`; `{instrumentation:name="StaffOps.OtelHelper.Sql"}` |
 | B77 | *(r13)* .NET: the `StaffOps.OtelHelper.Sql` meter's version is the package version (`0.3.0.0` → `0.3.0-rc.5`) and it declares schema URL 1.45.0; the driver and contrib scopes are unchanged (Q9) | .NET | `otel_scope_version="0.3.0.0"` | `otel_scope_version="0.3.0-rc.5"` |
+| B78 | *(r14, SM15, measured)* Python: contrib sqlalchemy's `connect` span (`Engine.connect()`, also under `Session`, `engine.begin()`, `AsyncEngine.connect()`) is exported only when the connect fails; a successful call has its statement span only (2 → 1 CLIENT spans per `with engine.connect(): execute`) | Python | `{name="connect" && span.db.system.name=~".+"}` on every checkout | only failed connects |
+| B79 | *(r14, SM15, measured)* Node.js pg: `pg.connect` and `pg-pool.connect` are exported only when they fail; a pool connect failing with its `pg.connect`'s error is one span (`pg.connect`) and one record, was two of each. `pool.query()` 3 → 1 spans on a new connection, 2 → 1 on a pooled one | Node.js | `{name="pg-pool.connect"}` on every pool query | only failed connects |
+| B81 | *(r14.1, Q15, measured; corrected 2026-12-10, round 3)* Go redisotel: the handshake spans of a new connection (`HELLO`, `CLIENT`) belong to the command they run in and are exported only when that command fails (at most 16 per command); the dial (`connect`) is exported as before (it runs in go-redis's own goroutine, outside any command). The first command of a new connection: 4 → 2 spans against Redis 7.4 (`connect SET`), and no ERROR `CLIENT` span in a successful call | Go | `{name="HELLO" && span.db.system.name="redis"}`, `{name="CLIENT"}` on every new connection | only next to a failed command |
+| B82 | *(r14.1, Q16, measured; wording corrected 2026-12-10, round 3)* Node.js ioredis: the connects ioredis makes itself and its own handshake commands (`HELLO`, `CLIENT`, `INFO`, `AUTH`, `SELECT`, `READONLY`) are held per client and exported only when the client's next command fails (the first queued command to end decides), or at once for a failure with a record (at most 16 ended spans per client; an unended one is never dropped); first command 6 → 1 spans. They are exported as they were started: roots of their own traces (ioredis starts them with no caller span), not children of the command. An explicit `client.connect()` keeps its span | Node.js | root `connect` / `HELLO` / `INFO` traces per connection | only when a command of the client fails |
+| B83 | *(r14.1, Q17, measured)* Node.js mysql2: a `pool.query()` / `pool.execute()` whose pool gets no connection has one ERROR CLIENT span, one record and one `db.client.operation.duration` point (`error.type=_OTHER`), was nothing | Node.js | — | new failed series `db_client_operation_duration_seconds_count{db_system_name="mysql",error_type="_OTHER"}` |
+| B80 | *(r14, SM15, measured)* .NET: Npgsql's `CONNECT <database>` and MySqlConnector's `Open` activities are not exported when they succeed (no `ERROR`, `error.type` or `exception` event, no child span); MySqlConnector 2 → 1 spans per open + command, Npgsql 2 → 1 on a physical open. An exporter the application adds before `AddOtelHelper()` still exports them | .NET | `{name="Open" && resource.service.name="…"}`; `{name=~"CONNECT .*"}` | only failed opens |
 
 Compared with Go `0.2.0`, B19–B21 only refine metrics that 0.3 already renamed
 (`http.server.duration` → `http.server.request.duration`, …); they matter to

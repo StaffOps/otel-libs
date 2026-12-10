@@ -64,6 +64,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/redis/go-redis/extra/redisotel/v9"
 	"github.com/redis/go-redis/v9"
@@ -195,6 +196,11 @@ type sanitizingTracer struct {
 
 func (t sanitizingTracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
 	ownWork := t.client.isOwnWork(ctx, name)
+	// SV12 (Q15): held only inside a command of the application, by that command (review M1, M2).
+	holder := t.client.callOf(ctx)
+	if holder != nil && (!holder.command || !(ownWork && t.client.isConnectionWork(ctx, name))) {
+		holder = nil
+	}
 	cfg := trace.NewSpanStartConfig(opts...)
 	attrs := make([]attribute.KeyValue, 0, len(cfg.Attributes())+1)
 	for _, kv := range callerAttributes(cfg.Attributes()) {
@@ -223,14 +229,23 @@ func (t sanitizingTracer) Start(ctx context.Context, name string, opts ...trace.
 	if cfg.NewRoot() {
 		out = append(out, trace.WithNewRoot())
 	}
-	c := &call{quiet: ownWork}
-	ctx, span := t.Tracer.Start(context.WithValue(ctx, callKey{t.client}, c), name, out...)
+	c := &call{quiet: ownWork, command: !ownWork}
+	ctx = context.WithValue(ctx, callKey{t.client}, c)
+	if holder != nil {
+		// SV12 (Q15): exported only when the command that needed it fails (deferred.go). The
+		// context keeps no span: what starts inside has the caller's span as parent.
+		return ctx, holder.deferSpan(ctx, func(at time.Time) trace.Span {
+			_, span := t.Tracer.Start(ctx, name, append(out[:len(out):len(out)], trace.WithTimestamp(at))...)
+			return &statusSanitizingSpan{Span: span, call: c}
+		})
+	}
+	ctx, span := t.Tracer.Start(ctx, name, out...)
 	// redisotel uses only the returned span (End at tracing.go:96, 135, 177;
 	// recordError at 100, 138, 180, which calls RecordError and SetStatus at
 	// 189-190), so the wrapper is the handle and the context keeps the
 	// original SDK span: children started from ctx see the SDK span as their
 	// parent, as without the helper.
-	return ctx, &statusSanitizingSpan{Span: span, call: c}
+	return ctx, &statusSanitizingSpan{Span: span, call: c, decides: !ownWork}
 }
 
 // spanName is the helper's name for a redisotel span (contract D1 "Redis
@@ -270,6 +285,7 @@ type statusSanitizingSpan struct {
 	trace.Span // of recordingProvider: RecordError writes the record
 	call       *call
 	failed     bool
+	decides    bool // a command of the application: it settles its connection spans (SV12, Q15)
 }
 
 func (s *statusSanitizingSpan) SetStatus(code codes.Code, description string) {
@@ -293,6 +309,9 @@ func (s *statusSanitizingSpan) End(opts ...trace.SpanEndOption) {
 		s.fail(panicFailure(r))
 	} else if !s.failed && s.call.hidden != nil {
 		s.fail(s.call.hidden)
+	}
+	if s.decides {
+		s.call.settleDeferred(s.failed)
 	}
 	s.Span.End(opts...)
 }

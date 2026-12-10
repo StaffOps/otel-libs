@@ -283,6 +283,9 @@ span's event keeps only `exception.type`, and one ERROR record on the
 `staffops_otel_helper.failure` logger, in the span's context, carries the
 message, `exception.type`, `exception.message` and `exception.stacktrace`
 (task A36, [ADR-014](https://github.com/StaffOps/otel-libs/blob/main/specs/decisions/ADR-014-exception-detail-in-correlated-logs.md); HOW-TO §9).
+The `connect` span exists only for a connect that fails: a successful
+`Engine.connect()` exports no span (one span per call, specs/semconv-v1.45 SV12;
+HOW-TO §9).
 
 ### Raw database drivers (`[sql]`)
 

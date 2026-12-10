@@ -20,6 +20,7 @@
 import { context } from '@opentelemetry/api';
 import { reportContained } from '@staffops/otel-helper/internal/contrib';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
+import { deferringFor, isIgnored, isOwnConnect, settleConnectionSpans, withIgnored } from './connection-spans';
 import { extendDefinition, wrapMethod, type Definition } from './definitions';
 
 type Settle = (value: unknown) => unknown;
@@ -50,25 +51,24 @@ class Call {
   pending: { readonly err: unknown } | undefined;
   private watched: { readonly promise: unknown } | undefined;
 
-  constructor(private readonly end: Settle, private readonly fail: Settle, private readonly ownWork: boolean) {}
+  /** `client`: the connection the command was sent on, whose deferred connection spans it decides (SV12, Q16). */
+  constructor(private readonly end: Settle, private readonly fail: Settle, private readonly ownWork: boolean, private readonly client?: unknown) {}
 
   succeed(value: unknown): void {
     this.pending = undefined;
     if (this.ended) return;
     this.ended = true;
     this.end(value);
+    if (!this.ownWork) settleConnectionSpans(this.client, false);
   }
 
   /** `quiet`: another command of the same call has the record. */
   failed(command: Command, err: unknown, quiet = false): void {
     if (this.ended) return;
     this.ended = true;
-    ignored = quiet || this.ownWork && ignoredByIoredis(command, err);
-    try {
-      this.fail(err);
-    } finally {
-      ignored = false;
-    }
+    // The connection spans first: they started before the command and end before it.
+    if (!this.ownWork) settleConnectionSpans(this.client, true);
+    withIgnored(quiet || this.ownWork && ignoredByIoredis(command, err), () => this.fail(err));
   }
 
   /**
@@ -109,9 +109,8 @@ const commandsOf = new WeakMap<Pipeline, Set<Command>>();
 /** Cluster pipelines whose `resolve` and `reject` the helper listens to. */
 const executed = new WeakSet<Pipeline>();
 
-/** Whether the contrib is ending the span of a command whose failure ioredis ignores: no record. */
-let ignored = false;
-export const isIgnored = (): boolean => ignored;
+/** Whether the contrib is ending the span of a command whose failure ioredis ignores: no record (`connection-spans.ts`). */
+export { isIgnored };
 
 /**
  * Whether ioredis goes on after `err` to a command it sent itself, so a healthy
@@ -139,6 +138,8 @@ export function ignoredByIoredis(command: Command, err: unknown): boolean {
 }
 const IGNORED_AUTH = /no password is set|without any password configured for the default user|wrong number of arguments for 'auth' command/;
 const OWN_WORK = /^(?:client|readonly|cluster|asking|info|hello|auth)$/i;
+/** The commands of {@link OWN_WORK} that ioredis sends to a new connection (its handshake and ready check). */
+const CONNECTION_WORK = /^(?:client|readonly|info|hello|auth|select)$/i;
 /** ioredis's own functions that send them, in the stack of `sendCommand`. Not found (a bundle): a record is written. */
 const IOREDIS = String.raw`[^\n]*[\\/]ioredis[\\/]built[\\/]`;
 const OWN_CALLER = new RegExp(String.raw`${IOREDIS}redis[\\/]event_handler\.js|\.(?:_readyCheck|readyCheck|getInfoFromNode) \(${IOREDIS}`);
@@ -166,6 +167,7 @@ function isOwnWork(command: Command): boolean {
 
 interface TraceSendCommand {
   _traceSendCommand?: (original: SendCommand, moduleVersion: string | undefined) => SendCommand;
+  _traceConnection?: (original: SendCommand) => SendCommand;
 }
 
 /** Wraps the contrib's patch factory of `Redis#sendCommand` (see the top of this file). */
@@ -187,7 +189,10 @@ export function oneSpanPerCommand<I extends Instrumentation>(instrumentation: I)
         let end: Settle;
         let fail: Settle;
         try {
-          startSpan.apply(this, args);
+          // ioredis's own commands to a new connection: deferred until the next command decides (SV12, Q16).
+          // A Cluster client's topology questions and ASKING are not connection work: exported as before.
+          if (ownWork && CONNECTION_WORK.test(String(command.name))) deferringFor(this, () => startSpan.apply(this, args));
+          else startSpan.apply(this, args);
         } finally {
           // The contrib's functions: they end the span and call the ones above.
           end = command.resolve;
@@ -195,7 +200,7 @@ export function oneSpanPerCommand<I extends Instrumentation>(instrumentation: I)
           command.resolve = resolve;
           command.reject = reject;
         }
-        call = new Call(end, fail, ownWork);
+        call = new Call(end, fail, ownWork, this);
         calls.set(command, call);
       }
       call.watch(command);
@@ -207,6 +212,17 @@ export function oneSpanPerCommand<I extends Instrumentation>(instrumentation: I)
       }
     };
   };
+  // The connects ioredis makes itself (constructor, lazy connect, reconnect): deferred (SV12, Q16). An
+  // explicit client.connect() of the application keeps its span.
+  const traceConnection = target._traceConnection;
+  if (typeof traceConnection === 'function') {
+    target._traceConnection = function patchConnection(this: unknown, original) {
+      const traced = traceConnection.call(target, original);
+      return function connect(this: unknown, ...args: unknown[]): unknown {
+        return isOwnConnect() ? deferringFor(this, () => traced.apply(this, args)) : traced.apply(this, args);
+      };
+    };
+  }
   return instrumentation;
 }
 

@@ -17,7 +17,8 @@ namespace StaffOps.OtelHelper.Tracing
     /// command after stopping its activity (<c>MySqlDataReader.Dispose</c>, then
     /// <c>CommandExecutor</c>'s catch) — which no processor sees. Rules: <see cref="DbSpanRules"/>
     /// (task C14a), <see cref="AwsSpanRules"/> and <see cref="UrlQueryRedaction"/> (task C14c) and
-    /// <see cref="GrpcSpanRules"/> (semantic conventions v1.45, task SM6); they are idempotent. A rule that throws never lets the raw values through: the span's sensitive
+    /// <see cref="GrpcSpanRules"/> (semantic conventions v1.45, task SM6); they are idempotent. When a span ends, a
+    /// database connection open that succeeded is dropped from export (<see cref="DbConnectSpans"/>, SV12). A rule that throws never lets the raw values through: the span's sensitive
     /// attributes are removed and one warning names the exception type.
     /// </summary>
     internal sealed class SanitizingProcessor : BaseProcessor<Activity>
@@ -71,9 +72,37 @@ namespace StaffOps.OtelHelper.Tracing
         {
             if (data.IsAllDataRequested)
             {
+                // Classified before the rules: a rule that throws strips db.query.text (DbSpanRules.Strip),
+                // after which a command would look like an open (review M1).
+                bool? open = null;
+                try
+                {
+                    open = DbConnectSpans.IsConnectionOpen(data);
+                }
+                catch (Exception e)
+                {
+                    ReportConnectRuleFailed(e);
+                }
+
                 Apply(data);
+                if (open is { } isOpen)
+                {
+                    try
+                    {
+                        // SV12 (SM15): a connection open that succeeded is not exported (DbConnectSpans).
+                        DbConnectSpans.OnEnd(data, isOpen);
+                    }
+                    catch (Exception e)
+                    {
+                        ReportConnectRuleFailed(e);
+                    }
+                }
             }
         }
+
+        private void ReportConnectRuleFailed(Exception e)
+            => _diagnostics.ReportOnce("db-connect-span-rule-failed", DiagnosticLevel.Warn,
+                "a database connection-open span could not be checked; it is exported", ("error", e.GetType().Name));
 
         /// <summary>The batch an exporter gets: the same spans, each sanitized again (read once: a batch of a batch processor drains its queue).</summary>
         internal Batch<Activity> Sanitize(in Batch<Activity> batch)

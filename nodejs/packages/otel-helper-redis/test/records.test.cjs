@@ -251,7 +251,9 @@ test('A52: a connection to an older server writes no record for the commands who
     try {
       const { records } = await captureRecords(() => io.connect());
       const failed = exporter.getFinishedSpans().filter((s) => s.status.code === 2);
-      assert.ok(failed.length > 0, 'the test still covers a refused handshake command');
+      // SV12 (Q16): a handshake failure ioredis goes on after is held until a command fails (none here):
+      // only a refused login, which has a record, is exported at once.
+      assert.equal(failed.length > 0, want.length > 0, 'the test still covers a refused handshake command');
       assert.deepEqual([...new Set(records.map((r) => r['error.type']))], want, JSON.stringify(records.map((r) => r.msg)));
       if (client !== named) continue;
       // The same commands sent by the application are its calls, also from a function with a name like ioredis's.

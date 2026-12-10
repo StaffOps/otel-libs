@@ -8,15 +8,18 @@
  * disabled turns it off. Pass one `sqlInstrumentation()` to each `setup()`.
  */
 import * as path from 'node:path';
+import type { Tracer } from '@opentelemetry/api';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import type * as Mysql2 from '@opentelemetry/instrumentation-mysql2';
 import type * as Pg from '@opentelemetry/instrumentation-pg';
-import { contribRegistry, SQL_SCOPE } from '@staffops/otel-helper/internal/contrib';
+import { contribRegistry, reportOnce, SQL_SCOPE } from '@staffops/otel-helper/internal/contrib';
 import { legacyKeysMode, SCHEMA_URL } from '@staffops/otel-helper/internal/db';
 import { watchMysql2Connections } from './address';
+import { connectOnErrorTracerProvider } from './connect-spans';
 import { ownDuration } from './duration';
 import { instrumentationLoadError, LIBRARIES, type Library } from './libraries';
 import { watchPgRows } from './pg-rows';
+import { unwatchPoolFailures, watchPoolFailures } from './pool-failures';
 import { dbMeterProvider, dbTracerProvider } from './providers';
 import { holdMysql2Errors } from './status-codes';
 
@@ -71,10 +74,35 @@ function build(library: Library): Instrumentation {
     return instrumentation;
   }
   const { MySQL2Instrumentation } = loaded as typeof Mysql2;
+  // A pool query that gets no connection has no upstream span (specs/semconv-v1.45 SV12, Q17;
+  // `pool-failures.ts`): the main module's Pool is watched with upstream's definitions.
+  class Instrumented extends MySQL2Instrumentation {
+    override init(): ReturnType<Mysql2.MySQL2Instrumentation['init']> {
+      const definitions = super.init();
+      const main = (definitions as unknown as { name?: string; patch?: (e: unknown, v?: string) => unknown; unpatch?: (e: unknown, v?: string) => unknown }[]).find((d) => d.name === 'mysql2');
+      if (main === undefined) {
+        // Another instrumentation-mysql2 layout: said once, never skipped silently (review round 2).
+        reportOnce('sv12:mysql2-pool-definition', '@staffops/otel-helper-sql: instrumentation-mysql2 has no definition for the mysql2 module; a pool query that gets no connection has no span, record or point');
+      } else {
+        const { patch, unpatch } = main;
+        const self = this as unknown as { _wrap: Parameters<typeof watchPoolFailures>[1]; _unwrap: Parameters<typeof unwatchPoolFailures>[1]; tracer: Tracer };
+        main.patch = (exports: unknown, version?: string): unknown => {
+          const result = patch === undefined ? exports : patch(exports, version);
+          watchPoolFailures((exports as { Pool?: { prototype?: unknown } } | undefined)?.Pool?.prototype, (...a) => self._wrap(...a), () => self.tracer);
+          return result;
+        };
+        main.unpatch = (exports: unknown, version?: string): unknown => {
+          unwatchPoolFailures((exports as { Pool?: { prototype?: unknown } } | undefined)?.Pool?.prototype, (...a) => self._unwrap(...a));
+          return unpatch?.(exports, version);
+        };
+      }
+      return definitions;
+    }
+  }
   // Upstream formats the bound values into `db.query.text` unless masking is
   // on; the identity mask records the statement as written (placeholders
   // kept), as Go, Python and instrumentation-pg do.
-  const instrumentation = new MySQL2Instrumentation({ maskStatement: true, maskStatementHook: (query: string) => query, addSqlCommenterCommentToQueries: false });
+  const instrumentation = new Instrumented({ maskStatement: true, maskStatementHook: (query: string) => query, addSqlCommenterCommentToQueries: false });
   // The server error number of a failed callback or promise query (D16, A44):
   // held for the span's setStatus through upstream's private _patchCallbackQuery.
   holdMysql2Errors(instrumentation);
@@ -100,7 +128,11 @@ export const registry = contribRegistry<Library>({
   packages: { pg: ['pg'], mysql2: ['mysql2'] },
   build,
   patchedFiles: PATCHED_FILES,
-  tracerProvider: (library, provider) => dbTracerProvider(provider, { legacyKeys: legacyKeysMode(), querySpans: library, statusCodes: library, duration: library }),
+  tracerProvider: (library, provider) => {
+    const spans = dbTracerProvider(provider, { legacyKeys: legacyKeysMode(), querySpans: library, statusCodes: library, duration: library });
+    // pg's connect spans only when they fail (specs/semconv-v1.45 SV12, `connect-spans.ts`).
+    return library === 'pg' ? connectOnErrorTracerProvider(spans) : spans;
+  },
   // Always a new bind (core): instrumentation-pg re-creates its instruments
   // and moves the pool max onto them; the older instruments go quiet.
   meterProvider: (_library, provider, current) => dbMeterProvider(provider, { legacyKeys: legacyKeysMode(), current }),

@@ -347,7 +347,8 @@ test('SV8: one point per ended mysql2 query span, with the span\'s error.type, f
     ['event form fails', () => events(conn.query('SELEC 1')), ['_OTHER']],
     ['refused connection', () => callback((cb) => dead.query('SELECT 1', cb)), ['_OTHER']],
     // Upstream's gaps, documented in HOW-TO: no query span (so no point), or a span ended as a success.
-    ['refused pool: no query is sent', () => callback((cb) => deadPool.query('SELECT 1', cb)), []],
+    // No query is sent; the helper's span and point (specs/semconv-v1.45 SV12, Q17), was none.
+    ['refused pool: no query is sent', () => callback((cb) => deadPool.query('SELECT 1', cb)), ['_OTHER']],
     ['event form, no row: the span never ends', () => events(conn.query('SELECT 1 FROM DUAL WHERE 1 = 0')), []],
     ['event form with values: the span never ends', () => events(conn.query('SELECT ?', [1])), []],
     ['execute throws before sending: the span never ends', () => assert.throws(() => conn.execute('SELECT ?', [undefined], () => undefined)), []],

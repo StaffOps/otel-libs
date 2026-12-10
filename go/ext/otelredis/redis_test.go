@@ -441,5 +441,12 @@ func TestSpanNamesAndOperationName(t *testing.T) {
 	if _, ok := attr(spanByName(t, spans, "SET GET"), "db.operation.name"); ok {
 		t.Error("pipeline span carries db.operation.name")
 	}
-	spanByName(t, spans, "connect")
+	// SV12 (Q15): a dial span is exported only with a failed command.
+	refused := redis.NewClient(&redis.Options{Addr: refusedAddr(t), MaxRetries: -1})
+	t.Cleanup(func() { _ = refused.Close() })
+	if err := Instrument(refused); err != nil {
+		t.Fatal(err)
+	}
+	_ = refused.Get(ctx, "k").Err()
+	spanByName(t, exp.GetSpans(), "connect")
 }

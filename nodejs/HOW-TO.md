@@ -891,8 +891,38 @@ sqlInstrumentation({ pg: true, mysql2: false });   // true: warn once when pg do
     span never ends, with no point.
   - A mysql2 `execute()` that throws before sending (an `undefined` parameter)
     leaves its span open in every form.
-- A pool that cannot connect sends no query: no query span and no point (pg
-  has `pg-pool.connect` and `pg.connect` spans).
+- A pool that cannot connect sends no query. pg keeps one ERROR connect span
+  and one record (below). mysql2: instrumentation-mysql2 starts no span for a
+  `pool.query()` / `pool.execute()` (callback or promise) whose pool gets no
+  connection, so the helper starts one (owner ruling Q17 of 2026-12-09): an
+  ERROR CLIENT span named like the query, with `db.system.name=mysql`,
+  `error.type` (`_OTHER` for a refused connection), `server.address`,
+  `server.port`, `db.namespace` and the statement as written, one record and one
+  point, sampled or not (before: nothing). When the pool did get a connection
+  the span is upstream's: never two. A `pool.getConnection()` of yours that
+  fails is not a query: no span, no record (your code gets the error). A
+  `PoolCluster` query (`cluster.of(...).query()`) whose pool cannot connect is
+  not covered either (no span, no record).
+- **One span per call (specs/semconv-v1.45 SV12, task SM15).** A query has
+  one span and one point. instrumentation-pg also starts `pg-pool.connect` for
+  every `pool.connect()` and `pool.query()` and `pg.connect` for every new
+  connection; the helper exports them **only when the connect fails**: until
+  then they are pending (the call's start time, the caller's context, upstream's
+  attributes), and a failure starts the span with them, under your span, failed
+  as before (ERROR, `error.type`, a type-only event, one record, sampled or not).
+  A pool connect that fails with the error of the `pg.connect` inside it
+  (pg-pool hands it on; the same recorded text) is the same failure: one span,
+  `pg.connect`, and one record; any other pool failure has its own
+  `pg-pool.connect` span. Measured: `pool.query()` 3 CLIENT spans on a new
+  connection and 2 on a pooled one before, 1 now; a refused `pool.query()` 2
+  ERROR spans and 2 records before, 1 and 1 now. Only the tracer the helper
+  binds to instrumentation-pg does this: a span of your own named `pg.connect`
+  is exported. Upstream's `ignoreConnectSpans` is not used: it would leave a
+  refused `pool.query()` with no span and no record. mysql2 starts no connect
+  span: one span per query, callback, promise, `execute()` and pool alike. A
+  span started inside a pg connect that then fails is not its child: it has the
+  caller's span as parent (a sibling), and with no caller span it is a root of
+  its own trace.
 - **Row values that cannot be converted** are not a database failure (owner
   ruling of 2026-12-08): the span is Unset, the point a success, there is no
   record, and your callback or promise gets the error.
@@ -960,6 +990,28 @@ redisInstrumentation({ ioredis: true, redis: false });
   starts when your code issues the command and so includes the wait for the
   connection; a command ioredis resends after a reconnect stays one span too.
 - MULTI and pipelines: one span per command.
+- **Connection spans (specs/semconv-v1.45 SV12, task SM15, owner ruling Q16 of
+  2026-12-09):** node-redis has one `connect` span for `client.connect()`
+  (ERROR with one record when it fails) and none for its reconnects. ioredis's
+  own connection work — the `connect` of the constructor, a lazy connect and
+  every reconnect attempt, and the commands it sends to a new connection
+  (`HELLO`, `CLIENT`, the `INFO` of the ready check) — is held back until the
+  client's next command of the application: dropped when it succeeds, exported
+  with its start times and errors when it fails (one record, the command's).
+  Before, the first command of a connection had `connect HELLO CLIENT CLIENT
+  INFO` next to it; now it has its span only. A failure ioredis does not go on
+  after (a wrong password: one record) is exported at once, with the spans held
+  so far, also when no command follows. An explicit `client.connect()` of yours
+  keeps its `connect` span. A client keeps at most 16 held spans (the oldest
+  leave first: a refused server with many reconnect attempts shows the last 16;
+  a held span that has not ended is never dropped). The connection work is
+  shared by the commands queued on it: the first of them to end decides. The
+  held spans are exported as ioredis started them, roots of their own traces
+  (no caller span), not children of the command.
+  The spans are recognized by the helper's wrappers (ioredis's frames in the
+  stack), never by name or attributes; in a bundle without those frames a
+  connect is exported as before. A Cluster client's topology questions
+  (`CLUSTER SLOTS`) and its `ASKING` are not held.
 - `error.type` and `db.response.status_code` are the Redis reply code
   (`WRONGTYPE`, `ERR`, `NOAUTH`); without one (`connect ECONNREFUSED`,
   `Connection is closed.`) `error.type` is `_OTHER` and

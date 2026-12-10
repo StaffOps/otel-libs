@@ -550,7 +550,8 @@ test('a Unix socket is its path, without a port, on the spans and the points of 
   await client.query('SELECT 1');
   await client.end();
   const pgPath = path.join(dir, '.s.PGSQL.6543');
-  assert.deepEqual(exporter.getFinishedSpans().map(seen), [[pgPath, undefined], [pgPath, undefined]], 'connect and query');
+  // The query only: a connect that succeeded has no span (specs/semconv-v1.45 SV12, SM15).
+  assert.deepEqual(exporter.getFinishedSpans().map(seen), [[pgPath, undefined]], 'the query');
   // A connection over TCP opened meanwhile keeps its host and port.
   await myCall('SELECT 1');
   assert.deepEqual(exporter.getFinishedSpans().map(seen), [['127.0.0.1', myPort]]);

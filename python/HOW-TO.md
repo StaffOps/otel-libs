@@ -951,6 +951,23 @@ setup_telemetry()
   on the `Engine` class, registered before `instrument_sql()`, that raises
   stops SQLAlchemy's listener chain: that failure then gets no point, no
   record and no span `error.type`.
+- **One span per call (specs/semconv-v1.45 SV12, task SM15):** a statement
+  has one span and one `db.client.operation.duration` point. Contrib's
+  `connect` span (`Engine.connect()`, also under `Session` and `engine.begin()`,
+  and `AsyncEngine.connect()`) is exported **only when the connect fails**: a
+  pool checkout or a new connection that succeeds has no span. Until it fails
+  the span is pending: it keeps the call's start time, the caller's context and
+  the attributes contrib sets; a failure starts it with them, under your span,
+  and it is failed as before (ERROR, `error.type`, a type-only `exception`
+  event, one record, sampled or not). A span started inside a connect, failed
+  or not, has your span as parent: on a failed connect it is a sibling of the
+  `connect` span, and with no span of yours it is a root of its own trace. Only the helper's SQLAlchemy tracer does
+  this: a `connect` span of your own, with `db.system.name` or not, is
+  exported. Measured against PostgreSQL and MySQL (psycopg2, psycopg,
+  PyMySQL, mysqlclient, asyncpg, aiomysql): a refused connect keeps one ERROR
+  span and one record; a failed statement one span and one record. redis-py
+  has one span per command, also when it retries inside `execute_command`
+  (a connection the server closed, a refused connection).
 - **Exception detail in a correlated log (task A36, ADR-014):** a failed
   SQLAlchemy span keeps no message or stack trace. Statement spans have no
   `exception` event (contrib records none); the `connect` span's event keeps

@@ -84,7 +84,7 @@ def _attach_engine(engine) -> bool:
             schema_url = None
         # contrib's request, through the providers that re-scope it to StaffOps.OtelHelper.Sql (SV-D11).
         scope = "opentelemetry.instrumentation.sqlalchemy"
-        providers = wrapped_instrument_kwargs()
+        providers = wrapped_instrument_kwargs(sqlalchemy=True)
         tracer = trace.get_tracer(scope, __version__, providers["tracer_provider"], schema_url=schema_url)
         meter = metrics.get_meter(scope, __version__, providers["meter_provider"], schema_url=schema_url)
         EngineTracer(tracer, engine, _pool_instrument(EngineTracer, meter))
@@ -176,7 +176,7 @@ def instrument_sql(engine=None) -> bool:
             return True
         return _attach_engine(engine) if engine else True
     clear_wrapped(instrumentor)  # a mark left by an earlier, since uninstrumented, helper call
-    kwargs = wrapped_instrument_kwargs()
+    kwargs = wrapped_instrument_kwargs(sqlalchemy=True)
     if engine:
         instrumentor.instrument(engine=engine, **kwargs)
     else:

@@ -76,10 +76,15 @@ func (o *owner) callOf(ctx context.Context) *call {
 }
 
 // call is what callHook tells the span of the command or pipeline it runs in.
-// The hook returns before redisotel reads it, so it has no lock.
+// The hook returns before redisotel reads quiet and hidden, so they need no lock;
+// mu guards deferred, which the command's connection spans append to.
 type call struct {
 	quiet  bool  // go-redis's own work: no record
 	hidden error // the failure go-redis did not return to redisotel's hook
+
+	command  bool // a command of the application: it holds and settles its connection spans (SV12)
+	mu       sync.Mutex
+	deferred []*deferredSpan // the command's connection spans until it ends (deferred.go)
 }
 
 // handshake are the commands go-redis sends when it opens a connection.
