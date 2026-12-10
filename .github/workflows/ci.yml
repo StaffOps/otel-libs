@@ -73,6 +73,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/fakeotlp
+      # MongoDB replica set for the mongo_command parity cases (parity/README.md, design MG-D8, MT3).
+      - uses: ./.github/actions/mongo
       - name: Redis password (throwaway, as testing/docker-compose.yml)
         working-directory: .
         run: |
@@ -135,7 +137,9 @@ jobs:
           done
       - name: Fake receiver logs
         if: failure()
-        run: docker logs fakeotlp || true
+        run: |
+          docker logs fakeotlp || true
+          docker logs mongo 2>&1 | tail -n 200 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -218,6 +222,8 @@ jobs:
         with:
           dotnet-version: ${{ matrix.dotnet }}
       - uses: ./.github/actions/fakeotlp
+      # MongoDB replica set for the mongo_command parity cases (parity/README.md, design MG-D8, MT3).
+      - uses: ./.github/actions/mongo
       - run: dotnet restore StaffOps.OtelHelper.Tests/StaffOps.OtelHelper.Tests.csproj
       - run: >
           dotnet test StaffOps.OtelHelper.Tests
@@ -232,7 +238,9 @@ jobs:
           /p:Exclude="[xunit*]*%2c[StaffOps.OtelHelper.ParityDriver]*"
       - name: fakeotlp logs
         if: failure()
-        run: docker logs fakeotlp || true
+        run: |
+          docker logs fakeotlp || true
+          docker logs mongo 2>&1 | tail -n 200 || true
         working-directory: .
       - uses: actions/upload-artifact@v4
         if: always()
@@ -303,6 +311,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/fakeotlp
+      # MongoDB replica set for the mongo_command parity cases (parity/README.md, design MG-D8, MT3).
+      - uses: ./.github/actions/mongo
       - name: Redis password (throwaway, as testing/docker-compose.yml)
         working-directory: .
         run: |
@@ -336,7 +346,9 @@ jobs:
           --cov-fail-under=90
       - name: Fake receiver logs
         if: failure()
-        run: docker logs fakeotlp || true
+        run: |
+          docker logs fakeotlp || true
+          docker logs mongo 2>&1 | tail -n 200 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -400,6 +412,8 @@ jobs:
           persist-credentials: false
       # Fake OTLP receiver for the parity export cases (test/parity/, design D-JS12).
       - uses: ./.github/actions/fakeotlp
+      # MongoDB replica set for the mongo_command parity cases (parity/README.md, design MG-D8, MT3).
+      - uses: ./.github/actions/mongo
       # Node 26 refuses an IP literal as TLS ServerName (design D-JS14, spike B1c F5):
       # the Node legs reach the receivers by DNS name (in the certificate's SANs),
       # as testing/docker-compose.yml does with extra_hosts. Go/Python keep the IPs.
@@ -452,7 +466,9 @@ jobs:
         run: npm test
       - name: Fake receiver logs
         if: failure()
-        run: docker logs fakeotlp || true
+        run: |
+          docker logs fakeotlp || true
+          docker logs mongo 2>&1 | tail -n 200 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

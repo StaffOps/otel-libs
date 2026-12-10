@@ -9,7 +9,9 @@
 //
 // Environment: FAKEOTLP_* (testing/README.md), PARITY_CASES (fixture path),
 // PARITY_TASKS (tasks.md path), PARITY_REQUIRE_FAKEOTLP (a receiver-dependent
-// case fails instead of being reported as not run), PARITY_RELEASE (release
+// case fails instead of being reported as not run), PARITY_MONGO_URI and
+// PARITY_REQUIRE_MONGO (mongo_command cases, design MG-D8: not run without the
+// URI, a failure when required), PARITY_RELEASE (release
 // gate), PARITY_ONLY (comma-separated ids to run), PARITY_RESULTS (write every
 // outcome as JSON to this path). Requirement: DN11.
 
@@ -62,6 +64,7 @@ public class ParityTests
         switch (verdict)
         {
             case ParityVerdict.NeedsReceiver:
+            case ParityVerdict.NeedsMongo:
                 _output.WriteLine($"not run: {reason}");
                 break;
             case ParityVerdict.ExpectedFailure:
@@ -207,6 +210,93 @@ public class ParityHarnessTests
         Assert.Single(ParityHarness.MatchExpect(new JsonObject(), Obj("""{"error": "boom"}""")));
         Assert.Empty(ParityHarness.MatchExpect(Obj("""{"error": "boo"}"""), Obj("""{"error": "boom"}""")));
         Assert.NotEmpty(ParityHarness.MatchExpect(Obj("""{"error": "zzz"}"""), Obj("""{"error": "boom"}""")));
+    }
+
+    /// <summary>MT3, design MG-D8: malformed mongo_command input or expect values are fixture errors, never an xfail.</summary>
+    [Fact]
+    public void MongoCommand_schema_rejects_malformed_cases()
+    {
+        const string Status = """{"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}""";
+        JsonObject Case(string input, string expect) =>
+            Obj($$"""{"id": "x", "kind": "mongo_command", "env": {}, "code": {}, "input": {{input}}, "expect": {{expect}}, "status": {{Status}}}""");
+
+        Assert.Empty(ParityHarness.ValidateCase(Case(
+            """{"scenario": "find_one", "retry_reads": false, "metric_target": true, "parent": "none", "client_timeout_ms": 300, "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "errorCode": 6}}}""",
+            """
+            {"span_names": ["find items"], "app_span_attribute_keys": [], "record_count": 1,
+             "spans": {"0": {"name": "find items", "kind": "CLIENT", "scope": {"prefix": "StaffOps."}, "status": "ERROR",
+               "status_description": "", "server_address": "configured", "status_code_consistent": true,
+               "attributes": {"error.type": {"absent": true}}, "event_names": ["otelhelper.db.attempt_failed"],
+               "events": {"0": {"name": "otelhelper.db.attempt_failed", "attributes": {"error.type": "6"}}},
+               "links": ["span:0", "app"], "parent": "app", "duration_s": {"gte": 0.2}}},
+             "records": {"0": {"scope": "s", "severity": "ERROR", "body": "", "context": "none", "attributes": {"exception.message": ""}}},
+             "metric": {"scope": "s", "unit": "s", "count": 1, "series": {"0": {"count": 1, "exemplar": "span:0",
+               "server_address": "absent", "attributes": {"db.namespace": {"absent": true}}}}}}
+            """)));
+        Assert.Empty(ParityHarness.ValidateCase(Case("""{"scenario": "find", "failpoint": {"mode": "alwaysOn", "data": {"failCommands": ["find"]}}}""", "{}")));
+        Assert.Empty(ParityHarness.ValidateCase(Case("""{"scenario": "operation_name_table"}""", """{"operation_names": {"find": "find"}}""")));
+        Assert.Empty(ParityHarness.ValidateCase(Case(
+            """{"scenario": "find", "failpoint": {"mode": {"times": 2}, "data": {"failCommands": ["find"], "closeConnection": false, "errorCode": 0, "blockConnection": true, "blockTimeMS": 0, "errorLabels": ["RetryableWriteError"], "writeConcernError": {"code": 91}, "errorExtraInfo": {}, "failInternalCommands": false}}}""",
+            "{}")));
+        foreach (var (input, expect) in new[]
+        {
+            ("{}", "{}"),
+            ("""{"scenario": "fnd"}""", "{}"),
+            ("""{"scenario": 1}""", "{}"),
+            ("""{"scenario": "find", "failpoint": {"mode": {"times": 0}, "data": {"failCommands": ["find"]}}}""", "{}"),
+            ("""{"scenario": "find", "failpoint": {"mode": {"times": 1.0}, "data": {"failCommands": ["find"]}}}""", "{}"),
+            ("""{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": []}}}""", "{}"),
+            ("""{"scenario": "find", "failpoint": {"mode": "off", "data": {"failCommands": ["find"]}}}""", "{}"),
+            ("""{"scenario": "find", "failpoint": {"mode": {"times": 1}}}""", "{}"),
+            ("""{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "appName": "a"}}}""", "{}"),
+            ("""{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "errorCod": 2}}}""", "{}"),
+            ("""{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "errorCode": -1}}}""", "{}"),
+            ("""{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "closeConnection": 1}}}""", "{}"),
+            ("""{"scenario": "find", "client_timeout_ms": 0}""", "{}"),
+            ("""{"scenario": "find", "client_timeout_ms": 1.5}""", "{}"),
+            ("""{"scenario": "find", "retry_reads": "false"}""", "{}"),
+            ("""{"scenario": "find", "parent": "local"}""", "{}"),
+            ("""{"scenario": "find", "scope": "x"}""", "{}"),
+            ("""{"scenario": "find"}""", """{"span_names": "find items"}"""),
+            ("""{"scenario": "find"}""", """{"app_span_attribute_keys": ["b", "a"]}"""),
+            ("""{"scenario": "find"}""", """{"record_count": -1}"""),
+            ("""{"scenario": "find"}""", """{"record_count": true}"""),
+            ("""{"scenario": "find"}""", """{"operation_names": {"find": "find"}}"""),
+            ("""{"scenario": "operation_name_table"}""", """{"operation_names": {"find": 1}}"""),
+            ("""{"scenario": "find"}""", """{"spans": [{"name": "x"}]}"""),
+            ("""{"scenario": "find"}""", """{"spans": {}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"first": {"name": "x"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"01": {"name": "x"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"nmae": "x"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"status": "Error"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"kind": "client"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"server_address": "configured_address"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"parent": "span:x"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"parent": "none"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"links": "span:0"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"links": ["root"]}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"attributes": {}}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"attributes": {"absent": true}}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"name": {"value": "x"}}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"status_code_consistent": "true"}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"event_names": [1]}}}"""),
+            ("""{"scenario": "find"}""", """{"spans": {"0": {"events": {"0": {"time": 1}}}}}"""),
+            ("""{"scenario": "find"}""", """{"records": {"0": {"context": "parent"}}}"""),
+            ("""{"scenario": "find"}""", """{"records": {"0": {"trace_id": "x"}}}"""),
+            ("""{"scenario": "find"}""", """{"metric": {"points": 1}}"""),
+            ("""{"scenario": "find"}""", """{"metric": {"absent": true}}"""),
+            ("""{"scenario": "find"}""", """{"metric": {"series": {"0": {"exemplar": "root"}}}}"""),
+            ("""{"scenario": "find"}""", """{"metric": {"series": {"0": {"attributes": []}}}}"""),
+            ("""{"scenario": "find"}""", """{"sampled": true}"""),
+        })
+        {
+            Assert.True(ParityHarness.ValidateCase(Case(input, expect)).Count > 0, $"{input} {expect}");
+        }
+
+        // The gate: without PARITY_MONGO_URI the case is not run; PARITY_REQUIRE_MONGO turns that into a failure.
+        var valid = Case("""{"scenario": "find"}""", "{}");
+        Assert.Equal(ParityVerdict.NeedsMongo, ParityHarness.Evaluate(valid, ParityResult.MongoUnavailable("PARITY_MONGO_URI"), false, requireMongo: false).Verdict);
+        Assert.Equal(ParityVerdict.Failed, ParityHarness.Evaluate(valid, ParityResult.MongoUnavailable("PARITY_MONGO_URI"), false, requireMongo: true).Verdict);
     }
 
     /// <summary>SF9: the scope_filter kind of design SF-D8; malformed values are fixture errors, never an xfail.</summary>
@@ -372,6 +462,13 @@ public class ParityHarnessTests
     [InlineData("skip:dotnet-case-insensitive", true)]
     [InlineData("skip:python-only-variable", true)]
     [InlineData("skip:case-sensitive-languages", false)]
+    [InlineData("skip:dotnet-mongo-native-span-scope", true)]
+    [InlineData("skip:dotnet-mongo-no-getmore-link", true)]
+    [InlineData("skip:dotnet-mongo-no-insert-batch-size", true)]
+    [InlineData("skip:dotnet-mongo-no-failed-bulk-size", true)]
+    [InlineData("skip:dotnet-mongo-no-sensitive-code", true)]
+    [InlineData("skip:mongo-helper-span-scope", false)]
+    [InlineData("skip:no-upstream-node-exemplars", false)]
     [InlineData("skip:no-whatever", false)]
     public void IsPermanentSkip_exact_set_and_prom_family(string status, bool expected)
     {

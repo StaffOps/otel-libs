@@ -938,6 +938,15 @@ async function kindFork(c) {
   return snap;
 }
 
+// ── mongo_command (design MG-D8 of specs/mongodb-instrumentation, task MT3, 2026-12-10) ──
+// Placeholder until MT6 adds @staffops/otel-helper-mongo and replaces it with the scenario runner and readers of
+// parity/README.md ("mongo_command"). Until then a setup error naming the task, so every case is a behavior mismatch
+// (strict xfail:MT6) — never adapter_pending, which fails a case that is not skipped. The harness spawns it only
+// with PARITY_MONGO_URI set.
+async function kindMongoCommand() {
+  return { error: 'mongo_command: there is no @staffops/otel-helper-mongo package yet (task MT6 of specs/mongodb-instrumentation)' };
+}
+
 const KINDS = {
   resolve: kindResolve,
   export: kindExport,
@@ -950,6 +959,7 @@ const KINDS = {
   metrics_listener: kindMetricsListener,
   fork: kindFork,
   scope_filter: kindScopeFilter,
+  mongo_command: kindMongoCommand,
 };
 
 async function runCase(c) {

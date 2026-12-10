@@ -41,6 +41,9 @@ var snapshotSchema = map[string][]string{
 	"fork":             {"instance_ids", "instance_ids_distinct"},
 	// scope_filter: design SF-D8 of specs/scope-filter (SFT3, 2026-12-10).
 	"scope_filter": {"span_names", "child_parent", "injected_parent", "metric_names"},
+	// mongo_command: design MG-D8 of specs/mongodb-instrumentation (MT3, 2026-12-10).
+	// The core runner validates it and skips it; the runner of go/ext/otelmongo runs it (task MT4).
+	"mongo_command": {"span_names", "spans", "app_span_attribute_keys", "records", "record_count", "metric", "operation_names"},
 }
 
 // listenerRequestRe is one metrics_listener request: "METHOD /path".
@@ -54,6 +57,7 @@ var inputSchema = map[string][]string{
 	"metrics_listener": {"requests", "connect_host"},
 	"logging":          {"attributes", "in_span"},
 	"scope_filter":     {"scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter"},
+	"mongo_command":    {"scenario", "failpoint", "client_timeout_ms", "retry_reads", "metric_target", "parent"},
 }
 
 // scope_filter value sets (SF-D8). An expectation outside them, or an unsorted
@@ -127,6 +131,267 @@ func validateScopeFilter(c parityCase) []string {
 				errs = append(errs, fmt.Sprintf("expect.%s must be one of %v", k, allowed))
 			}
 		}
+	}
+	return errs
+}
+
+// mongo_command value sets (MG-D8, parity/README.md). Same rules in the four
+// runners: a shape no snapshot can have would fail every run and so satisfy an
+// xfail silently, so it is a fixture error.
+var (
+	mongoScenarios = []string{"find", "find_one", "find_one_cancelled", "cursor_batches", "insert_many_ordered_duplicate",
+		"insert_many_unordered_duplicate", "bulk_write_mixed_ordered_duplicate", "bulk_write_unordered_duplicate_update",
+		"insert_many_two_batches", "bulk_names_and_size", "client_bulk_write", "client_bulk_write_errors", "change_stream_resume",
+		"count_names", "cleanup_commands", "sensitive_command", "operation_name_table"}
+	mongoSpanFields = []string{"name", "kind", "scope", "status", "status_description", "server_address", "status_code_consistent",
+		"attributes", "event_names", "events", "links", "parent", "duration_s"}
+	mongoEventFields  = []string{"name", "attributes"}
+	mongoRecordFields = []string{"scope", "severity", "body", "attributes", "context"}
+	mongoMetricFields = []string{"scope", "unit", "count", "series"}
+	mongoSeriesFields = []string{"attributes", "count", "exemplar", "server_address"}
+	mongoEnums        = map[string][]string{
+		"status":         {"UNSET", "ERROR", "OK"},
+		"kind":           {"CLIENT", "INTERNAL", "SERVER", "PRODUCER", "CONSUMER"},
+		"server_address": {"configured", "other", "absent"},
+	}
+	// mongoRefs: the named references of each field, plus "span:<index>".
+	mongoRefs = map[string][]string{
+		"parent":   {"app", "root", "other"},
+		"links":    {"app", "other"},
+		"context":  {"app", "other", "none"},
+		"exemplar": {"app", "other", "none"},
+	}
+	mongoIndexRe   = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+	mongoSpanRefRe = regexp.MustCompile(`^span:(0|[1-9][0-9]*)$`)
+	// failCommand data keys the fixture may set (appName is the driver's):
+	// integers, flags, the rest any JSON.
+	mongoFailpointInts  = []string{"errorCode", "blockTimeMS"}
+	mongoFailpointFlags = []string{"closeConnection", "blockConnection", "failInternalCommands"}
+	mongoFailpointOther = []string{"failCommands", "errorLabels", "writeConcernError", "errorExtraInfo"}
+)
+
+// intLiteral reports whether v (decoded with UseNumber, from c.raw) is an
+// integer literal of at least lowest: 1.0 and 1e0 are rejected, as in Python.
+func intLiteral(v any, lowest int64) bool {
+	n, ok := v.(json.Number)
+	if !ok || !integerLiteral.MatchString(n.String()) {
+		return false
+	}
+	i, err := n.Int64()
+	return err == nil && i >= lowest
+}
+
+// mongoLeaf: a JSON scalar or a matcher object (a plain object would be
+// matched key by key and never hold).
+func mongoLeaf(path string, v any) []string {
+	switch x := v.(type) {
+	case []any:
+		return []string{path + " must be a value or a matcher object"}
+	case map[string]any:
+		for k := range x {
+			if !matcherKeys[k] {
+				return []string{path + " must be a value or a matcher object"}
+			}
+		}
+		if len(x) == 0 {
+			return []string{path + " must be a value or a matcher object"}
+		}
+	}
+	return nil
+}
+
+func mongoAttrs(path string, v any) []string {
+	if m, ok := v.(map[string]any); !ok || len(m) == 0 || isMatcher(m) {
+		return []string{path + " must map attribute names to values or matchers"}
+	}
+	return nil
+}
+
+func mongoRef(path string, v any, field string) []string {
+	if s, ok := v.(string); ok && (contains(mongoRefs[field], s) || mongoSpanRefRe.MatchString(s)) {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s must be one of %v or span:<index>", path, mongoRefs[field])}
+}
+
+// mongoObject checks an object of known fields (not a matcher), each field
+// with mongoField.
+func mongoObject(path string, v any, fields []string) []string {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 || isMatcher(m) {
+		return []string{fmt.Sprintf("%s must be an object of %v", path, fields)}
+	}
+	var errs []string
+	for _, k := range sortedKeys(m) {
+		if !contains(fields, k) {
+			errs = append(errs, fmt.Sprintf("%s.%s is not a field (%v)", path, k, fields))
+			continue
+		}
+		errs = append(errs, mongoField(k, m[k], path+"."+k)...)
+	}
+	return errs
+}
+
+// mongoIndexed checks a non-empty object keyed by decimal indexes ("0", "1",
+// ...), each an object of known fields.
+func mongoIndexed(path string, v any, fields []string) []string {
+	m, ok := v.(map[string]any)
+	ok = ok && len(m) > 0
+	for k := range m {
+		ok = ok && mongoIndexRe.MatchString(k)
+	}
+	if !ok {
+		return []string{path + " must be a non-empty object keyed by decimal indexes"}
+	}
+	var errs []string
+	for _, k := range sortedKeys(m) {
+		errs = append(errs, mongoObject(path+"."+k, m[k], fields)...)
+	}
+	return errs
+}
+
+// mongoField checks one field of a span, event, record, metric or series.
+func mongoField(k string, x any, path string) []string {
+	if allowed, ok := mongoEnums[k]; ok {
+		if s, isStr := x.(string); isStr && contains(allowed, s) {
+			return nil
+		}
+		return []string{fmt.Sprintf("%s must be one of %v", path, allowed)}
+	}
+	switch k {
+	case "parent", "context", "exemplar":
+		return mongoRef(path, x, k)
+	case "links":
+		list, ok := x.([]any)
+		if !ok {
+			return []string{path + " must be a list"}
+		}
+		var errs []string
+		for i, r := range list {
+			errs = append(errs, mongoRef(fmt.Sprintf("%s[%d]", path, i), r, "links")...)
+		}
+		return errs
+	case "attributes":
+		return mongoAttrs(path, x)
+	case "event_names":
+		if !isStringList(x) {
+			return []string{path + " must be a list of strings"}
+		}
+		return nil
+	case "status_code_consistent":
+		if _, ok := x.(bool); !ok {
+			return []string{path + " must be a boolean"}
+		}
+		return nil
+	case "events":
+		return mongoIndexed(path, x, mongoEventFields)
+	case "series":
+		return mongoIndexed(path, x, mongoSeriesFields)
+	}
+	return mongoLeaf(path, x)
+}
+
+// validateMongo checks the mongo_command input and expect values (design
+// MG-D8; the same rules in the four runners).
+func validateMongo(c parityCase) []string {
+	if c.Kind != "mongo_command" {
+		return nil
+	}
+	var errs []string
+	rawInput, _ := c.raw["input"].(map[string]any)
+	rawExpect, _ := c.raw["expect"].(map[string]any)
+	if s, _ := c.Input["scenario"].(string); !contains(mongoScenarios, s) {
+		errs = append(errs, fmt.Sprintf("input.scenario must be one of %v", mongoScenarios))
+	}
+	if fp, has := c.Input["failpoint"]; has {
+		m, isMap := fp.(map[string]any)
+		_, hasMode := m["mode"]
+		_, hasData := m["data"]
+		if !isMap || len(m) != 2 || !hasMode || !hasData {
+			errs = append(errs, "input.failpoint must be an object with exactly mode and data")
+		}
+		rawFP, _ := rawInput["failpoint"].(map[string]any)
+		rawMode, _ := rawFP["mode"].(map[string]any)
+		modeOK := m["mode"] == "alwaysOn"
+		if _, hasTimes := rawMode["times"]; hasTimes && len(rawMode) == 1 && intLiteral(rawMode["times"], 1) {
+			modeOK = true
+		}
+		if !modeOK {
+			errs = append(errs, `input.failpoint.mode must be "alwaysOn" or {"times": <positive integer>}`)
+		}
+		data, _ := m["data"].(map[string]any)
+		commands, _ := data["failCommands"].([]any)
+		commandsOK := isStringList(data["failCommands"]) && len(commands) > 0
+		for _, e := range commands {
+			commandsOK = commandsOK && e != ""
+		}
+		if !commandsOK {
+			errs = append(errs, "input.failpoint.data must be an object with a non-empty failCommands list of strings")
+		}
+		if _, hasApp := data["appName"]; hasApp {
+			errs = append(errs, "input.failpoint.data.appName is set by the driver (the case's client), not by the fixture")
+		} else {
+			rawData, _ := rawFP["data"].(map[string]any)
+			for _, k := range sortedKeys(data) {
+				switch {
+				case contains(mongoFailpointInts, k):
+					if !intLiteral(rawData[k], 0) {
+						errs = append(errs, fmt.Sprintf("input.failpoint.data.%s must be an integer >= 0", k))
+					}
+				case contains(mongoFailpointFlags, k):
+					if _, isBool := data[k].(bool); !isBool {
+						errs = append(errs, fmt.Sprintf("input.failpoint.data.%s must be a boolean", k))
+					}
+				case !contains(mongoFailpointOther, k):
+					errs = append(errs, fmt.Sprintf("input.failpoint.data.%s is not a failCommand key", k))
+				}
+			}
+		}
+	}
+	if v, has := rawInput["client_timeout_ms"]; has && !intLiteral(v, 1) {
+		errs = append(errs, "input.client_timeout_ms must be a positive integer")
+	}
+	for _, k := range []string{"retry_reads", "metric_target"} {
+		if v, has := c.Input[k]; has {
+			if _, isBool := v.(bool); !isBool {
+				errs = append(errs, fmt.Sprintf("input.%s must be a boolean", k))
+			}
+		}
+	}
+	if v, has := c.Input["parent"]; has && v != "app" && v != "none" {
+		errs = append(errs, `input.parent must be "app" or "none"`)
+	}
+	if v, has := c.Expect["span_names"]; has && !isStringList(v) {
+		errs = append(errs, "expect.span_names must be a list of strings")
+	}
+	if v, has := c.Expect["app_span_attribute_keys"]; has && !sortedStrings(v, nil) {
+		errs = append(errs, "expect.app_span_attribute_keys must be a sorted list of strings")
+	}
+	if v, has := rawExpect["record_count"]; has && !intLiteral(v, 0) {
+		errs = append(errs, "expect.record_count must be a non-negative integer")
+	}
+	if v, has := c.Expect["operation_names"]; has {
+		names, ok := v.(map[string]any)
+		ok = ok && len(names) > 0 && !isMatcher(names)
+		for _, n := range names {
+			_, isStr := n.(string)
+			ok = ok && isStr
+		}
+		if !ok {
+			errs = append(errs, "expect.operation_names must be a non-empty object of strings")
+		}
+		if c.Input["scenario"] != "operation_name_table" {
+			errs = append(errs, "expect.operation_names needs input.scenario operation_name_table")
+		}
+	}
+	if v, has := c.Expect["spans"]; has {
+		errs = append(errs, mongoIndexed("expect.spans", v, mongoSpanFields)...)
+	}
+	if v, has := c.Expect["records"]; has {
+		errs = append(errs, mongoIndexed("expect.records", v, mongoRecordFields)...)
+	}
+	if v, has := c.Expect["metric"]; has {
+		errs = append(errs, mongoObject("expect.metric", v, mongoMetricFields)...)
 	}
 	return errs
 }
@@ -308,6 +573,7 @@ func validateCase(c parityCase) []string {
 		}
 	}
 	errs = append(errs, validateScopeFilter(c)...)
+	errs = append(errs, validateMongo(c)...)
 	errs = append(errs, checkMatcherDicts("expect", anyMapOf(c.Expect))...)
 	for _, lang := range []string{"go", "python", "dotnet", "nodejs"} {
 		if !validStatus.MatchString(c.Status[lang]) {
@@ -404,6 +670,9 @@ var recordedSkips = map[string]bool{
 	// scope-filter SF-D8 (SFT3, 2026-12-10): .NET-only and Python-only behavior.
 	"skip:case-sensitive-languages": true,
 	"skip:python-only-variable":     true,
+	// MG-D8 (MT3, 2026-12-10): the .NET-only span-scope case. Applies to the
+	// shared go status, which the go/ext/otelmongo runner reads (task MT4).
+	"skip:mongo-helper-span-scope": true,
 }
 
 // taskSkip is a skip naming the task that flips it, of any spec: skip:A19-no-api, skip:SM3.
@@ -464,12 +733,114 @@ func TestParityReleaseGateStatuses(t *testing.T) {
 		"skip:phase-b": true, "skip:no-rpc-status-yet": true, "skip:pending-SM3": true,
 		"pass": false, "skip:no-prefork-model": false, "skip:go-sdk-logs-env-values": false,
 		"skip:case-sensitive-languages": false, "skip:python-only-variable": false,
+		"skip:mongo-helper-span-scope": false, "skip:dotnet-mongo-no-getmore-link": true, "xfail:MT9c": true,
 	} {
 		if got := len(pendingAtRelease([]parityCase{{ID: "x", Status: map[string]string{"go": status, "python": "pass"}}})) == 1; got != pending {
 			t.Errorf("%s: pending=%v, want %v", status, got, pending)
 		}
 		if p := pendingAtRelease([]parityCase{{ID: "x", Status: map[string]string{"go": "pass", "python": status}}}); len(p) != 0 {
 			t.Errorf("%s: another language's status is reported: %v", status, p)
+		}
+	}
+}
+
+// mongoCase decodes one mongo_command case as loadParityCases does (typed
+// fields and the UseNumber raw map), so integer literals are checked as written.
+func mongoCase(t *testing.T, input, expect string) parityCase {
+	t.Helper()
+	src := `{"id": "x", "kind": "mongo_command", "env": {}, "code": {}, "input": ` + input + `, "expect": ` + expect +
+		`, "status": {"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}}`
+	var c parityCase
+	if err := json.Unmarshal([]byte(src), &c); err != nil {
+		t.Fatalf("decode %s: %v", src, err)
+	}
+	dec := json.NewDecoder(strings.NewReader(src))
+	dec.UseNumber()
+	if err := dec.Decode(&c.raw); err != nil {
+		t.Fatalf("decode raw %s: %v", src, err)
+	}
+	return c
+}
+
+// TestParityMongoCommandSchema: the mongo_command kind of design MG-D8 (task
+// MT3): malformed input or expect values are fixture errors, never an xfail.
+func TestParityMongoCommandSchema(t *testing.T) {
+	good := [][2]string{
+		{`{"scenario": "find_one", "retry_reads": false, "metric_target": true, "parent": "none", "client_timeout_ms": 300,
+		   "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "errorCode": 6}}}`,
+			`{"span_names": ["find items"], "app_span_attribute_keys": [], "record_count": 1,
+		   "spans": {"0": {"name": "find items", "kind": "CLIENT", "scope": {"prefix": "StaffOps."}, "status": "ERROR",
+		     "status_description": "", "server_address": "configured", "status_code_consistent": true,
+		     "attributes": {"error.type": {"absent": true}}, "event_names": ["otelhelper.db.attempt_failed"],
+		     "events": {"0": {"name": "otelhelper.db.attempt_failed", "attributes": {"error.type": "6"}}},
+		     "links": ["span:0", "app"], "parent": "app", "duration_s": {"gte": 0.2}}},
+		   "records": {"0": {"scope": "s", "severity": "ERROR", "body": "", "context": "none", "attributes": {"exception.message": ""}}},
+		   "metric": {"scope": "s", "unit": "s", "count": 1, "series": {"0": {"count": 1, "exemplar": "span:0",
+		     "server_address": "absent", "attributes": {"db.namespace": {"absent": true}}}}}}`},
+		{`{"scenario": "find", "failpoint": {"mode": "alwaysOn", "data": {"failCommands": ["find"]}}}`, `{}`},
+		{`{"scenario": "operation_name_table"}`, `{"operation_names": {"find": "find"}}`},
+		{`{"scenario": "find", "failpoint": {"mode": {"times": 2}, "data": {"failCommands": ["find"], "closeConnection": false,
+		   "errorCode": 0, "blockConnection": true, "blockTimeMS": 0, "errorLabels": ["RetryableWriteError"],
+		   "writeConcernError": {"code": 91}, "errorExtraInfo": {}, "failInternalCommands": false}}}`, `{}`},
+	}
+	for i, g := range good {
+		if errs := validateCase(mongoCase(t, g[0], g[1])); len(errs) != 0 {
+			t.Errorf("good row %d rejected: %v", i, errs)
+		}
+	}
+	bad := [][2]string{
+		{`{}`, `{}`},
+		{`{"scenario": "fnd"}`, `{}`},
+		{`{"scenario": 1}`, `{}`},
+		{`{"scenario": "find", "failpoint": {"mode": {"times": 0}, "data": {"failCommands": ["find"]}}}`, `{}`},
+		{`{"scenario": "find", "failpoint": {"mode": {"times": 1.0}, "data": {"failCommands": ["find"]}}}`, `{}`},
+		{`{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": []}}}`, `{}`},
+		{`{"scenario": "find", "failpoint": {"mode": "off", "data": {"failCommands": ["find"]}}}`, `{}`},
+		{`{"scenario": "find", "failpoint": {"mode": {"times": 1}}}`, `{}`},
+		{`{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "appName": "a"}}}`, `{}`},
+		{`{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "errorCod": 2}}}`, `{}`},
+		{`{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "errorCode": -1}}}`, `{}`},
+		{`{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "closeConnection": 1}}}`, `{}`},
+		{`{"scenario": "find", "client_timeout_ms": 0}`, `{}`},
+		{`{"scenario": "find", "client_timeout_ms": 1.5}`, `{}`},
+		{`{"scenario": "find", "retry_reads": "false"}`, `{}`},
+		{`{"scenario": "find", "parent": "local"}`, `{}`},
+		{`{"scenario": "find", "scope": "x"}`, `{}`},
+		{`{"scenario": "find"}`, `{"span_names": "find items"}`},
+		{`{"scenario": "find"}`, `{"app_span_attribute_keys": ["b", "a"]}`},
+		{`{"scenario": "find"}`, `{"record_count": -1}`},
+		{`{"scenario": "find"}`, `{"record_count": true}`},
+		{`{"scenario": "find"}`, `{"operation_names": {"find": "find"}}`},
+		{`{"scenario": "operation_name_table"}`, `{"operation_names": {"find": 1}}`},
+		{`{"scenario": "find"}`, `{"spans": [{"name": "x"}]}`},
+		{`{"scenario": "find"}`, `{"spans": {}}`},
+		{`{"scenario": "find"}`, `{"spans": {"first": {"name": "x"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"01": {"name": "x"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"nmae": "x"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"status": "Error"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"kind": "client"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"server_address": "configured_address"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"parent": "span:x"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"parent": "none"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"links": "span:0"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"links": ["root"]}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"attributes": {}}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"attributes": {"absent": true}}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"name": {"value": "x"}}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"status_code_consistent": "true"}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"event_names": [1]}}}`},
+		{`{"scenario": "find"}`, `{"spans": {"0": {"events": {"0": {"time": 1}}}}}`},
+		{`{"scenario": "find"}`, `{"records": {"0": {"context": "parent"}}}`},
+		{`{"scenario": "find"}`, `{"records": {"0": {"trace_id": "x"}}}`},
+		{`{"scenario": "find"}`, `{"metric": {"points": 1}}`},
+		{`{"scenario": "find"}`, `{"metric": {"absent": true}}`},
+		{`{"scenario": "find"}`, `{"metric": {"series": {"0": {"exemplar": "root"}}}}`},
+		{`{"scenario": "find"}`, `{"metric": {"series": {"0": {"attributes": []}}}}`},
+		{`{"scenario": "find"}`, `{"sampled": true}`},
+	}
+	for i, b := range bad {
+		if errs := validateCase(mongoCase(t, b[0], b[1])); len(errs) == 0 {
+			t.Errorf("bad row %d accepted: input %s expect %s", i, b[0], b[1])
 		}
 	}
 }

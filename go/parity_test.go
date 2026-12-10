@@ -288,6 +288,12 @@ func TestParity(t *testing.T) {
 			if errs := validateCase(c); len(errs) > 0 {
 				t.Fatalf("fixture error (fails regardless of status): %s", strings.Join(errs, "; "))
 			}
+			if c.Kind == "mongo_command" {
+				// Validated here, run by the go/ext/otelmongo runner with the shared go
+				// status (design MG-D8, task MT4): driving MongoDB from the core
+				// module would make it require the driver.
+				t.Skip("mongo_command runs in the go/ext/otelmongo parity runner (design MG-D8, task MT4)")
+			}
 			status := c.Status["go"]
 			if strings.HasPrefix(status, "skip:") {
 				t.Skip(status)

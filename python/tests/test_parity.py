@@ -55,6 +55,9 @@ _SCHEMA = {
     "fork": {"instance_ids", "instance_ids_distinct"},
     # scope_filter: design SF-D8 of specs/scope-filter (SFT3, 2026-12-10).
     "scope_filter": {"span_names", "child_parent", "injected_parent", "metric_names"},
+    # mongo_command: design MG-D8 of specs/mongodb-instrumentation (MT3, 2026-12-10).
+    "mongo_command": {"span_names", "spans", "app_span_attribute_keys", "records", "record_count", "metric",
+                      "operation_names"},
 }
 _INPUT_SCHEMA = {
     "sampler": {"scenario"},
@@ -64,6 +67,7 @@ _INPUT_SCHEMA = {
     "metrics_listener": {"requests", "connect_host"},
     "logging": {"attributes", "in_span"},
     "scope_filter": {"scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter"},
+    "mongo_command": {"scenario", "failpoint", "client_timeout_ms", "retry_reads", "metric_target", "parent"},
 }
 # scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
 # sorted snapshot and would satisfy an xfail silently, so it is a fixture error (same rules in the four runners).
@@ -71,13 +75,37 @@ _SF_SPAN_NAMES = ("parity-child", "parity-library", "parity-parent")
 _SF_CHILD_PARENT = ("library", "parent", "remote", "root", "other", "not_recorded")
 _SF_INJECTED = ("library", "parent", "remote", "root", "other")
 _SF_INPUT_ENUMS = {"obtain": ("before_setup", "after_setup"), "parent": ("local", "remote", "none")}
+# mongo_command value sets (MG-D8, parity/README.md). Same rules in the four runners: a shape no snapshot can
+# have would fail every run and so satisfy an xfail silently, so it is a fixture error.
+_MG_SCENARIOS = ("find", "find_one", "find_one_cancelled", "cursor_batches", "insert_many_ordered_duplicate",
+                 "insert_many_unordered_duplicate", "bulk_write_mixed_ordered_duplicate",
+                 "bulk_write_unordered_duplicate_update", "insert_many_two_batches", "bulk_names_and_size",
+                 "client_bulk_write", "client_bulk_write_errors", "change_stream_resume", "count_names",
+                 "cleanup_commands", "sensitive_command", "operation_name_table")
+_MG_SPAN_FIELDS = {"name", "kind", "scope", "status", "status_description", "server_address", "status_code_consistent",
+                   "attributes", "event_names", "events", "links", "parent", "duration_s"}
+_MG_EVENT_FIELDS = {"name", "attributes"}
+_MG_RECORD_FIELDS = {"scope", "severity", "body", "attributes", "context"}
+_MG_METRIC_FIELDS = {"scope", "unit", "count", "series"}
+_MG_SERIES_FIELDS = {"attributes", "count", "exemplar", "server_address"}
+_MG_ENUMS = {"status": ("UNSET", "ERROR", "OK"), "kind": ("CLIENT", "INTERNAL", "SERVER", "PRODUCER", "CONSUMER"),
+             "server_address": ("configured", "other", "absent")}
+_MG_REFS = {"parent": ("app", "root", "other"), "links": ("app", "other"), "context": ("app", "other", "none"),
+            "exemplar": ("app", "other", "none")}  # plus "span:<index>"
+_MG_INDEX_RE = re.compile(r"0|[1-9][0-9]*")  # used with fullmatch (no trailing-newline match)
+_MG_SPAN_REF_RE = re.compile(r"span:(0|[1-9][0-9]*)")
+# failCommand data keys the fixture may set (appName is the driver's): integers, flags, the rest any JSON.
+_MG_FP_INTS = {"errorCode", "blockTimeMS"}
+_MG_FP_FLAGS = {"closeConnection", "blockConnection", "failInternalCommands"}
+_MG_FP_KEYS = {"failCommands", "errorLabels", "writeConcernError", "errorExtraInfo"} | _MG_FP_INTS | _MG_FP_FLAGS
 _SIGNALS = {"traces", "metrics", "logs"}
 _RECORD_FIELDS = {"proto", "tls", "port", "path", "raw_path", "encoding", "headers", "timeout_ms", "absent"}
 _MATCHER_KEYS = {"prefix", "regex", "absent", "not_contains", "all", "lte", "gte"}
 # Accepted python differences (parity/README.md): no task flips them, so they may ship. Every other skip names a task.
 _RECORDED_SKIPS = {"skip:no-upstream-rpc-metrics", "skip:no-upstream-python-case-preserving-names",
                    "skip:no-upstream-python-prom-scope-labels",
-                   "skip:case-sensitive-languages"}  # scope-filter SF-D8: the .NET-only case (SFT3, 2026-12-10)
+                   "skip:case-sensitive-languages",  # scope-filter SF-D8: the .NET-only case (SFT3, 2026-12-10)
+                   "skip:mongo-helper-span-scope"}  # MG-D8: the .NET-only span-scope case (MT3, 2026-12-10)
 _TASK_SKIP_RE = re.compile(r"^skip:[A-Z]+[0-9]+[a-z]?(-[A-Za-z0-9._-]+)?$")  # a task of any spec: skip:A19-no-api, skip:SM4
 _STATUS_RE = re.compile(r"^(pass|xfail:[A-Za-z0-9.-]+|skip:[A-Za-z0-9._-]+)$")
 
@@ -160,6 +188,127 @@ def _validate_scope_filter(case: dict, inp: dict, expect: dict) -> list[str]:
     return errs
 
 
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _mg_leaf(path: str, v) -> list[str]:
+    """A leaf field: a JSON scalar or a matcher object (a plain object would be matched key by key and never hold)."""
+    if isinstance(v, list) or (isinstance(v, dict) and not (v and _MATCHER_KEYS >= v.keys())):
+        return [f"{path} must be a value or a matcher object"]
+    return []
+
+
+def _mg_attrs(path: str, v) -> list[str]:
+    if not (isinstance(v, dict) and v and not _MATCHER_KEYS & v.keys()):
+        return [f"{path} must map attribute names to values or matchers"]
+    return []
+
+
+def _mg_ref(path: str, v, field: str) -> list[str]:
+    if isinstance(v, str) and (v in _MG_REFS[field] or _MG_SPAN_REF_RE.fullmatch(v)):
+        return []
+    return [f"{path} must be one of {list(_MG_REFS[field])} or span:<index>"]
+
+
+def _mg_object(path: str, v, fields: set, check) -> list[str]:
+    """An object of known fields (not a matcher); check(field, value, path) validates each field."""
+    if not isinstance(v, dict) or not v or _MATCHER_KEYS & v.keys():
+        return [f"{path} must be an object of {sorted(fields)}"]
+    errs = [f"{path}.{k} is not a field ({sorted(fields)})" for k in v if k not in fields]
+    for k, x in v.items():
+        if k in fields:
+            errs += check(k, x, f"{path}.{k}")
+    return errs
+
+
+def _mg_indexed(path: str, v, fields: set, check) -> list[str]:
+    """A non-empty object keyed by decimal indexes ("0", "1", ...), each an object of known fields."""
+    if not (isinstance(v, dict) and v and all(isinstance(k, str) and _MG_INDEX_RE.fullmatch(k) for k in v)):
+        return [f"{path} must be a non-empty object keyed by decimal indexes"]
+    return [e for k, x in v.items() for e in _mg_object(f"{path}.{k}", x, fields, check)]
+
+
+def _mg_field(k: str, x, path: str) -> list[str]:
+    """One field of a span, event, record, metric or series."""
+    if k in _MG_ENUMS:
+        return [] if x in _MG_ENUMS[k] else [f"{path} must be one of {list(_MG_ENUMS[k])}"]
+    if k in ("parent", "context", "exemplar"):
+        return _mg_ref(path, x, k)
+    if k == "links":
+        if not isinstance(x, list):
+            return [f"{path} must be a list"]
+        return [e for i, r in enumerate(x) for e in _mg_ref(f"{path}[{i}]", r, "links")]
+    if k == "attributes":
+        return _mg_attrs(path, x)
+    if k == "event_names":
+        return [] if isinstance(x, list) and all(isinstance(n, str) for n in x) else [f"{path} must be a list of strings"]
+    if k == "status_code_consistent":
+        return [] if isinstance(x, bool) else [f"{path} must be a boolean"]
+    if k == "events":
+        return _mg_indexed(path, x, _MG_EVENT_FIELDS, _mg_field)
+    if k == "series":
+        return _mg_indexed(path, x, _MG_SERIES_FIELDS, _mg_field)
+    return _mg_leaf(path, x)
+
+
+def _validate_mongo(case: dict, inp: dict, expect: dict) -> list[str]:
+    """The mongo_command input and expect values (design MG-D8; the same rules in the four runners)."""
+    if case.get("kind") != "mongo_command":
+        return []
+    errs = []
+    if inp.get("scenario") not in _MG_SCENARIOS:
+        errs.append(f"input.scenario must be one of {list(_MG_SCENARIOS)}")
+    if "failpoint" in inp:
+        fp = inp["failpoint"]
+        mode = fp.get("mode") if isinstance(fp, dict) else None
+        data = fp.get("data") if isinstance(fp, dict) else None
+        if not (isinstance(fp, dict) and set(fp) == {"mode", "data"}):
+            errs.append("input.failpoint must be an object with exactly mode and data")
+        if not (mode == "alwaysOn" or (isinstance(mode, dict) and set(mode) == {"times"}
+                                       and _is_int(mode["times"]) and mode["times"] >= 1)):
+            errs.append('input.failpoint.mode must be "alwaysOn" or {"times": <positive integer>}')
+        commands = data.get("failCommands") if isinstance(data, dict) else None
+        if not (isinstance(commands, list) and commands and all(isinstance(x, str) and x for x in commands)):
+            errs.append("input.failpoint.data must be an object with a non-empty failCommands list of strings")
+        if isinstance(data, dict) and "appName" in data:
+            errs.append("input.failpoint.data.appName is set by the driver (the case's client), not by the fixture")
+        elif isinstance(data, dict):
+            errs += [f"input.failpoint.data.{k} is not a failCommand key" for k in sorted(data) if k not in _MG_FP_KEYS]
+            errs += [f"input.failpoint.data.{k} must be an integer >= 0" for k in sorted(_MG_FP_INTS & data.keys())
+                     if not (_is_int(data[k]) and data[k] >= 0)]
+            errs += [f"input.failpoint.data.{k} must be a boolean" for k in sorted(_MG_FP_FLAGS & data.keys())
+                     if not isinstance(data[k], bool)]
+    if "client_timeout_ms" in inp and not (_is_int(inp["client_timeout_ms"]) and inp["client_timeout_ms"] >= 1):
+        errs.append("input.client_timeout_ms must be a positive integer")
+    for key in ("retry_reads", "metric_target"):
+        if key in inp and not isinstance(inp[key], bool):
+            errs.append(f"input.{key} must be a boolean")
+    if "parent" in inp and inp["parent"] not in ("app", "none"):
+        errs.append('input.parent must be "app" or "none"')
+    if "span_names" in expect and not (isinstance(expect["span_names"], list)
+                                       and all(isinstance(x, str) for x in expect["span_names"])):
+        errs.append("expect.span_names must be a list of strings")
+    if "app_span_attribute_keys" in expect and not _sorted_strings(expect["app_span_attribute_keys"]):
+        errs.append("expect.app_span_attribute_keys must be a sorted list of strings")
+    if "record_count" in expect and not (_is_int(expect["record_count"]) and expect["record_count"] >= 0):
+        errs.append("expect.record_count must be a non-negative integer")
+    if "operation_names" in expect:
+        names = expect["operation_names"]
+        if not (isinstance(names, dict) and names and not _MATCHER_KEYS & names.keys()
+                and all(isinstance(x, str) for x in names.values())):
+            errs.append("expect.operation_names must be a non-empty object of strings")
+        if inp.get("scenario") != "operation_name_table":
+            errs.append("expect.operation_names needs input.scenario operation_name_table")
+    if "spans" in expect:
+        errs += _mg_indexed("expect.spans", expect["spans"], _MG_SPAN_FIELDS, _mg_field)
+    if "records" in expect:
+        errs += _mg_indexed("expect.records", expect["records"], _MG_RECORD_FIELDS, _mg_field)
+    if "metric" in expect:
+        errs += _mg_object("expect.metric", expect["metric"], _MG_METRIC_FIELDS, _mg_field)
+    return errs
+
+
 def validate_case(case: dict) -> list[str]:
     """Fixture-format errors (not behavior mismatches); type-checks every asserted shape."""
     errs = [f"missing key {k!r}" for k in sorted(_REQUIRED_KEYS - case.keys())]
@@ -218,6 +367,7 @@ def validate_case(case: dict) -> list[str]:
         if key in expect and not (isinstance(attrs, dict) and attrs and not _MATCHER_KEYS & attrs.keys()):
             errs.append(f"{key} must map attribute names to values or matchers")
     errs += _validate_scope_filter(case, inp, expect)
+    errs += _validate_mongo(case, inp if isinstance(inp, dict) else {}, expect)
     errs += _check_matchers("expect", expect)
     status = case.get("status") if isinstance(case.get("status"), dict) else {}
     for lang in ("go", "python", "dotnet", "nodejs"):
@@ -308,6 +458,8 @@ def _child_env(case: dict, recv) -> dict:
 # ── execution ─────────────────────────────────────────────────────────────
 
 def _run_case(case: dict) -> dict:
+    if case["kind"] == "mongo_command" and not os.environ.get("PARITY_MONGO_URI"):
+        return {"_needs_mongo": "PARITY_MONGO_URI"}  # MG-D8 gate; the URI reaches the driver through the env
     recv = _receiver()
     try:
         env = _child_env(case, recv)
@@ -346,11 +498,14 @@ def parity_results(request) -> dict[str, dict]:
     selected = [item.callspec.params["case"] for item in request.session.items
                 if getattr(item, "originalname", "") == "test_parity" and hasattr(item, "callspec")]
     todo = [c for c in selected if not _python_status(c).startswith("skip:") and not validate_case(c)]
+    # One at a time: export cases share the receiver's request log; mongo_command cases share the server's single
+    # failCommand failpoint (MG-D8).
+    serial = ("export", "mongo_command")
     results: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=min(8, (os.cpu_count() or 2) * 2)) as pool:
-        for cid, res in pool.map(_safe, [c for c in todo if c["kind"] != "export"]):
+        for cid, res in pool.map(_safe, [c for c in todo if c["kind"] not in serial]):
             results[cid] = res
-    for case in (c for c in todo if c["kind"] == "export"):  # after the pool drained
+    for case in (c for c in todo if c["kind"] in serial):  # after the pool drained
         cid, res = _safe(case)
         results[cid] = res
     return results
@@ -490,6 +645,10 @@ def test_parity(case: dict, parity_results: dict) -> None:
         if os.environ.get("PARITY_REQUIRE_FAKEOTLP"):
             pytest.fail(f"PARITY_REQUIRE_FAKEOTLP is set but {snap['_needs']} is not: export cases must run")
         pytest.skip(f"case needs the fake OTLP receiver ({snap['_needs']} unset; see testing/README.md)")
+    if "_needs_mongo" in snap:
+        if os.environ.get("PARITY_REQUIRE_MONGO"):
+            pytest.fail(f"PARITY_REQUIRE_MONGO is set but {snap['_needs_mongo']} is not: mongo_command cases must run")
+        pytest.skip(f"case needs a MongoDB replica set ({snap['_needs_mongo']} unset; see parity/README.md)")
     if "adapter_error" in snap:
         pytest.fail(f"adapter error (fails regardless of status): {snap['adapter_error']}")
     mismatches = match_expect(case["expect"], snap)
@@ -548,6 +707,7 @@ class TestHarness:
         ("skip:MX5-broker", True), ("skip:SFT5-no-api", True), ("skip:phase-b", True),
         ("skip:no-rpc-status-yet", True), ("skip:pending-SM4", True),
         ("pass", False), ("skip:no-upstream-rpc-metrics", False), ("skip:case-sensitive-languages", False),
+        ("skip:mongo-helper-span-scope", False), ("xfail:MT9c", True),
     ])
     def test_release_gate_statuses(self, status, pending):
         # SM1: what the release gate rejects; task prefixes of later specs need no change here.
@@ -579,6 +739,91 @@ class TestHarness:
             ("http_server", "server_span_attrs", {"not_contains": "x"}, False),
         ):
             assert (validate_case({**base, "kind": kind, "expect": {key: value}}) == []) is valid, (kind, key, value)
+
+    def test_mongo_command_schema(self):
+        """MT3, design MG-D8: malformed mongo_command input or expect values are fixture errors, never an xfail."""
+        base = {"id": "x", "kind": "mongo_command", "env": {}, "code": {},
+                "status": dict.fromkeys(("go", "python", "dotnet", "nodejs"), "pass")}
+        good_input = {"scenario": "find_one", "retry_reads": False, "metric_target": True, "parent": "none",
+                      "client_timeout_ms": 300,
+                      "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "errorCode": 6}}}
+        good_expect = {
+            "span_names": ["find items"], "app_span_attribute_keys": [], "record_count": 1,
+            "spans": {"0": {"name": "find items", "kind": "CLIENT", "scope": {"prefix": "StaffOps."},
+                            "status": "ERROR", "status_description": "", "server_address": "configured",
+                            "status_code_consistent": True, "attributes": {"error.type": {"absent": True}},
+                            "event_names": ["otelhelper.db.attempt_failed"],
+                            "events": {"0": {"name": "otelhelper.db.attempt_failed", "attributes": {"error.type": "6"}}},
+                            "links": ["span:0", "app"], "parent": "app", "duration_s": {"gte": 0.2}}},
+            "records": {"0": {"scope": "s", "severity": "ERROR", "body": "", "context": "none",
+                              "attributes": {"exception.message": ""}}},
+            "metric": {"scope": "s", "unit": "s", "count": 1,
+                       "series": {"0": {"count": 1, "exemplar": "span:0", "server_address": "absent",
+                                        "attributes": {"db.namespace": {"absent": True}}}}},
+        }
+        assert validate_case({**base, "input": good_input, "expect": good_expect}) == []
+        assert validate_case({**base, "input": {"scenario": "find", "failpoint": {"mode": "alwaysOn", "data": {
+            "failCommands": ["find"]}}}, "expect": {}}) == []
+        assert validate_case({**base, "input": {"scenario": "find", "failpoint": {"mode": {"times": 2}, "data": {
+            "failCommands": ["find"], "closeConnection": False, "errorCode": 0, "blockConnection": True, "blockTimeMS": 0,
+            "errorLabels": ["RetryableWriteError"], "writeConcernError": {"code": 91}, "errorExtraInfo": {},
+            "failInternalCommands": False}}}, "expect": {}}) == []
+        assert validate_case({**base, "input": {"scenario": "operation_name_table"},
+                              "expect": {"operation_names": {"find": "find"}}}) == []
+        for inp, expect in (
+            ({}, {}),
+            ({"scenario": "fnd"}, {}),
+            ({"scenario": 1}, {}),
+            ({"scenario": "find", "failpoint": {"mode": {"times": 0}, "data": {"failCommands": ["find"]}}}, {}),
+            ({"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": []}}}, {}),
+            ({"scenario": "find", "failpoint": {"mode": "off", "data": {"failCommands": ["find"]}}}, {}),
+            ({"scenario": "find", "failpoint": {"mode": {"times": 1}}}, {}),
+            ({"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"],
+                                                                               "appName": "a"}}}, {}),
+            ({"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"],
+                                                                               "errorCod": 2}}}, {}),
+            ({"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"],
+                                                                               "errorCode": -1}}}, {}),
+            ({"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"],
+                                                                               "closeConnection": 1}}}, {}),
+            ({"scenario": "find", "client_timeout_ms": 0}, {}),
+            ({"scenario": "find", "client_timeout_ms": 1.5}, {}),
+            ({"scenario": "find", "retry_reads": "false"}, {}),
+            ({"scenario": "find", "parent": "local"}, {}),
+            ({"scenario": "find", "scope": "x"}, {}),
+            ({"scenario": "find"}, {"span_names": "find items"}),
+            ({"scenario": "find"}, {"app_span_attribute_keys": ["b", "a"]}),
+            ({"scenario": "find"}, {"record_count": -1}),
+            ({"scenario": "find"}, {"record_count": True}),
+            ({"scenario": "find"}, {"operation_names": {"find": "find"}}),
+            ({"scenario": "operation_name_table"}, {"operation_names": {"find": 1}}),
+            ({"scenario": "find"}, {"spans": [{"name": "x"}]}),
+            ({"scenario": "find"}, {"spans": {}}),
+            ({"scenario": "find"}, {"spans": {"first": {"name": "x"}}}),
+            ({"scenario": "find"}, {"spans": {"01": {"name": "x"}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"nmae": "x"}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"status": "Error"}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"kind": "client"}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"server_address": "configured_address"}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"parent": "span:x"}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"parent": "none"}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"links": "span:0"}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"links": ["root"]}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"attributes": {}}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"attributes": {"absent": True}}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"name": {"value": "x"}}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"status_code_consistent": "true"}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"event_names": [1]}}}),
+            ({"scenario": "find"}, {"spans": {"0": {"events": {"0": {"time": 1}}}}}),
+            ({"scenario": "find"}, {"records": {"0": {"context": "parent"}}}),
+            ({"scenario": "find"}, {"records": {"0": {"trace_id": "x"}}}),
+            ({"scenario": "find"}, {"metric": {"points": 1}}),
+            ({"scenario": "find"}, {"metric": {"absent": True}}),
+            ({"scenario": "find"}, {"metric": {"series": {"0": {"exemplar": "root"}}}}),
+            ({"scenario": "find"}, {"metric": {"series": {"0": {"attributes": []}}}}),
+            ({"scenario": "find"}, {"sampled": True}),
+        ):
+            assert validate_case({**base, "input": inp, "expect": expect}), (inp, expect)
 
     def test_scope_filter_schema(self):
         """SF9: the scope_filter kind of design SF-D8; malformed values are fixture errors, never an xfail."""

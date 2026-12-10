@@ -1410,6 +1410,39 @@ OpenTelemetry package, `AGENTS.md` principle 1).
 > change-stream resume were missing; and nothing showed that each language can
 > pass each case (table below).
 
+> *Corrected 2026-12-10 (task MT3, implementing the fixture):* what this section
+> left open, as built (format in `parity/README.md`, "mongo_command"):
+> (a) the URI variable is **`PARITY_MONGO_URI`**, one host on the default port
+> (the cases assert that `server.port` is absent); (b) the server has a single
+> `failCommand` failpoint, so the four runners run the kind **one case at a time**
+> and the driver adds a per-case `appName` to the failpoint; (c) a per-language
+> expectation of the table below is a **twin case** with an accepted-difference
+> skip on the recorded list of the language it does not apply to (seven statuses,
+> `parity/README.md`), the "same case, other expectation" form being impossible in
+> one fixture case; the Node.js exemplar row is
+> `mongo.operation_duration_exemplar`, `skip:no-upstream-node-exemplars`;
+> (d) `bulk_one_span`, `client_bulk`, `client_error_type` and `bulk_names_and_size`
+> are split into one case per sub-case; the table of MG-D2 is case
+> `mongo.operation_names`; (e) the configured `server.address` is asserted through
+> a snapshot field (`server_address: configured`), because the runners expand
+> placeholders in `env` and `code` only, not in `expect`; (f) the non-retried
+> `closeConnection` case sets `retryReads` off (a network error is retryable in
+> every driver); (g) until MT4, MT5, MT6 and MT9c each driver answers the kind with
+> a setup error naming its task, so the statuses are strict xfails (the
+> `scope_filter` mechanism of 2026-12-10); (h) the Go core runner validates and
+> skips the kind. Moving the core loader, validator and matcher into an internal
+> non-test package (Q4) is left to **MT4**, which adds the only consumer: done
+> without a compiler (the owner's no-toolchain rule of 2026-12-10), the move of
+> `go/parity_match_test.go` could not be checked (deferral accepted by the
+> coordinator, MT3 review, 2026-12-10). MT4: the moved package needs its own tests
+> or `-coverpkg` handling so the core coverage gate (90%) holds;
+> (i) `mongo.getmore_sibling` uses 5 documents with batch size 2: `find` and two
+> `getMore`, no trailing empty one (the last batch is partial, so the server closes
+> the cursor), replacing the "`batchSize: 1`" of the bullet below, whose exhausted
+> batch could leave an empty `getMore` depending on the server. The CI step (image `mongo:8.0.40`)
+> was written as a patch for the owner to apply (`ci.yml` held unrelated work):
+> until it lands, the cases skip in CI.
+
 **Choice.**
 
 - **Kind** `mongo_command` in `parity/cases.json`, against a real MongoDB

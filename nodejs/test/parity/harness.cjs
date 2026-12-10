@@ -18,7 +18,9 @@ const DRAIN_MS = 2_000; // after the child exits, wait at most this long for its
 const LANGS = ['go', 'python', 'dotnet', 'nodejs'];
 // D-JS14 statuses that are not waiting for a task (a recorded Node difference).
 // scope-filter SF-D8 (SFT3, 2026-12-10): the .NET-only and Python-only cases.
-const PERMANENT_SKIPS = new Set(['skip:no-upstream-rpc-metrics', 'skip:no-upstream-resource-proto-key', 'skip:no-upstream-node-http-opt-in-metrics', 'skip:no-upstream-node-bin-padding', 'skip:no-upstream-node-exemplar-filter', 'skip:case-sensitive-languages', 'skip:python-only-variable']);
+const PERMANENT_SKIPS = new Set(['skip:no-upstream-rpc-metrics', 'skip:no-upstream-resource-proto-key', 'skip:no-upstream-node-http-opt-in-metrics', 'skip:no-upstream-node-bin-padding', 'skip:no-upstream-node-exemplar-filter', 'skip:case-sensitive-languages', 'skip:python-only-variable',
+  // MG-D8 (MT3, 2026-12-10): the .NET-only span-scope case; Node.js records no exemplars (the SDK has no exemplar support).
+  'skip:mongo-helper-span-scope', 'skip:no-upstream-node-exemplars']);
 
 // ── schema (mirrors python/tests/test_parity.py and go/parity_match_test.go) ──
 const COMMON_EXPECT = new Set(['error', 'warning', 'warning_count', 'log', 'diagnostics', 'helper_log', 'console']);
@@ -38,6 +40,8 @@ const SCHEMA = {
   fork: ['instance_ids', 'instance_ids_distinct'],
   // scope_filter: design SF-D8 of specs/scope-filter (SFT3, 2026-12-10).
   scope_filter: ['span_names', 'child_parent', 'injected_parent', 'metric_names'],
+  // mongo_command: design MG-D8 of specs/mongodb-instrumentation (MT3, 2026-12-10).
+  mongo_command: ['span_names', 'spans', 'app_span_attribute_keys', 'records', 'record_count', 'metric', 'operation_names'],
 };
 const INPUT_SCHEMA = {
   sampler: ['scenario'],
@@ -47,6 +51,7 @@ const INPUT_SCHEMA = {
   metrics_listener: ['requests', 'connect_host'],
   logging: ['attributes', 'in_span'],
   scope_filter: ['scope', 'obtain', 'parent', 'explicit_context', 'subscribe', 'library_meter'],
+  mongo_command: ['scenario', 'failpoint', 'client_timeout_ms', 'retry_reads', 'metric_target', 'parent'],
 };
 // scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
 // sorted snapshot and would satisfy an xfail silently, so it is a fixture error (same rules in the four runners).
@@ -54,6 +59,26 @@ const SF_SPAN_NAMES = ['parity-child', 'parity-library', 'parity-parent'];
 const SF_CHILD_PARENT = ['library', 'parent', 'remote', 'root', 'other', 'not_recorded'];
 const SF_INJECTED = ['library', 'parent', 'remote', 'root', 'other'];
 const SF_INPUT_ENUMS = { obtain: ['before_setup', 'after_setup'], parent: ['local', 'remote', 'none'] };
+// mongo_command value sets (MG-D8, parity/README.md). Same rules in the four runners: a shape no snapshot can
+// have would fail every run and so satisfy an xfail silently, so it is a fixture error.
+const MG_SCENARIOS = ['find', 'find_one', 'find_one_cancelled', 'cursor_batches', 'insert_many_ordered_duplicate',
+  'insert_many_unordered_duplicate', 'bulk_write_mixed_ordered_duplicate', 'bulk_write_unordered_duplicate_update',
+  'insert_many_two_batches', 'bulk_names_and_size', 'client_bulk_write', 'client_bulk_write_errors', 'change_stream_resume',
+  'count_names', 'cleanup_commands', 'sensitive_command', 'operation_name_table'];
+const MG_SPAN_FIELDS = new Set(['name', 'kind', 'scope', 'status', 'status_description', 'server_address', 'status_code_consistent',
+  'attributes', 'event_names', 'events', 'links', 'parent', 'duration_s']);
+const MG_EVENT_FIELDS = new Set(['name', 'attributes']);
+const MG_RECORD_FIELDS = new Set(['scope', 'severity', 'body', 'attributes', 'context']);
+const MG_METRIC_FIELDS = new Set(['scope', 'unit', 'count', 'series']);
+const MG_SERIES_FIELDS = new Set(['attributes', 'count', 'exemplar', 'server_address']);
+const MG_ENUMS = { status: ['UNSET', 'ERROR', 'OK'], kind: ['CLIENT', 'INTERNAL', 'SERVER', 'PRODUCER', 'CONSUMER'], server_address: ['configured', 'other', 'absent'] };
+const MG_REFS = { parent: ['app', 'root', 'other'], links: ['app', 'other'], context: ['app', 'other', 'none'], exemplar: ['app', 'other', 'none'] }; // plus "span:<index>"
+const MG_INDEX_RE = /^(0|[1-9][0-9]*)$/;
+const MG_SPAN_REF_RE = /^span:(0|[1-9][0-9]*)$/;
+// failCommand data keys the fixture may set (appName is the driver's): integers, flags, the rest any JSON.
+const MG_FP_INTS = ['errorCode', 'blockTimeMS'];
+const MG_FP_FLAGS = ['closeConnection', 'blockConnection', 'failInternalCommands'];
+const MG_FP_KEYS = new Set(['failCommands', 'errorLabels', 'writeConcernError', 'errorExtraInfo', ...MG_FP_INTS, ...MG_FP_FLAGS]);
 const SIGNALS = new Set(['traces', 'metrics', 'logs']);
 const RECORD_FIELDS = new Set(['proto', 'tls', 'port', 'path', 'raw_path', 'encoding', 'headers', 'timeout_ms', 'absent']);
 const MATCHER_KEYS = new Set(['prefix', 'regex', 'absent', 'not_contains', 'all', 'lte', 'gte']);
@@ -63,14 +88,19 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isNumber = (v) => typeof v === 'number';
 const has = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
 
+// Keys whose numbers must be integer literals as written: response_status (D16, 2026-11-18) and the
+// mongo_command integers (MG-D8, MT3 review fix 2026-12-10: failpoint mode.times and data.errorCode /
+// blockTimeMS, client_timeout_ms, record_count).
+const INTEGER_LITERAL_KEYS = new Set(['response_status', 'times', 'client_timeout_ms', 'record_count', 'errorCode', 'blockTimeMS']);
+
 /**
- * Parses fixture text. `response_status` must be an integer literal as written (500.0 and 5e2 are
- * rejected, as in the Go, Python and .NET runners): another number literal is kept as its source text,
- * which the schema then rejects (D16 parity cases, 2026-11-18). Needs the reviver `source` (Node 21+).
+ * Parses fixture text. The numbers of INTEGER_LITERAL_KEYS must be integer literals as written (500.0
+ * and 5e2 are rejected, as in the Go, Python and .NET runners): another number literal is kept as its
+ * source text, which the schema then rejects. Needs the reviver `source` (Node 21+).
  */
 function parseFixture(text) {
   return JSON.parse(text, (key, val, ctx) => {
-    if (key === 'response_status' && typeof val === 'number' && ctx !== undefined && !/^-?[0-9]+$/.test(ctx.source)) {
+    if (INTEGER_LITERAL_KEYS.has(key) && typeof val === 'number' && ctx !== undefined && !/^-?[0-9]+$/.test(ctx.source)) {
       return `<non-integer-literal:${ctx.source}>`;
     }
     return val;
@@ -149,6 +179,79 @@ function validateScopeFilter(c, input, expect) {
   return errs;
 }
 
+const isInt = (v) => Number.isInteger(v);
+const isMatcherObject = (v) => isObject(v) && Object.keys(v).length > 0 && Object.keys(v).every((k) => MATCHER_KEYS.has(k));
+const mgLeaf = (p, v) => (Array.isArray(v) || (isObject(v) && !isMatcherObject(v)) ? [`${p} must be a value or a matcher object`] : []);
+const mgAttrs = (p, v) => (isObject(v) && Object.keys(v).length > 0 && !Object.keys(v).some((k) => MATCHER_KEYS.has(k)) ? [] : [`${p} must map attribute names to values or matchers`]);
+const mgRef = (p, v, field) => (typeof v === 'string' && (MG_REFS[field].includes(v) || MG_SPAN_REF_RE.test(v)) ? [] : [`${p} must be one of ${JSON.stringify(MG_REFS[field])} or span:<index>`]);
+
+/** An object of known fields (not a matcher); each field is checked by mgField. */
+function mgObject(p, v, fields) {
+  if (!isObject(v) || Object.keys(v).length === 0 || Object.keys(v).some((k) => MATCHER_KEYS.has(k))) return [`${p} must be an object of ${JSON.stringify([...fields].sort())}`];
+  const errs = [];
+  for (const [k, x] of Object.entries(v)) {
+    if (!fields.has(k)) errs.push(`${p}.${k} is not a field (${JSON.stringify([...fields].sort())})`);
+    else errs.push(...mgField(k, x, `${p}.${k}`));
+  }
+  return errs;
+}
+
+/** A non-empty object keyed by decimal indexes ("0", "1", ...), each an object of known fields. */
+function mgIndexed(p, v, fields) {
+  if (!isObject(v) || Object.keys(v).length === 0 || !Object.keys(v).every((k) => MG_INDEX_RE.test(k))) return [`${p} must be a non-empty object keyed by decimal indexes`];
+  return Object.entries(v).flatMap(([k, x]) => mgObject(`${p}.${k}`, x, fields));
+}
+
+/** One field of a span, event, record, metric or series. */
+function mgField(k, x, p) {
+  if (has(MG_ENUMS, k)) return MG_ENUMS[k].includes(x) ? [] : [`${p} must be one of ${JSON.stringify(MG_ENUMS[k])}`];
+  if (k === 'parent' || k === 'context' || k === 'exemplar') return mgRef(p, x, k);
+  if (k === 'links') return Array.isArray(x) ? x.flatMap((r, i) => mgRef(`${p}[${i}]`, r, 'links')) : [`${p} must be a list`];
+  if (k === 'attributes') return mgAttrs(p, x);
+  if (k === 'event_names') return isStringList(x) ? [] : [`${p} must be a list of strings`];
+  if (k === 'status_code_consistent') return typeof x === 'boolean' ? [] : [`${p} must be a boolean`];
+  if (k === 'events') return mgIndexed(p, x, MG_EVENT_FIELDS);
+  if (k === 'series') return mgIndexed(p, x, MG_SERIES_FIELDS);
+  return mgLeaf(p, x);
+}
+
+/** The mongo_command input and expect values (design MG-D8; the same rules in the four runners). */
+function validateMongo(c, input, expect) {
+  if (c.kind !== 'mongo_command') return [];
+  const errs = [];
+  if (!MG_SCENARIOS.includes(input.scenario)) errs.push(`input.scenario must be one of ${JSON.stringify(MG_SCENARIOS)}`);
+  if (has(input, 'failpoint')) {
+    const fp = input.failpoint;
+    const mode = isObject(fp) ? fp.mode : undefined;
+    const data = isObject(fp) ? fp.data : undefined;
+    if (!(isObject(fp) && Object.keys(fp).length === 2 && has(fp, 'mode') && has(fp, 'data'))) errs.push('input.failpoint must be an object with exactly mode and data');
+    if (!(mode === 'alwaysOn' || (isObject(mode) && Object.keys(mode).length === 1 && isInt(mode.times) && mode.times >= 1))) errs.push('input.failpoint.mode must be "alwaysOn" or {"times": <positive integer>}');
+    const commands = isObject(data) ? data.failCommands : undefined;
+    if (!(isStringList(commands) && commands.length > 0 && commands.every((x) => x !== ''))) errs.push('input.failpoint.data must be an object with a non-empty failCommands list of strings');
+    if (isObject(data) && has(data, 'appName')) errs.push('input.failpoint.data.appName is set by the driver (the case\'s client), not by the fixture');
+    else if (isObject(data)) {
+      for (const k of Object.keys(data).sort()) if (!MG_FP_KEYS.has(k)) errs.push(`input.failpoint.data.${k} is not a failCommand key`);
+      for (const k of MG_FP_INTS) if (has(data, k) && !(isInt(data[k]) && data[k] >= 0)) errs.push(`input.failpoint.data.${k} must be an integer >= 0`);
+      for (const k of MG_FP_FLAGS) if (has(data, k) && typeof data[k] !== 'boolean') errs.push(`input.failpoint.data.${k} must be a boolean`);
+    }
+  }
+  if (has(input, 'client_timeout_ms') && !(isInt(input.client_timeout_ms) && input.client_timeout_ms >= 1)) errs.push('input.client_timeout_ms must be a positive integer');
+  for (const key of ['retry_reads', 'metric_target']) if (has(input, key) && typeof input[key] !== 'boolean') errs.push(`input.${key} must be a boolean`);
+  if (has(input, 'parent') && !['app', 'none'].includes(input.parent)) errs.push('input.parent must be "app" or "none"');
+  if (has(expect, 'span_names') && !isStringList(expect.span_names)) errs.push('expect.span_names must be a list of strings');
+  if (has(expect, 'app_span_attribute_keys') && !sortedStrings(expect.app_span_attribute_keys)) errs.push('expect.app_span_attribute_keys must be a sorted list of strings');
+  if (has(expect, 'record_count') && !(isInt(expect.record_count) && expect.record_count >= 0)) errs.push('expect.record_count must be a non-negative integer');
+  if (has(expect, 'operation_names')) {
+    const names = expect.operation_names;
+    if (!(isObject(names) && Object.keys(names).length > 0 && !Object.keys(names).some((k) => MATCHER_KEYS.has(k)) && Object.values(names).every((x) => typeof x === 'string'))) errs.push('expect.operation_names must be a non-empty object of strings');
+    if (input.scenario !== 'operation_name_table') errs.push('expect.operation_names needs input.scenario operation_name_table');
+  }
+  if (has(expect, 'spans')) errs.push(...mgIndexed('expect.spans', expect.spans, MG_SPAN_FIELDS));
+  if (has(expect, 'records')) errs.push(...mgIndexed('expect.records', expect.records, MG_RECORD_FIELDS));
+  if (has(expect, 'metric')) errs.push(...mgObject('expect.metric', expect.metric, MG_METRIC_FIELDS));
+  return errs;
+}
+
 /** Fixture-format errors (not behavior mismatches); type-checks every asserted shape. */
 function validateCase(c) {
   const errs = REQUIRED_KEYS.filter((k) => !has(c, k)).sort().map((k) => `missing key ${JSON.stringify(k)}`);
@@ -204,6 +307,7 @@ function validateCase(c) {
     if (names.length === 0 || names.some((k) => MATCHER_KEYS.has(k))) errs.push(`${key} must map attribute names to values or matchers`);
   }
   errs.push(...validateScopeFilter(c, isObject(c.input) ? c.input : {}, expect));
+  errs.push(...validateMongo(c, isObject(c.input) ? c.input : {}, expect));
   errs.push(...checkMatchers('expect', expect));
   const status = isObject(c.status) ? c.status : {};
   for (const lang of LANGS) if (!STATUS_RE.test(String(status[lang] ?? ''))) errs.push(`status.${lang} invalid`);
@@ -334,6 +438,8 @@ async function runCase(c, opts = {}) {
 }
 
 async function runCaseUnchecked(c, { env = process.env } = {}) {
+  // MG-D8 gate: without a MongoDB URI the case skips (fails under PARITY_REQUIRE_MONGO); the URI reaches the driver through the env.
+  if (c.kind === 'mongo_command' && !env.PARITY_MONGO_URI) return { _needs_mongo: 'PARITY_MONGO_URI' };
   const recv = receiver(env);
   let childEnvironment;
   let prepared;
@@ -471,13 +577,17 @@ function matchExpect(expect, snap) {
  * problems fail whatever the status; only a behavior mismatch satisfies an
  * xfail; an xfail that passes fails (strict).
  */
-function verdict(c, snap, { requireReceiver = Boolean(process.env.PARITY_REQUIRE_FAKEOTLP) } = {}) {
+function verdict(c, snap, { requireReceiver = Boolean(process.env.PARITY_REQUIRE_FAKEOTLP), requireMongo = Boolean(process.env.PARITY_REQUIRE_MONGO) } = {}) {
   const errs = validateCase(c);
   if (errs.length) return { ok: false, reason: `fixture error (fails regardless of status): ${errs.join('; ')}` };
   if (has(snap, '_crash')) return { ok: false, reason: snap._crash };
   if (has(snap, '_needs')) {
     if (requireReceiver) return { ok: false, reason: `PARITY_REQUIRE_FAKEOTLP is set but ${snap._needs} is not: export cases must run` };
     return { ok: true, skip: `case needs the fake OTLP receiver (${snap._needs} unset; see testing/README.md)` };
+  }
+  if (has(snap, '_needs_mongo')) {
+    if (requireMongo) return { ok: false, reason: `PARITY_REQUIRE_MONGO is set but ${snap._needs_mongo} is not: mongo_command cases must run` };
+    return { ok: true, skip: `case needs a MongoDB replica set (${snap._needs_mongo} unset; see parity/README.md)` };
   }
   if (has(snap, 'adapter_error')) return { ok: false, reason: `adapter error (fails regardless of status): ${snap.adapter_error}` };
   if (has(snap, 'adapter_pending')) return { ok: false, reason: `adapter pending (fails unless the case is skipped): ${snap.adapter_pending}` };

@@ -13,10 +13,13 @@ using System.Text.RegularExpressions;
 namespace StaffOps.OtelHelper.Tests;
 
 /// <summary>Outcome of one case in its child process.</summary>
-internal sealed record ParityResult(JsonObject? Snapshot, string? Crash = null, string? Needs = null)
+internal sealed record ParityResult(JsonObject? Snapshot, string? Crash = null, string? Needs = null, string? NeedsMongo = null)
 {
     public static ParityResult Crashed(string why) => new(null, Crash: why);
     public static ParityResult NeedsReceiver(string what) => new(null, Needs: what);
+
+    /// <summary>A mongo_command case without PARITY_MONGO_URI (design MG-D8): never spawned.</summary>
+    public static ParityResult MongoUnavailable(string what) => new(null, NeedsMongo: what);
 }
 
 /// <summary>Result of matching a snapshot against a case.</summary>
@@ -25,6 +28,7 @@ internal enum ParityVerdict
     Pass,
     ExpectedFailure,
     NeedsReceiver,
+    NeedsMongo,
     Failed,
 }
 
@@ -58,6 +62,8 @@ internal static class ParityHarness
         ["fork"] = new[] { "instance_ids", "instance_ids_distinct" },
         // scope_filter: design SF-D8 of specs/scope-filter (SFT3, 2026-12-10).
         ["scope_filter"] = new[] { "span_names", "child_parent", "injected_parent", "metric_names" },
+        // mongo_command: design MG-D8 of specs/mongodb-instrumentation (MT3, 2026-12-10).
+        ["mongo_command"] = new[] { "span_names", "spans", "app_span_attribute_keys", "records", "record_count", "metric", "operation_names" },
     };
 
     private static readonly Dictionary<string, string[]> InputSchema = new(StringComparer.Ordinal)
@@ -69,6 +75,7 @@ internal static class ParityHarness
         ["metrics_listener"] = new[] { "requests", "connect_host" },
         ["logging"] = new[] { "attributes", "in_span" },
         ["scope_filter"] = new[] { "scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter" },
+        ["mongo_command"] = new[] { "scenario", "failpoint", "client_timeout_ms", "retry_reads", "metric_target", "parent" },
     };
 
     // scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
@@ -81,6 +88,52 @@ internal static class ParityHarness
         ["obtain"] = new[] { "before_setup", "after_setup" },
         ["parent"] = new[] { "local", "remote", "none" },
     };
+
+    // mongo_command value sets (MG-D8, parity/README.md). Same rules in the four runners: a shape no snapshot can
+    // have would fail every run and so satisfy an xfail silently, so it is a fixture error.
+    private static readonly string[] MgScenarios =
+    {
+        "find", "find_one", "find_one_cancelled", "cursor_batches", "insert_many_ordered_duplicate",
+        "insert_many_unordered_duplicate", "bulk_write_mixed_ordered_duplicate", "bulk_write_unordered_duplicate_update",
+        "insert_many_two_batches", "bulk_names_and_size", "client_bulk_write", "client_bulk_write_errors", "change_stream_resume",
+        "count_names", "cleanup_commands", "sensitive_command", "operation_name_table",
+    };
+
+    private static readonly HashSet<string> MgSpanFields = new(StringComparer.Ordinal)
+    {
+        "name", "kind", "scope", "status", "status_description", "server_address", "status_code_consistent",
+        "attributes", "event_names", "events", "links", "parent", "duration_s",
+    };
+
+    private static readonly HashSet<string> MgEventFields = new(StringComparer.Ordinal) { "name", "attributes" };
+    private static readonly HashSet<string> MgRecordFields = new(StringComparer.Ordinal) { "scope", "severity", "body", "attributes", "context" };
+    private static readonly HashSet<string> MgMetricFields = new(StringComparer.Ordinal) { "scope", "unit", "count", "series" };
+    private static readonly HashSet<string> MgSeriesFields = new(StringComparer.Ordinal) { "attributes", "count", "exemplar", "server_address" };
+
+    private static readonly Dictionary<string, string[]> MgEnums = new(StringComparer.Ordinal)
+    {
+        ["status"] = new[] { "UNSET", "ERROR", "OK" },
+        ["kind"] = new[] { "CLIENT", "INTERNAL", "SERVER", "PRODUCER", "CONSUMER" },
+        ["server_address"] = new[] { "configured", "other", "absent" },
+    };
+
+    /// <summary>The named references of each field, plus "span:&lt;index&gt;".</summary>
+    private static readonly Dictionary<string, string[]> MgRefs = new(StringComparer.Ordinal)
+    {
+        ["parent"] = new[] { "app", "root", "other" },
+        ["links"] = new[] { "app", "other" },
+        ["context"] = new[] { "app", "other", "none" },
+        ["exemplar"] = new[] { "app", "other", "none" },
+    };
+
+    // \z, not $: .NET's $ also matches before a final newline.
+    private static readonly Regex MgIndexRe = new(@"^(0|[1-9][0-9]*)\z");
+    private static readonly Regex MgSpanRefRe = new(@"^span:(0|[1-9][0-9]*)\z");
+
+    // failCommand data keys the fixture may set (appName is the driver's): integers, flags, the rest any JSON.
+    private static readonly string[] MgFailpointInts = { "errorCode", "blockTimeMS" };
+    private static readonly string[] MgFailpointFlags = { "closeConnection", "blockConnection", "failInternalCommands" };
+    private static readonly string[] MgFailpointOther = { "failCommands", "errorLabels", "writeConcernError", "errorExtraInfo" };
 
     private static readonly HashSet<string> Signals = new(StringComparer.Ordinal) { "traces", "metrics", "logs" };
 
@@ -111,6 +164,12 @@ internal static class ParityHarness
         // scope-filter SF-D8 (SFT3, 2026-12-10): .NET matches case-insensitively; the variable is Python-only.
         "skip:dotnet-case-insensitive",
         "skip:python-only-variable",
+        // mongodb-instrumentation MG-D8 (MT3, 2026-12-10): the .NET differences of the MG-D8 table.
+        "skip:dotnet-mongo-native-span-scope",
+        "skip:dotnet-mongo-no-getmore-link",
+        "skip:dotnet-mongo-no-insert-batch-size",
+        "skip:dotnet-mongo-no-failed-bulk-size",
+        "skip:dotnet-mongo-no-sensitive-code",
     };
 
     /// <summary>The one documented family: Prometheus exporter differences (D-NET15 "other metrics.scrape_*").</summary>
@@ -235,6 +294,7 @@ internal static class ParityHarness
         }
 
         ValidateScopeFilter(c, kind, expect, errs);
+        ValidateMongo(c, kind, expect, errs);
         errs.AddRange(CheckMatchers("expect", expect));
         ValidateStatus(c, errs);
         WalkRegexes(expect, re =>
@@ -382,6 +442,262 @@ internal static class ParityHarness
             {
                 errs.Add($"expect.{key} must be one of [{string.Join(", ", allowed)}]");
             }
+        }
+    }
+
+    /// <summary>A JSON integer literal (1.0 and 1e0 are rejected, as in Python) of at least <paramref name="lowest"/>.</summary>
+    private static bool IsIntLiteral(JsonNode? node, long lowest) =>
+        node is JsonValue n && n.GetValueKind() == JsonValueKind.Number
+        && Regex.IsMatch(n.ToJsonString(), "^-?[0-9]+$")
+        && n.TryGetValue<long>(out var value) && value >= lowest;
+
+    private static string? StringOf(JsonNode? node) =>
+        node is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null;
+
+    private static bool IsMatcherObject(JsonNode? node) =>
+        node is JsonObject { Count: > 0 } o && o.All(kv => MatcherKeys.Contains(kv.Key));
+
+    private static string FieldList(IEnumerable<string> fields) => $"[{string.Join(", ", fields.Order(StringComparer.Ordinal))}]";
+
+    /// <summary>An object of known fields (not a matcher); each field is checked by <see cref="MgField"/>.</summary>
+    private static List<string> MgObject(string path, JsonNode? node, HashSet<string> fields)
+    {
+        if (node is not JsonObject { Count: > 0 } o || o.Any(kv => MatcherKeys.Contains(kv.Key)))
+        {
+            return new List<string> { $"{path} must be an object of {FieldList(fields)}" };
+        }
+
+        var errs = new List<string>();
+        foreach (var (key, value) in o)
+        {
+            if (!fields.Contains(key))
+            {
+                errs.Add($"{path}.{key} is not a field ({FieldList(fields)})");
+            }
+            else
+            {
+                errs.AddRange(MgField(key, value, $"{path}.{key}"));
+            }
+        }
+
+        return errs;
+    }
+
+    /// <summary>A non-empty object keyed by decimal indexes ("0", "1", ...), each an object of known fields.</summary>
+    private static List<string> MgIndexed(string path, JsonNode? node, HashSet<string> fields)
+    {
+        if (node is not JsonObject { Count: > 0 } o || !o.All(kv => MgIndexRe.IsMatch(kv.Key)))
+        {
+            return new List<string> { $"{path} must be a non-empty object keyed by decimal indexes" };
+        }
+
+        return o.SelectMany(kv => MgObject($"{path}.{kv.Key}", kv.Value, fields)).ToList();
+    }
+
+    private static List<string> MgRef(string path, JsonNode? node, string field)
+    {
+        var text = StringOf(node);
+        return text is not null && (MgRefs[field].Contains(text) || MgSpanRefRe.IsMatch(text))
+            ? new List<string>()
+            : new List<string> { $"{path} must be one of [{string.Join(", ", MgRefs[field])}] or span:<index>" };
+    }
+
+    /// <summary>One field of a span, event, record, metric or series.</summary>
+    private static List<string> MgField(string key, JsonNode? x, string path)
+    {
+        var errs = new List<string>();
+        if (MgEnums.TryGetValue(key, out var allowed))
+        {
+            var text = StringOf(x);
+            if (text is null || !allowed.Contains(text))
+            {
+                errs.Add($"{path} must be one of [{string.Join(", ", allowed)}]");
+            }
+        }
+        else if (key is "parent" or "context" or "exemplar")
+        {
+            errs.AddRange(MgRef(path, x, key));
+        }
+        else if (key == "links")
+        {
+            if (x is JsonArray links)
+            {
+                for (var i = 0; i < links.Count; i++)
+                {
+                    errs.AddRange(MgRef($"{path}[{i}]", links[i], "links"));
+                }
+            }
+            else
+            {
+                errs.Add($"{path} must be a list");
+            }
+        }
+        else if (key == "attributes")
+        {
+            if (!(x is JsonObject { Count: > 0 } attrs && !attrs.Any(kv => MatcherKeys.Contains(kv.Key))))
+            {
+                errs.Add($"{path} must map attribute names to values or matchers");
+            }
+        }
+        else if (key == "event_names")
+        {
+            if (!IsStringList(x))
+            {
+                errs.Add($"{path} must be a list of strings");
+            }
+        }
+        else if (key == "status_code_consistent")
+        {
+            if (!(x is JsonValue flag && flag.GetValueKind() is JsonValueKind.True or JsonValueKind.False))
+            {
+                errs.Add($"{path} must be a boolean");
+            }
+        }
+        else if (key == "events")
+        {
+            errs.AddRange(MgIndexed(path, x, MgEventFields));
+        }
+        else if (key == "series")
+        {
+            errs.AddRange(MgIndexed(path, x, MgSeriesFields));
+        }
+        else if (x is JsonArray || (x is JsonObject && !IsMatcherObject(x)))
+        {
+            // A leaf field: a JSON scalar or a matcher object (a plain object would be matched key by key and never hold).
+            errs.Add($"{path} must be a value or a matcher object");
+        }
+
+        return errs;
+    }
+
+    /// <summary>The mongo_command input and expect values (design MG-D8; the same rules in the four runners).</summary>
+    private static void ValidateMongo(JsonObject c, string kind, JsonObject expect, List<string> errs)
+    {
+        if (kind != "mongo_command")
+        {
+            return;
+        }
+
+        var input = c["input"] as JsonObject ?? new JsonObject();
+        var scenario = StringOf(input["scenario"]);
+        if (scenario is null || !MgScenarios.Contains(scenario))
+        {
+            errs.Add($"input.scenario must be one of [{string.Join(", ", MgScenarios)}]");
+        }
+
+        if (input.ContainsKey("failpoint"))
+        {
+            var failpoint = input["failpoint"] as JsonObject;
+            if (failpoint is null || failpoint.Count != 2 || !failpoint.ContainsKey("mode") || !failpoint.ContainsKey("data"))
+            {
+                errs.Add("input.failpoint must be an object with exactly mode and data");
+            }
+
+            var mode = failpoint?["mode"];
+            var modeOk = StringOf(mode) == "alwaysOn"
+                || (mode is JsonObject { Count: 1 } times && times.ContainsKey("times") && IsIntLiteral(times["times"], 1));
+            if (!modeOk)
+            {
+                errs.Add("input.failpoint.mode must be \"alwaysOn\" or {\"times\": <positive integer>}");
+            }
+
+            var data = failpoint?["data"] as JsonObject;
+            var commands = data?["failCommands"] as JsonArray;
+            if (!(commands is { Count: > 0 } && IsStringList(commands) && commands.All(x => StringOf(x) is { Length: > 0 })))
+            {
+                errs.Add("input.failpoint.data must be an object with a non-empty failCommands list of strings");
+            }
+
+            if (data is not null && data.ContainsKey("appName"))
+            {
+                errs.Add("input.failpoint.data.appName is set by the driver (the case's client), not by the fixture");
+            }
+            else if (data is not null)
+            {
+                foreach (var (dataKey, dataValue) in data.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                {
+                    if (MgFailpointInts.Contains(dataKey))
+                    {
+                        if (!IsIntLiteral(dataValue, 0))
+                        {
+                            errs.Add($"input.failpoint.data.{dataKey} must be an integer >= 0");
+                        }
+                    }
+                    else if (MgFailpointFlags.Contains(dataKey))
+                    {
+                        if (!(dataValue is JsonValue dataFlag && dataFlag.GetValueKind() is JsonValueKind.True or JsonValueKind.False))
+                        {
+                            errs.Add($"input.failpoint.data.{dataKey} must be a boolean");
+                        }
+                    }
+                    else if (!MgFailpointOther.Contains(dataKey))
+                    {
+                        errs.Add($"input.failpoint.data.{dataKey} is not a failCommand key");
+                    }
+                }
+            }
+        }
+
+        if (input.ContainsKey("client_timeout_ms") && !IsIntLiteral(input["client_timeout_ms"], 1))
+        {
+            errs.Add("input.client_timeout_ms must be a positive integer");
+        }
+
+        foreach (var key in new[] { "retry_reads", "metric_target" })
+        {
+            if (input.ContainsKey(key) && !(input[key] is JsonValue flag && flag.GetValueKind() is JsonValueKind.True or JsonValueKind.False))
+            {
+                errs.Add($"input.{key} must be a boolean");
+            }
+        }
+
+        if (input.ContainsKey("parent") && StringOf(input["parent"]) is not ("app" or "none"))
+        {
+            errs.Add("input.parent must be \"app\" or \"none\"");
+        }
+
+        if (expect.ContainsKey("span_names") && !IsStringList(expect["span_names"]))
+        {
+            errs.Add("expect.span_names must be a list of strings");
+        }
+
+        if (expect.ContainsKey("app_span_attribute_keys") && !IsSortedStrings(expect["app_span_attribute_keys"], null))
+        {
+            errs.Add("expect.app_span_attribute_keys must be a sorted list of strings");
+        }
+
+        if (expect.ContainsKey("record_count") && !IsIntLiteral(expect["record_count"], 0))
+        {
+            errs.Add("expect.record_count must be a non-negative integer");
+        }
+
+        if (expect.ContainsKey("operation_names"))
+        {
+            if (!(expect["operation_names"] is JsonObject { Count: > 0 } names
+                && !names.Any(kv => MatcherKeys.Contains(kv.Key)) && names.All(kv => StringOf(kv.Value) is not null)))
+            {
+                errs.Add("expect.operation_names must be a non-empty object of strings");
+            }
+
+            if (scenario != "operation_name_table")
+            {
+                errs.Add("expect.operation_names needs input.scenario operation_name_table");
+            }
+        }
+
+        if (expect.ContainsKey("spans"))
+        {
+            errs.AddRange(MgIndexed("expect.spans", expect["spans"], MgSpanFields));
+        }
+
+        if (expect.ContainsKey("records"))
+        {
+            errs.AddRange(MgIndexed("expect.records", expect["records"], MgRecordFields));
+        }
+
+        if (expect.ContainsKey("metric"))
+        {
+            errs.AddRange(MgObject("expect.metric", expect["metric"], MgMetricFields));
         }
     }
 
@@ -770,7 +1086,8 @@ internal static class ParityHarness
     public static (ParityVerdict Verdict, string Reason) Evaluate(JsonObject c, ParityResult result) =>
         Evaluate(c, result, !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PARITY_REQUIRE_FAKEOTLP")));
 
-    public static (ParityVerdict Verdict, string Reason) Evaluate(JsonObject c, ParityResult result, bool requireReceiver)
+    public static (ParityVerdict Verdict, string Reason) Evaluate(JsonObject c, ParityResult result, bool requireReceiver,
+        bool? requireMongo = null)
     {
         var errs = ValidateCase(c);
         if (errs.Count > 0)
@@ -791,6 +1108,17 @@ internal static class ParityHarness
             }
 
             return (ParityVerdict.NeedsReceiver, $"case needs the fake OTLP receiver ({result.Needs} unset; see testing/README.md)");
+        }
+
+        if (result.NeedsMongo is not null)
+        {
+            // MG-D8 gate: without the URI a mongo_command case is not run; PARITY_REQUIRE_MONGO (CI) makes that a failure.
+            if (requireMongo ?? !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PARITY_REQUIRE_MONGO")))
+            {
+                return (ParityVerdict.Failed, $"PARITY_REQUIRE_MONGO is set but {result.NeedsMongo} is not: mongo_command cases must run");
+            }
+
+            return (ParityVerdict.NeedsMongo, $"case needs a MongoDB replica set ({result.NeedsMongo} unset; see parity/README.md)");
         }
 
         var snap = result.Snapshot!;
@@ -937,6 +1265,12 @@ internal static class ParityHarness
     /// <summary>Runs one case in a child process; never throws for case outcomes.</summary>
     public static async Task<ParityResult> RunCaseAsync(JsonObject c)
     {
+        // MG-D8: the URI reaches the driver through the environment (PARITY_* is not reset).
+        if ((string?)c["kind"] == "mongo_command" && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PARITY_MONGO_URI")))
+        {
+            return ParityResult.MongoUnavailable("PARITY_MONGO_URI");
+        }
+
         var tmp = Directory.CreateTempSubdirectory("parity-");
         try
         {
@@ -1119,7 +1453,9 @@ internal static class ParityRun
     {
         var results = new System.Collections.Concurrent.ConcurrentDictionary<string, ParityResult>(StringComparer.Ordinal);
         var cases = RunnableCases;
-        var parallel = cases.Where(c => (string?)c["kind"] != "export" && !BindsFixedPort(c)).ToList();
+        // One at a time: export cases share the receiver's log, mongo_command cases the server's single failCommand
+        // failpoint (MG-D8), and fixed-port cases their port.
+        var parallel = cases.Where(c => (string?)c["kind"] is not ("export" or "mongo_command") && !BindsFixedPort(c)).ToList();
         var serial = cases.Except(parallel).OrderBy(c => (string?)c["kind"] == "export" ? 1 : 0).ToList();
 
         var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(8, Environment.ProcessorCount * 2)) };

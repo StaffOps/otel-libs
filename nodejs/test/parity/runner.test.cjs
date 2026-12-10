@@ -21,7 +21,9 @@
 // The quoted glob matters: `node --test test/parity/` fails on Node 22/24.
 //
 // Environment: FAKEOTLP_* (testing/README.md), PARITY_REQUIRE_FAKEOTLP (a
-// receiver-dependent case fails instead of skipping), PARITY_RELEASE (release
+// receiver-dependent case fails instead of skipping), PARITY_MONGO_URI and
+// PARITY_REQUIRE_MONGO (mongo_command cases, design MG-D8: without the URI they
+// skip, or fail when required), PARITY_RELEASE (release
 // gate: no `xfail:…` and only recorded-difference skips left for nodejs), PARITY_CASES (fixture path).
 
 const test = require('node:test');
@@ -67,12 +69,19 @@ function caseTest(c) {
   test(c.id, options, (t) => runParityCase(t, c));
 }
 
+// mongo_command cases share the server's single failCommand failpoint (MG-D8), so they run one at a time too.
+const SERIAL_KINDS = new Set(['export', 'mongo_command']);
+
 describe('parity: non-export cases (concurrent)', { concurrency: NON_EXPORT_CONCURRENCY }, () => {
-  for (const c of CASES.filter((x) => x.kind !== 'export')) caseTest(c);
+  for (const c of CASES.filter((x) => !SERIAL_KINDS.has(x.kind))) caseTest(c);
 });
 
 describe('parity: export cases (serial, shared receiver log)', { concurrency: 1 }, () => {
   for (const c of CASES.filter((x) => x.kind === 'export')) caseTest(c);
+});
+
+describe('parity: mongo_command cases (serial, shared failpoint)', { concurrency: 1 }, () => {
+  for (const c of CASES.filter((x) => x.kind === 'mongo_command')) caseTest(c);
 });
 
 describe('parity fixture', () => {
@@ -118,6 +127,7 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       'skip:no-rpc-status-yet': true, 'skip:pending-SM5': true,
       pass: false, 'skip:no-upstream-rpc-metrics': false, 'skip:no-upstream-node-bin-padding': false,
       'skip:case-sensitive-languages': false, 'skip:python-only-variable': false,
+      'skip:mongo-helper-span-scope': false, 'skip:no-upstream-node-exemplars': false, 'skip:dotnet-mongo-no-getmore-link': true,
     };
     for (const [status, pending] of Object.entries(statuses)) {
       assert.deepEqual(pendingAtRelease([{ id: 'x', status: { go: 'pass', nodejs: status } }]), pending ? [`x: ${status}`] : [], status);
@@ -143,6 +153,81 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       const errs = validateCase({ ...base, kind, expect: { [key]: value } });
       assert.equal(errs.length === 0, valid, `${kind} ${key} ${JSON.stringify(value)}: ${errs.join('; ')}`);
     }
+  });
+
+  test('mongo_command schema (MT3, design MG-D8): malformed values are fixture errors, never an xfail', () => {
+    const mg = { ...base, kind: 'mongo_command', status: { go: 'pass', python: 'pass', dotnet: 'pass', nodejs: 'pass' } };
+    const goodInput = { scenario: 'find_one', retry_reads: false, metric_target: true, parent: 'none', client_timeout_ms: 300, failpoint: { mode: { times: 1 }, data: { failCommands: ['find'], errorCode: 6 } } };
+    const goodExpect = {
+      span_names: ['find items'], app_span_attribute_keys: [], record_count: 1,
+      spans: { 0: {
+        name: 'find items', kind: 'CLIENT', scope: { prefix: 'StaffOps.' }, status: 'ERROR', status_description: '', server_address: 'configured',
+        status_code_consistent: true, attributes: { 'error.type': { absent: true } }, event_names: ['otelhelper.db.attempt_failed'],
+        events: { 0: { name: 'otelhelper.db.attempt_failed', attributes: { 'error.type': '6' } } }, links: ['span:0', 'app'], parent: 'app', duration_s: { gte: 0.2 },
+      } },
+      records: { 0: { scope: 's', severity: 'ERROR', body: '', context: 'none', attributes: { 'exception.message': '' } } },
+      metric: { scope: 's', unit: 's', count: 1, series: { 0: { count: 1, exemplar: 'span:0', server_address: 'absent', attributes: { 'db.namespace': { absent: true } } } } },
+    };
+    assert.deepEqual(validateCase({ ...mg, input: goodInput, expect: goodExpect }), []);
+    assert.deepEqual(validateCase({ ...mg, input: { scenario: 'find', failpoint: { mode: 'alwaysOn', data: { failCommands: ['find'] } } }, expect: {} }), []);
+    assert.deepEqual(validateCase({ ...mg, input: { scenario: 'operation_name_table' }, expect: { operation_names: { find: 'find' } } }), []);
+    assert.deepEqual(validateCase({ ...mg, expect: {}, input: { scenario: 'find', failpoint: { mode: { times: 2 }, data: {
+      failCommands: ['find'], closeConnection: false, errorCode: 0, blockConnection: true, blockTimeMS: 0, errorLabels: ['RetryableWriteError'],
+      writeConcernError: { code: 91 }, errorExtraInfo: {}, failInternalCommands: false } } } }), []);
+    for (const [input, expect] of [
+      [{}, {}],
+      [{ scenario: 'fnd' }, {}],
+      [{ scenario: 1 }, {}],
+      [{ scenario: 'find', failpoint: { mode: { times: 0 }, data: { failCommands: ['find'] } } }, {}],
+      [{ scenario: 'find', failpoint: { mode: { times: 1 }, data: { failCommands: [] } } }, {}],
+      [{ scenario: 'find', failpoint: { mode: 'off', data: { failCommands: ['find'] } } }, {}],
+      [{ scenario: 'find', failpoint: { mode: { times: 1 } } }, {}],
+      [{ scenario: 'find', failpoint: { mode: { times: 1 }, data: { failCommands: ['find'], appName: 'a' } } }, {}],
+      [{ scenario: 'find', failpoint: { mode: { times: 1 }, data: { failCommands: ['find'], errorCod: 2 } } }, {}],
+      [{ scenario: 'find', failpoint: { mode: { times: 1 }, data: { failCommands: ['find'], errorCode: -1 } } }, {}],
+      [{ scenario: 'find', failpoint: { mode: { times: 1 }, data: { failCommands: ['find'], closeConnection: 1 } } }, {}],
+      [{ scenario: 'find', client_timeout_ms: 0 }, {}],
+      [{ scenario: 'find', client_timeout_ms: 1.5 }, {}],
+      [{ scenario: 'find', retry_reads: 'false' }, {}],
+      [{ scenario: 'find', parent: 'local' }, {}],
+      [{ scenario: 'find', scope: 'x' }, {}],
+      [{ scenario: 'find' }, { span_names: 'find items' }],
+      [{ scenario: 'find' }, { app_span_attribute_keys: ['b', 'a'] }],
+      [{ scenario: 'find' }, { record_count: -1 }],
+      [{ scenario: 'find' }, { record_count: true }],
+      [{ scenario: 'find' }, { operation_names: { find: 'find' } }],
+      [{ scenario: 'operation_name_table' }, { operation_names: { find: 1 } }],
+      [{ scenario: 'find' }, { spans: [{ name: 'x' }] }],
+      [{ scenario: 'find' }, { spans: {} }],
+      [{ scenario: 'find' }, { spans: { first: { name: 'x' } } }],
+      [{ scenario: 'find' }, { spans: { '01': { name: 'x' } } }],
+      [{ scenario: 'find' }, { spans: { 0: { nmae: 'x' } } }],
+      [{ scenario: 'find' }, { spans: { 0: { status: 'Error' } } }],
+      [{ scenario: 'find' }, { spans: { 0: { kind: 'client' } } }],
+      [{ scenario: 'find' }, { spans: { 0: { server_address: 'configured_address' } } }],
+      [{ scenario: 'find' }, { spans: { 0: { parent: 'span:x' } } }],
+      [{ scenario: 'find' }, { spans: { 0: { parent: 'none' } } }],
+      [{ scenario: 'find' }, { spans: { 0: { links: 'span:0' } } }],
+      [{ scenario: 'find' }, { spans: { 0: { links: ['root'] } } }],
+      [{ scenario: 'find' }, { spans: { 0: { attributes: {} } } }],
+      [{ scenario: 'find' }, { spans: { 0: { attributes: { absent: true } } } }],
+      [{ scenario: 'find' }, { spans: { 0: { name: { value: 'x' } } } }],
+      [{ scenario: 'find' }, { spans: { 0: { status_code_consistent: 'true' } } }],
+      [{ scenario: 'find' }, { spans: { 0: { event_names: [1] } } }],
+      [{ scenario: 'find' }, { spans: { 0: { events: { 0: { time: 1 } } } } }],
+      [{ scenario: 'find' }, { records: { 0: { context: 'parent' } } }],
+      [{ scenario: 'find' }, { records: { 0: { trace_id: 'x' } } }],
+      [{ scenario: 'find' }, { metric: { points: 1 } }],
+      [{ scenario: 'find' }, { metric: { absent: true } }],
+      [{ scenario: 'find' }, { metric: { series: { 0: { exemplar: 'root' } } } }],
+      [{ scenario: 'find' }, { metric: { series: { 0: { attributes: [] } } } }],
+      [{ scenario: 'find' }, { sampled: true }],
+    ]) {
+      assert.notDeepEqual(validateCase({ ...mg, input, expect }), [], JSON.stringify({ input, expect }));
+    }
+    // The gate: without PARITY_MONGO_URI the case is not spawned; it skips, or fails under PARITY_REQUIRE_MONGO.
+    assert.deepEqual(verdict({ ...mg, input: { scenario: 'find' }, expect: {} }, { _needs_mongo: 'PARITY_MONGO_URI' }, { requireMongo: false }).ok, true);
+    assert.deepEqual(verdict({ ...mg, input: { scenario: 'find' }, expect: {} }, { _needs_mongo: 'PARITY_MONGO_URI' }, { requireMongo: true }).ok, false);
   });
 
   test('scope_filter schema (SF9, design SF-D8): malformed values are fixture errors, never an xfail', () => {
@@ -242,6 +327,18 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
     for (const [literal, valid] of Object.entries(literals)) {
       const c = parseFixture(`{"cases": [{"id": "x", "kind": "http_server", "env": {}, "code": {}, "expect": {}, "status": {"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}, "input": {"requests": ["/"], "response_status": ${literal}}}]}`).cases[0];
       assert.equal(validateCase(c).length === 0, valid, literal);
+    }
+  });
+
+  test('mongo_command integers are integer literals as written (MG-D8, MT3 review fix 2026-12-10)', () => {
+    const mongo = (input) => parseFixture(`{"cases": [{"id": "x", "kind": "mongo_command", "env": {}, "code": {}, "expect": {}, "status": {"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}, "input": ${input}}]}`).cases[0];
+    assert.deepEqual(validateCase(mongo('{"scenario": "find", "client_timeout_ms": 300, "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "errorCode": 2, "blockTimeMS": 10}}}')), []);
+    for (const input of [
+      '{"scenario": "find", "failpoint": {"mode": {"times": 1.0}, "data": {"failCommands": ["find"]}}}',
+      '{"scenario": "find", "client_timeout_ms": 3e2}',
+      '{"scenario": "find", "failpoint": {"mode": {"times": 1}, "data": {"failCommands": ["find"], "errorCode": 2.0}}}',
+    ]) {
+      assert.notDeepEqual(validateCase(mongo(input)), [], input);
     }
   });
 
@@ -350,7 +447,9 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
     // Every kind is wired, never "unknown kind": kinds whose helper API exists
     // run (no adapter status); the others report the task that adds it.
     // http_server/grpc_server run since B7 (metricsHandler); their spans and metrics since B6; logging since B8.
-    const runnable = new Set(['resolve', 'sampler', 'propagation', 'fork', 'metrics_scrape', 'metrics_listener', 'http_server', 'grpc_server', 'logging', 'scope_filter']);
+    // mongo_command: without PARITY_MONGO_URI in `env` the harness does not spawn it (_needs_mongo); with it, the
+    // MT6 placeholder answers a setup error, never adapter_pending (MG-D8, MT3).
+    const runnable = new Set(['resolve', 'sampler', 'propagation', 'fork', 'metrics_scrape', 'metrics_listener', 'http_server', 'grpc_server', 'logging', 'scope_filter', 'mongo_command']);
     for (const kind of Object.keys(SCHEMA)) {
       if (kind === 'export') continue; // needs the receiver; covered by the export check below
       const res = await runCase({ id: kind, kind, env: {}, code: {}, input: { scenario: 'root', requests: [], method: '/x' } }, { env });

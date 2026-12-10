@@ -5605,6 +5605,16 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Internal
 
+- Parity: new fixture kind `mongo_command` (specs/mongodb-instrumentation
+  MG-D8, tasks MT0/MT3, 2026-12-10): 35 cases, 435 -> 470, strict
+  `xfail:MT4`/`MT5`/`MT6`/`MT9c` until each package lands (placeholder drivers
+  answer a setup error naming the task). Four validators with schema tests;
+  `PARITY_MONGO_URI` / `PARITY_REQUIRE_MONGO` gate; serial runs (one
+  `failCommand` failpoint); seven accepted-difference skips (D-NET15,
+  D-JS14). The Go core runner validates and skips the kind. CI starts a
+  single-member MongoDB 8.0 replica set (`enableTestCommands`) through the
+  composite action `.github/actions/mongo` in the Go, Python, Node.js and
+  .NET jobs. `tools/trace_matrix.py` checks the `MG` prefix.
 - Parity: new fixture kind `scope_filter` and code key `disabled_tracers`
   (specs/scope-filter SF-D8, tasks SFT0/SFT3): 31 cases, 404 -> 435. Every
   case with the key is `xfail:SFT4`/`SFT5`/`SFT6`/`SFT7` until each language

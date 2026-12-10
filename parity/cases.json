@@ -12586,6 +12586,1472 @@
         "dotnet": "pass",
         "nodejs": "pass"
       }
+    },
+    {
+      "id": "mongo.find_attributes",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D8 find_attributes: one CLIENT span for find, name and keys, configured server.address (default port: no server.port), legacy db.system by the default opt-in, cursor id while the cursor stays open, no query text or summary; metric under the package scope. Span scope: the find_span_scope_* twins (.NET spans are MongoDB.Driver, owner Q17); network.peer.*: find_network_peer (Node.js per MT6's spike).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find"
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "spans": {
+          "0": {
+            "kind": "CLIENT",
+            "status": "UNSET",
+            "parent": "app",
+            "server_address": "configured",
+            "attributes": {
+              "db.system.name": "mongodb",
+              "db.namespace": "parity_mongo",
+              "db.collection.name": "items",
+              "db.operation.name": "find",
+              "db.system": "mongodb",
+              "db.mongodb.cursor_id": "cursor:1",
+              "server.port": {
+                "absent": true
+              },
+              "db.query.text": {
+                "absent": true
+              },
+              "db.statement": {
+                "absent": true
+              },
+              "db.query.summary": {
+                "absent": true
+              },
+              "error.type": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 0,
+        "metric": {
+          "scope": "StaffOps.OtelHelper.Mongo",
+          "unit": "s",
+          "count": 1
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.find_span_scope_helper",
+      "kind": "mongo_command",
+      "requirement": "MG8",
+      "note": "MG8: spans the helper creates are under StaffOps.OtelHelper.Mongo. .NET's operation span is the driver's, scope MongoDB.Driver (owner Q17, 2026-12-04): accepted difference skip:dotnet-mongo-native-span-scope, asserted by mongo.find_span_scope_dotnet.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one"
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "spans": {
+          "0": {
+            "scope": "StaffOps.OtelHelper.Mongo"
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "skip:dotnet-mongo-native-span-scope",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.find_span_scope_dotnet",
+      "kind": "mongo_command",
+      "requirement": "MG8",
+      "note": ".NET twin of mongo.find_span_scope_helper (owner Q17, 2026-12-04): the native operation span keeps the driver's scope MongoDB.Driver; the metric and the record are under the package scope in every language. Go, Python and Node.js create their own spans: skip:mongo-helper-span-scope.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one"
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "spans": {
+          "0": {
+            "scope": "MongoDB.Driver"
+          }
+        },
+        "metric": {
+          "scope": "StaffOps.OtelHelper.Mongo"
+        }
+      },
+      "status": {
+        "go": "skip:mongo-helper-span-scope",
+        "python": "skip:mongo-helper-span-scope",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "skip:mongo-helper-span-scope"
+      }
+    },
+    {
+      "id": "mongo.find_network_peer",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG2: the last attempt's server in network.peer.address / network.peer.port (spans only, never on the metric). Node.js depends on MT6's command-event spike: pass, or an accepted-difference skip recorded with the spike's result (MG-D8 table).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one"
+      },
+      "expect": {
+        "spans": {
+          "0": {
+            "attributes": {
+              "network.peer.address": {
+                "absent": false
+              },
+              "network.peer.port": {
+                "absent": false
+              }
+            }
+          }
+        },
+        "metric": {
+          "series": {
+            "0": {
+              "attributes": {
+                "network.peer.address": {
+                  "absent": true
+                },
+                "network.peer.port": {
+                  "absent": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.retry_one_span",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D8 retry_one_span: HostUnreachable (6) on the first find, a retryable read and not a state change in the four drivers; the retry succeeds. One span covering both attempts (duration >= blockTimeMS), not a failure, one metric point, no record. The attempt event: mongo.retry_attempt_event.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one",
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "find"
+            ],
+            "blockConnection": true,
+            "blockTimeMS": 200,
+            "errorCode": 6
+          }
+        }
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "spans": {
+          "0": {
+            "status": "UNSET",
+            "duration_s": {
+              "gte": 0.2
+            },
+            "attributes": {
+              "error.type": {
+                "absent": true
+              },
+              "db.response.status_code": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 0,
+        "metric": {
+          "count": 1,
+          "series": {
+            "0": {
+              "attributes": {
+                "error.type": {
+                  "absent": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.retry_attempt_event",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG2 / owner Q16, Q19: one otelhelper.db.attempt_failed event for the failed attempt, with error.type, the code and the attempt's network.peer.*, no message or stack. Node.js per MT6's command-event spike.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one",
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "find"
+            ],
+            "blockConnection": true,
+            "blockTimeMS": 200,
+            "errorCode": 6
+          }
+        }
+      },
+      "expect": {
+        "spans": {
+          "0": {
+            "event_names": [
+              "otelhelper.db.attempt_failed"
+            ],
+            "events": {
+              "0": {
+                "attributes": {
+                  "error.type": "6",
+                  "db.response.status_code": "6",
+                  "network.peer.address": {
+                    "absent": false
+                  },
+                  "exception.message": {
+                    "absent": true
+                  },
+                  "exception.stacktrace": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.getmore_sibling",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D8 getmore_sibling: 5 documents, batchSize 2, iterated by the caller: find and one getMore span per batch (the last batch is partial, so the server closes the cursor and no empty getMore follows), siblings under the caller's span, each with the cursor id. Links: mongo.getmore_link.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "cursor_batches"
+      },
+      "expect": {
+        "span_names": [
+          "find items",
+          "getMore items",
+          "getMore items"
+        ],
+        "spans": {
+          "0": {
+            "parent": "app",
+            "attributes": {
+              "db.mongodb.cursor_id": "cursor:1"
+            }
+          },
+          "1": {
+            "parent": "app",
+            "attributes": {
+              "db.operation.name": "getMore",
+              "db.mongodb.cursor_id": "cursor:1"
+            }
+          },
+          "2": {
+            "parent": "app",
+            "attributes": {
+              "db.operation.name": "getMore",
+              "db.mongodb.cursor_id": "cursor:1"
+            }
+          }
+        },
+        "metric": {
+          "count": 3
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.getmore_link",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG2: in Go, Python and Node.js each getMore span links to the cursor-creating span. .NET cannot (the promoted span is the driver's and its links are fixed at creation, MG-D2 / MG-D7, recorded in the MG-D8 table): accepted difference skip:dotnet-mongo-no-getmore-link.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "cursor_batches"
+      },
+      "expect": {
+        "span_names": [
+          "find items",
+          "getMore items",
+          "getMore items"
+        ],
+        "spans": {
+          "1": {
+            "links": [
+              "span:0"
+            ]
+          },
+          "2": {
+            "links": [
+              "span:0"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "skip:dotnet-mongo-no-getmore-link",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.bulk_insert_many_ordered_duplicate",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG-D8 bulk_one_span: ordered insertMany with a duplicate key at index 1: one span, ERROR without description, 11000 in both keys, one record, no batch size (insertMany is one operation, owner Q20).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "insert_many_ordered_duplicate"
+      },
+      "expect": {
+        "span_names": [
+          "insert items"
+        ],
+        "spans": {
+          "0": {
+            "status": "ERROR",
+            "status_description": "",
+            "attributes": {
+              "db.operation.name": "insert",
+              "db.response.status_code": "11000",
+              "error.type": "11000",
+              "db.operation.batch.size": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 1,
+        "metric": {
+          "count": 1,
+          "series": {
+            "0": {
+              "attributes": {
+                "error.type": "11000",
+                "db.response.status_code": "11000"
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.bulk_insert_many_unordered_duplicate",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG-D8 bulk_one_span: unordered insertMany with duplicate keys at indexes 0 and 2: one span, the code of the lowest index (MG-D5 order).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "insert_many_unordered_duplicate"
+      },
+      "expect": {
+        "span_names": [
+          "insert items"
+        ],
+        "spans": {
+          "0": {
+            "status": "ERROR",
+            "attributes": {
+              "db.response.status_code": "11000",
+              "error.type": "11000"
+            }
+          }
+        },
+        "record_count": 1
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.bulk_write_mixed_ordered_duplicate",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG-D8 bulk_one_span: a failing ordered [insert, update, insert] bulkWrite (duplicate key at index 2): one span bulkWrite, ERROR 11000. No batch size asserted (a failed .NET bulk has none, MG-D2).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "bulk_write_mixed_ordered_duplicate"
+      },
+      "expect": {
+        "span_names": [
+          "bulkWrite items"
+        ],
+        "spans": {
+          "0": {
+            "status": "ERROR",
+            "attributes": {
+              "db.operation.name": "bulkWrite",
+              "db.response.status_code": "11000",
+              "error.type": "11000"
+            }
+          }
+        },
+        "record_count": 1
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.bulk_insert_many_two_batches",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D8 bulk_one_span: an insertMany of 100001 documents, more than maxWriteBatchSize (100000), so the driver sends two insert commands: still one span, not a failure.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "insert_many_two_batches"
+      },
+      "expect": {
+        "span_names": [
+          "insert items"
+        ],
+        "spans": {
+          "0": {
+            "status": "UNSET",
+            "attributes": {
+              "db.operation.batch.size": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "metric": {
+          "count": 1
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.bulk_write_unordered_duplicate_update",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG-D8 bulk_one_span (r4.3): unordered [insert duplicate, update]; the driver sends the two types as two batches and the second succeeds: one span, ERROR 11000, in the four languages.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "bulk_write_unordered_duplicate_update"
+      },
+      "expect": {
+        "span_names": [
+          "bulkWrite items"
+        ],
+        "spans": {
+          "0": {
+            "status": "ERROR",
+            "attributes": {
+              "db.response.status_code": "11000",
+              "error.type": "11000"
+            }
+          }
+        },
+        "record_count": 1
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.bulk_names",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D8 bulk_names_and_size: successful bulks named by the shared table (one request type -> its command, mixed -> bulkWrite; [ReplaceOne, ReplaceOne] -> update; [UpdateOne, UpdateMany] and [UpdateOne, ReplaceOne] are mixed). Sizes: mongo.bulk_batch_size and mongo.bulk_batch_size_inserts.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "bulk_names_and_size"
+      },
+      "expect": {
+        "span_names": [
+          "insert items",
+          "update items",
+          "update items",
+          "bulkWrite items",
+          "bulkWrite items",
+          "insert items",
+          "insert items"
+        ],
+        "record_count": 0
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.bulk_batch_size",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG2 / owner Q20: db.operation.batch.size = 2 on the two-request bulks that are not inserts only; absent on a one-request bulk and on insertMany.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "bulk_names_and_size"
+      },
+      "expect": {
+        "spans": {
+          "1": {
+            "attributes": {
+              "db.operation.batch.size": 2
+            }
+          },
+          "2": {
+            "attributes": {
+              "db.operation.batch.size": 2
+            }
+          },
+          "3": {
+            "attributes": {
+              "db.operation.batch.size": 2
+            }
+          },
+          "4": {
+            "attributes": {
+              "db.operation.batch.size": 2
+            }
+          },
+          "5": {
+            "attributes": {
+              "db.operation.batch.size": {
+                "absent": true
+              }
+            }
+          },
+          "6": {
+            "attributes": {
+              "db.operation.batch.size": {
+                "absent": true
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.bulk_batch_size_inserts",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG2 / owner Q20: a [InsertOne, InsertOne] bulkWrite carries db.operation.batch.size = 2. .NET's native insert never carries it (InsertMany also becomes insert, MG-D2; owner Q20, 2026-12-07, recorded gap): accepted difference skip:dotnet-mongo-no-insert-batch-size.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "bulk_names_and_size"
+      },
+      "expect": {
+        "spans": {
+          "0": {
+            "attributes": {
+              "db.operation.batch.size": 2
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "skip:dotnet-mongo-no-insert-batch-size",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.client_bulk",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D8 client_bulk: a client bulkWrite over two collections (server >= 8.0): one span bulkWrite admin, db.namespace admin, no collection, batch size 2, no getMore span. Python needs pymongo >= 4.9 and Node.js a driver with the API (MG-D8 table; MT5 / MT6 own the legs without it).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "client_bulk_write"
+      },
+      "expect": {
+        "span_names": [
+          "bulkWrite admin"
+        ],
+        "spans": {
+          "0": {
+            "status": "UNSET",
+            "attributes": {
+              "db.namespace": "admin",
+              "db.collection.name": {
+                "absent": true
+              },
+              "db.operation.name": "bulkWrite",
+              "db.operation.batch.size": 2
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.client_bulk_error",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG-D8 client_bulk: unordered client bulkWrite with two different write-error codes in one batch (121 document validation at index 0, 11000 at index 1): the code of the lower index.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "client_bulk_write_errors"
+      },
+      "expect": {
+        "span_names": [
+          "bulkWrite admin"
+        ],
+        "spans": {
+          "0": {
+            "status": "ERROR",
+            "attributes": {
+              "db.response.status_code": "121",
+              "error.type": "121"
+            }
+          }
+        },
+        "record_count": 1
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.client_bulk_error_batch_size",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG2: the failing client bulkWrite still carries db.operation.batch.size = 2. .NET counts the requests sent and sets it only when the operation succeeds (MG-D2, owner Q20, 2026-12-07, recorded gap): accepted difference skip:dotnet-mongo-no-failed-bulk-size.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "client_bulk_write_errors"
+      },
+      "expect": {
+        "spans": {
+          "0": {
+            "attributes": {
+              "db.operation.batch.size": 2
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "skip:dotnet-mongo-no-failed-bulk-size",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.change_stream_resume",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG-D8 change_stream_resume: CursorNotFound (43, resumable in the four drivers) on the first getMore: spans aggregate, getMore (ERROR 43, one record), aggregate, getMore; closing the stream emits no killCursors span. Links: mongo.change_stream_resume_links.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "change_stream_resume",
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "getMore"
+            ],
+            "errorCode": 43
+          }
+        }
+      },
+      "expect": {
+        "span_names": [
+          "aggregate items",
+          "getMore items",
+          "aggregate items",
+          "getMore items"
+        ],
+        "spans": {
+          "0": {
+            "status": "UNSET"
+          },
+          "1": {
+            "status": "ERROR",
+            "attributes": {
+              "db.response.status_code": "43",
+              "error.type": "43"
+            }
+          },
+          "2": {
+            "status": "UNSET"
+          },
+          "3": {
+            "status": "UNSET"
+          }
+        },
+        "record_count": 1
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.change_stream_resume_links",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D2: the getMore spans link to the aggregate that opened their cursor, the resumed one after the resume. .NET: accepted difference skip:dotnet-mongo-no-getmore-link (MG-D8 table).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "change_stream_resume",
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "getMore"
+            ],
+            "errorCode": 43
+          }
+        }
+      },
+      "expect": {
+        "span_names": [
+          "aggregate items",
+          "getMore items",
+          "aggregate items",
+          "getMore items"
+        ],
+        "spans": {
+          "1": {
+            "links": [
+              "span:0"
+            ]
+          },
+          "3": {
+            "links": [
+              "span:2"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "skip:dotnet-mongo-no-getmore-link",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.count_names",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D8 count_names: countDocuments sends aggregate, estimatedDocumentCount sends count (SC45: the command name).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "count_names"
+      },
+      "expect": {
+        "span_names": [
+          "aggregate items",
+          "count items"
+        ],
+        "spans": {
+          "0": {
+            "attributes": {
+              "db.operation.name": "aggregate"
+            }
+          },
+          "1": {
+            "attributes": {
+              "db.operation.name": "count"
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.no_cleanup_spans",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D8 no_cleanup_spans: closing an unexhausted cursor (killCursors) and ending a session, then closing the client (endSessions), emit no span and no metric point.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "cleanup_commands"
+      },
+      "expect": {
+        "span_names": [
+          "find items",
+          "find items"
+        ],
+        "metric": {
+          "count": 2
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.parent_untouched",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "MG-D8 parent_untouched: the find's cursor is closed under the application span (a killCursors outside any helper operation); the command monitor / listener writes only onto the helper's operation span, so the application span has no attribute.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find"
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "spans": {
+          "0": {
+            "parent": "app"
+          }
+        },
+        "app_span_attribute_keys": []
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.command_error_status",
+      "kind": "mongo_command",
+      "requirement": "MG5",
+      "note": "MG-D8 command_error_status: a non-retryable server error (BadValue, 2) on find: ERROR with an empty description, the code in both keys, one correlated ERROR record in the operation span's context under the package scope, with the type and the codes.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one",
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "find"
+            ],
+            "errorCode": 2
+          }
+        }
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "spans": {
+          "0": {
+            "status": "ERROR",
+            "status_description": "",
+            "attributes": {
+              "db.response.status_code": "2",
+              "error.type": "2"
+            }
+          }
+        },
+        "record_count": 1,
+        "records": {
+          "0": {
+            "scope": "StaffOps.OtelHelper.Mongo",
+            "severity": "ERROR",
+            "context": "span:0",
+            "attributes": {
+              "exception.type": {
+                "absent": false
+              },
+              "db.system.name": "mongodb",
+              "db.response.status_code": "2",
+              "error.type": "2"
+            }
+          }
+        },
+        "metric": {
+          "series": {
+            "0": {
+              "attributes": {
+                "error.type": "2",
+                "db.response.status_code": "2"
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.client_error_type",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG-D8 client_error_type: a non-retried network error (closeConnection, retryReads off): ERROR, error.type = the language's D15 default type name (not a code), no db.response.status_code (Go's [0] case).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one",
+        "retry_reads": false,
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "find"
+            ],
+            "closeConnection": true
+          }
+        }
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "spans": {
+          "0": {
+            "status": "ERROR",
+            "attributes": {
+              "error.type": {
+                "regex": "^\\D"
+              },
+              "db.response.status_code": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 1
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.client_error_deadline",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG-D8 client_error_type, deadline sub-case: the failpoint blocks find for 1000 ms and the client-side operation timeout is 300 ms, so the deadline fires after the command starts. A driver may send it as maxTimeMS and the server answer first: ERROR with 50 in both keys, or the D15 default and no code (span field status_code_consistent).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one",
+        "retry_reads": false,
+        "client_timeout_ms": 300,
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "find"
+            ],
+            "blockConnection": true,
+            "blockTimeMS": 1000
+          }
+        }
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "spans": {
+          "0": {
+            "status": "ERROR",
+            "status_code_consistent": true,
+            "attributes": {
+              "error.type": {
+                "regex": "^(50|\\D.*)$"
+              },
+              "db.namespace": "parity_mongo"
+            }
+          }
+        },
+        "record_count": 1
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.sensitive_command_blank",
+      "kind": "mongo_command",
+      "requirement": "MG5",
+      "note": "MG3 / MG5: a failed sensitive command (createUser, failpoint 2) records no message: the record's body and exception.message are empty. The code: mongo.sensitive_command_code.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "sensitive_command",
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "createUser"
+            ],
+            "errorCode": 2
+          }
+        }
+      },
+      "expect": {
+        "span_names": [
+          "createUser parity_mongo"
+        ],
+        "spans": {
+          "0": {
+            "status": "ERROR",
+            "attributes": {
+              "db.operation.name": "createUser"
+            }
+          }
+        },
+        "record_count": 1,
+        "records": {
+          "0": {
+            "body": "",
+            "attributes": {
+              "exception.message": ""
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.sensitive_command_code",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG4: the failed sensitive command carries its server code. .NET has none for a sensitive command (MG-D7, MG-D8 table): accepted difference skip:dotnet-mongo-no-sensitive-code.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "sensitive_command",
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "createUser"
+            ],
+            "errorCode": 2
+          }
+        }
+      },
+      "expect": {
+        "spans": {
+          "0": {
+            "attributes": {
+              "db.response.status_code": "2",
+              "error.type": "2"
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "skip:dotnet-mongo-no-sensitive-code",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.cancel_not_error",
+      "kind": "mongo_command",
+      "requirement": "MG4",
+      "note": "MG4 / MG-D5: the caller cancels a blocked find after 200 ms (Go context cancel, Python asyncio task cancel, Node.js AbortSignal, .NET CancellationToken): span Unset, no error.type, no record, metric point without error.type.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one_cancelled",
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "find"
+            ],
+            "blockConnection": true,
+            "blockTimeMS": 2000
+          }
+        }
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "spans": {
+          "0": {
+            "status": "UNSET",
+            "attributes": {
+              "error.type": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 0,
+        "metric": {
+          "count": 1,
+          "series": {
+            "0": {
+              "attributes": {
+                "error.type": {
+                  "absent": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.unsampled_record_and_metric",
+      "kind": "mongo_command",
+      "requirement": "MG5",
+      "note": "MG5 / MG6: with the always_off sampler a failed find records no span but still writes one record and one metric point with the code (.NET: the record of a forced, flags-00 activity).",
+      "env": {
+        "OTEL_TRACES_SAMPLER": "always_off"
+      },
+      "code": {},
+      "input": {
+        "scenario": "find_one",
+        "failpoint": {
+          "mode": {
+            "times": 1
+          },
+          "data": {
+            "failCommands": [
+              "find"
+            ],
+            "errorCode": 2
+          }
+        }
+      },
+      "expect": {
+        "span_names": [],
+        "record_count": 1,
+        "metric": {
+          "count": 1,
+          "series": {
+            "0": {
+              "exemplar": "none",
+              "attributes": {
+                "error.type": "2"
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.metric_target_option",
+      "kind": "mongo_command",
+      "requirement": "MG6",
+      "note": "MG6: the package's metric-target option off drops db.collection.name and db.namespace from the metric only; the span keeps them.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one",
+        "metric_target": false
+      },
+      "expect": {
+        "spans": {
+          "0": {
+            "attributes": {
+              "db.namespace": "parity_mongo",
+              "db.collection.name": "items"
+            }
+          }
+        },
+        "metric": {
+          "series": {
+            "0": {
+              "attributes": {
+                "db.namespace": {
+                  "absent": true
+                },
+                "db.collection.name": {
+                  "absent": true
+                },
+                "db.operation.name": "find"
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.operation_duration_metric",
+      "kind": "mongo_command",
+      "requirement": "MG6",
+      "note": "MG-D8 operation_duration_metric: db.client.operation.duration (s) once per call under the package scope, with the MG6 attributes (configured server.address) and no network.peer.* or cursor id. Exemplar: mongo.operation_duration_exemplar.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one"
+      },
+      "expect": {
+        "metric": {
+          "scope": "StaffOps.OtelHelper.Mongo",
+          "unit": "s",
+          "count": 1,
+          "series": {
+            "0": {
+              "count": 1,
+              "server_address": "configured",
+              "attributes": {
+                "db.system.name": "mongodb",
+                "db.namespace": "parity_mongo",
+                "db.collection.name": "items",
+                "db.operation.name": "find",
+                "error.type": {
+                  "absent": true
+                },
+                "network.peer.address": {
+                  "absent": true
+                },
+                "db.mongodb.cursor_id": {
+                  "absent": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
+    },
+    {
+      "id": "mongo.operation_duration_exemplar",
+      "kind": "mongo_command",
+      "requirement": "MG6",
+      "note": "MG6: the metric point is recorded in the operation span's context, so its exemplar is the operation span (not the caller's). Node.js records no exemplars (the SDK has no exemplar support, MG6 recorded gap): accepted difference skip:no-upstream-node-exemplars.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "find_one"
+      },
+      "expect": {
+        "span_names": [
+          "find items"
+        ],
+        "metric": {
+          "series": {
+            "0": {
+              "exemplar": "span:0"
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "skip:no-upstream-node-exemplars"
+      }
+    },
+    {
+      "id": "mongo.operation_names",
+      "kind": "mongo_command",
+      "requirement": "MG2",
+      "note": "The shared operation-name table of MG-D2, held here: one API call per row (scenario operation_name_table in parity/README.md); each value is the db.operation.name of the spans the call started, comma-joined. Python creates collections with check_exists=False (its default sends listCollections first: two spans, recorded in MG-D2).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "operation_name_table"
+      },
+      "expect": {
+        "operation_names": {
+          "find": "find",
+          "findOne": "find",
+          "insertOne": "insert",
+          "insertMany": "insert",
+          "updateOne": "update",
+          "updateMany": "update",
+          "replaceOne": "update",
+          "deleteOne": "delete",
+          "deleteMany": "delete",
+          "findOneAndUpdate": "findAndModify",
+          "findOneAndReplace": "findAndModify",
+          "findOneAndDelete": "findAndModify",
+          "countDocuments": "aggregate",
+          "estimatedDocumentCount": "count",
+          "distinct": "distinct",
+          "aggregate": "aggregate",
+          "createIndex": "createIndexes",
+          "listIndexes": "listIndexes",
+          "dropIndex": "dropIndexes",
+          "listCollections": "listCollections",
+          "listDatabases": "listDatabases",
+          "createCollection": "create",
+          "createView": "create",
+          "renameCollection": "renameCollection",
+          "dropCollection": "drop",
+          "bulkWriteOneType": "insert",
+          "bulkWriteMixed": "bulkWrite",
+          "runCommand": "ping",
+          "watch": "aggregate,getMore",
+          "commitTransaction": "commitTransaction",
+          "abortTransaction": "abortTransaction"
+        }
+      },
+      "status": {
+        "go": "xfail:MT4",
+        "python": "xfail:MT5",
+        "dotnet": "xfail:MT9c",
+        "nodejs": "xfail:MT6"
+      }
     }
   ]
 }

@@ -45,6 +45,7 @@ suite runs every case. **`cases.json` is hand-maintained**: edit it directly
 | `metrics_listener` | `requests` (`"METHOD /path"` strings); optional `connect_host`: `"127.0.0.1"` (the default) or `"localhost"` (the runner connects to every address the resolver returns and sends `Host: localhost`; added 2026-11-11, .NET C12 fix round 1) | Set `OTEL_HELPER_METRICS_PORT` to a free port, set up, send each request to the helper's own listener (added 2026-11-02, A21) | `listener_statuses` (HTTP status per request) |
 | `fork` | — | Python: import the helper, `os.fork()` twice, set up in each child (gunicorn `post_fork` model). Node.js: `cluster.fork()` twice, set up in each worker (design D-JS13). Go: `skip:no-prefork-model` | `instance_ids`, `instance_ids_distinct` |
 | `scope_filter` | all optional: `scope` (non-empty string, `parity.lib`), `obtain` (`before_setup` \| `after_setup`, default `after_setup`), `parent` (`local` \| `remote` \| `none`, default `local`), `explicit_context` (boolean, `false`), `subscribe` (boolean, `true`; read by .NET only), `library_meter` (boolean, `false`) | Design SF-D8 of [`specs/scope-filter`](../specs/scope-filter/design.md) (added 2026-12-10, task SFT3): obtain the library tracer named `scope` (before or after setup); create the parent (`local` = span `parity-parent` from tracer `parity.app`; `remote` = a sampled remote context with the `logging` kind's fixed ids; `none` = empty context); start `parity-library` from the library tracer (with the parent context passed explicitly while the current context is empty when `explicit_context`), make it current, inject `traceparent`, start and end `parity-child` from `parity.app` under it; end the spans; with `library_meter` add 1 to counter `parity.lib.calls` from a meter named `scope` | `span_names` (sorted names of the recorded spans; the expectation is a sorted list of `parity-child`, `parity-library`, `parity-parent`), `child_parent` (`not_recorded` when `parity-child` is not recorded, else what its parent span id equals, tested in order: the recorded `parity-library` → `library`, a valid `parity-parent` → `parent`, the remote id → `remote`, invalid → `root`, else `other`), `injected_parent` (the same test on the injected `traceparent`'s parent id; `root` when nothing was injected), `metric_names` (sorted instrument names of the meter `scope`; needs `library_meter`) |
+| `mongo_command` | `scenario` (required, one of the scenarios below); optional `failpoint` (`{"mode": {"times": n} or "alwaysOn", "data": {…}}`, `data.failCommands` a non-empty list of strings, no `appName`), `client_timeout_ms` (positive integer), `retry_reads` (boolean, default `true`), `metric_target` (boolean, default `true`: the package's metric-target option), `parent` (`app` \| `none`, default `app`) | Design MG-D8 of [`specs/mongodb-instrumentation`](../specs/mongodb-instrumentation/design.md) (added 2026-12-10, task MT3): against the replica set of `PARITY_MONGO_URI`, run the scenario through the language's MongoDB package, under the application span `parity-parent` (tracer `parity.app`) unless `parent` is `none`; details below | `span_names`, `spans`, `app_span_attribute_keys`, `records`, `record_count`, `metric`, `operation_names` (below) |
 
 `scope_filter` (SFT3, 2026-12-10). The four validators reject, as fixture errors:
 an input value of the wrong type or outside its set; a `span_names` or
@@ -205,6 +206,136 @@ case-insensitively, as its SDK subscribes sources, SF-D4) and
 `scope_filter.python_tracer_configurator_warned`: `OTEL_PYTHON_TRACER_CONFIGURATOR`
 exists only in the Python SDK).
 
+`mongo_command` (MT3, 2026-12-10; design MG-D8 of
+[`specs/mongodb-instrumentation`](../specs/mongodb-instrumentation/design.md)). Every
+case runs against a real single-member replica set started with
+`--setParameter enableTestCommands=1` (the composite action `.github/actions/mongo`,
+called by the Go, Python, Node.js and .NET jobs of `.github/workflows/ci.yml`; MT3).
+
+- **Gate.** The runners read `PARITY_MONGO_URI` (a `mongodb://` URI with one host on
+  the default port 27017: the cases assert that `server.port` is absent, MG-D2) and
+  pass it to the driver through the environment. Without it a case is not spawned:
+  it skips (Go, Python, Node.js) or is reported "not run" (.NET); with
+  `PARITY_REQUIRE_MONGO` set (CI) that is a failure, like `PARITY_REQUIRE_FAKEOTLP`.
+  `PARITY_RELEASE` checks statuses only.
+- **Serial.** The server has one `failCommand` failpoint, so `mongo_command` cases run
+  one at a time in every runner (with the export cases, or in their own serial
+  group). Each case first sets the failpoint `off`, and its client sets an
+  `appName` unique to the case, which the driver adds to `failpoint.data` (the
+  fixture never sets it).
+- **Order of a case.** (1) With a client that the helper does not instrument, or
+  before the package's instrumentation is installed (Python and Node.js patch
+  classes, so the seeding client is closed before `instrument_mongo()` /
+  `mongoInstrumentation()`): drop database `parity_mongo`, seed the scenario's
+  data, configure the failpoint. (2) Set up the helper with the case's `env` and
+  `code`, install the package (metric-target option from `metric_target`), create
+  the instrumented client (`retryReads` from `retry_reads`, the case's `appName`).
+  (3) Start `parity-parent` (unless `parent` is `none`), run the scenario inside it,
+  end it. (4) Build the snapshot from what the helper's providers recorded, then
+  turn the failpoint off and drop the database. Spans, records and metric points of
+  step 1 and 4 must not appear in the snapshot.
+- **Readers.** Spans: an in-memory span exporter on the installed provider (the
+  `scope_filter` seams); records: an in-memory log exporter or processor on the
+  installed logger provider; metric: an in-memory reader on the installed
+  `MeterProvider`, collected once at step 4. Each package task (MT4 Go, MT5 Python,
+  MT6 Node.js, MT9c .NET) adds its readers here when it replaces its placeholder.
+
+Scenarios (database `parity_mongo`, collection `items`, a second collection
+`items2`; documents are `{_id: <int>}` unless stated; "seed" is step 1):
+
+| Scenario | Seed | Calls (step 3, in order) |
+|---|---|---|
+| `find` | `_id` 1–3 | `find({})` sorted by `_id`, batch size 2; read the 2 documents of the first batch; close the cursor (a `killCursors`, inside `parity-parent`) |
+| `find_one` | `_id` 1 | `findOne({_id: 1})`; with `client_timeout_ms` the call's client-side operation timeout (Go `context.WithTimeout`, Python `pymongo.timeout()`, Node.js `timeoutMS`, .NET the operation `Timeout`): never a cancellation token |
+| `find_one_cancelled` | `_id` 1 | `findOne({_id: 1})` cancelled by the caller 200 ms after the call starts (Go context cancel, Python an `AsyncMongoClient` task cancelled, Node.js an `AbortSignal`, .NET a `CancellationToken`) |
+| `cursor_batches` | `_id` 1–5 | `find({})` sorted by `_id`, batch size 2, iterated to the end: `find` + two `getMore` (the last batch is partial, so the server closes the cursor) |
+| `insert_many_ordered_duplicate` | `_id` 1 | ordered `insertMany([2, 1, 3])` (duplicate key at index 1) |
+| `insert_many_unordered_duplicate` | `_id` 1 | unordered `insertMany([1, 2, 2])` (duplicate keys at indexes 0 and 2) |
+| `bulk_write_mixed_ordered_duplicate` | `_id` 1 | ordered `bulkWrite([InsertOne 2, UpdateOne {_id: 2} $set n=1, InsertOne 1])` |
+| `bulk_write_unordered_duplicate_update` | `_id` 1 | unordered `bulkWrite([InsertOne 1, UpdateOne {_id: 1} $set n=1])` |
+| `insert_many_two_batches` | — | `insertMany` of `_id` 0–100000 (100001 documents, above `maxWriteBatchSize`) |
+| `bulk_names_and_size` | `{_id: 1, n: 0}`, `{_id: 2, n: 0}` | `bulkWrite` of `[InsertOne 10, InsertOne 11]`, `[UpdateOne 1, UpdateOne 2]`, `[ReplaceOne 1, ReplaceOne 2]` (replacement `{n: 1}`), `[UpdateOne 1, UpdateMany {}]`, `[UpdateOne 1, ReplaceOne 2]`, `[InsertOne 12]`; then `insertMany([13, 14])` (updates `$set n=2`) |
+| `client_bulk_write` | — | client `bulkWrite([insertOne parity_mongo.items 1, insertOne parity_mongo.items2 1])`, ordered |
+| `client_bulk_write_errors` | `items` `_id` 1; `items2` created with validator `{$jsonSchema: {required: ["x"]}}` | unordered client `bulkWrite([insertOne items2 {_id: 5}, insertOne items 1])` (121 at index 0, 11000 at index 1) |
+| `change_stream_resume` | `_id` 1, inserted after the seeding client read the cluster time | `watch()` on `items` with `startAtOperationTime` = that cluster time and batch size 0 (empty first batch); iterate until the change event arrives (the failpoint fails the first `getMore`, the driver resumes); close the stream |
+| `count_names` | `_id` 1–2 | `countDocuments({})`; `estimatedDocumentCount()` |
+| `cleanup_commands` | `_id` 1–3 | `find({})` batch size 1, read 1 document, close the cursor; an explicit session, `findOne({_id: 1})` in it, end the session; close the client (`endSessions`) |
+| `sensitive_command` | — | `runCommand({createUser: "parity_user", pwd: "parity-test-only", roles: []})` on `parity_mongo` |
+| `operation_name_table` | `_id` 1–3 | one call per key of `operation_names` in case `mongo.operation_names` (the shared operation-name table of MG-D2), in that order: `find` and `findOne` (`{_id: 1}`), `insertOne`, `insertMany` (two documents), `updateOne`, `updateMany`, `replaceOne`, `deleteOne`, `deleteMany`, the three `findOneAnd*`, `countDocuments`, `estimatedDocumentCount`, `distinct("_id")`, `aggregate([])`, `createIndex({n: 1})`, `listIndexes`, `dropIndex("n_1")`, `listCollections`, `listDatabases`, create collection `c2` (Python `check_exists=False`), create view `v2` on `items`, rename `c2` to `c3`, drop `c3`, `bulkWrite` of two inserts, `bulkWrite` of an insert and an update, `runCommand({ping: 1})`, `watch()` plus one `tryNext` (await 1 ms), a transaction with one insert then `commitTransaction`, a transaction with one insert then `abortTransaction`: the `commitTransaction` / `abortTransaction` label covers only the commit or abort call, the session, the transaction start and the insert are set-up outside any label |
+
+Snapshot fields:
+
+| Field | Value |
+|---|---|
+| `span_names` | names of the recorded database spans, in start order: the helper's spans (Go, Python, Node.js) or the driver's operation spans and promoted spans (.NET, MG-D7); `parity-parent` is not listed |
+| `spans` | an object keyed by the index of a span in `span_names` (`"0"`, `"1"`, …), each with `name`, `kind` (`CLIENT`, `INTERNAL`, …), `scope` (instrumentation scope name), `status` (`UNSET`, `ERROR`, `OK`), `status_description`, `server_address` (`configured` when `server.address` equals the host of `PARITY_MONGO_URI`, `other`, `absent`), `status_code_consistent` (`true` when `db.response.status_code` is absent, or is a decimal string equal to `error.type`), `attributes` (each value with its JSON type), `event_names` (in order), `events` (keyed by index: `name`, `attributes`), `links` (references, below), `parent` (reference), `duration_s` (seconds, a number) |
+| `app_span_attribute_keys` | sorted attribute keys of `parity-parent` |
+| `records` / `record_count` | the log records of the package scope's logger (MG-D9) keyed by index in emit order — `scope`, `severity` (`ERROR`, …), `body`, `attributes`, `context` (reference of the record's span id; `none` without a valid context) — and their number |
+| `metric` | `db.client.operation.duration`: `scope`, `unit`, `count` (observations of every series), `series` keyed by index in the order of their attribute sets sorted by key and value: `attributes`, `count`, `server_address` (as for spans), `exemplar` (reference of the first exemplar's span id; `none` without one). Present, with `count` 0, when nothing was recorded |
+| `operation_names` | scenario `operation_name_table` only: each call's label → the `db.operation.name` of the spans that call started, comma-joined in start order (`<none>` when it started none) |
+
+References: `span:<i>` (the span at index `i` of `span_names`), `app` (`parity-parent`),
+`root` (no parent; `parent` only), `other` (a valid id that is neither), `none`
+(`context` and `exemplar` only: no valid id). The attribute `db.mongodb.cursor_id`
+is replaced, wherever it appears, by `cursor:<k>`: `k` numbers the distinct non-zero
+values in order of first appearance over the spans in start order (`cursor:0` for
+0, `<non-int:T>` for a value that is not an integer), so cases compare cursor ids
+across spans without their run-time values.
+
+The four validators reject, as fixture errors: a missing or unknown `scenario`; a
+`failpoint` that is not exactly `{mode, data}`, a `mode` other than `"alwaysOn"` or
+`{"times": <positive integer literal>}`, a `data` without a non-empty
+`failCommands` list of strings, with `appName`, or with a key outside
+`failCommands`, `closeConnection`, `errorCode`, `blockConnection`, `blockTimeMS`,
+`errorLabels`, `writeConcernError`, `errorExtraInfo`, `failInternalCommands`
+(`errorCode` and `blockTimeMS` integer literals ≥ 0, the three flags booleans); a non-positive or non-integer
+`client_timeout_ms`; a non-boolean `retry_reads` / `metric_target`; a `parent`
+outside `app` / `none`; a `span_names` that is not a list of strings; an
+unsorted `app_span_attribute_keys`; a `record_count` that is not a non-negative
+integer literal; `operation_names` that is not a non-empty object of strings, or
+outside scenario `operation_name_table`; `spans`, `records`, `events` or
+`metric.series` that are not non-empty objects keyed by decimal indexes (no leading
+zero); an unknown field of a span, event, record, metric or series; a `status`,
+`kind` or `server_address` outside its set; a reference outside its set; an empty
+`attributes` object or one that is a matcher; and a plain object on a leaf field
+(a matcher object is allowed: `{"gte": 0.2}`). Integer literals are checked as
+written in every runner (Node.js through the `parseFixture` reviver, as for
+`response_status`).
+
+*Until MT4, MT5, MT6 and MT9c (2026-12-10):* no language has the package yet. Each
+driver answers `mongo_command` with a setup `error` naming its task, so every case
+is a behavior mismatch and its strict `xfail:MT4` (Go), `xfail:MT5` (Python),
+`xfail:MT6` (Node.js) or `xfail:MT9c` (.NET) holds; it can never be an adapter error
+or `adapter_pending` (which would fail the run). Without `PARITY_MONGO_URI` the
+cases skip before the driver runs. **Go:** the core runner (`go/parity_test.go`)
+validates every `mongo_command` case and skips it: the runner is part of
+`go/ext/otelmongo` (MT4), so the core module never requires the driver (MG-D8).
+MT4 adds that runner, which reads `../../../parity/cases.json`, applies the shared
+`go` status, and takes the loader, the validator, the matcher and the status
+helpers from an internal non-test package (`go/internal/paritytest`, Q4), into which
+MT4 moves them out of `go/parity_match_test.go`; until then the core skip keeps the
+`go` statuses from being run anywhere, and `TestParityNoTaskSkipsAtRelease` still
+fails a Go release while one is an `xfail`.
+
+Accepted differences of the `mongo_command` cases (the MG-D8 per-language table;
+each case's note names the ruling), on the recorded lists:
+
+| Status | Language | Case | Why |
+|---|---|---|---|
+| `skip:dotnet-mongo-native-span-scope` | .NET | `mongo.find_span_scope_helper` | the operation span is the driver's, scope `MongoDB.Driver` (owner Q17, 2026-12-04); asserted by `mongo.find_span_scope_dotnet` |
+| `skip:mongo-helper-span-scope` | Go, Python, Node.js | `mongo.find_span_scope_dotnet` | they create their own spans, scope `StaffOps.OtelHelper.Mongo` |
+| `skip:dotnet-mongo-no-getmore-link` | .NET | `mongo.getmore_link`, `mongo.change_stream_resume_links` | the promoted `getMore` span is the driver's; its links are fixed at creation (MG-D2, MG-D7) |
+| `skip:dotnet-mongo-no-insert-batch-size` | .NET | `mongo.bulk_batch_size_inserts` | the native `insert` never carries `db.operation.batch.size` (owner Q20, 2026-12-07) |
+| `skip:dotnet-mongo-no-failed-bulk-size` | .NET | `mongo.client_bulk_error_batch_size` | the size counts requests sent, set only when the operation succeeds (owner Q20) |
+| `skip:dotnet-mongo-no-sensitive-code` | .NET | `mongo.sensitive_command_code` | no server code for a sensitive command (MG-D7) |
+| `skip:no-upstream-node-exemplars` | Node.js | `mongo.operation_duration_exemplar` | `@opentelemetry/sdk-metrics` has no exemplar support (MG6, MG-D6); `mongo.operation_duration_metric` asserts the rest of the point |
+
+Two MG-D8 table rows are not statuses yet: Node.js `network.peer.*` and the attempt
+event (`mongo.find_network_peer`, `mongo.retry_attempt_event`) pass, or get an
+accepted-difference skip recorded with the result of MT6's command-event spike;
+Python's `client_bulk` (pymongo ≥ 4.9) and Node.js's (drivers with the API) are
+handled by MT5 / MT6 on the legs whose driver lacks the API.
+
 Every skip is either a **recorded difference**, on the exact list of its runner
 (Go `recordedSkips`, Python `_RECORDED_SKIPS`, Node.js `PERMANENT_SKIPS`, .NET
 `PermanentSkips` plus its Prometheus family), or names the task that flips it;
@@ -253,6 +384,10 @@ Without `FAKEOTLP_HOST`, cases that need the receiver skip locally. With
 `PARITY_REQUIRE_FAKEOTLP` set (compose, CI) they fail instead, including the
 IPv6 and `{receiver_tls}` cases when those addresses are missing.
 
+Without `PARITY_MONGO_URI`, the `mongo_command` cases skip (.NET: "not run"); with
+`PARITY_REQUIRE_MONGO` set (CI) they fail instead. The compose services do not
+start MongoDB yet (added 2026-12-10, MT3: the CI step is the only replica set).
+
 Each case runs in its own process (Go re-executes the test binary, Python runs
 `tests/parity_driver.py`, Node runs `nodejs/test/parity/driver.cjs`, .NET runs
 `StaffOps.OtelHelper.ParityDriver`): OTel and SDK state is set-once per process — e.g. the OTel globals, and
@@ -275,7 +410,8 @@ fails on Node 22/24.
 
 - **Execution.** Each case is one `node:test` test (timeout 150 s). Non-export
   cases run in a `describe` with concurrency `min(8, 2 × CPUs)`, export cases
-  in a second one with concurrency 1. A case is validated before its child is
+  in a second one with concurrency 1, `mongo_command` cases in a third one with
+  concurrency 1 (added 2026-12-10, MT3). A case is validated before its child is
   spawned. Children are spawned asynchronously; the parent kills a child after
   120 s, and the driver gives export cases 75 s (others 15 s) to shut down
   before it exits. `--test-name-pattern` selects cases; only selected cases
@@ -351,7 +487,8 @@ docker compose -f testing/docker-compose.yml run --rm -e PARITY_ONLY=export.grpc
 - **Execution.** `ParityTests.Case` is one theory row per non-skipped case.
   The first row runs every selected case once for the class: non-export cases
   in parallel (at most `min(8, 2 × CPUs)` children), then, one at a time,
-  cases that bind a fixed listener port and the export cases. The parent kills
+  cases that bind a fixed listener port, the `mongo_command` cases (added
+  2026-12-10, MT3) and the export cases. The parent kills
   a child after 120 s; the driver gives export cases 75 s (others 15 s) to shut
   down and answers within 110 s in any case. `PARITY_ONLY` (comma-separated
   ids) narrows both the theory rows and the run; `PARITY_RESULTS=<path>` writes
@@ -378,7 +515,11 @@ docker compose -f testing/docker-compose.yml run --rm -e PARITY_ONLY=export.grpc
   `skip:no-upstream-dotnet-http-body-size`, exact; the `prom-*` family by
   pattern, e.g. `skip:no-upstream-dotnet-prom-mounted-handler`), or one of the
   `scope_filter` accepted differences (`skip:dotnet-case-insensitive`,
-  `skip:python-only-variable`; added 2026-12-10, scope-filter SFT3). `PARITY_RELEASE=1` fails while an
+  `skip:python-only-variable`; added 2026-12-10, scope-filter SFT3), or one of the
+  `mongo_command` accepted differences (`skip:dotnet-mongo-native-span-scope`,
+  `skip:dotnet-mongo-no-getmore-link`, `skip:dotnet-mongo-no-insert-batch-size`,
+  `skip:dotnet-mongo-no-failed-bulk-size`, `skip:dotnet-mongo-no-sensitive-code`; added
+  2026-12-10, MongoDB MT3). `PARITY_RELEASE=1` fails while an
   `xfail:*`, `skip:phase-c` or `skip:C<n>-…` remains (DN11; CI sets it on
   `dotnet/v*` tags). Without
   `FAKEOTLP_HOST` and `PARITY_REQUIRE_FAKEOTLP`, receiver cases are reported

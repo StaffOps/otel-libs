@@ -75,3 +75,16 @@ SV10 pending SM10, SM13 (demo, soak inputs, CHANGELOG; the parity release gates 
 # 2026-12-10 (SFT4): Go tests now cite SF1–SF7 and SF10 (go/scopefilter_test.go), so those entries are gone;
 # SF8 (.NET only) stays until SFT7. 2026-12-10 (SFT7): .NET tests cite SF8
 # (dotnet/StaffOps.OtelHelper.Tests/DisabledTracersTests.cs), so its entry is gone too.
+#
+# mongodb-instrumentation (r4.6; MG prefix since task MT0, 2026-12-10, landed with MT3 instead of the first
+# package task). The MG-D8 parity cases (mongo_command) are xfail:MT4 / MT5 / MT6 / MT9c in every language, so
+# they are not evidence yet; remove each entry when a package test or a passing case cites the id.
+MG1 pending MT4, MT5, MT6, MT9b (opt-in packages; core dependency checks)
+MG2 pending MT4, MT5, MT6, MT9a, MT9b (span shape; mongo_command cases xfail until then)
+MG3 pending MT4, MT5, MT6, MT9b (no query text)
+MG4 pending MT4, MT5, MT6, MT9a, MT9b (failure status and error attributes)
+MG5 pending MT4, MT5, MT6, MT9a, MT9b (correlated failure record)
+MG6 pending MT4, MT5, MT6, MT9a, MT9b (operation duration metric and exemplars)
+MG7 pending MT4, MT5, MT6, MT9c (mongo_command parity cases pass per language)
+MG8 pending MT4, MT5, MT6, MT9b (scope names)
+MG9 pending MT11 (demo leg; testing/k8s is not a citation path)

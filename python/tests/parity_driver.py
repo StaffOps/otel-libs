@@ -799,6 +799,15 @@ def kind_scope_filter(case: dict) -> dict:
     return snap
 
 
+# ── mongo_command (design MG-D8 of specs/mongodb-instrumentation, task MT3, 2026-12-10) ──
+# Placeholder until MT5 adds the [mongo] extra and replaces it with the scenario runner and readers of
+# parity/README.md ("mongo_command"). Until then a setup error naming the task, so every case is a behavior mismatch
+# (strict xfail:MT5) and never an adapter error. The runner only spawns it with PARITY_MONGO_URI set.
+def kind_mongo_command(case: dict) -> dict:  # noqa: ARG001 - the scenario is not run yet
+    return {"error": "mongo_command: staffops_otel_helper has no MongoDB instrumentation yet "
+                     "(task MT5 of specs/mongodb-instrumentation)"}
+
+
 KINDS = {
     "resolve": kind_resolve,
     "export": kind_export,
@@ -811,6 +820,7 @@ KINDS = {
     "metrics_listener": kind_metrics_listener,
     "fork": kind_fork,
     "scope_filter": kind_scope_filter,
+    "mongo_command": kind_mongo_command,
 }
 
 
