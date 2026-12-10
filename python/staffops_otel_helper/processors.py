@@ -1,6 +1,8 @@
 """Custom span processors: the debug marker (R9, ADR-006), gRPC span names (A30) and server.address (B85)."""
 
 import logging
+from collections.abc import Mapping
+from typing import Any
 
 from opentelemetry.sdk.trace import SpanProcessor, ReadableSpan
 from opentelemetry.trace import Span, SpanKind
@@ -123,6 +125,30 @@ def split_server_address(value: object) -> tuple[str, int | None] | None:
     return host, port
 
 
+def _split_attributes(attributes: Mapping[str, Any], current: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The B85 rewrite of an attribute batch, or None when it needs none.
+
+    ``server.address`` = ``host:port`` becomes the host; ``server.port`` gets
+    the port only when neither the batch nor ``current`` (the span's attributes)
+    holds one. Every other key is copied as it is.
+    """
+    split = split_server_address(attributes.get("server.address"))
+    if split is None:
+        return None
+    host, port = split
+    out = dict(attributes)
+    out["server.address"] = host
+    if port is not None and out.get("server.port") is None and (current or {}).get("server.port") is None:
+        out["server.port"] = port
+    return out
+
+
+def _report_split_failure(error: BaseException) -> None:
+    warn_contained(_log, "server-address", error,
+                   "[OtelHelper] a server span's server.address could not be split into host and port (%s); "
+                   "it keeps the instrumentation's value.", type(error).__name__)
+
+
 class ServerAddressProcessor(SpanProcessor):
     """``server.address`` of a SERVER span is the host only (specs/semconv-v1.45 B85, SM10 follow-up).
 
@@ -130,12 +156,20 @@ class ServerAddressProcessor(SpanProcessor):
     = the socket's ``server[0]:port`` when the port is not 80
     (``get_host_port_url_tuple``, ``_set_http_host_server``), next to
     ``server.port``; semantic conventions v1.45 define ``server.address`` as a
-    host name, IP address or socket path, and ``server.port`` apart. At span
-    start a ``host:port`` value is split: ``server.address`` gets the host
-    (an IPv6 address without its brackets) and ``server.port`` the port, as an
-    int, only when it is absent. Start attributes only (where contrib writes
-    them); CLIENT and other spans are left alone. The contrib HTTP server
-    metrics carry no ``server.address`` (``_server_duration_attrs_new``,
+    host name, IP address or socket path, and ``server.port`` apart. A
+    ``host:port`` value is split: ``server.address`` gets the host (an IPv6
+    address without its brackets) and ``server.port`` the port, as an int, only
+    when it is absent.
+
+    contrib passes the attributes at span start and then writes the same dict
+    again on the live span (``OpenTelemetryMiddleware.__call__``: one
+    ``set_attribute`` per key in 0.63b0, ``set_attributes`` in 0.67b1), which
+    would put ``host:port`` back. So ``on_start`` splits the start attributes
+    and patches the live SERVER span's ``set_attribute`` / ``set_attributes``
+    (as the A28 URL redaction does): a later ``host:port`` write is split
+    the same way; every other write passes through unchanged. CLIENT and other
+    spans are left alone. The contrib HTTP server metrics carry no
+    ``server.address`` (``_server_duration_attrs_new``,
     ``_server_active_requests_count_attrs_new``), so they need no change.
     """
 
@@ -144,17 +178,57 @@ class ServerAddressProcessor(SpanProcessor):
             if getattr(span, "kind", None) is not SpanKind.SERVER:
                 return
             attributes = span.attributes or {}
-            split = split_server_address(attributes.get("server.address"))
-            if split is None:
-                return
-            host, port = split
-            span.set_attribute("server.address", host)
-            if port is not None and attributes.get("server.port") is None:
-                span.set_attribute("server.port", port)
+            rewritten = _split_attributes({"server.address": attributes.get("server.address")}, attributes)
+            if rewritten is not None:
+                span.set_attribute("server.address", rewritten["server.address"])
+                if "server.port" in rewritten:
+                    span.set_attribute("server.port", rewritten["server.port"])
+            self._wrap(span)
         except Exception as e:  # noqa: BLE001 - a span processor never raises into the instrumented call
-            warn_contained(_log, "server-address", e,
-                           "[OtelHelper] a server span's server.address could not be split into host and port (%s); "
-                           "it keeps the instrumentation's value.", type(e).__name__)
+            _report_split_failure(e)
+
+    @staticmethod
+    def _wrap(span: Span) -> None:
+        """Patch the live span so a later ``host:port`` ``server.address`` write is split too."""
+        original_attribute = span.set_attribute
+        original_attributes = getattr(span, "set_attributes", None)
+
+        def current() -> Mapping[str, Any] | None:
+            try:
+                return span.attributes
+            except Exception:  # noqa: BLE001 - unreadable: the port is not added
+                return {"server.port": True}
+
+        def set_attribute(key: str, value: Any) -> Any:
+            if key == "server.address":
+                try:
+                    rewritten = _split_attributes({"server.address": value}, current())
+                except Exception as e:  # noqa: BLE001 - never raise into the instrumented call
+                    _report_split_failure(e)
+                    rewritten = None
+                if rewritten is not None:
+                    result = original_attribute("server.address", rewritten["server.address"])
+                    if "server.port" in rewritten:
+                        original_attribute("server.port", rewritten["server.port"])
+                    return result
+            return original_attribute(key, value)
+
+        def set_attributes(attributes: Any) -> Any:
+            try:
+                if isinstance(attributes, Mapping) and "server.address" in attributes:
+                    rewritten = _split_attributes(attributes, current())
+                    if rewritten is not None:
+                        attributes = rewritten
+            except Exception as e:  # noqa: BLE001 - passed on as given
+                _report_split_failure(e)
+            return original_attributes(attributes)
+
+        try:
+            span.set_attribute = set_attribute  # type: ignore[method-assign]
+            if original_attributes is not None:
+                span.set_attributes = set_attributes  # type: ignore[method-assign]
+        except AttributeError:  # a span type with __slots__: start attributes only
+            pass
 
     def on_end(self, span: ReadableSpan) -> None:
         pass

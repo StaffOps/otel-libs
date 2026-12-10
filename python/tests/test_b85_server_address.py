@@ -4,6 +4,10 @@ contrib ASGI (0.63b0 to 0.67b1) writes ``server.address`` = ``server[0]:port`` o
 FastAPI / Starlette SERVER spans when the port is not 80 (seen on k8s01 as
 ``10.244.73.169:8080``). The helper's span processor splits it at span start:
 the host in ``server.address``, the port (int) in ``server.port`` when absent.
+contrib then writes the same attributes again on the live span (one
+``set_attribute`` per key in 0.63b0, ``set_attributes`` in 0.67b1), so the
+processor also patches the live SERVER span's attribute writes (correction of
+2026-12-10, CI run 48620734977).
 """
 
 import json
@@ -85,6 +89,154 @@ def test_processor_splits_server_spans_only():
     assert spans["internal"] == {"server.address": "x.example.com:1"}
     assert spans["none"] == {"http.route": "/items"}
     assert isinstance(spans["no-port-attr"]["server.port"], int)
+
+
+def _live_span(kind, attributes):
+    """A started span of a provider with the processor, and the exporter that receives it."""
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from staffops_otel_helper.processors import ServerAddressProcessor
+
+    ex = InMemorySpanExporter()
+    tp = TracerProvider()
+    tp.add_span_processor(ServerAddressProcessor())
+    tp.add_span_processor(SimpleSpanProcessor(ex))
+    return tp.get_tracer("t").start_span("s", kind=kind, attributes=attributes), ex
+
+
+def _ended(span, ex):
+    span.end()
+    (finished,) = ex.get_finished_spans()
+    return dict(finished.attributes)
+
+
+def test_contrib_063_rewrite_per_key_is_split():
+    """0.63b0: the start attributes again, one set_attribute per key, after start."""
+    from opentelemetry.trace import SpanKind
+
+    start = {"server.address": "testserver:8080", "server.port": 8080, "url.scheme": "http"}
+    span, ex = _live_span(SpanKind.SERVER, start)
+    for key, value in start.items():
+        assert span.set_attribute(key, value) is None
+    assert _ended(span, ex) == {"server.address": "testserver", "server.port": 8080, "url.scheme": "http"}
+
+
+def test_contrib_067_rewrite_as_a_batch_is_split():
+    """0.67b1: the start attributes again in one set_attributes, after start; the caller's dict is not changed."""
+    from opentelemetry.trace import SpanKind
+
+    start = {"server.address": "testserver:8080", "server.port": 8080, "url.scheme": "http"}
+    span, ex = _live_span(SpanKind.SERVER, dict(start))
+    batch = dict(start)
+    assert span.set_attributes(batch) is None
+    assert batch == start
+    assert _ended(span, ex) == {"server.address": "testserver", "server.port": 8080, "url.scheme": "http"}
+
+
+@pytest.mark.parametrize("writes,want", [
+    # Only set after start: the port is added when absent.
+    ([("server.address", "10.0.0.1:8080")], {"server.address": "10.0.0.1", "server.port": 8080}),
+    ([{"server.address": "[::1]:9000"}], {"server.address": "::1", "server.port": 9000}),
+    # A server.port already on the span, or in the same batch, wins.
+    ([("server.port", 9000), ("server.address", "h:8080")], {"server.address": "h", "server.port": 9000}),
+    ([{"server.address": "h:8080", "server.port": 9000}], {"server.address": "h", "server.port": 9000}),
+    # Not host:port: written as it is.
+    ([("server.address", "api.example.com")], {"server.address": "api.example.com"}),
+    ([{"server.address": "::1", "k": "v"}], {"server.address": "::1", "k": "v"}),
+    ([("other", "h:1")], {"other": "h:1"}),
+    ([{"other": "h:1"}], {"other": "h:1"}),
+])
+def test_later_writes_on_a_server_span(writes, want):
+    from opentelemetry.trace import SpanKind
+
+    span, ex = _live_span(SpanKind.SERVER, None)
+    for write in writes:
+        if isinstance(write, dict):
+            span.set_attributes(write)
+        else:
+            span.set_attribute(*write)
+    assert _ended(span, ex) == want
+
+
+def test_later_writes_on_a_client_span_are_left_alone():
+    from opentelemetry.trace import SpanKind
+
+    span, ex = _live_span(SpanKind.CLIENT, None)
+    span.set_attribute("server.address", "db.example.com:5432")
+    span.set_attributes({"server.address": "db.example.com:5433"})
+    assert _ended(span, ex) == {"server.address": "db.example.com:5433"}
+
+
+class _FakeSpan:
+    """A SERVER span outside the SDK: records writes; its attributes can be made unreadable."""
+
+    def __init__(self, with_batch=True):
+        from opentelemetry.trace import SpanKind
+
+        self.kind = SpanKind.SERVER
+        self.stored = {}
+        self.unreadable = False
+        if with_batch:
+            self.set_attributes = self._set_attributes
+
+    @property
+    def attributes(self):
+        if self.unreadable:
+            raise RuntimeError("attributes")
+        return dict(self.stored)
+
+    def set_attribute(self, key, value):
+        self.stored[key] = value
+
+    def _set_attributes(self, attributes):
+        self.stored.update(attributes)
+
+
+def test_unreadable_attributes_after_start_split_the_address_but_add_no_port():
+    from staffops_otel_helper.processors import ServerAddressProcessor
+
+    span = _FakeSpan()
+    ServerAddressProcessor().on_start(span)
+    span.unreadable = True
+    span.set_attribute("server.address", "h:8080")
+    span.set_attributes({"server.address": "g:8080"})
+    assert span.stored == {"server.address": "g"}
+
+
+def test_a_span_without_set_attributes_gets_only_the_set_attribute_wrap():
+    from staffops_otel_helper.processors import ServerAddressProcessor
+
+    span = _FakeSpan(with_batch=False)
+    ServerAddressProcessor().on_start(span)
+    assert not hasattr(span, "set_attributes")
+    span.set_attribute("server.address", "h:8080")
+    assert span.stored == {"server.address": "h", "server.port": 8080}
+
+
+def test_a_span_with_slots_keeps_the_start_split():
+    from opentelemetry.trace import SpanKind
+
+    from staffops_otel_helper.processors import ServerAddressProcessor
+
+    class Slotted:
+        __slots__ = ("stored",)
+        kind = SpanKind.SERVER
+
+        def __init__(self):
+            self.stored = {"server.address": "h:8080"}
+
+        @property
+        def attributes(self):
+            return dict(self.stored)
+
+        def set_attribute(self, key, value):
+            self.stored[key] = value
+
+    span = Slotted()
+    ServerAddressProcessor().on_start(span)  # the wrap is refused (AttributeError), never raised
+    assert span.stored == {"server.address": "h", "server.port": 8080}
 
 
 def test_processor_never_raises():
