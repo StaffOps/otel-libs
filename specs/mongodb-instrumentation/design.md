@@ -702,6 +702,14 @@ link: rejected where a link is possible (a link is navigable in Tempo).
     transaction that sent nothing has none; a call that fails before any
     command (no transaction started) still has one ERROR span. (d) The metric
     carries no legacy `db.system` (MG6 lists its attributes; spans keep it).
+    *Amended later on 2026-12-10 (MT4 review):* (e) the span of an iteration
+    that sent no command is made only for a failure (checkout error,
+    deadline), not for the caller's cancellation, which is no failure (MG4,
+    MG-D5 item 5); (f) a `getMore` after a failed one is a retry only with
+    the same cursor id; (g) an `abortTransaction` span left open when the
+    call ends (inside `WithTransaction`) ends Unset whatever the call
+    returns; (h) a driver call that panics ends its span ERROR, writes the
+    record (the panic's type only) and the point, then panics again.
   - Cost: consumers change their own `*mongo.*` types to the wrappers (an
     API change in their code); a driver method added upstream needs a
     wrapper release (the reflection test makes it a CI failure, not a

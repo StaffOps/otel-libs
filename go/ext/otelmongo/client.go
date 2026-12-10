@@ -23,7 +23,8 @@ type Client struct {
 // contract; the v2 driver's Connect takes none and connects lazily.
 //
 // Call it after otelhelper.Setup: the default providers are the global ones
-// when Connect runs.
+// when Connect runs. A second ApplyURI among the client options changes where
+// the driver connects, not the configured address the telemetry reports.
 func Connect(ctx context.Context, uri string, opts ...Option) (*Client, error) {
 	_ = ctx
 	server, err := configuredAddress(uri)
@@ -31,14 +32,22 @@ func Connect(ctx context.Context, uri string, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 	cfg := newConfig(opts)
-	all := append([]*options.ClientOptions{options.Client().ApplyURI(uri)}, cfg.clientOpts...)
-	next := options.MergeClientOptions(all...).Monitor
-	all = append(all, options.Client().SetMonitor(newMonitor(next)))
-	dc, err := mongo.Connect(all...)
+	dc, err := mongo.Connect(clientOptions(uri, cfg)...)
 	if err != nil {
 		return nil, err
 	}
 	return &Client{c: dc, t: newTelemetry(server, cfg)}, nil
+}
+
+// clientOptions are the driver options of Connect: uri, then the
+// application's options, then the helper's monitor chained in front of the
+// application's. The last element sets Monitor only: options.Client() would
+// also set a default HTTPClient, which MergeClientOptions would let replace
+// the application's SetHTTPClient.
+func clientOptions(uri string, cfg *config) []*options.ClientOptions {
+	all := append([]*options.ClientOptions{options.Client().ApplyURI(uri)}, cfg.clientOpts...)
+	next := options.MergeClientOptions(all...).Monitor
+	return append(all, &options.ClientOptions{Monitor: newMonitor(next)})
 }
 
 // Unwrap returns the driver client. Its calls are not instrumented.
@@ -134,6 +143,7 @@ func (c *Client) sessionContext(sctx context.Context) context.Context {
 // run is one operation span around call.
 func run[T any](t *telemetry, ctx context.Context, spec opSpec, call func(context.Context) (T, error)) (T, error) {
 	ctx, op := t.startOp(ctx, spec)
+	defer op.endOnPanic()
 	v, err := call(ctx)
 	op.end(err)
 	return v, err
@@ -142,6 +152,7 @@ func run[T any](t *telemetry, ctx context.Context, spec opSpec, call func(contex
 // run0 is run for a call that returns only an error.
 func run0(t *telemetry, ctx context.Context, spec opSpec, call func(context.Context) error) error {
 	ctx, op := t.startOp(ctx, spec)
+	defer op.endOnPanic()
 	err := call(ctx)
 	op.end(err)
 	return err
@@ -152,6 +163,7 @@ func run0(t *telemetry, ctx context.Context, spec opSpec, call func(context.Cont
 // failure). Reading it here loads the document the result already holds.
 func single(t *telemetry, ctx context.Context, spec opSpec, call func(context.Context) *mongo.SingleResult) *mongo.SingleResult {
 	ctx, op := t.startOp(ctx, spec)
+	defer op.endOnPanic()
 	sr := call(ctx)
 	var err error
 	if sr != nil {
@@ -165,6 +177,7 @@ func single(t *telemetry, ctx context.Context, spec opSpec, call func(context.Co
 // while the cursor stays open, and the cursor's getMore spans link to it.
 func cursor(t *telemetry, ctx context.Context, spec opSpec, call func(context.Context) (*mongo.Cursor, error)) (*Cursor, error) {
 	ctx, op := t.startOp(ctx, spec)
+	defer op.endOnPanic()
 	cur, err := call(ctx)
 	if cur != nil {
 		op.setCursorID(cur.ID())
@@ -179,6 +192,7 @@ func cursor(t *telemetry, ctx context.Context, spec opSpec, call func(context.Co
 // watch is cursor for a change stream.
 func watch(t *telemetry, ctx context.Context, spec opSpec, call func(context.Context) (*mongo.ChangeStream, error)) (*ChangeStream, error) {
 	ctx, op := t.startOp(ctx, spec)
+	defer op.endOnPanic()
 	cs, err := call(ctx)
 	if cs != nil {
 		op.setCursorID(cs.ID())

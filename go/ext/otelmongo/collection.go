@@ -133,6 +133,7 @@ func (coll *Collection) EstimatedDocumentCount(ctx context.Context, opts ...opti
 // Distinct sends distinct; the result's error ends the span.
 func (coll *Collection) Distinct(ctx context.Context, fieldName string, filter any, opts ...options.Lister[options.DistinctOptions]) *mongo.DistinctResult {
 	ctx, op := coll.client.t.startOp(ctx, coll.spec("distinct"))
+	defer op.endOnPanic()
 	dr := coll.c.Distinct(ctx, fieldName, filter, opts...)
 	var err error
 	if dr != nil {

@@ -1024,7 +1024,9 @@ value, uninstrumented. Change your `*mongo.*` types to these. Build the client w
 `server.address` (and `server.port` off 27017); several give the hosts sorted and
 comma-joined (at most five, with ports when one is not 27017); `mongodb+srv://host`
 for SRV; never the credentials or the query. An empty or unreadable `uri` is an
-error before the driver is called (contract R8).
+error before the driver is called (contract R8). A second `ApplyURI` passed through
+`WithClientOptions` changes where the driver connects, not the address the
+telemetry reports: pass the connection string to `Connect` only.
 
 **Spans** (semconv v1.45.0). One CLIENT span per API call, from before server
 selection to the return, so retries and pool checkout are inside it.
@@ -1045,6 +1047,9 @@ carries `db.operation.batch.size` (`InsertMany` does not). `Client.BulkWrite` is
 span link to it. A call served from the buffered batch has no span; `All` is one
 span. An idle change stream or tailable cursor has about one `getMore` span per
 await period (`maxAwaitTimeMS`): group `db_operation_name="getMore"` in dashboards.
+A `getMore` repeated on the same cursor after a failure is a retry (an attempt
+event); a call that needed a batch and failed before sending a command (checkout,
+deadline) still has one ERROR `getMore` span, a cancelled one none.
 A change-stream resume ends the failed `getMore` span with its error (and one
 record) and starts an `aggregate` span; later `getMore` spans link to it.
 `killCursors` and `endSessions` have no span.
@@ -1069,7 +1074,9 @@ span's context, under the scope `StaffOps.OtelHelper.Mongo` (on stdout: `"logger
 "StaffOps.OtelHelper.Mongo"`), sampled or not, with `db.system.name` and the codes. A
 sensitive command (`createUser`, `saslStart`, …) records no text. A failed attempt
 the driver retried is a span event `otelhelper.db.attempt_failed` (`error.type`, the
-code, the attempt's `network.peer.*`; no message): a recovered call stays Unset.
+code, the attempt's `network.peer.*`; no message): a recovered call stays Unset. A
+driver call that panics ends its span ERROR (the record names the panic's type only)
+and records the point; the panic goes on to the caller.
 
 **Metric.** `db.client.operation.duration` once per call, equal to the span's
 duration, recorded in the span's context (its exemplar opens the operation span, not

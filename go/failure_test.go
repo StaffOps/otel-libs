@@ -173,6 +173,8 @@ func TestFailureStack_SkipsOnlyHelperFrames(t *testing.T) {
 	for line, want := range map[string]bool{
 		"runtime/debug.Stack()":                                     true,
 		helperFramePrefix + "emitFailureRecord({0x1, 0x2}, ...)":    true,
+		helperFramePrefix + "emitFailureRecordIn({0x1, 0x2}, ...)":  true,
+		helperFramePrefix + "emitFailureRecordInto()":               false,
 		helperFramePrefix + "applyFailure(...)":                     true,
 		helperFramePrefix + "failureStack()":                        true,
 		helperFramePrefix + "failSpan({0x1, 0x2}, {0x3, 0x4}, ...)": true,

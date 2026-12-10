@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -60,24 +58,6 @@ const operationDurationName = "db.client.operation.duration"
 
 // envSemconvOptIn is the standard semantic-convention migration switch.
 const envSemconvOptIn = "OTEL_SEMCONV_STABILITY_OPT_IN"
-
-// diagLogger is this module's channel for its own diagnostics (the core
-// helper's pattern, design D6): stderr, never slog.Default(). A package
-// variable so tests can hook it.
-var diagLogger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-// warnOnce reports each site once per process, with the type of v only (a
-// panic value or an error text may quote a document).
-var warnOnce sync.Map
-
-func warnContained(site string, v any) {
-	defer func() { _ = recover() }()
-	if _, seen := warnOnce.LoadOrStore(site, true); seen {
-		return
-	}
-	diagLogger.Warn("otelmongo: the helper's MongoDB instrumentation contained a failure and wrote less telemetry",
-		"site", site, "error_type", fmt.Sprintf("%T", v))
-}
 
 // opSpec describes one operation span: what the call targets and how its
 // attempts are told apart.

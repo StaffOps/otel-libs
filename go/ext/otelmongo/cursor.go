@@ -40,6 +40,7 @@ func (c *Cursor) TryNext(ctx context.Context) bool { return c.iterate(ctx, c.c.T
 func (c *Cursor) iterate(ctx context.Context, step func(context.Context) bool) bool {
 	needed := c.c.RemainingBatchLength() == 0 && c.c.ID() != 0 && c.c.Err() == nil
 	it := c.t.newIteration(iterCursor, c.template, c.link)
+	defer it.finishOnPanic(ctx, "getMore")
 	ok := step(withState(ctx, it))
 	var err error
 	if !ok && needed {
@@ -65,6 +66,7 @@ func (c *Cursor) All(ctx context.Context, results any) error {
 	needed := c.c.ID() != 0 && c.c.Err() == nil
 	it := c.t.newIteration(iterCursor, c.template, c.link)
 	it.single = true
+	defer it.finishOnPanic(ctx, "getMore")
 	err := c.c.All(withState(ctx, it), results)
 	it.finish(ctx, err, needed, "getMore")
 	return err
@@ -130,6 +132,7 @@ func (cs *ChangeStream) TryNext(ctx context.Context) bool { return cs.iterate(ct
 func (cs *ChangeStream) iterate(ctx context.Context, step func(context.Context) bool) bool {
 	needed := cs.cs.RemainingBatchLength() == 0 && cs.cs.ID() != 0 && cs.cs.Err() == nil
 	it := cs.t.newIteration(iterStream, cs.template, cs.link)
+	defer it.finishOnPanic(ctx, "getMore")
 	ok := step(withState(ctx, it))
 	var err error
 	if !ok && needed {

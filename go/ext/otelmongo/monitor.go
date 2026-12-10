@@ -2,6 +2,7 @@ package otelmongo
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -252,6 +253,31 @@ func (o *operation) setCursorID(id int64) {
 
 func (o *operation) spanContext() trace.SpanContext { return o.span.SpanContext() }
 
+// driverPanic is the failure a span ends with when the driver call panics;
+// the panic goes on to the caller. Its text names the type only.
+type driverPanic struct{ value any }
+
+func (p driverPanic) Error() string {
+	return fmt.Sprintf("otelmongo: the driver call panicked (%T)", p.value)
+}
+
+// endOnPanic, deferred around the driver call, ends the span and records the
+// point when the call panics, then panics again with the same value.
+func (o *operation) endOnPanic() {
+	if p := recover(); p != nil {
+		o.end(driverPanic{value: p})
+		panic(p)
+	}
+}
+
+// finishOnPanic is endOnPanic for an iteration.
+func (it *iteration) finishOnPanic(ctx context.Context, fallback string) {
+	if p := recover(); p != nil {
+		it.finish(ctx, driverPanic{value: p}, true, fallback)
+		panic(p)
+	}
+}
+
 // end ends the operation with the error the call returns to the caller.
 func (o *operation) end(err error) {
 	o.mu.Lock()
@@ -325,11 +351,12 @@ type iteration struct {
 
 // monitorSpan is a span the monitor created and has not ended yet.
 type monitorSpan struct {
-	ctx     context.Context
-	span    trace.Span
-	spec    opSpec
-	start   time.Time
-	pending *attempt
+	ctx      context.Context
+	span     trace.Span
+	spec     opSpec
+	start    time.Time
+	cursorID int64 // a getMore's cursor id: a retry repeats it (design MG-D3)
+	pending  *attempt
 }
 
 func (t *telemetry) newIteration(kind iterKind, template opSpec, link *linkTarget) *iteration {
@@ -358,8 +385,10 @@ func (it *iteration) started(ctx context.Context, e *event.CommandStartedEvent) 
 	}
 	if c := it.cur; c != nil {
 		switch {
-		case c.pending != nil && e.CommandName == c.spec.name:
-			// The same command again: a retry of the failed attempt.
+		case c.pending != nil && e.CommandName == c.spec.name &&
+			(e.CommandName != "getMore" || int64Field(e.Command, "getMore") == c.cursorID):
+			// The same command again (a getMore on the same cursor): a retry
+			// of the failed attempt.
 			c.span.AddEvent(attemptEventName, trace.WithAttributes(c.pending.eventAttributes()...))
 			c.pending = nil
 			if peer := peerOf(e.ConnectionID); peer != nil {
@@ -395,15 +424,16 @@ func (it *iteration) started(ctx context.Context, e *event.CommandStartedEvent) 
 		}
 	}
 	spanCtx, span := it.t.startSpan(ctx, spec, start, links...)
+	var cursorID int64
 	if e.CommandName == "getMore" {
-		if id := int64Field(e.Command, "getMore"); id != 0 {
-			span.SetAttributes(keyCursorID.Int64(id))
+		if cursorID = int64Field(e.Command, "getMore"); cursorID != 0 {
+			span.SetAttributes(keyCursorID.Int64(cursorID))
 		}
 	}
 	if peer := peerOf(e.ConnectionID); peer != nil {
 		span.SetAttributes(peer...)
 	}
-	it.cur = &monitorSpan{ctx: spanCtx, span: span, spec: spec, start: start}
+	it.cur = &monitorSpan{ctx: spanCtx, span: span, spec: spec, start: start, cursorID: cursorID}
 	it.created++
 }
 
@@ -477,10 +507,18 @@ func (it *iteration) finish(ctx context.Context, err error, needed bool, fallbac
 	it.done = true
 	if c := it.cur; c != nil {
 		it.cur = nil
+		if c.spec.name == "abortTransaction" {
+			// The drivers swallow abort errors: an error here is another
+			// (WithTransaction's callback), not the abort's (MG-D2, MG4).
+			err = nil
+		}
 		it.endSpan(c, err, now)
 		return
 	}
-	if it.created == 0 && needed && err != nil && classify(err) != outcomeSuccess {
+	// A call that sent no command gets a span only for a failure: a deadline
+	// or a checkout error, not the caller's cancellation (design MG-D3 note
+	// of 2026-12-10).
+	if it.created == 0 && needed && classify(err) == outcomeFailure {
 		if ctx == nil {
 			ctx = context.Background()
 		}

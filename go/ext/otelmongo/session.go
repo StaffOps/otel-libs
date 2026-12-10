@@ -70,6 +70,15 @@ func (s *Session) WithTransaction(ctx context.Context, fn func(ctx context.Conte
 	ctx, span := s.client.t.tracer.Start(ctx, "transaction", trace.WithSpanKind(trace.SpanKindInternal), trace.WithTimestamp(start))
 	it := s.client.t.newIteration(iterTxn, opSpec{db: "admin"}, nil)
 	it.backdate = false
+	defer func() {
+		// A panic (the callback's or the driver's) still ends the spans.
+		if p := recover(); p != nil {
+			it.finish(ctx, driverPanic{value: p}, false, "commitTransaction")
+			span.SetStatus(codes.Error, "")
+			span.End()
+			panic(p)
+		}
+	}()
 	res, err := s.s.WithTransaction(withState(ctx, it), func(sctx context.Context) (any, error) {
 		return fn(context.WithValue(sctx, sessionKey{}, s))
 	}, opts...)
@@ -91,6 +100,7 @@ func (s *Session) StartTransaction(opts ...options.Lister[options.TransactionOpt
 // errors and returns nil).
 func (s *Session) AbortTransaction(ctx context.Context) error {
 	it := s.client.t.newIteration(iterTxn, opSpec{db: "admin"}, nil)
+	defer it.finishOnPanic(ctx, "abortTransaction")
 	err := s.s.AbortTransaction(withState(ctx, it))
 	it.finish(ctx, err, true, "abortTransaction")
 	return err
@@ -100,6 +110,7 @@ func (s *Session) AbortTransaction(ctx context.Context) error {
 // command: one span, retries included (an attempt event each).
 func (s *Session) CommitTransaction(ctx context.Context) error {
 	it := s.client.t.newIteration(iterTxn, opSpec{db: "admin"}, nil)
+	defer it.finishOnPanic(ctx, "commitTransaction")
 	err := s.s.CommitTransaction(withState(ctx, it))
 	it.finish(ctx, err, true, "commitTransaction")
 	return err

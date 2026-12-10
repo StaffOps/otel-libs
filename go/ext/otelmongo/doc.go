@@ -16,7 +16,9 @@
 // of every span and point, and Options: WithClientOptions (driver client
 // options; a command monitor among them still receives every event),
 // WithTracerProvider, WithMeterProvider, WithoutMetricTarget. An empty or
-// unreadable connection string is an error before the driver is called. The
+// unreadable connection string is an error before the driver is called. A
+// second ApplyURI passed through WithClientOptions changes where the driver
+// connects, not the address the telemetry reports. The
 // types Client, Database, Collection, IndexView, SearchIndexView, Cursor,
 // ChangeStream and Session have the driver types' methods (a test compares
 // the method sets with every driver bump); Unwrap returns the driver value,
@@ -65,7 +67,9 @@
 // to one ERROR log record in the span's context, sampled or not, through the
 // helper's log channel, with db.system.name and the codes; a sensitive command
 // (createUser, saslStart, ...) records no text. Unsampled calls keep their
-// record, whose trace_id points at a trace the backend does not store.
+// record, whose trace_id points at a trace the backend does not store. A
+// driver call that panics ends its span ERROR (the record names the panic's
+// type only) and records the point; the panic goes on to the caller.
 //
 // Metric: db.client.operation.duration (s, semconv buckets) once per call,
 // equal to the span's duration, recorded in the span's context (its exemplar

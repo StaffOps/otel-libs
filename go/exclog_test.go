@@ -83,6 +83,9 @@ func TestIsHelperFrameExclog(t *testing.T) {
 	if !isHelperFrame(helperFramePrefix + "emitInstrumentationException(...)") {
 		t.Error("the hook is not a helper frame")
 	}
+	if !isHelperFrame(helperFramePrefix + "emitScopedInstrumentationException(...)") {
+		t.Error("the scoped hook is not a helper frame")
+	}
 	if isHelperFrame("github.com/XSAM/otelsql.recordSpanError(...)") {
 		t.Error("an instrumentation frame is a helper frame")
 	}

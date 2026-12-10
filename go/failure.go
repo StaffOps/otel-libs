@@ -271,12 +271,15 @@ var helperFrames = map[string]bool{
 	"runtime/debug.Stack":                   true,
 	helperFramePrefix + "failureStack":      true,
 	helperFramePrefix + "emitFailureRecord": true,
-	helperFramePrefix + "applyFailure":      true,
-	helperFramePrefix + "failSpan":          true,
-	helperFramePrefix + "RecordFailure":     true,
-	helperFramePrefix + "WithSpan":          true,
+	// The scoped variant both paths go through (MT4, owner ruling Q14).
+	helperFramePrefix + "emitFailureRecordIn": true,
+	helperFramePrefix + "applyFailure":        true,
+	helperFramePrefix + "failSpan":            true,
+	helperFramePrefix + "RecordFailure":       true,
+	helperFramePrefix + "WithSpan":            true,
 	// The instrumentation path (exclog.go): the hook and the span wrapper.
-	helperFramePrefix + "emitInstrumentationException": true,
+	helperFramePrefix + "emitInstrumentationException":       true,
+	helperFramePrefix + "emitScopedInstrumentationException": true,
 	// A panicking HTTP handler (httppanic.go).
 	helperFramePrefix + "recordHandlerPanic": true,
 }

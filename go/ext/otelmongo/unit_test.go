@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -108,6 +111,31 @@ func TestConnectErrors(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Errorf("no command was sent, the user's monitor saw %d", calls)
+	}
+}
+
+// Review finding (2026-12-10): the helper's monitor option sets Monitor only,
+// so an application's SetHTTPClient survives the merge, and its monitor is
+// chained behind the helper's.
+func TestClientOptionsKeepHTTPClientAndChainMonitor(t *testing.T) {
+	custom := &http.Client{}
+	calls := 0
+	user := &event.CommandMonitor{Started: func(context.Context, *event.CommandStartedEvent) { calls++ }}
+	cfg := newConfig([]Option{WithClientOptions(options.Client().SetHTTPClient(custom).SetMonitor(user))})
+	merged := options.MergeClientOptions(clientOptions("mongodb://db.example.com", cfg)...)
+	if merged.HTTPClient != custom {
+		t.Error("the application's HTTPClient was replaced")
+	}
+	if merged.Monitor == nil || merged.Monitor == user {
+		t.Fatal("the helper's monitor is not the client's")
+	}
+	merged.Monitor.Started(context.Background(), &event.CommandStartedEvent{CommandName: "ping"})
+	if calls != 1 {
+		t.Errorf("the application's monitor saw %d events, want 1", calls)
+	}
+	plain := options.MergeClientOptions(clientOptions("mongodb://db.example.com", newConfig(nil))...)
+	if plain.HTTPClient == nil || plain.Monitor == nil {
+		t.Error("without application options: the default HTTPClient and the helper's monitor")
 	}
 }
 
@@ -418,7 +446,8 @@ func TestFailureSpanRecordAndMetric(t *testing.T) {
 		got["server.address"] != "h" || got["db.system"] != "" || got["network.peer.address"] != "" {
 		t.Errorf("point attributes = %v", got)
 	}
-	if ex := pts[0].Exemplars; len(ex) != 1 || !bytes.Equal(ex[0].SpanID, sc.SpanID()[:]) {
+	sid := sc.SpanID() // an array: slice an addressable copy
+	if ex := pts[0].Exemplars; len(ex) != 1 || !bytes.Equal(ex[0].SpanID, sid[:]) {
 		t.Errorf("exemplar = %+v, want the operation span %s", ex, sc.SpanID())
 	}
 }
@@ -695,7 +724,7 @@ func TestCursorIterationRetryAllAndFallback(t *testing.T) {
 	for _, x := range []struct {
 		err    error
 		needed bool
-	}{{nil, true}, {errors.New("x"), false}, {mongo.ErrNoDocuments, true}} {
+	}{{nil, true}, {errors.New("x"), false}, {mongo.ErrNoDocuments, true}, {fmt.Errorf("next: %w", context.Canceled), true}} {
 		var noCtx context.Context
 		tel.newIteration(iterCursor, opSpec{db: "d", coll: "c"}, nil).finish(noCtx, x.err, x.needed, "getMore")
 	}
@@ -790,3 +819,128 @@ func TestWarnContainedOnce(t *testing.T) {
 		t.Errorf("diagnostics = %q", buf.String())
 	}
 }
+
+// Review finding (2026-12-10): an abort that fails inside WithTransaction is
+// ended by finish with the callback's error; it must stay Unset, no record.
+func TestAbortSpanIgnoresTheCallbackError(t *testing.T) {
+	p := newTestProviders(t, sdktrace.AlwaysSample())
+	tel := p.telemetry(serverEndpoint{address: "h"})
+	m := newMonitor(nil)
+	ctx := context.Background()
+	recs := captureRecords(t, func() {
+		it := tel.newIteration(iterTxn, opSpec{db: "admin"}, nil)
+		it.backdate = false
+		ictx := withState(ctx, it)
+		m.Started(ictx, startedEvt("abortTransaction", nil, "h:27017[-1]"))
+		m.Failed(ictx, failedEvt("abortTransaction", mongo.CommandError{Code: 91}, "h:27017[-1]"))
+		it.finish(ctx, errors.New("application error"), false, "commitTransaction")
+	})
+	spans := p.exp.GetSpans()
+	if len(spans) != 1 || spans[0].Name != "abortTransaction admin" || spans[0].Status.Code != codes.Unset {
+		t.Fatalf("spans = %+v", spans)
+	}
+	if len(recs) != 0 {
+		t.Errorf("records = %v, want none", recs)
+	}
+}
+
+// Design MG-D3: a getMore after a failed one is a retry only on the same
+// cursor; on another cursor the failed span ends with its error.
+func TestGetMoreRetryNeedsTheSameCursor(t *testing.T) {
+	p := newTestProviders(t, sdktrace.AlwaysSample())
+	tel := p.telemetry(serverEndpoint{address: "h"})
+	m := newMonitor(nil)
+	ctx := context.Background()
+	it := tel.newIteration(iterStream, opSpec{db: "d", coll: "c"}, nil)
+	ictx := withState(ctx, it)
+	gm := func(id int64) bson.D { return bson.D{{Key: "getMore", Value: id}, {Key: "collection", Value: "c"}} }
+	m.Started(ictx, startedEvt("getMore", gm(5), "h:27017[-1]"))
+	m.Failed(ictx, failedEvt("getMore", mongo.CommandError{Code: 6}, "h:27017[-1]"))
+	m.Started(ictx, startedEvt("getMore", gm(5), "h:27017[-1]")) // retry
+	m.Failed(ictx, failedEvt("getMore", mongo.CommandError{Code: 43}, "h:27017[-1]"))
+	m.Started(ictx, startedEvt("getMore", gm(6), "h:27017[-1]")) // another cursor
+	m.Succeeded(ictx, succeededEvt("getMore", nil))
+	it.finish(ctx, nil, true, "getMore")
+	spans := spanByIndex(t, p)
+	if len(spans) != 2 || len(spans[0].Events) < 1 || spans[0].Status.Code != codes.Error || attrsOf(spans[0])["error.type"] != "43" ||
+		spans[1].Status.Code != codes.Unset || attrsOf(spans[1])["db.mongodb.cursor_id"] != int64(6) {
+		t.Fatalf("spans = %+v", spans)
+	}
+}
+
+// Review finding (2026-12-10): a driver panic ends the span (ERROR, a record
+// naming the type only) and records the point, then reaches the caller.
+func TestDriverPanicEndsTheSpan(t *testing.T) {
+	p := newTestProviders(t, sdktrace.AlwaysSample())
+	tel := p.telemetry(serverEndpoint{address: "h"})
+	recs := captureRecords(t, func() {
+		for _, call := range []func(){
+			func() {
+				_, _ = run(tel, context.Background(), opSpec{name: "find", db: "d", coll: "c"}, func(context.Context) (int, error) {
+					panic("boom")
+				})
+			},
+			func() {
+				it := tel.newIteration(iterCursor, opSpec{db: "d", coll: "c"}, nil)
+				defer it.finishOnPanic(context.Background(), "getMore")
+				panic(errors.New("cursor"))
+			},
+		} {
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Error("the panic did not reach the caller")
+					}
+				}()
+				call()
+			}()
+		}
+	})
+	spans := spanByIndex(t, p)
+	if len(spans) != 2 || spans[0].Status.Code != codes.Error || spans[1].Name != "getMore c" || spans[1].Status.Code != codes.Error {
+		t.Fatalf("spans = %+v", spans)
+	}
+	if len(recs) != 2 || strings.Contains(fmt.Sprint(recs[0]["msg"]), "boom") {
+		t.Errorf("records = %v (want two, the type only)", recs)
+	}
+	if n := len(p.points(t)); n == 0 {
+		t.Error("no metric point for the panicking call")
+	}
+}
+
+// The instrument-error branch of newTelemetry: one diagnostics line, no point,
+// spans still work.
+func TestDurationInstrumentError(t *testing.T) {
+	var buf bytes.Buffer
+	prev := diagLogger
+	diagLogger = slog.New(slog.NewTextHandler(&buf, nil))
+	t.Cleanup(func() { diagLogger = prev })
+	p := newTestProviders(t, sdktrace.AlwaysSample())
+	tel := newTelemetry(serverEndpoint{address: "h"}, newConfig([]Option{WithTracerProvider(p.tp), WithMeterProvider(failingMeterProvider{})}))
+	_, op := tel.startOp(context.Background(), opSpec{name: "find", db: "d", coll: "c"})
+	op.end(nil)
+	if !strings.Contains(buf.String(), operationDurationName) || len(p.exp.GetSpans()) != 1 {
+		t.Errorf("diagnostics %q, spans %d", buf.String(), len(p.exp.GetSpans()))
+	}
+}
+
+type failingMeterProvider struct{ noop.MeterProvider }
+
+func (failingMeterProvider) Meter(string, ...metric.MeterOption) metric.Meter { return failingMeter{} }
+
+type failingMeter struct{ noop.Meter }
+
+func (failingMeter) Float64Histogram(string, ...metric.Float64HistogramOption) (metric.Float64Histogram, error) {
+	return nil, errors.New("instrument refused")
+}
+
+// marshalCommand contains a panicking MarshalBSON: the runCommand placeholder.
+func TestCommandSpecContainsAMarshalPanic(t *testing.T) {
+	if got := commandSpec("d", panicDoc{}); got.name != "runCommand" || !got.fromCommand {
+		t.Errorf("commandSpec = %+v", got)
+	}
+}
+
+type panicDoc struct{}
+
+func (panicDoc) MarshalBSON() ([]byte, error) { panic("marshal") }
