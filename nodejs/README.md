@@ -386,6 +386,43 @@ hands the span no error object), a sampling-independent `error.type` and the
 grpc CLIENT) write none. A handler inside `withSpan` gives two records, one
 per span ([HOW-TO §2](HOW-TO.md#errors-on-http-express-and-grpc-spans-task-a37)).
 
+## Disabled tracers (`disabledTracers`)
+
+For a library that traces through the global provider with no switch of its
+own, such as a Kiota client (specs/scope-filter, task SFT6):
+
+```js
+setup({ disabledTracers: ['@microsoft/kiota-*'] });
+```
+
+A tracer whose name matches a pattern records and exports nothing; its spans
+carry the parent's span context, so spans started under them, an injected
+`traceparent` and log records keep the original parent and the trace tree has
+no hole. Same glob as `disabledMetrics`, on the tracer name, case-sensitive;
+code only, no environment variable; traces only. With at least one usable
+pattern and traces on, `setup()` writes `otelhelper: disabled tracers: "<pattern>", ...`
+(INFO) on each successful setup. Recipe, rules and the failure records:
+[HOW-TO, Kiota](HOW-TO.md#generated-clients-that-trace-on-their-own-kiota-disabledtracers).
+
+Limits:
+
+- `StaffOps.OtelHelper.*` scopes are never disabled (warned); the core's
+  upstream scopes (`@opentelemetry/instrumentation-http`, `-undici`, `-express`,
+  `-grpc`) and the default `otel-helper` scope are not protected.
+- No effect while the global TracerProvider is not the helper's (a foreign one
+  kept without `replaceGlobals`; warned).
+- A pattern on an opt-in package's former upstream scope name
+  (`@opentelemetry/instrumentation-pg`, `-mysql2`, `-redis`, `-ioredis`,
+  `-aws-sdk`) has no effect on that package (its spans carry
+  `StaffOps.OtelHelper.<Package>`).
+- Unlike Python, a setup after `shutdown()` applies its own list, to tracers
+  obtained earlier too.
+- With `@opentelemetry/instrumentation-http` (or `-grpc`) listed, health
+  requests no longer drop the spans started under them: the health filter
+  drops the server span, so with it gone the spans started under it (the
+  handler's own and a framework instrumentation's, such as express) are roots
+  (or children of the inbound parent) and are recorded.
+
 ## API stability (0.x)
 
 Before 1.0 a minor release (`0.3` → `0.4`) may break the API; a patch

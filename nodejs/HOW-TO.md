@@ -186,6 +186,94 @@ header automatically.
 const res = await fetch(`${API_URL}/notify`, { method: 'POST', body, headers: { 'content-type': 'application/json' } });
 ```
 
+### Generated clients that trace on their own (Kiota): `disabledTracers`
+
+Kiota's TypeScript runtime (`@microsoft/kiota-*`) starts a span through the
+global provider for each request, middleware handler and (de)serialization
+step, and makes each one the active span, with no switch to turn them off.
+Under them the helper's `fetch` CLIENT span is a child of a Kiota span. Disable
+the Kiota tracers instead of dropping their spans at the Collector, which would
+leave the client span pointing at a parent that was never exported:
+
+```js
+// telemetry.mjs, preloaded with: node --import ./telemetry.mjs app.mjs
+import '@staffops/otel-helper/hooks';
+import { setup } from '@staffops/otel-helper';
+
+setup({
+  serviceName: 'orders-api',
+  // @microsoft/kiota-http-fetchlibrary, @microsoft/kiota-abstractions, @microsoft/kiota-authentication-azure
+  disabledTracers: ['@microsoft/kiota-*'],
+});
+```
+
+The client code does not change (Kiota's default HTTP client calls the
+global `fetch`, which the helper instruments):
+
+```js
+import { FetchRequestAdapter } from '@microsoft/kiota-http-fetchlibrary';
+
+const adapter = new FetchRequestAdapter(authProvider);
+const client = createOrdersClient(adapter); // your generated client
+await client.orders.post(order);
+```
+
+The `fetch` span `POST` is then a child of your own span (or of the remote
+parent, or a root), and the server span a child of the client span through
+`traceparent`. `setup()` writes `otelhelper: disabled tracers: "@microsoft/kiota-*"`
+once. The tracer names were read from the `1.0.0-preview.114` packages:
+`@microsoft/kiota-http-fetchlibrary` (`observabilityOptions.js`),
+`@microsoft/kiota-abstractions` (`requestInformation.js`, the serialization span
+of a request body) and `@microsoft/kiota-authentication-azure`; they create no
+meter and no OpenTelemetry logger. List the names one by one if you want to
+keep one of them. Kiota's packages depend on `@opentelemetry/api ^1.10.0`: they
+must resolve to an API copy that reads the helper's globals (one copy of
+`@opentelemetry/api` in the app is the safe layout).
+
+What a disabled tracer does:
+
+- It records and exports nothing. `startSpan` returns a new non-recording span
+  with the parent's span context (the context passed in, else the active one;
+  an empty one with `root: true` or no parent); `startActiveSpan` makes it
+  active. A span started under it gets the original parent, a `traceparent`
+  injected under it carries the parent's span id and trace flags, and log
+  records carry the parent's ids. Calls on it (`end`, attributes, status, `recordException`)
+  change nothing, the parent included.
+- Matching is the `disabledMetrics` glob on the tracer (scope) name: `*` any
+  run of characters (`/` included), `?` one character, everything else literal,
+  anchored, case-sensitive. Version and schema URL do not count. Items are
+  trimmed, blank items ignored. There is no environment variable.
+- Tracers obtained before `setup()` follow the list, and a setup after
+  `shutdown()` applies its own list to them (Python keeps the first setup's).
+- `StaffOps.OtelHelper.*` names (the opt-in packages' scopes) are never
+  disabled: a pattern that can match one (`*`, `StaffOps.*`) is warned
+  (`helper scope stays enabled`), and a pattern made only of `*` gets a second
+  warning (`disables every tracer`). A pattern on an opt-in package's former
+  upstream scope name (`@opentelemetry/instrumentation-pg`, `-mysql2`, `-redis`,
+  `-ioredis`, `-aws-sdk`) has no effect on that package's spans; it still
+  disables an application's own use of that instrumentation.
+- The core's own instrumentation scopes are not protected: listing
+  `@opentelemetry/instrumentation-undici` (or `-http`, `-express`, `-grpc`)
+  disables those spans. A server failure of a listed HTTP, express or gRPC scope
+  still writes its one ERROR record (the span is gone, the record is the only
+  trace of the failure), in the disabled span's context: the parent's ids (the
+  HTTP server span when only express is listed, the inbound remote parent when
+  http or gRPC is listed). A client failure writes none, with or without the
+  option.
+- With the http (or gRPC) server scope listed, health requests no longer drop
+  the spans started under them: the health filter drops the server span, and
+  with that span gone the spans started under it (your handler's and a
+  framework instrumentation's, such as express) are roots (or children of the
+  inbound parent) and are recorded. List the server scope only if no span is
+  started under your health requests.
+- `withSpan(name, fn, { tracer })` and `recordFailure(err, span)` with a span of
+  a disabled tracer still write their one record, with the parent's ids, and
+  leave the parent span unmarked.
+- Traces only: meters and loggers of a listed name are unaffected. With traces
+  off (`disabledSignals: ['traces']`) or `OTEL_SDK_DISABLED=true` the option is
+  validated and silent. With a foreign global TracerProvider (no
+  `replaceGlobals`) it has no effect, and `setup()` says so.
+
 ### URLs: what is redacted
 
 Client spans write `url.full`, server spans `url.path` and `url.query`:
@@ -1280,6 +1368,7 @@ throws a `TypeError` naming the option, before anything is installed.
 | `disabledSignals` | `('traces' \| 'metrics' \| 'logs')[]` | `OTEL_HELPER_DISABLED_SIGNALS` (deprecated; prefer `OTEL_<SIGNAL>_EXPORTER=none`). `'traces'` installs a no-op tracer, unless a foreign TracerProvider is kept (`inactiveSignals` lists `traces`): roots carry no trace context, an inbound one passes on unchanged, and the app's own `spanProcessors` receive no spans; `OTEL_TRACES_EXPORTER=none` keeps an SDK provider that samples and propagates roots |
 | `sampleRatio` | number in [0, 1] | `OTEL_TRACES_SAMPLER=parentbased_traceidratio` + `_ARG` |
 | `healthPaths` | `string[]` | — |
+| `disabledTracers` | `string[]` of tracer-name globs | — (code only; [Kiota](#generated-clients-that-trace-on-their-own-kiota-disabledtracers)) |
 | `debug` | boolean | `OTEL_HELPER_DEBUG_LEVEL` |
 | `minimumLogLevel` | `'debug'` \| `'info'` \| `'warn'` \| `'error'` | — |
 | `installDiagLogger` | boolean (default `true`) | — (`OTEL_LOG_LEVEL` sets its level) |

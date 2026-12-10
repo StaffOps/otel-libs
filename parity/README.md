@@ -86,7 +86,9 @@ replaces it, the Go cases stay `xfail:SFT4`, and only the `PARITY_RELEASE` gate
 cases pass; the adapter's pending-error path is removed. *Updated 2026-12-10
 (SFT5):* Python's `TelemetryOptions.disabled_tracers` exists; the adapter forwards
 the key, its pending-error path (`PendingCodeKey`) is removed and the Python cases
-pass. The `off_*`
+pass. *Updated 2026-12-10 (SFT6):* Node.js `setup({ disabledTracers })` exists; the
+adapter already passed the key, the helper no longer rejects it, and the 20 Node.js
+cases with the key pass (seams unchanged). The `off_*`
 twins carry no code key and pass in every language. A malformed value is still an
 adapter error, and so is a .NET `DisabledTracers` member that is not a writable
 `List<string>` (checked at map time).

@@ -2,7 +2,7 @@
 // round, 2026-11-03). Compiled by `npm run typecheck`, never run: a wrong
 // return type fails the build.
 import { startRootSpan } from '../../src/index';
-import type { RootSpanResult } from '../../src/index';
+import type { RootSpanResult, SetupOptions } from '../../src/index';
 
 type IsAny<T> = 0 extends 1 & T ? true : false;
 type Equal<A, B> = IsAny<A> extends true ? IsAny<B> : IsAny<B> extends true ? false
@@ -69,3 +69,8 @@ export function withSpanRejected(): void {
   // @ts-expect-error root must be a boolean
   void withSpan('x', () => 1, { root: 'yes' });
 }
+
+// setup option `disabledTracers` (specs/scope-filter SF1, task SFT6): a readonly list of strings.
+export const kiotaOptions: SetupOptions = { disabledTracers: ['@microsoft/kiota-*'] as const };
+// @ts-expect-error disabledTracers holds strings
+export const badTracers: SetupOptions = { disabledTracers: [1] };

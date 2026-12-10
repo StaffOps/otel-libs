@@ -103,8 +103,8 @@ const CODE_KEYS = {
   disabled_signals: 'disabledSignals',
   prometheus_metrics_port: 'prometheusMetricsPort', // A29 fix round (obs L7)
   http_opt_in_metrics: 'httpOptInMetrics', // A30
-  // scope-filter SFT3 (2026-12-10): passed to setup() as is; until task SFT6 adds the option the helper
-  // rejects the unknown key, a setup error, so a case with it is a behavior mismatch (xfail:SFT6).
+  // scope-filter SFT3 (2026-12-10): passed to setup() as is. Updated 2026-12-10 (SFT6): the helper has the
+  // option `disabledTracers` now, so the cases pass; before, it rejected the unknown key (xfail:SFT6).
   disabled_tracers: 'disabledTracers',
 };
 

@@ -52,6 +52,7 @@ import {
   type TracerProvider,
   type UpDownCounter,
 } from '@opentelemetry/api';
+import { DISABLED_TRACER } from './scope-filter';
 
 const NOOP_METER: Meter = createNoopMeter();
 const NOOP_LOGGER: Logger = createNoopLogger();
@@ -111,17 +112,53 @@ export const NOOP_TRACER: Tracer = Object.freeze({
   },
 });
 
+/**
+ * Which tracer names the active setup disables (specs/scope-filter, design
+ * SF-D6.c); `disabled` must not throw. A duck type, so a matcher built by
+ * another copy of this helper version works too.
+ */
+export interface TracerFilter {
+  disabled(name: unknown): boolean;
+}
+
+/**
+ * The forwarder's state, replaced as a whole on every change: the derived
+ * tracers are keyed on it (by identity), so a re-setup with another list and
+ * the same delegate still re-derives them (design SF-D6.c).
+ */
+export interface TraceState {
+  readonly delegate: TracerProvider | undefined;
+  readonly matcher: TracerFilter | undefined;
+}
+
+const NO_TRACE_STATE: TraceState = Object.freeze({ delegate: undefined, matcher: undefined });
+
 /** The helper's global TracerProvider: forwards to the active setup's SDK provider. */
 export class ForwardingTracerProvider implements TracerProvider {
-  private delegate: TracerProvider | undefined;
+  private state: TraceState = NO_TRACE_STATE;
   private readonly tracers = new Map<string, ForwardingTracer>();
 
   getDelegate(): TracerProvider | undefined {
-    return this.delegate;
+    return this.state.delegate;
   }
 
   setDelegate(next: TracerProvider | undefined): void {
-    this.delegate = next;
+    this.state = Object.freeze({ delegate: next, matcher: this.state.matcher });
+  }
+
+  /** The disabled-tracer matcher of the active setup (`undefined`: none). */
+  getMatcher(): TracerFilter | undefined {
+    return this.state.matcher;
+  }
+
+  /** Replaces the matcher; tracers obtained earlier follow it from their next span. */
+  setMatcher(next: TracerFilter | undefined): void {
+    this.state = Object.freeze({ delegate: this.state.delegate, matcher: next });
+  }
+
+  /** @internal The current state object (the derived tracers' key). */
+  traceState(): TraceState {
+    return this.state;
   }
 
   /** One tracer per (name, version, schema URL), as the SDK caches them. */
@@ -137,12 +174,12 @@ export class ForwardingTracerProvider implements TracerProvider {
 
   /** Flushes the current delegate; resolves at once without one. */
   forceFlush(): Promise<void> {
-    return flushOf(this.delegate);
+    return flushOf(this.state.delegate);
   }
 }
 
 class ForwardingTracer implements Tracer {
-  private readonly tracer = new Derived<TracerProvider | undefined, Tracer>();
+  private readonly tracer = new Derived<TraceState, Tracer>();
 
   constructor(
     private readonly owner: ForwardingTracerProvider,
@@ -151,8 +188,13 @@ class ForwardingTracer implements Tracer {
     private readonly options: TracerOptions | undefined,
   ) {}
 
+  /** Without a delegate the no-op tracer; for a disabled name the disabled one (SF3); else the delegate's. */
   private current(): Tracer {
-    return this.tracer.get(this.owner.getDelegate(), (p) => (p === undefined ? NOOP_TRACER : p.getTracer(this.name, this.version, this.options)));
+    return this.tracer.get(this.owner.traceState(), ({ delegate, matcher }) => {
+      if (delegate === undefined) return NOOP_TRACER;
+      if (matcher?.disabled(this.name) === true) return DISABLED_TRACER;
+      return delegate.getTracer(this.name, this.version, this.options);
+    });
   }
 
   startSpan(name: string, options?: SpanOptions, context?: Context): Span {

@@ -551,6 +551,53 @@ a new list and the same delegate object would keep the old decision);
 returning a `{delegate, matcher}` pair from `getDelegate()` (r2 reading;
 breaks `releaseDelegate`'s identity check).
 
+> *Clarified and corrected 2026-12-10 (SFT6, implementing this decision):*
+> 1. *Clarified:* the matcher, the glob intersection, the INFO line and the warnings live in
+>    `nodejs/packages/otel-helper/src/internal/scope-filter.ts`; the forwarder keeps one frozen `TraceState`
+>    `{delegate, matcher}` replaced by `setDelegate` / `setMatcher` (`forwarding.ts:129-161`), and
+>    `ForwardingTracer.current()` derives its tracer from that object (`forwarding.ts:193-197`), so a new
+>    matcher with the same delegate re-derives. `setup.ts` `forwardMatcher` (`:696`) restores the previous
+>    matcher on a failed setup, next to `forwardTo`'s delegate undo. *Corrected 2026-12-10:* the reset path does **not**
+>    clear the matcher: it clears the delegate and discards the forwarders (`setup.ts:1388`), so tracers
+>    obtained before a reset are no-ops whatever matcher they keep; a matcher clear there was unobservable
+>    (mutation run M5 survived) and was dropped.
+> 2. *Departure (no `WeakSet` marker), applying the owner principle of 2026-12-10 (SF-D12 notes):* Node's A37
+>    client rule writes no record: undici's role is `never` (`exception-detail.ts:56`) and an http / grpc
+>    CLIENT span that does not record is left alone (`ownSpan(span, false)` returns `undefined`,
+>    `spans.ts:72-74`). The server rule already writes its record for a span that does not record, in that
+>    span's context (`exception-detail.ts:138`, the unsampled-server path): under a disabled server scope that
+>    is the disabled span's context, the inbound parent's ids. A marker that the wrappers skip would remove
+>    exactly the server record the owner keeps, and would change nothing for client spans, so it is not built.
+>    One record per failed call, in both runs: express, http and gRPC server tests in
+>    `test/scope-filter.test.cjs`. Consequence for the SFT6 checklist: "`@opentelemetry/instrumentation-undici`
+>    listed writes no A37 record (off twin writes one)" cannot hold as written (undici writes none in either
+>    run, as Python's httpx); the test asserts that, plus the server-record tests.
+> 3. *Clarified:* the disabled tracer is its own `DISABLED_TRACER` (`scope-filter.ts:169`), not `NOOP_TRACER`:
+>    it reads `root` truthily, as the SDK tracer and the API's `NoopTracer` do (`NOOP_TRACER` needs
+>    `root === true`, `forwarding.ts:101`), and takes the API's `startActiveSpan` argument forms. It returns a
+>    new span object every time, never the parent span.
+> 4. *Clarified:* `undefined` or `null` tracer names match as `""` (Python's L2 review fix); other non-strings
+>    never match. The matcher reuses `globMatch` of `disabledMetrics` (`metrics-endpoint.ts:197`: code
+>    points, one backtrack point, at most `|pattern| × |name|` steps); the decision is computed once per
+>    forwarding tracer and state object, and the forwarder's tracer cache is keyed by scope as before.
+> 5. *Clarified, re-setup:* a setup after `shutdown()` installs its own list, and tracers obtained earlier
+>    follow it; the INFO line and warnings are written after the last install step (`setup.ts:1061-1065`),
+>    once per successful setup, so a failed setup reports no list. Python applies only the first setup's list
+>    (traces stay off after a re-setup, SF-D6.b); Go's tracers obtained before the first `Setup` keep the first
+>    provider (Known limitations).
+> 6. *Clarified:* with a foreign global TracerProvider the setup writes `disabledTracers has no effect: the
+>    global TracerProvider is not the helper's` (with a `replaceGlobals` hint unless it was set) and no INFO
+>    line; into another API version's registry, or in an inactive copy, only the existing warnings.
+> 7. *Checked (task item "Kiota preview.114 creates no meter or OTel logger"):* the eight
+>    `@microsoft/kiota-*@1.0.0-preview.114` tarballs from npm (abstractions, http-fetchlibrary, the four
+>    serialization packages, bundle, authentication-azure; sha256 of abstractions `18ea310e5914c27e…`,
+>    http-fetchlibrary `252005d329983fd9…`) import only `trace` (12 files) and `SpanStatusCode, trace` (1 file)
+>    from `@opentelemetry/api`; no `getMeter`, `metrics`, `getLogger` or logs API anywhere in `dist/es`. Tracer
+>    names: `@microsoft/kiota-abstractions` (`requestInformation.js:296`), `@microsoft/kiota-http-fetchlibrary`
+>    (`observabilityOptions.js:16`), and a third the requirements table does not list,
+>    `@microsoft/kiota-authentication-azure` (its `observabilityOptions.js:9`); the serialization packages import
+>    no OpenTelemetry package. Each depends on `@opentelemetry/api ^1.10.0`.
+
 ### SF-D6.d — .NET: never subscribe the matching sources
 
 **Choice.** Matching is case-insensitive (SF-D4). The option removes matching
@@ -935,6 +982,20 @@ still do. Per language:
 > *Python, owner ruling 2026-12-10 (SFT5 review):* the equivalent path is the A37 server record (FastAPI /
 > ASGI, gRPC); the whole SERVER failure record (an escaping exception, a 500 with a recorded exception, a gRPC
 > server-error code) is kept under a disabled server scope (SF-D6.b note of 2026-12-10, item 3).
+>
+> *Node.js, applying the same principle 2026-12-10 (SFT6):* Node's server-record paths are the A37 server rule
+> on instrumentation-http and instrumentation-grpc SERVER spans and on every instrumentation-express span, and
+> the A68 handler-throws path on gRPC and `node:http`. Each already writes its record for a span that does not
+> record (the unsampled path), so a disabled server scope keeps one record per failed call, in the disabled
+> span's context; no marker is built (SF-D6.c note of 2026-12-10, item 2). The client rule writes none either way.
+>
+> *Limitation recorded 2026-12-10 (SFT6 review, L1), health paths:* the health filter drops the server span of a
+> health request (Node.js `HealthCheckSampler`), and a span started under a dropped span is dropped with it
+> (parent-based sampling). With the http or gRPC server scope listed there is no server span: a span the handler
+> starts becomes a root, or a child of the inbound parent, and is recorded (Node.js test
+> `scope-filter.test.cjs`, "health paths"). Documented in the Node.js README and HOW-TO. Go has the same pattern
+> with otelhttp's scope listed (`NewHTTPHandler`'s server span is the one the health rule drops); SFT8 must
+> check Go and .NET.
 
 **Justification.** An instrumentation record exists to carry detail its span
 keeps out (ADR-014); with the span gone, the parent's own instrumentation

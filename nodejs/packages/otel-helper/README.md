@@ -74,6 +74,17 @@ and [HOW-TO §16](https://github.com/StaffOps/otel-libs/blob/main/nodejs/HOW-TO.
 Records on the stdout fallback carry `trace_id` and `span_id` when written in
 a span.
 
+A library that starts spans through the global provider with no switch of
+its own (a Kiota client) can be silenced by tracer name; its spans are not
+recorded and the spans under them keep the original parent, so the trace has
+no hole (code only, the `disabledMetrics` glob, traces only):
+
+```js
+setup({ serviceName: 'orders-api', disabledTracers: ['@microsoft/kiota-*'] });
+```
+
+Details: [HOW-TO, Kiota](https://github.com/StaffOps/otel-libs/blob/main/nodejs/HOW-TO.md#generated-clients-that-trace-on-their-own-kiota-disabledtracers).
+
 Opt-in packages: `@staffops/otel-helper-sql`, `-redis`, `-aws`
 (instrumentation) and `-pino`, `-winston` (log destinations).
 

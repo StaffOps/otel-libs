@@ -5013,6 +5013,27 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Changed
 
+- **Node.js: `setup({ disabledTracers })` (specs/scope-filter, A65, task
+  SFT6, 2026-12-10).**
+  - A list of tracer-name patterns (the `disabledMetrics` glob,
+    case-sensitive, code only). A tracer whose name matches records and
+    exports nothing; its spans carry the parent's span context, so spans
+    started under them, an injected `traceparent` and log records keep the
+    original parent. Kiota example: `disabledTracers: ['@microsoft/kiota-*']`.
+  - `StaffOps.OtelHelper.*` scopes are never disabled (warned). Traces only.
+    It has no effect while the global TracerProvider is not the helper's
+    (warned). One INFO line `disabled tracers: ...` per setup.
+  - Explicit failure APIs keep writing their record with the parent's ids. A
+    server failure under a listed HTTP, express or gRPC scope keeps its one
+    record (owner rulings 2026-12-10).
+  - Unlike Python, a setup after `shutdown()` applies its own list.
+  - Kiota for Node.js uses three tracer names: `@microsoft/kiota-abstractions`,
+    `@microsoft/kiota-http-fetchlibrary`, `@microsoft/kiota-authentication-azure`.
+  - Listing the http or gRPC server scope also stops health requests from
+    being filtered for spans started under them (they become roots).
+  - Migration: a pattern on an opt-in package's former upstream scope name
+    (`@opentelemetry/instrumentation-pg`, `-mysql2`, `-redis`, `-ioredis`,
+    `-aws-sdk`) has no effect on that package.
 - **Node.js: HTTP, gRPC and framework exception detail goes to a correlated
   log (task A37, ADR-014 decision 4; contract design D15, amendment
   2026-11-19).** `bindProviders` hands instrumentation-http, -undici,

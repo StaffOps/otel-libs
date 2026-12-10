@@ -11750,7 +11750,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -11802,7 +11802,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -11857,7 +11857,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -11909,7 +11909,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -11959,7 +11959,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -11986,7 +11986,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12013,7 +12013,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "skip:dotnet-case-insensitive",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12071,7 +12071,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12125,7 +12125,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12178,7 +12178,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12232,7 +12232,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12290,7 +12290,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12350,7 +12350,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12379,7 +12379,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12406,7 +12406,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12439,7 +12439,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12488,7 +12488,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12517,7 +12517,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12549,7 +12549,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     },
     {
@@ -12584,7 +12584,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "xfail:SFT7",
-        "nodejs": "xfail:SFT6"
+        "nodejs": "pass"
       }
     }
   ]

@@ -25,7 +25,7 @@ import { BatchSpanProcessor, ConsoleSpanExporter, TracerProvider, type SpanProce
 import { clearReportedOnce, redactErrorText, report, reportContained, reportOnce, truncateValue } from './diagnostics';
 import { captureHeaderValues, installDiagLogger, resetCapturedHeaderValues } from './diag-logger';
 import { logExporter, metricExporter, spanExporter, tlsMaterial, withMaskedEnv, type ExporterInput, type FileCache } from './exporters';
-import { createForwarders, type Forwarders } from './forwarding';
+import { createForwarders, type ForwardingTracerProvider, type Forwarders } from './forwarding';
 import { foreignRegistry, registeredGlobal, removeGlobal, type ApiGlobal } from './globals';
 import { entryIsEsm, hooksMode } from './hooks';
 import type { LogLevel } from './log-level';
@@ -35,6 +35,7 @@ import { closeListener, createPrometheusReader, dropPredicate, droppingExporter,
 import type { OtlpEndpoint } from './otlp';
 import type { Signal } from './otlp-settings';
 import { ATTR_SERVICE_NAME, TELEMETRY_SDK_KEYS, resolvePlan, validateOptions, type Plan, type Resolved, type SetupOptions } from './resolve';
+import { buildTracerMatcher, reportForeignTracerProvider, reportTracerPatterns, type TracerMatcher } from './scope-filter';
 import { SCHEMA_URL } from './semconv';
 import { getState, setDiagnosticSink, type HelperState } from './state';
 import { buildPropagator, buildSampler, DebugMarkerProcessor, GrpcServerStatusProcessor, HealthCheckSampler } from './tracing';
@@ -687,6 +688,19 @@ function forwardTo<P>(slot: DelegateSlot<P>, next: P | undefined, attempt: Attem
   });
 }
 
+/**
+ * Gives the forwarding TracerProvider the disabled-tracer matcher of this
+ * setup (specs/scope-filter, design SF-D6.c); the previous matcher comes back
+ * on failure, as the delegate does in {@link forwardTo}.
+ */
+function forwardMatcher(provider: ForwardingTracerProvider, next: TracerMatcher | undefined, attempt: Attempt): void {
+  const previous = provider.getMatcher();
+  provider.setMatcher(next);
+  attempt.undo.push(() => {
+    provider.setMatcher(previous);
+  });
+}
+
 /** Puts the DiagLogger registered before a failed setup back. */
 function restoreDiag(previous: unknown): void {
   if (registeredGlobal('diag') === previous) return;
@@ -959,6 +973,9 @@ function install(rt: Runtime, plan: Plan, options: SetupOptions, base: Resource,
   let ownsTracerProvider = false;
   let ownsMeterProvider = false;
   let ownsLoggerProvider = false;
+  // The disabled-tracer matcher (specs/scope-filter SF1): only while the helper's
+  // provider forwards traces; otherwise none, also clearing an earlier setup's.
+  let matcher: TracerMatcher | undefined;
   // OTEL_SDK_DISABLED=true: no provider is registered and the forwarders keep
   // no delegate, so every global stays a no-op; the context manager and the
   // propagators above still propagate context (spec JS1).
@@ -972,7 +989,10 @@ function install(rt: Runtime, plan: Plan, options: SetupOptions, base: Resource,
     // passes an inbound one on unchanged; Go installs a no-op provider, Python
     // leaves the API default (task A35; contract D1 row "Propagation with traces off").
     // OTEL_TRACES_EXPORTER=none keeps the SDK provider, which samples roots.
-    forwardTo(fw.tracerProvider, ownsTracerProvider && !plan.tracesDisabled ? built.tracerProvider : undefined, attempt);
+    const tracing = ownsTracerProvider && !plan.tracesDisabled;
+    forwardTo(fw.tracerProvider, tracing ? built.tracerProvider : undefined, attempt);
+    matcher = tracing ? buildTracerMatcher(options.disabledTracers) : undefined;
+    forwardMatcher(fw.tracerProvider, matcher, attempt);
     forwardTo(fw.meterProvider, ownsMeterProvider ? built.meterProvider : undefined, attempt);
     forwardTo(fw.loggerProvider, ownsLoggerProvider ? built.loggerProvider : undefined, attempt);
   }
@@ -1037,6 +1057,12 @@ function install(rt: Runtime, plan: Plan, options: SetupOptions, base: Resource,
     attempt.listener = startListener(port, metricsHandler(), plan.resolved.prometheusMetricsHost, portVariable);
   }
   step('listener');
+  // After every step (SF7, design SF-D9): a failed setup reports no list it never applied.
+  // Silent with traces or the SDK disabled (SF4) and into a foreign API registry (reported above).
+  if (foreignApi === undefined && built !== undefined && !plan.tracesDisabled) {
+    if (matcher !== undefined) reportTracerPatterns(matcher);
+    else if (!ownsTracerProvider && buildTracerMatcher(options.disabledTracers) !== undefined) reportForeignTracerProvider(attempt.replace);
+  }
   const inactiveSignals: Signal[] = [];
   if (foreignApi !== undefined) inactiveSignals.push(...ALL_SIGNALS);
   else if (built !== undefined) {

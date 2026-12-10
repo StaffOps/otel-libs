@@ -196,6 +196,20 @@ check them.
   signals) or the SDK is (`OTEL_SDK_DISABLED=true`) THEN the option SHALL be
   accepted and validated, and SHALL write no INFO line and no SF7 warning.
 
+> *Amended 2026-12-10 (r4.2, SFT6 review; owner rulings of 2026-12-10):* the third bullet's "no ADR-014
+> record for a span of a disabled tracer" does **not** cover the server failure record. A disabled server
+> scope keeps it, written once per failed call in the disabled span's context (the inbound parent's ids, invalid
+> without one), because with the span gone it is the only trace of the failure: Go, the handler-panic record of
+> `NewHTTPHandler` (design SF-D6.a note item 6); Python, the A37 SERVER record (FastAPI / ASGI, gRPC: an
+> escaping exception, a 500 with a recorded exception, a gRPC server-error code; SF-D6.b note item 3); Node.js,
+> the A37 server rule (instrumentation-http and -grpc SERVER spans, every instrumentation-express span) and the
+> A68 path (a gRPC handler or `node:http` listener that throws). The marker named for Node.js ("marking the
+> disabled span so the wrappers ... skip it") is not used: Node's A37 client rule already writes no record for a
+> span that does not record, and its server rule must keep writing one, so a marker the wrappers skip would only
+> remove the record the rulings keep (design SF-D6.c note of 2026-12-10, item 2). Context table, Node.js row: the
+> preview.114 tarballs carry a third tracer name, `@microsoft/kiota-authentication-azure` (design SF-D6.c note,
+> item 7).
+
 ### SF5 — Validation (contract R8: code values fail fast)
 
 - Go, Python and Node.js: a value that is not a list of strings SHALL fail

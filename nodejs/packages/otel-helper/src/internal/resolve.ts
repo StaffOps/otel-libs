@@ -24,6 +24,7 @@ import { checkCodeSignals, resolveSignals, type MetricExporterName, type SpanLog
 import { checkCodeDisabledMetrics, checkCodeMetricsPort, resolveDisabledMetrics, resolveMetricsHost, resolveMetricsPort } from './metrics-endpoint';
 import { defaultLogLevel, knownEnvironment, LOG_LEVELS, type LogLevel } from './log-level';
 import { parseResourceAttributes } from './resource-attributes';
+import { checkCodeDisabledTracers } from './scope-filter';
 import { checkCodeTracing, DEFAULT_HEALTH_PATHS, DEFAULT_SAMPLER, ENV_SAMPLE_RATIO, resolvePropagators, resolveSampler, type PropagatorName, type SamplerConfig } from './tracing';
 import type { Instrumentation } from '@opentelemetry/instrumentation';
 import type { SpanProcessor } from '@opentelemetry/sdk-trace';
@@ -133,6 +134,20 @@ export interface SetupOptions {
    * ones ignored.
    */
   readonly disabledMetrics?: readonly string[] | undefined;
+  /**
+   * Tracer-name globs whose tracers are disabled (specs/scope-filter, task
+   * SFT6): a span started from such a tracer is not recorded and carries the
+   * parent's span context, so spans started under it, an injected
+   * `traceparent` and log records keep the original parent. The same glob as
+   * `disabledMetrics` (case-sensitive; `*` any run of characters, `/`
+   * included, `?` one character, everything else literal), on the tracer
+   * (instrumentation scope) name only. Items are trimmed, blank ones ignored;
+   * no environment variable. `StaffOps.OtelHelper.*` scopes are never
+   * disabled (warned). Traces only: meters and loggers of the same name are
+   * not affected. No effect while the global TracerProvider is not the
+   * helper's (warned). E.g. Kiota: `['@microsoft/kiota-*']`.
+   */
+  readonly disabledTracers?: readonly string[] | undefined;
   /**
    * Signals to disable (`traces`, `metrics`, `logs`); wins over the deprecated
    * `OTEL_HELPER_DISABLED_SIGNALS`, `[]` included. Prefer `OTEL_<SIGNAL>_EXPORTER=none`.
@@ -295,6 +310,7 @@ const OPTION_KEYS: ReadonlySet<string> = new Set([
   'prometheusMetricsPort',
   'disabledMetrics',
   'disabledSignals',
+  'disabledTracers',
   'httpOptInMetrics',
   'sampleRatio',
   'healthPaths',
@@ -427,6 +443,7 @@ export function validateOptions(options: unknown): SetupOptions {
   Object.assign(o, checkCodeSignals(o), checkCodeTracing(o));
   if (o.prometheusMetricsPort !== undefined) o.prometheusMetricsPort = checkCodeMetricsPort(o.prometheusMetricsPort);
   if (o.disabledMetrics !== undefined) o.disabledMetrics = checkCodeDisabledMetrics(o.disabledMetrics);
+  if (o.disabledTracers !== undefined) o.disabledTracers = checkCodeDisabledTracers(o.disabledTracers);
   const level = o.minimumLogLevel;
   if (level !== undefined && !LOG_LEVELS.includes(level as LogLevel)) {
     const shown = typeof level === 'string' ? JSON.stringify(level) : typeName(level);
