@@ -14005,7 +14005,7 @@
       "id": "mongo.operation_names",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "The shared operation-name table of MG-D2, held here: one API call per row (scenario operation_name_table in parity/README.md); each value is the db.operation.name of the spans the call started, comma-joined. Python creates collections with check_exists=False (its default sends listCollections first: two spans, recorded in MG-D2).",
+      "note": "The shared operation-name table of MG-D2, held here: one API call per row (scenario operation_name_table in parity/README.md); each value is the db.operation.name of the spans the call started, comma-joined. Python creates collections with check_exists=False (its default sends listCollections first: two spans, recorded in MG-D2). Corrected 2026-12-10 (MT4 CI): the watch row covers the watch call only and expects aggregate; a first tryNext sends a getMore in some drivers and not in others (Go consumes the empty first batch without a command), and caller-driven getMore spans are asserted by mongo.getmore_sibling.",
       "env": {},
       "code": {},
       "input": {
@@ -14041,7 +14041,7 @@
           "bulkWriteOneType": "insert",
           "bulkWriteMixed": "bulkWrite",
           "runCommand": "ping",
-          "watch": "aggregate,getMore",
+          "watch": "aggregate",
           "commitTransaction": "commitTransaction",
           "abortTransaction": "abortTransaction"
         }

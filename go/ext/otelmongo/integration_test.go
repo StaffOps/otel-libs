@@ -134,13 +134,16 @@ func TestWrappersAgainstServer(t *testing.T) {
 	}
 	cur.SetBatchSize(1)
 	cur.SetComment("otelmongo")
-	cur.SetMaxAwaitTime(time.Second)
 	if !cur.TryNext(ctx) || cur.Current == nil || cur.Decode(&bson.M{}) != nil || cur.Err() != nil {
 		t.Fatal("TryNext")
 	}
 	if !cur.Next(ctx) || cur.ID() == 0 || cur.RemainingBatchLength() != 0 || cur.Unwrap() == nil {
 		t.Fatal("Next")
 	}
+	// maxAwaitTimeMS is for tailable awaitData cursors only: on this find cursor
+	// the server refuses the next getMore (BadValue), so set it after the last
+	// one, before Close (killCursors does not send it).
+	cur.SetMaxAwaitTime(time.Second)
 	_ = cur.Close(ctx)
 	if c, err := coll.Aggregate(ctx, mongo.Pipeline{}); err == nil {
 		_ = c.Close(ctx)

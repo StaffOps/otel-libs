@@ -582,12 +582,11 @@ func (r *mongoCaseRun) operationNameTable(ctx context.Context) string {
 	r.label("bulkWriteOneType", func() { _, _ = coll.BulkWrite(ctx, []mongo.WriteModel{insertModel(20), insertModel(21)}) })
 	r.label("bulkWriteMixed", func() { _, _ = coll.BulkWrite(ctx, []mongo.WriteModel{insertModel(22), updateModel(22, 1)}) })
 	r.label("runCommand", func() { _ = db.RunCommand(ctx, bson.D{{Key: "ping", Value: 1}}).Err() })
-	r.label("watch", func() {
-		if cs, err := coll.Watch(ctx, mongo.Pipeline{}, options.ChangeStream().SetMaxAwaitTime(time.Millisecond)); err == nil {
-			cs.TryNext(ctx)
-			_ = cs.Close(ctx)
-		}
-	})
+	var stream *ChangeStream
+	r.label("watch", func() { stream, _ = coll.Watch(ctx, mongo.Pipeline{}) })
+	if stream != nil {
+		_ = stream.Close(ctx)
+	}
 	for i, outcome := range []string{"commitTransaction", "abortTransaction"} {
 		sess, err := r.client.StartSession()
 		if err != nil {
