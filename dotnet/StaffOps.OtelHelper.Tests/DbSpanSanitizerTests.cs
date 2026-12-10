@@ -1456,6 +1456,66 @@ public sealed class DbSpanSanitizerTests : IDisposable
     }
 
     [Fact]
+    public void MySqlConnector_Text_Peer_Port_Becomes_An_Int_Server_Port()
+    {
+        // MySqlConnector 2.x writes net.peer.port as text (SM11, run sm11a): server.port is an int.
+        var text = Process(DbSpanRules.MySqlConnectorSource, legacy: true, ("net.peer.port", "3307"));
+        Assert.Equal(3307, text.GetTagItem("server.port"));
+        Assert.Equal("3307", text.GetTagItem("net.peer.port"));
+
+        var stable = Process(DbSpanRules.MySqlConnectorSource, legacy: false, ("net.peer.port", "3307"));
+        Assert.Equal(3307, stable.GetTagItem("server.port"));
+        Assert.Null(stable.GetTagItem("net.peer.port"));
+
+        // Not a port in 1-65535: no server.port.
+        foreach (object bad in new object[] { "db", "", "0", "70000", "-1", " 3307" })
+        {
+            var dropped = Process(DbSpanRules.MySqlConnectorSource, legacy: true, ("net.peer.port", bad));
+            Assert.Null(dropped.GetTagItem("server.port"));
+        }
+
+        // A server.port the driver wrote itself is kept as it is.
+        var present = Process(DbSpanRules.MySqlConnectorSource, legacy: true, ("net.peer.port", "3307"), ("server.port", 3308));
+        Assert.Equal(3308, present.GetTagItem("server.port"));
+    }
+
+    [Fact]
+    public void Db_Record_Carries_The_Spans_System_And_Error_Code()
+    {
+        // As the Go, Python and Node.js records (SM11 review, owner ruling 2026-12-10).
+        var logs = new FailureHelperTests.RecordProvider();
+        var logger = logs.CreateLogger(Logging.DbExceptionLog.Category);
+        using var source = new ActivitySource(DbSpanRules.MySqlConnectorSource);
+        using var listener = RecordAll(source);
+        using var span = source.StartActivity("INSERT probe")!;
+        span.SetTag("db.system.name", "mysql");
+        span.SetTag("error.type", "1062");
+        span.SetTag("db.response.status_code", "1062");
+        var e = new ActivityEvent("exception", tags: new ActivityTagsCollection { { "exception.type", "MySqlConnector.MySqlException" } });
+
+        Logging.DbExceptionLog.Write(logger, span, e);
+
+        var record = Assert.Single(logs.Records(Logging.DbExceptionLog.Category));
+        Assert.Equal("mysql", record.Attr("db.system.name"));
+        Assert.Equal("1062", record.Attr("error.type"));
+        Assert.Equal("1062", record.Attr("db.response.status_code"));
+        Assert.Equal("MySqlConnector.MySqlException", record.Attr("exception.type"));
+
+        // A key the span does not have is not added; a non-database span (AWS) gets none of them.
+        span.SetTag("db.response.status_code", null);
+        Logging.DbExceptionLog.Write(logger, span, e);
+        Assert.DoesNotContain("db.response.status_code", logs.Records(Logging.DbExceptionLog.Category)[1].Attributes.Keys);
+
+        using var aws = new ActivitySource("AWSSDK.SQS");
+        using var awsListener = RecordAll(aws);
+        using var awsSpan = aws.StartActivity("SQS.SendMessage")!;
+        awsSpan.SetTag("error.type", "QueueDoesNotExist");
+        var awsLogger = logs.CreateLogger(Logging.DbExceptionLog.AwsCategory);
+        Logging.DbExceptionLog.Write(awsLogger, awsSpan, e, Logging.DbExceptionLog.AwsFallbackBody);
+        Assert.DoesNotContain("error.type", Assert.Single(logs.Records(Logging.DbExceptionLog.AwsCategory)).Attributes.Keys);
+    }
+
+    [Fact]
     public void Exception_Logger_Is_Null_When_The_Container_Is_Disposed()
     {
         var services = new ServiceCollection();

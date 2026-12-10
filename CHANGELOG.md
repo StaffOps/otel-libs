@@ -2952,6 +2952,13 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **.NET (task SM11 review, 2026-12-10):** `server.port` on MySqlConnector
+  2.x spans is now an integer (the driver writes `net.peer.port` as text,
+  which was copied as-is). The ADR-014 database failure record now carries
+  the span's `db.system.name`, `error.type` and `db.response.status_code`, as
+  in Go, Python and Node.js. The MySQL probe checks the OTLP type of
+  `server.port` and waits for the service-graph flush before it reads the
+  metric cells.
 - **Go `ext/otelsql` (task SM10 follow-up, 2026-12-10; semconv-v1.45
   B84):** DB spans and `db.client.operation.duration` points carry
   `server.address` and `server.port`: new option

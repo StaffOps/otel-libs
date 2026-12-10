@@ -286,7 +286,10 @@ namespace StaffOps.OtelHelper.Tracing
                     {
                         if (activity.GetTagItem(newKey) is null)
                         {
-                            activity.SetTag(newKey, value);
+                            // server.port is an int in the semantic conventions; MySqlConnector 2.x writes
+                            // net.peer.port as text ("3307", SM11 run sm11a, 2026-12-10). A value that is
+                            // not a port in 1-65535 is not copied.
+                            activity.SetTag(newKey, newKey == "server.port" ? Metrics.DbOperationDuration.Port(value) : value);
                         }
 
                         if (!legacyKeys)

@@ -88,7 +88,7 @@ def db_span_dicts(data: dict) -> list[dict]:
 
 
 def lay(data: dict, variant: str = "go") -> mysqlprobe.Layout:
-    return mysqlprobe.layout(variant, spans_of(data))
+    return mysqlprobe.layout(variant, spans_of(data), mysqlprobe.value_types(data))
 
 
 class FakeBackends:
@@ -148,19 +148,22 @@ class FakeBackends:
 class FakeGuard:
     """soakextras.TempoGuard's interface over canned traces; counts the reads."""
 
-    def __init__(self, traces: dict[str, dict], error: Exception | None = None) -> None:
+    def __init__(self, traces: dict[str, dict], error: Exception | None = None, start_ns: str = "1") -> None:
         self.traces = traces  # variant -> Tempo answer
         self.error = error
+        self.start_ns = start_ns  # startTimeUnixNano of the root trace in the search answer
         self.reads = 0
+        self.searches: list[tuple[int, int]] = []
 
     def search(self, q: str, start: int, end: int, limit: int) -> list[dict]:
         self.reads += 1
         if self.error:
             raise self.error
+        self.searches.append((start, end))
         variant = re.search(r'service\.name="mysql-probe-([a-z0-9-]+)"', q).group(1)
         if variant not in self.traces:
             return []
-        return [{"traceID": TRACE.lstrip("0") + "", "startTimeUnixNano": "1"}]
+        return [{"traceID": TRACE.lstrip("0") + "", "startTimeUnixNano": self.start_ns}]
 
     def trace(self, tid: str):
         self.reads += 1
@@ -283,6 +286,24 @@ class TraceCheckTests(unittest.TestCase):
         span["name"] = "probe"
         obs = mysqlprobe.check_span(lay(data))
         self.assertTrue(any("does not start with CREATE" in p for p in obs.problems), obs.problems)
+
+    def test_server_port_must_be_an_otlp_int(self):
+        # MySqlConnector 2.x wrote net.peer.port as text and the helper copied it (sm11a, 2026-12-10):
+        # verify.Span flattens both to "3307", so the raw OTLP type is checked.
+        data = probe_trace("dotnet-mc26")
+        db_span_dicts(data)[0]["attributes"][3] = {"key": "server.port", "value": {"stringValue": "3307"}}
+        obs = mysqlprobe.check_span(lay(data, "dotnet-mc26"))
+        self.assertEqual(obs.state, verify.OBS_FAIL)
+        self.assertIn("create: server.port is stringValue (want intValue; semconv int)", obs.problems)
+        # Without the raw types (a caller that has only parsed spans) only the value is compared.
+        self.assertEqual(mysqlprobe.check_span(mysqlprobe.layout("dotnet-mc26", spans_of(data))).state,
+                         verify.OBS_PASS)
+
+    def test_value_types_reads_every_span(self):
+        types = mysqlprobe.value_types(probe_trace())
+        self.assertEqual(types[f"{102:016x}"]["server.port"], "intValue")
+        self.assertEqual(types[f"{102:016x}"]["db.system.name"], "stringValue")
+        self.assertEqual(types["0000000000000001"], {})
 
     def test_wrong_scope_fails(self):
         obs = mysqlprobe.check_span(lay(probe_trace("go", scope="github.com/XSAM/otelsql")))
@@ -484,6 +505,30 @@ class EdgeTests(unittest.TestCase):
                          verify.OBS_ERROR)
 
 
+class MetricWindowTests(unittest.TestCase):
+    def test_no_root_keeps_the_window(self):
+        self.assertIs(mysqlprobe.metric_window(WIN, None), WIN)
+
+    def test_root_before_the_window_end_keeps_its_end(self):
+        got = mysqlprobe.metric_window(WIN, WIN.end - 600)
+        self.assertEqual((got.start, got.end), (WIN.start, WIN.end))
+
+    def test_root_after_the_window_end_moves_it(self):
+        # sm11a: the last Jobs ran less than a flush and a scrape before the window end; the
+        # window now ends FLUSH_AND_SCRAPE after their root span.
+        root = WIN.end - 40
+        got = mysqlprobe.metric_window(WIN, root)
+        self.assertEqual(got.end, root + mysqlprobe.FLUSH_AND_SCRAPE)
+        self.assertLessEqual(got.end, WIN.now)
+
+    def test_too_early_is_none(self):
+        self.assertIsNone(mysqlprobe.metric_window(WIN, WIN.now - mysqlprobe.FLUSH_AND_SCRAPE + 1))
+
+    def test_root_older_than_the_window_widens_its_start(self):
+        got = mysqlprobe.metric_window(WIN, WIN.start - 300)
+        self.assertEqual(got.start, WIN.start - 360)
+
+
 class ForeignQueryError(Exception):
     """Stands for __main__.QueryError when verify.py runs as a script."""
 
@@ -536,6 +581,25 @@ class MainTests(unittest.TestCase):
         code, out = self.run_main(FakeBackends(), FakeGuard({}))
         self.assertEqual(code, 1)
         self.assertRegex(out, r"FAIL\s+go span: no probe trace of mysql-probe-go")
+
+    def test_verified_too_early_blocks_the_metric_cells(self):
+        start_ns = str((NOW - 30) * 10**9)  # the probe started 30 s ago
+        guard = FakeGuard({"go": probe_trace()}, start_ns=start_ns)
+        code, out = self.run_main(FakeBackends(exemplars=exemplar_answer()), guard)
+        self.assertEqual(code, 1)
+        for cell in ("histogram", "exemplar", "edge"):
+            self.assertRegex(out, rf"BLOCKED\s+go {cell}: verified too early")
+        self.assertRegex(out, r"PASS\s+go span")
+        # The root search runs to now, not to the window end.
+        self.assertEqual(guard.searches[0][1], NOW)
+
+    def test_late_root_moves_the_metric_window(self):
+        # The probe started 200 s ago: its window ends 150 s later, 80 s after now - settle.
+        guard = FakeGuard({"go": probe_trace()}, start_ns=str((NOW - 200) * 10**9))
+        b = FakeBackends(exemplars=exemplar_answer())
+        code, out = self.run_main(b, guard)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"go: metric window [{WIN.start}, {NOW - 200 + mysqlprobe.FLUSH_AND_SCRAPE}]", out)
 
     def test_guard_stop_is_an_error_not_a_crash(self):
         code, out = self.run_main(FakeBackends(), FakeGuard({"go": probe_trace()}, error=RuntimeError("stopped")))

@@ -1206,6 +1206,25 @@ a probe gives R12 evidence without changing it (as MongoDB MT7).
 > 8. **Tempo budget.** `verify.py mysql` reads Tempo through `soakextras.TempoGuard` (sequential, at most 10
 >    reads per minute, transport retries off): two reads per variant plus exemplar traces not yet cached.
 
+> *Owner rulings 2026-12-10 (SM11 review: observability reviewer scores 9.0–10, every check passing on the live backends):*
+> 1. **Exception event.** The `failure` row of the table above reads "type-only exception event"; the rule is **at most
+>    one `exception` event, carrying `exception.type` only; none is allowed** (MySqlConnector 3.0 writes none, B39; Python
+>    statement spans record none). `verify.py mysql` already checks it this way.
+> 2. **.NET `server.port` type (fix).** MySqlConnector 2.x writes `net.peer.port` as text and `DbSpanRules` copied the text
+>    to `server.port` (run sm11a: OTLP `stringValue` `"3307"`). It is now parsed to an int, a value outside 1–65535 dropped.
+>    `verify.py mysql` reads the raw OTLP type of `server.port` and wants `intValue`; on the sm11a data mc26 now fails the
+>    `span` cell, as it should, until an image with the fix runs.
+> 3. **.NET DB failure record.** It now carries the span's `db.system.name`, `error.type` and `db.response.status_code`, as
+>    Go, Python and Node.js do. Its severity text stays the .NET logger's `Error` (the others write `ERROR`, contract
+>    design row "OTel log scope name"): a change of every .NET record, not done here; reported for a ruling.
+> 4. **Legacy keys on the duration metric (gap, documented).** The legacy DB keys are guaranteed on spans only. On
+>    `db.client.operation.duration`, Go and Python also write `db.system` and `db.name`, Node.js only `db.system`, .NET
+>    neither (Prometheus series of the sm11a and sm11b runs). Per-language READMEs carry the note.
+> 5. **Verify window.** The metric cells of a variant use a window that ends at least 150 s (one flush, one scrape and margin)
+>    after its newest root span, and are BLOCKED ("verified too early") while `now` is not that far; the root search runs to
+>    `now`. The sm11a rerun with this rule passes every edge cell in one pass.
+> 6. **MySqlConnector 3.0 records with a code name only (B39).** An accepted, documented gap for 0.3.0; no change.
+
 ## SV-D10 — Node.js records the mysql2 duration itself
 
 > *Corrected 2026-12-08 (r11, measured in SM9 against MySQL 8.4.11 and PostgreSQL 17.11 with mysql2 3.24.6,

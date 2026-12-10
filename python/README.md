@@ -298,6 +298,8 @@ instrument each of these drivers that is installed. One `execute`,
 codes and correlated failure record of a SQLAlchemy statement. A statement that
 SQLAlchemy runs has SQLAlchemy's span only.
 
+Legacy keys on the duration metric (gap note, 2026-12-10): the legacy keys are guaranteed on spans only. On `db.client.operation.duration` the languages differ (measured on k8s01, SM11 runs sm11a and sm11b, 2026-12-10): Go and Python also write `db.system` and `db.name` (Prometheus `db_system`, `db_name`), Node.js only `db.system`, .NET neither. Select the metric by `db_system_name` (and `db_namespace`).
+
 | Driver | Versions (tested) | Connections traced | Cursors traced |
 |---|---|---|---|
 | PyMySQL | `< 2` (1.0.2, 1.2.4) | `pymysql.connect()` | cursors from the connection's `cursor()`, of any class |

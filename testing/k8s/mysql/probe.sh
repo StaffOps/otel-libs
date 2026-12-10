@@ -335,7 +335,7 @@ run_jobs() {
     [ "$n" -lt "$max_parallel" ] || flush_wave
   done
   flush_wave
-  echo "probe: run=$run tag=$tag; check with: python3 -I testing/k8s/verify.py mysql --run $run"
+  echo "probe: run=$run tag=$tag; in >= 3 min (settle 2 min + service-graph flush 60 s) check with: python3 -I testing/k8s/verify.py mysql --run $run"
   return "$rc"
 }
 

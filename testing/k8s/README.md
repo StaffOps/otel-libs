@@ -326,7 +326,7 @@ testing/k8s/build-mysqlprobe.sh go python       # a subset
 testing/k8s/mysql/probe.sh render               # manifests, <generated> for the secret values
 testing/k8s/mysql/probe.sh apply-db             # Secret (only when absent), MySQL, Service; waits
 RUN=sm11a testing/k8s/mysql/probe.sh run        # the Jobs, two at a time; exit 1 when one failed
-python3 -I testing/k8s/verify.py mysql --run sm11a   # after >= 2 min (service-graph flush)
+python3 -I testing/k8s/verify.py mysql --run sm11a   # >= 3 min after the run ends (see below)
 testing/k8s/mysql/probe.sh delete-jobs          # keep MySQL for a rerun
 testing/k8s/mysql/probe.sh delete               # Jobs, MySQL, Service and Secret
 ```
@@ -342,7 +342,12 @@ requests at most 25m / 128Mi.
 outside the steps), `failure` (ERROR, empty description, `error.type` and `db.response.status_code` =
 1062 / 1064, type-only exception event), `record` (one correlated Loki ERROR record per failure),
 `histogram` (one point per statement, no `db_operation_name`), `exemplar` (resolves to a DB CLIENT span;
-Node.js n/a) and `edge` (a `connection_type="database"` service-graph edge). Tempo is read through the
+Node.js n/a) and `edge` (a `connection_type="database"` service-graph edge). Start it at least 3 minutes after the last Job finished: the
+window ends `--settle` (2 min) before now and the service-graph connector flushes every 60 s, so an
+earlier start missed the newest variants' edges (run `sm11a`, 2026-12-10). Since then the histogram,
+exemplar and edge cells of a variant use a window ending at least 150 s after its newest root span, and are
+BLOCKED ("verified too early") when that is still in the future. `span` also checks that `server.port` is an
+OTLP int. Tempo is read through the
 soak's guard: sequential, at most 10 reads per minute. Options: `--variants`, `--window` (30m),
 `--settle` (2m), `--expected`, `--min-interval` (6 s).
 

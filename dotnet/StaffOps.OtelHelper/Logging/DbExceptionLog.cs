@@ -13,7 +13,8 @@ namespace StaffOps.OtelHelper.Logging
     /// <see cref="ILogger"/> pipeline (OTLP when a logs exporter is active, else the C13 stdout line;
     /// the helper's level rules apply). Category <see cref="Category"/>, level Error, the message as
     /// the body, attributes <c>exception.type</c>, <c>exception.message</c>,
-    /// <c>exception.stacktrace</c>. The span's ids travel as the attributes <c>trace_id</c> and
+    /// <c>exception.stacktrace</c>, and on a database record the span's <c>db.system.name</c>,
+    /// <c>error.type</c> and <c>db.response.status_code</c> when it has them. The span's ids travel as the attributes <c>trace_id</c> and
     /// <c>span_id</c>: <see cref="CorrelationProcessor"/> moves them into the OTLP record's trace
     /// context (the record is written after the span ended, often on the exporter's thread, where
     /// <see cref="Activity.Current"/> is not the span); the stdout line keeps them as fields.
@@ -51,6 +52,9 @@ namespace StaffOps.OtelHelper.Logging
         /// <summary>The <see cref="TraceFlagsKey"/> value of <paramref name="span"/>.</summary>
         internal static string FlagsOf(Activity span) => span.Recorded ? "01" : "00";
 
+        /// <summary>The span attributes a database record carries when the span has them (SM11, owner ruling 2026-12-10).</summary>
+        internal static readonly string[] RecordSpanKeys = { "db.system.name", "error.type", "db.response.status_code" };
+
         /// <summary>Writes the record for <paramref name="e"/> of <paramref name="span"/> to <paramref name="logger"/>.</summary>
         internal static void Write(ILogger logger, Activity span, in ActivityEvent e, string fallbackBody = DbFallbackBody)
         {
@@ -72,6 +76,19 @@ namespace StaffOps.OtelHelper.Logging
                 new(EventTimeKey, e.Timestamp.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)),
                 new(TraceFlagsKey, FlagsOf(span)),
             };
+            // A database record names its system and error code as the Go, Python and Node.js records do
+            // (SM11 review, owner ruling 2026-12-10): copied from the span after the DbSpanRules ran.
+            if (Tracing.DbSpanRules.IsDbSource(span.Source.Name))
+            {
+                foreach (var key in RecordSpanKeys)
+                {
+                    if (span.GetTagItem(key) is { } value)
+                    {
+                        state.Add(new(key, value));
+                    }
+                }
+            }
+
             // None for a MySqlConnector 3.0 failure (DbSpanRules.TakeDescription).
             if (Diagnostics.FailureText.Stack(Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.StackTraceKey), fullMessage) is { } stackTrace)
             {

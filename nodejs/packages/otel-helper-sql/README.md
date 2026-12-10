@@ -54,6 +54,7 @@ const pg = require('pg'); // after setup()
   every form, with the values of the span unless a span processor of yours sets
   them. Pool metrics (`db.client.connection.count`, `.limit`,
   `.pending_requests`; `.limit` was `.max` before semconv v1.45) for pg only.
+  Legacy keys on the duration (gap note, 2026-12-10): the legacy keys are guaranteed on spans only. On `db.client.operation.duration` the languages differ (measured on k8s01, SM11 runs sm11a and sm11b, 2026-12-10): Go and Python also write `db.system` and `db.name` (Prometheus `db_system`, `db_name`), Node.js (this package) only `db.system`, .NET neither. Select the metric by `db_system_name` (and `db_namespace`).
   The event forms of both drivers can leave the span open, without a point
   (HOW-TO).
 - Scope (task SM14): every pg and mysql2 span and every metric is under

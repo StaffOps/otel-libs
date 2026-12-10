@@ -843,6 +843,8 @@ is the database given at connect time; a later `USE other` is not reflected
 `postgresql.md` allows the database alone). The name goes on every span, on
 `db.client.operation.duration` and on the `db.sql.*` pool metrics.
 
+Legacy keys on the duration metric (gap note, 2026-12-10): the legacy keys are guaranteed on spans only. On `db.client.operation.duration` the languages differ (measured on k8s01, SM11 runs sm11a and sm11b, 2026-12-10): Go and Python also write `db.system` and `db.name` (Prometheus `db_system`, `db_name`), Node.js only `db.system`, .NET neither. Select the metric by `db_system_name` (and `db_namespace`).
+
 #### `ext/otelsql`: `server.address` and `server.port` (semconv-v1.45 B84, 2026-12-10)
 
 Spans and `db.client.operation.duration` points carry the configured

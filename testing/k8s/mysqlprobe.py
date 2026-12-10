@@ -10,7 +10,7 @@ variant and cell, against ``testing/k8s/mysql/expected.json`` (the DE-D11 format
 
   span       every DB CLIENT span of a step: ``db.system.name=mysql``,
              ``db.namespace=probe``, ``server.address=probe-mysql``,
-             ``server.port=3307`` (the probe's non-default Service port), the
+             ``server.port=3307`` as an OTLP int (the probe's non-default Service port), the
              name equal to ``db.query.summary`` when that is set and starting
              with the statement's operation, the scope ``StaffOps.OtelHelper.Sql``
              (.NET: ``MySqlConnector``, design SV-D11 Q9 table)
@@ -33,7 +33,9 @@ variant and cell, against ``testing/k8s/mysql/expected.json`` (the DE-D11 format
   edge       a service-graph edge ``client=mysql-probe-<variant>`` with
              ``connection_type="database"`` and requests in the window
 
-Tempo is read through ``soakextras.TempoGuard``: strictly sequential, at most
+The histogram, exemplar and edge cells of a variant use a window that ends at least
+``FLUSH_AND_SCRAPE`` (150 s) after its newest root span started; when ``now`` is not that far yet
+they are BLOCKED (verified too early). Tempo is read through ``soakextras.TempoGuard``: strictly sequential, at most
 10 reads per minute, tempo-0's memory checked; transport retries are off, so
 every attempt is one guarded read (as ``verify.py record``). The window is
 ``[now - settle - window, now - settle]`` (``--window 30m``, ``--settle 2m``:
@@ -88,6 +90,9 @@ MAX_PROBLEMS = 6
 WINDOW_DEFAULT = "30m"
 SETTLE_DEFAULT = "2m"
 MIN_INTERVAL_S = 6.0  # 10 Tempo reads per minute at most
+# Seconds after a probe's root span before its metrics and service-graph edge are queryable:
+# the connector's 60 s flush, a 30 s scrape and margin (owner ruling 2026-12-10, after sm11a).
+FLUSH_AND_SCRAPE = 150
 
 
 def svc(variant: str) -> str:
@@ -126,16 +131,32 @@ class Layout:
     db: dict[str, list[Span]] = field(default_factory=dict)
     outside: list[Span] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    # span id -> attribute key -> OTLP value type ("intValue", "stringValue", ...): verify.Span
+    # flattens every value to text, so a string server.port would compare equal to an int one.
+    types: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def failing_spans(self) -> list[tuple[str, Span]]:
         """(step, span) of the ERROR DB spans of the 1062 and 1064 steps."""
         return [(step, s) for step in FAILING for s in self.db.get(step, []) if s.status == "error"]
 
 
-def layout(variant: str, spans: list[Span]) -> Layout:
-    """The root, the step spans and the DB CLIENT spans of the variant's service in ``spans``."""
+def value_types(data: dict) -> dict[str, dict[str, str]]:
+    """{span id: {attribute key: OTLP value type}} of a Tempo /api/traces answer."""
+    out: dict[str, dict[str, str]] = {}
+    for batch in data.get("batches") or data.get("resourceSpans") or []:
+        for group in batch.get("scopeSpans") or batch.get("instrumentationLibrarySpans") or []:
+            for s in group.get("spans") or []:
+                out[verify.norm_span(s.get("spanId", ""))] = {
+                    kv["key"]: next(iter(kv.get("value") or {"": None}), "")
+                    for kv in s.get("attributes") or [] if "key" in kv}
+    return out
+
+
+def layout(variant: str, spans: list[Span], types: dict[str, dict[str, str]] | None = None) -> Layout:
+    """The root, the step spans and the DB CLIENT spans of the variant's service in ``spans``;
+    ``types`` (``value_types``) lets check_span check the OTLP type of ``server.port``."""
     service = svc(variant)
-    out = Layout(variant)
+    out = Layout(variant, types=types or {})
     mine = [s for s in spans if s.service == service]
     roots = [s for s in mine if s.name == ROOT_SPAN]
     if len(roots) != 1:
@@ -178,6 +199,9 @@ def check_span(lay: Layout) -> Obs:
         for key, value in want.items():
             if s.attrs.get(key) != value:
                 problems.append(f"{step}: {key}={s.attrs.get(key)!r} (want {value!r})")
+        port_type = lay.types.get(s.span_id, {}).get("server.port")
+        if port_type is not None and port_type != "intValue":
+            problems.append(f"{step}: server.port is {port_type} (want intValue; semconv int)")
         if s.scope != SPAN_SCOPE[lang]:
             problems.append(f"{step}: scope {s.scope!r} (want {SPAN_SCOPE[lang]!r})")
         summary = s.attrs.get("db.query.summary")
@@ -434,13 +458,30 @@ class GuardedTempo:
         return self._call(self.guard.search, q, start, end, limit)
 
 
-def newest_trace(tempo: GuardedTempo, win: Window, variant: str) -> tuple[str | None, int]:
-    """(trace id of the newest probe root trace, number of hits)."""
-    hits = tempo.tempo_search(root_query(variant, win.run), win.start, win.end, SEARCH_LIMIT) or []
+def newest_trace(tempo: GuardedTempo, win: Window, variant: str) -> tuple[str | None, int, int | None]:
+    """(trace id of the newest probe root trace, number of hits, its start in Unix seconds).
+
+    The search runs up to ``now``, not to the window end: a probe that ran after the window
+    end is still found, and its start then moves the metric window (``metric_window``)."""
+    hits = tempo.tempo_search(root_query(variant, win.run), win.start, win.now, SEARCH_LIMIT) or []
     if not hits:
-        return None, 0
+        return None, 0, None
     newest = max(hits, key=lambda h: int(h.get("startTimeUnixNano") or 0))
-    return verify.norm_trace(newest.get("traceID", "")), len(hits)
+    start_ns = int(newest.get("startTimeUnixNano") or 0)
+    return verify.norm_trace(newest.get("traceID", "")), len(hits), (start_ns // 10**9 or None)
+
+
+def metric_window(win: Window, root_start: int | None) -> Window | None:
+    """The window of the histogram, exemplar and edge cells of one variant: it ends at least
+    ``FLUSH_AND_SCRAPE`` after the probe's root span started (the service-graph connector flushes
+    every 60 s, Prometheus scrapes on top), never after ``now``. None when ``now`` is not that far
+    yet: the run was verified too early (SM11 run sm11a, 2026-12-10: four edges missed)."""
+    if root_start is None:
+        return win
+    ready = root_start + FLUSH_AND_SCRAPE
+    if ready > win.now:
+        return None
+    return Window(run=win.run, start=min(win.start, root_start - 60), end=max(win.end, ready), now=win.now)
 
 
 # ── report ──
@@ -466,21 +507,25 @@ TRACE_CELLS = ("span", "per_call", "failure", "record")
 
 
 def trace_cells(b, tempo: GuardedTempo, cache: verify.TraceCache, win: Window, variant: str,
-                rep: MysqlReport) -> dict[str, Obs]:
-    """The four trace-based cells of one variant: two Tempo reads (search, trace)."""
+                rep: MysqlReport) -> tuple[dict[str, Obs], int | None]:
+    """The four trace-based cells of one variant (two Tempo reads: search, trace) and the
+    start of its newest root span (Unix seconds, None when there is none)."""
+    root_start = None
     try:
-        tid, hits = newest_trace(tempo, win, variant)
-        spans = cache.get(tid) if tid else None
+        tid, hits, root_start = newest_trace(tempo, win, variant)
+        data = tempo.tempo_trace(tid) if tid else None
     except (*QUERY_ERRORS, TempoReadError) as exc:
         err = Obs(OBS_ERROR, f"Tempo read error: {exc}")
-        return dict.fromkeys(TRACE_CELLS, err)
+        return dict.fromkeys(TRACE_CELLS, err), root_start
     rep.info(f"{variant}: {hits} probe root trace(s) for run {win.run}" + (f", newest {tid}" if tid else ""))
-    if spans is None:
+    if data is None:
         nodata = Obs(OBS_NODATA, f"no probe trace of {svc(variant)} for run {win.run}")
-        return dict.fromkeys(TRACE_CELLS, nodata)
-    lay = layout(variant, spans)
+        return dict.fromkeys(TRACE_CELLS, nodata), root_start
+    spans = verify.parse_trace(data)
+    cache._traces[verify.norm_trace(tid)] = spans  # the exemplar check reuses it: no second read
+    lay = layout(variant, spans, value_types(data))
     return {"span": check_span(lay), "per_call": check_per_call(lay),
-            "failure": check_failure(lay), "record": check_record(b, win, lay)}
+            "failure": check_failure(lay), "record": check_record(b, win, lay)}, root_start
 
 
 def verify_mysql(b, tempo: GuardedTempo, win: Window, variants: list[str], rep: MysqlReport) -> None:
@@ -495,19 +540,30 @@ def verify_mysql(b, tempo: GuardedTempo, win: Window, variants: list[str], rep: 
         rep.info(f"preflight Prometheus flags unreadable: {exc}")
     cache = verify.TraceCache(tempo)
     for variant in variants:
-        for cell, obs in trace_cells(b, tempo, cache, win, variant, rep).items():
+        cells, root_start = trace_cells(b, tempo, cache, win, variant, rep)
+        for cell, obs in cells.items():
             rep.cell(variant, cell, obs)
+        mwin = metric_window(win, root_start)
+        if mwin is None:
+            early = Obs(verify.OBS_BLOCKED, f"verified too early: the probe started at {root_start}; rerun after "
+                                            f"{root_start + FLUSH_AND_SCRAPE} (flush and scrape, {FLUSH_AND_SCRAPE}s)")
+            for cell in ("histogram", "exemplar", "edge"):
+                rep.cell(variant, cell, early)
+            continue
+        if (mwin.start, mwin.end) != (win.start, win.end):
+            rep.info(f"{variant}: metric window [{mwin.start}, {mwin.end}] (root span at {root_start})")
+        win_v = mwin
         try:
-            pairs = instances(b, win, variant)
+            pairs = instances(b, win_v, variant)
         except QUERY_ERRORS as exc:
             err = Obs(OBS_ERROR, f"target_info unreadable: {exc}")
             rep.cell(variant, "histogram", err)
             rep.cell(variant, "exemplar", err)
         else:
-            rep.cell(variant, "histogram", check_histogram(b, win, variant, pairs))
-            rep.cell(variant, "exemplar", check_exemplar(b, win, variant, pairs, cache,
+            rep.cell(variant, "histogram", check_histogram(b, win_v, variant, pairs))
+            rep.cell(variant, "exemplar", check_exemplar(b, win_v, variant, pairs, cache,
                                                          exemplar_storage, flags_error))
-        rep.cell(variant, "edge", check_edge(b, win, variant))
+        rep.cell(variant, "edge", check_edge(b, win_v, variant))
 
 
 def _variants(text: str) -> list[str]:

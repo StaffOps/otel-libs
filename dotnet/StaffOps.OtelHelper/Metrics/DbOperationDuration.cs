@@ -611,7 +611,9 @@ namespace StaffOps.OtelHelper.Metrics
             var other => other.ToString(),
         };
 
-        private static int? Port(object? value) => value switch
+        /// <summary>A port in 1-65535 from an <c>int</c>, <c>uint</c>, <c>long</c> or decimal string tag value, else null
+        /// (also used by <c>DbSpanRules</c> for MySqlConnector 2.x's text <c>net.peer.port</c>).</summary>
+        internal static int? Port(object? value) => value switch
         {
             int i when i is > 0 and <= 65535 => i,
             uint u when u is > 0 and <= 65535 => (int)u,
