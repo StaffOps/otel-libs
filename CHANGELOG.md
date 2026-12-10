@@ -5136,9 +5136,9 @@ Unsupported instrumentation versions, task A10 (P18):
     `endSessions`. Scope `StaffOps.OtelHelper.Mongo`.
   - `server.address` is the configured address (host names lower-cased),
     `network.peer.*` the last attempt's server. Retried attempts become
-    `otelhelper.db.attempt_failed` events. The package turns on
-    `monitorCommands` for clients before they connect (a client connected
-    earlier: one diagnostics line, no attempt events).
+    `otelhelper.db.attempt_failed` events, read from the driver's
+    `Connection.prototype.command`; the client's `monitorCommands` setting is
+    left as the application set it (owner ruling 2026-12-10).
   - Failures end ERROR with the server code in `db.response.status_code` /
     `error.type` (lowest-index write error first) and one record with server
     text only (none for sensitive commands); cancellation and swallowed
