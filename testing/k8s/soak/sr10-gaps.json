@@ -1,6 +1,6 @@
 {
  "draft": false,
- "note": "SR10 allowlist (design K-D21). Final for the soak of 2026-11 (draft set to false 2026-11-27, owner rulings of 2026-11-26 and 2026-11-27). A difference passes only on an entry with status accepted that matches kind, role (or *), item (exact, or a prefix when match is prefix), the attribute for a label key, the span kind for a span, and covers every missing language; status unmeasured makes the item UNMEASURED by owner ruling, only for the run ids in its runs field; proposed and needs-row never pass (--sr10-accept-proposed previews proposed). Accepted gaps of the soak, not allowlisted on purpose: AG14 (A54) Python without db.client.operation.duration; AG15 (A55) .NET db.client.operation.duration without db.namespace / db.operation.name / error.type; AG16 (A56) Go http.client.request.duration without error.type (measured in Go; Python and Node.js not measured); AG18 (A57) SQL query span names; AG19 (A58) Go HTTP client span name. needs-row: the item waits for its row in docs/site/library/overview.md (A50 pass).",
+ "note": "SR10 allowlist (design K-D21). Final for the soak of 2026-11 (draft set to false 2026-11-27, owner rulings of 2026-11-26 and 2026-11-27). A difference passes only on an entry with status accepted that matches kind, role (or *), item (exact, or a prefix when match is prefix), the attribute for a label key, the span kind for a span, and covers every missing language; status unmeasured makes the item UNMEASURED by owner ruling, only for the run ids in its runs field; proposed and needs-row never pass (--sr10-accept-proposed previews proposed). Accepted gaps of the soak, not allowlisted on purpose: AG14 (A54) Python without db.client.operation.duration; AG15 (A55) .NET db.client.operation.duration without db.namespace / db.operation.name / error.type; AG16 (A56) Go http.client.request.duration without error.type (measured in Go; Python and Node.js not measured); AG18 (A57) SQL query span names; AG19 (A58) Go HTTP client span name. needs-row: the item waits for its row in docs/site/library/overview.md (A50 pass). 2026-12-10 (semconv-v1.45 SM10, design 'Demo, verify, soak'): the six rpc_response_status_code span-metrics entries are removed (no language has the key; the six rpc_grpc_status_code entries stay, Go and .NET have none); the four Go server_address / server_port entries on http_server_request_duration_seconds_{count,sum} are removed (otelhttp v0.73.0 leaves no difference; network_protocol_name stays); the two url_scheme entries list go and python. Client server_port, the Python pool metric rename (db_client_connections_usage to db_client_connection_count) and the rpc.status_code / messaging.system.name dimensions are ruled from the SM10 demo run before A66.",
  "entries": [
   {
    "kind": "metric",
@@ -346,36 +346,6 @@
   {
    "kind": "metric attr",
    "role": "api",
-   "item": "http_server_request_duration_seconds_count",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "proposed",
-   "attribute": "server_address",
-   "reason": "Go HTTP server instrumentation records server.address, server.port, network.protocol.name on http.server.request.duration",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
-   "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "api",
-   "item": "http_server_request_duration_seconds_count",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "proposed",
-   "attribute": "server_port",
-   "reason": "Go HTTP server instrumentation records server.address, server.port, network.protocol.name on http.server.request.duration",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
-   "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "api",
    "item": "http_server_request_duration_seconds_sum",
    "langs_missing": [
     "python",
@@ -384,36 +354,6 @@
    ],
    "status": "proposed",
    "attribute": "network_protocol_name",
-   "reason": "Go HTTP server instrumentation records server.address, server.port, network.protocol.name on http.server.request.duration",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
-   "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "api",
-   "item": "http_server_request_duration_seconds_sum",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "proposed",
-   "attribute": "server_address",
-   "reason": "Go HTTP server instrumentation records server.address, server.port, network.protocol.name on http.server.request.duration",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
-   "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "api",
-   "item": "http_server_request_duration_seconds_sum",
-   "langs_missing": [
-    "python",
-    "node",
-    "dotnet"
-   ],
-   "status": "proposed",
-   "attribute": "server_port",
    "reason": "Go HTTP server instrumentation records server.address, server.port, network.protocol.name on http.server.request.duration",
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
    "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
@@ -528,21 +468,6 @@
    "role": "api",
    "item": "traces_span_metrics_calls_total",
    "langs_missing": [
-    "python",
-    "node"
-   ],
-   "status": "accepted",
-   "attribute": "rpc_response_status_code",
-   "reason": "Python and Node.js gRPC spans carry the legacy rpc.grpc.status_code (round-2 refuter)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — Python and Node.js gRPC (legacy rpc.grpc.status_code instead of rpc.response.status_code)",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
-   "ruling": "owner 2026-11-26: accepted (gaps row exists)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "api",
-   "item": "traces_span_metrics_calls_total",
-   "langs_missing": [
     "go",
     "dotnet"
    ],
@@ -573,21 +498,6 @@
    "role": "api",
    "item": "traces_span_metrics_duration_seconds_count",
    "langs_missing": [
-    "python",
-    "node"
-   ],
-   "status": "accepted",
-   "attribute": "rpc_response_status_code",
-   "reason": "Python and Node.js gRPC spans carry the legacy rpc.grpc.status_code (round-2 refuter)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — Python and Node.js gRPC (legacy rpc.grpc.status_code instead of rpc.response.status_code)",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
-   "ruling": "owner 2026-11-26: accepted (gaps row exists)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "api",
-   "item": "traces_span_metrics_duration_seconds_count",
-   "langs_missing": [
     "go",
     "dotnet"
    ],
@@ -610,21 +520,6 @@
    "attribute": "rpc_grpc_status_code",
    "reason": "matched by the round-1 token heuristic; needs review",
    "gaps_ref": "overview.md: Python and Node.js gRPC",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
-   "ruling": "owner 2026-11-26: accepted (gaps row exists)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "api",
-   "item": "traces_span_metrics_duration_seconds_sum",
-   "langs_missing": [
-    "python",
-    "node"
-   ],
-   "status": "accepted",
-   "attribute": "rpc_response_status_code",
-   "reason": "Python and Node.js gRPC spans carry the legacy rpc.grpc.status_code (round-2 refuter)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — Python and Node.js gRPC (legacy rpc.grpc.status_code instead of rpc.response.status_code)",
    "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
    "ruling": "owner 2026-11-26: accepted (gaps row exists)"
   },
@@ -1248,21 +1143,6 @@
    "role": "backend",
    "item": "traces_span_metrics_calls_total",
    "langs_missing": [
-    "python",
-    "node"
-   ],
-   "status": "accepted",
-   "attribute": "rpc_response_status_code",
-   "reason": "Python and Node.js gRPC spans carry the legacy rpc.grpc.status_code (round-2 refuter)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — Python and Node.js gRPC (legacy rpc.grpc.status_code instead of rpc.response.status_code)",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
-   "ruling": "owner 2026-11-26: accepted (gaps row exists)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
-   "item": "traces_span_metrics_calls_total",
-   "langs_missing": [
     "go",
     "dotnet"
    ],
@@ -1338,21 +1218,6 @@
    "role": "backend",
    "item": "traces_span_metrics_duration_seconds_count",
    "langs_missing": [
-    "python",
-    "node"
-   ],
-   "status": "accepted",
-   "attribute": "rpc_response_status_code",
-   "reason": "Python and Node.js gRPC spans carry the legacy rpc.grpc.status_code (round-2 refuter)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — Python and Node.js gRPC (legacy rpc.grpc.status_code instead of rpc.response.status_code)",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
-   "ruling": "owner 2026-11-26: accepted (gaps row exists)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
-   "item": "traces_span_metrics_duration_seconds_count",
-   "langs_missing": [
     "go",
     "dotnet"
    ],
@@ -1420,21 +1285,6 @@
    "attribute": "rpc_grpc_status_code",
    "reason": "matched by the round-1 token heuristic; needs review",
    "gaps_ref": "overview.md: Python and Node.js gRPC",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
-   "ruling": "owner 2026-11-26: accepted (gaps row exists)"
-  },
-  {
-   "kind": "metric attr",
-   "role": "backend",
-   "item": "traces_span_metrics_duration_seconds_sum",
-   "langs_missing": [
-    "python",
-    "node"
-   ],
-   "status": "accepted",
-   "attribute": "rpc_response_status_code",
-   "reason": "Python and Node.js gRPC spans carry the legacy rpc.grpc.status_code (round-2 refuter)",
-   "gaps_ref": "overview.md#known-emitted-telemetry-gaps — Python and Node.js gRPC (legacy rpc.grpc.status_code instead of rpc.response.status_code)",
    "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
    "ruling": "owner 2026-11-26: accepted (gaps row exists)"
   },
@@ -1698,11 +1548,12 @@
    "role": "worker",
    "item": "http_client_request_duration_seconds_count",
    "langs_missing": [
+    "go",
     "python"
    ],
    "status": "proposed",
    "attribute": "url_scheme",
-   "reason": "worker http.client duration label keys differ (url.scheme absent in Python, network.protocol.name Go only)",
+   "reason": "worker http.client duration label keys differ (url.scheme absent in Python, network.protocol.name Go only); 2026-12-10 (semconv-v1.45 SM10, design 'Demo, verify, soak'): Go otelhttp v0.73.0 writes no url.scheme on the client duration either, so the entry lists go and python (an entry must cover every missing language)",
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
    "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
   },
@@ -1726,11 +1577,12 @@
    "role": "worker",
    "item": "http_client_request_duration_seconds_sum",
    "langs_missing": [
+    "go",
     "python"
    ],
    "status": "proposed",
    "attribute": "url_scheme",
-   "reason": "worker http.client duration label keys differ (url.scheme absent in Python, network.protocol.name Go only)",
+   "reason": "worker http.client duration label keys differ (url.scheme absent in Python, network.protocol.name Go only); 2026-12-10 (semconv-v1.45 SM10, design 'Demo, verify, soak'): Go otelhttp v0.73.0 writes no url.scheme on the client duration either, so the entry lists go and python (an entry must cover every missing language)",
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
    "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
   },

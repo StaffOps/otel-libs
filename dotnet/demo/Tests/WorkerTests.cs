@@ -57,10 +57,11 @@ public class WorkerTests
     public void ConsumerTags_AreTheMessagingAttributeSet()
     {
         var tags = Consumer.ConsumerTags("3-0", "h", 1).ToDictionary(t => t.Key, t => t.Value);
+        Assert.Equal("redis", tags["messaging.system.name"]);
         Assert.Equal("redis", tags["messaging.system"]);
         Assert.Equal("process", tags["messaging.operation.name"]);
         Assert.Equal("process", tags["messaging.operation.type"]);
-        Assert.Equal(8, tags.Count);
+        Assert.Equal(9, tags.Count);
     }
 
     [Theory]

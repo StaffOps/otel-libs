@@ -1518,7 +1518,7 @@ def match_ok_trace(spans: list[Span], lang: str) -> list[str]:
          and "demo.scenario" in s.attrs and "order.id" in s.attrs)
     pick(9, 8, lambda s: s.service == svc(lang, "backend") and s.is_postgres())
     pick(10, 4, lambda s: s.service == svc(lang, "api") and s.kind == "producer"
-         and s.name == f"send {dest}" and s.attrs.get("messaging.system") == "redis"
+         and s.name == f"send {dest}" and s.attrs.get("messaging.system.name") == "redis"
          and s.attrs.get("messaging.operation.type") == "send"
          and s.attrs.get("messaging.destination.name") == dest)
     pick(11, 10, lambda s: s.service == svc(lang, "api") and redis(s, ("XADD",)))

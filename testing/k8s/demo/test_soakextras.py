@@ -1278,10 +1278,13 @@ class Rejudge(unittest.TestCase):
         # Owner ruling 2026-12-02 (combined re-soak): the nine k8b-20261125 run-scoped `unmeasured` entries
         # are removed from the allowlist, so that run re-judges like any other (was UNMEASURED 16 / FAIL 84;
         # the run-scoped rule itself stays covered by Rejudge.test_unmeasured_entry_is_honoured).
+        # semconv-v1.45 SM10 (2026-12-10): the six accepted rpc_response_status_code span-metrics entries
+        # are removed (no language has the key since v1.45), so that run's six items of that key FAIL
+        # (was documented 254 / FAIL 93); the other SM10 removals were proposed entries.
         out = sx.rejudge(json.loads(saved.read_text()), gaps, run="k8b-20261125")
-        self.assertEqual(out["counts"], {"documented": 254, "UNMEASURED": 7, "FAIL": 93})
+        self.assertEqual(out["counts"], {"documented": 248, "UNMEASURED": 7, "FAIL": 99})
         later = sx.rejudge(json.loads(saved.read_text()), gaps, run="k8b-later")
-        self.assertEqual(later["counts"], {"documented": 254, "UNMEASURED": 7, "FAIL": 93})
+        self.assertEqual(later["counts"], {"documented": 248, "UNMEASURED": 7, "FAIL": 99})
 
 
 class ParityRegression(unittest.TestCase):

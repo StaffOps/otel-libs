@@ -283,6 +283,10 @@ parent is used only when the span has no link (`connector.go:300-358`,
 parent is kept for the single-trace view. Attributes
 `messaging.consumer.group.name`, `server.*` and the real stream key as the
 destination added, review M8.)*
+*(Amended 2026-12-10, semconv-v1.45 SM10: both spans carry `messaging.system.name=redis`,
+and `messaging.system=redis` next to it unless `OTEL_SEMCONV_STABILITY_OPT_IN` holds
+`messaging` without `messaging/dup` (semconv-v1.45 design SV-D3, SV-D4, "Demo, verify,
+soak"); `verify.py` picks the PRODUCER by `messaging.system.name`.)*
 **Justification**: semconv v1.43.0 messaging: "For each message it accounts
 for, the 'Process' or 'Receive' span SHOULD link to the message's creation
 context"; "Exclusively for single messages scenarios, the 'Process' span MAY

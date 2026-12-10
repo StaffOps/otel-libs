@@ -161,6 +161,28 @@ def _raw(name: str, environ: dict[str, str] | None) -> str:
     return env.get(name, "").strip(_ASCII_SPACE)
 
 
+def _ascii_lower(text: str) -> str:
+    # A-Z only: str.lower() would also fold non-ASCII letters into a token.
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in text)
+
+
+def messaging_system(system: str, environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The messaging system attributes of a demo PRODUCER or CONSUMER span.
+
+    ``messaging.system.name`` always; the deprecated ``messaging.system`` next to
+    it unless ``OTEL_SEMCONV_STABILITY_OPT_IN`` holds ``messaging`` without
+    ``messaging/dup`` (semconv-v1.45 SV10, SV-D3, SV-D4). Tokens are trimmed of
+    ASCII whitespace and compared without ASCII case, as the helper does.
+    """
+    env = os.environ if environ is None else environ
+    tokens = {_ascii_lower(t.strip(_ASCII_SPACE))
+              for t in env.get("OTEL_SEMCONV_STABILITY_OPT_IN", "").split(",")}
+    attrs = {"messaging.system.name": system}
+    if "messaging/dup" in tokens or "messaging" not in tokens:
+        attrs["messaging.system"] = system
+    return attrs
+
+
 def env_seconds(name: str, default: float, environ: dict[str, str] | None = None) -> float:
     """Seconds from ``name`` (DE-D7 amendment 2026-12-01).
 

@@ -84,7 +84,7 @@ async def consume_message(redis_client, tracer: Tracer, entry_id: str, fields: d
         f"process {dc.STREAM}", context=producer_ctx, kind=SpanKind.CONSUMER, links=links,
         record_exception=False, set_status_on_exception=False,
         attributes={
-            "messaging.system": "redis",
+            **dc.messaging_system("redis"),
             "messaging.operation.name": "process",
             "messaging.operation.type": "process",
             "messaging.destination.name": dc.STREAM,

@@ -39,7 +39,7 @@ public sealed class Consumer(IConnectionMultiplexer redis, ILogger<Consumer> log
     /// <summary>The start attributes of the CONSUMER span of message <paramref name="messageId"/>.</summary>
     public static KeyValuePair<string, object?>[] ConsumerTags(string messageId, string host, int port) =>
     [
-        new("messaging.system", "redis"),
+        .. DemoTelemetry.MessagingSystemTags("redis"),
         new("messaging.operation.name", "process"),
         new("messaging.operation.type", "process"),
         new("messaging.destination.name", DemoSettings.StreamKey),

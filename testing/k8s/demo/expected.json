@@ -6,7 +6,7 @@
     "Predictions from the design 'Expected-results matrix' (r3.5, 2026-11-16); DE6 replaces each with the measured cell.",
     "The .NET gRPC-client exemplar (parked item, b572e3a) is not read: check b reads server, DB and demo series only.",
     "also_xfail lists further open tasks a cell needs before it can pass (checked by spec_lint like the primary task).",
-    "b.db_client requires the exemplar's span to be a DB CLIENT span (db.system.name, or the legacy db.system; 2026-11-27, DE11; A43 was decided 2026-11-17: upstream PR, no helper workaround). Go exemplars sit on the parent span: xfail:A43. .NET passes since A60 (2026-12-02, image ef67962: 26/26 resolved exemplar spans are DB CLIENT spans).",
+    "b.db_client requires the exemplar's span to be a DB CLIENT span (db.system.name, or the legacy db.system; 2026-11-27, DE11; A43 was decided 2026-11-17: upstream PR, no helper workaround). Go passes since SM7 (semconv-v1.45, 2026-12-08: the helper histogram is recorded at End in the DB CLIENT span's context; A43 closed; set to pass 2026-12-10 by SM10, to be confirmed by the SM10 demo run on k8s01). .NET passes since A60 (2026-12-02, image ef67962: 26/26 resolved exemplar spans are DB CLIENT spans).",
     "reason: an xfail cell is XFAIL only when every observed problem contains one of these substrings; any other problem makes it FAIL (DE-D11 r3.7).",
     "requires_series: an n/a cell that is NA only while the metric series exist (Node.js: metrics without SDK exemplars)."
   ],
@@ -33,13 +33,7 @@
       "a": "pass",
       "b.http_server": "pass",
       "b.rpc_server": "pass",
-      "b.db_client": {
-        "expect": "xfail:A43",
-        "ref": "docs/site/library/overview.md gap row 'Go SQL duration exemplars (A43)'; owner decision 2026-11-17 (design D16): upstream XSAM/otelsql PR 670, no helper workaround; xfail since 2026-11-27 (DE11), when b.db_client started requiring the DB CLIENT span; after the A55 batch (images ce368ed, measured 2026-12-02, DE26) the exemplars of successful and failed statements both still sit on the parent demo.order.process span (20 of 20)",
-        "reason": [
-          "resolved exemplar spans are not a DB CLIENT span"
-        ]
-      },
+      "b.db_client": "pass",
       "b.demo_order": "pass",
       "c": "pass",
       "d.demo": "pass",

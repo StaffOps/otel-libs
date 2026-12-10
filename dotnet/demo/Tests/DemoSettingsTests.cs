@@ -228,4 +228,33 @@ public class DemoSettingsTests
         Assert.DoesNotContain("pw", options.ToString(includePassword: false));
         Assert.Equal(("demo-redis", 6379), DemoRedis.ServerOf("demo-redis"));
     }
+
+    // SV-D4: the old key stays unless the variable holds messaging without messaging/dup; Go,
+    // Python and Node.js test the same inputs. null = unset.
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("http,database", true)]
+    [InlineData("messaging/dup", true)]
+    [InlineData("messaging,messaging/dup", true)]
+    [InlineData("messaging", false)]
+    [InlineData(" MESSAGING \t", false)]
+    [InlineData("http, Messaging ,rpc", false)]
+    [InlineData("messagingx", true)]
+    [InlineData("messaging/old", true)]
+    public void MessagingSystemTags_FollowTheOptIn(string? optIn, bool oldKey)
+    {
+        var env = optIn is null ? Env() : Env(("OTEL_SEMCONV_STABILITY_OPT_IN", optIn));
+        var tags = DemoTelemetry.MessagingSystemTags("redis", env);
+        Assert.Equal(new KeyValuePair<string, object?>("messaging.system.name", "redis"), tags[0]);
+        if (oldKey)
+        {
+            Assert.Equal(2, tags.Length);
+            Assert.Equal(new KeyValuePair<string, object?>("messaging.system", "redis"), tags[1]);
+        }
+        else
+        {
+            Assert.Single(tags);
+        }
+    }
 }

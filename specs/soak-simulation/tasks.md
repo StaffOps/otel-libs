@@ -8,6 +8,24 @@ BLOCKED by two K0 reviews; r6 not yet reviewed — K0c). Phase S dropped
 
 > **Note (2026-12-07)**: the soak recalibration for the demo's Kafka and RabbitMQ leg (owner) is specified in [`../messaging-instrumentation/`](../messaging-instrumentation/design.md) (design MQ-D25, task MX21; MongoDB: MG-D10) and lands before A66, with the owner's rule on backing-service restarts (a finding in K8a if the hops recover in time, an invalid window in K-cal, K8b and K-shut) and an hourly K8a check per hop.
 
+> **Note (2026-12-10, A66 hand-off from semconv-v1.45 SM10)**: three inputs change what A66 judges.
+> (1) **Span-metrics dimensions.** Since the v1.45 bump every language writes the gRPC status as
+> `rpc.status_code` (Go and .NET only that key; Python and Node.js also the 0.2.x
+> `rpc.grpc.status_code` by default; none writes `rpc.response.status_code`) and the demo apps write
+> `messaging.system.name` next to `messaging.system`
+> ([`../semconv-v1.45/design.md`](../semconv-v1.45/design.md) "Collector span-metrics dimensions").
+> The homelab session has added `rpc.status_code` and `messaging.system.name` to the k8s01 gateway's
+> span-metrics dimensions, but they are not live yet (owner, 2026-12-10). Before K8a, A66 confirms
+> both labels on `traces_span_metrics_*` of the gateway and of the soak Collector copy; until then
+> Go and .NET RPC series carry no status label. (2) **Go RPC histograms.** otelgrpc v0.73.0 records
+> `rpc.server.call.duration` / `rpc.client.call.duration` with 41 boundaries (`0 … 100`) instead
+> of 14, about 2.6 times the series per RPC histogram (semconv-v1.45 Q4, accepted by the owner
+> 2026-12-07); A66 checks the series count against the budget. (3) **SR10 allowlist.**
+> `testing/k8s/soak/sr10-gaps.json` was updated by SM10 (RPC and Go HTTP rows, see its note); the
+> client `server_port`, the Python pool metric (`db_client_connections_usage` to
+> `db_client_connection_count`) and the new dimension labels are ruled from the SM10 demo run before
+> A66. DB span counts per call also changed (SM15, told 2026-12-10).
+
 ## Phase S — Docker Compose simulation (now)
 
 > *Dropped 2026-11-19 (owner ruling 1, K0b2).* Only Phase K runs. The rows

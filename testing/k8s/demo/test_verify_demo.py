@@ -4,8 +4,11 @@ Standard library unittest; no cluster access. Tempo traces
 (fixtures/tempo-<lang>-<scenario>.json, Tempo's /api/traces answer, base64 ids,
 long strings cut at 240) were recorded from k8s01 for run 20261116t1812 with
 ``verify.py record`` (DE20) on 2026-12-02, the four languages on the demo images
-``ce368ed`` (traces after 03:24 UTC; DE23–DE26), none edited; Loki and Prometheus
-answers are built inline in their API shapes. Earlier recordings (Go, Python and
+``ce368ed`` (traces after 03:24 UTC; DE23–DE26), none edited except one key: on
+2026-12-10 (semconv-v1.45 SM10) the PRODUCER and CONSUMER spans of the four ``ok``
+traces gained ``messaging.system.name`` = ``redis`` next to ``messaging.system`` (what
+the SM10 demo apps write), until the fixtures are re-recorded from the SM10 demo run.
+Loki and Prometheus answers are built inline in their API shapes. Earlier recordings (Go, Python and
 Node.js of 2026-11-18, .NET DE3 smoke ``de3dsmoke`` edited by hand) were replaced.
 The telemetry the images sent before A36, A37 and dotnet C20 (exception detail on
 DB, gRPC and HTTP spans, the run token in it) is rebuilt by ``pre_fix_fixture``
@@ -257,6 +260,26 @@ def report(out: io.StringIO | None = None) -> verify.DemoReport:
     return verify.DemoReport(verify.load_expected(), out=out or io.StringIO())
 
 
+# semconv-v1.45 SM10 (2026-12-10): expected.json has no xfail cell left (Go b.db_client passes
+# since SM7). The XFAIL / XPASS rules are tested against a copy of it with that former cell back.
+XFAIL_REF = "docs/site/library/overview.md gap row 'Go SQL duration exemplars (A43)' (test copy)"
+
+
+def xfail_expected() -> dict[str, dict[str, dict[str, str]]]:
+    data = json.loads(verify.EXPECTED_JSON.read_text())
+    data["expected"]["go"]["b.db_client"] = {
+        "expect": "xfail:A43", "ref": XFAIL_REF,
+        "reason": ["resolved exemplar spans are not a DB CLIENT span"]}
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "expected.json"
+        path.write_text(json.dumps(data))
+        return verify.load_expected(path)
+
+
+def xfail_report(out: io.StringIO | None = None) -> verify.DemoReport:
+    return verify.DemoReport(xfail_expected(), out=out or io.StringIO())
+
+
 class IdEncodingTest(unittest.TestCase):
     """design "Id encodings": every source normalizes to 32 / 16 lower-case hex."""
 
@@ -359,14 +382,14 @@ class ExpectationTest(unittest.TestCase):
         # DE23, 2026-11-30: dotnet C20 shipped (image 8d01d10), .NET d.http and g.sentinel.app
         # pass on k8s01; A43 is the only xfail task left.
         # A60, 2026-12-02: .NET b.db_client passes (image ef67962); A43 stays for Go only.
-        self.assertEqual(tasks, {"xfail:A43"})
+        # semconv-v1.45 SM10, 2026-12-10: Go b.db_client passes since SM7 (A43 closed); no xfail
+        # cell is left.
+        self.assertEqual(tasks, set())
         self.assertNotIn("A37", {t for cells in e.values() for c in cells.values()
                                  for t in [c["expect"], *c["also"]]})
-        self.assertEqual({(lang, cell) for lang, cells in e.items() for cell, c in cells.items()
-                          if c["expect"].startswith("xfail:")},
-                         {("go", "b.db_client")})
-        self.assertEqual(e["go"]["b.db_client"]["reason"],
-                         ["resolved exemplar spans are not a DB CLIENT span"])
+        self.assertNotIn("A43", json.dumps(json.loads(verify.EXPECTED_JSON.read_text())["expected"]))
+        self.assertEqual(e["go"]["b.db_client"], {"expect": "pass", "ref": "", "also": [], "reason": [],
+                                                  "requires_series": False})
         self.assertEqual(e["dotnet"]["b.db_client"]["expect"], "pass")
         # Stable citations, no root README line numbers (DE11).
         self.assertNotIn("README.md:3", verify.EXPECTED_JSON.read_text())
@@ -374,9 +397,11 @@ class ExpectationTest(unittest.TestCase):
         self.assertEqual(e["dotnet"]["d.http"]["expect"], "pass")
         self.assertEqual(e["dotnet"]["g.sentinel.app"]["expect"], "pass")
         out = io.StringIO()
-        report(out).cell("go", "b.db_client", verify.Obs("fail", "x", problems=[
+        xfail_report(out).cell("go", "b.db_client", verify.Obs("fail", "x", problems=[
             "1 of 2 resolved exemplar spans are not a DB CLIENT span"]))
         self.assertIn("[expected xfail:A43]", out.getvalue())
+        self.assertEqual(report().cell("go", "b.db_client", verify.Obs("fail", "x", problems=[
+            "1 of 2 resolved exemplar spans are not a DB CLIENT span"])), "FAIL")  # SM10
         self.assertEqual(report().cell("dotnet", "b.db_client", verify.Obs("fail", "x", problems=[
             "1 of 2 resolved exemplar spans are not a DB CLIENT span"])), "FAIL")  # A60
 
@@ -414,11 +439,11 @@ class ExpectationTest(unittest.TestCase):
 
     def test_report_lines_matrix_and_exit(self) -> None:
         out = io.StringIO()
-        rep = report(out)
+        rep = xfail_report(out)
         rep.cell("go", "a", verify.Obs("pass", "ok"))
         self.assertFalse(rep.failed())
         # DE23, 2026-11-30: .NET d.http / g.sentinel.app pass now; the XFAIL and XPASS examples
-        # use the remaining A43 cell (Go b.db_client; .NET passes since A60, 2026-12-02).
+        # use the former A43 cell (Go b.db_client) of the test copy (SM10, 2026-12-10).
         rep.cell("go", "b.db_client", verify.Obs("fail", "x", problems=[
             "1 of 2 resolved exemplar spans are not a DB CLIENT span"]))
         self.assertFalse(rep.failed())  # XFAIL does not fail the run
@@ -428,11 +453,11 @@ class ExpectationTest(unittest.TestCase):
         self.assertFalse(rep.failed())  # A60: an expected pass
         rep.matrix(["go", "dotnet"])
         text = out.getvalue()
-        self.assertIn("XFAIL       go b.db_client: x [expected xfail:A43] (ref: docs/site/library/overview.md",
+        self.assertIn(f"XFAIL       go b.db_client: x [expected xfail:A43] (ref: {XFAIL_REF}",
                       text)
         self.assertIn("verify demo: PASS 3, XFAIL 1; OK", text)
         xp = io.StringIO()
-        rep2 = report(xp)
+        rep2 = xfail_report(xp)
         rep2.cell("go", "b.db_client", verify.Obs("pass", "fixed"))
         self.assertTrue(rep2.failed())  # XPASS does
         rep2.matrix(["go"])
@@ -1714,7 +1739,7 @@ class ReviewFixesTest(unittest.TestCase):
     # Cells whose pre-fix shape (pre_fix_fixture: the DB, HTTP and gRPC exception detail the
     # images sent before A36 and A37) judges FAIL: A36 and A37 closed on 2026-11-19, so a
     # regression is caught. The recorded fixtures (2026-12-02, images ce368ed) judge PASS there;
-    # the remaining xfail cells (A43, b.db_client) are not D/G cells.
+    # no xfail cell is left since SM10 (2026-12-10; A43 b.db_client was not a D/G cell anyway).
     PRE_A36 = {("go", "d.db"), ("node", "d.db"), ("go", "g.sentinel.db")}
     PRE_A37 = {(lang, cell) for lang in ("python", "node") for cell in ("d.grpc", "d.http", "g.sentinel.app")}
     # DE23, 2026-11-30: the .NET shape before dotnet C20 (exception detail on the server span,
@@ -1744,9 +1769,9 @@ class ReviewFixesTest(unittest.TestCase):
 
     def test_m2_unexplained_problem_fails_the_xfail_cell(self) -> None:
         out = io.StringIO()
-        rep = report(out)
-        # DE23, 2026-11-30: .NET d.http passes now (dotnet C20); the remaining xfail cell with
-        # reasons is b.db_client (A43; Go only since A60, 2026-12-02).
+        rep = xfail_report(out)
+        # DE23, 2026-11-30: .NET d.http passes now (dotnet C20); the xfail cell with reasons is
+        # the former b.db_client (A43) of the test copy (SM10, 2026-12-10).
         explained = "1 of 2 resolved exemplar spans are not a DB CLIENT span (deadbeefdeadbeef)"
         obs = verify.Obs("fail", "b", problems=[explained, "1 exemplars without span_id"])
         self.assertEqual(rep.cell("go", "b.db_client", verify.Obs("fail", "b", problems=[explained])),
@@ -1897,13 +1922,15 @@ class DE11Test(unittest.TestCase):
         obs = verify.check_b(b, run, "go", "b.db_client", cache(b))
         self.assertEqual(obs.state, "pass", obs.detail)
         self.assertIn("must be a DB CLIENT span", obs.detail)
-        # The parent span (A43: Go XSAM, .NET Npgsql) fails and the xfail:A43 reason explains it.
+        # The parent span (A43: Go XSAM, .NET Npgsql) fails; the former xfail:A43 reason explains it
+        # in the test copy, and the shipped file (Go passes since SM7) judges it FAIL.
         b.exemplars = [exemplar_series("inst-go-backend", (tid, proc.span_id), (tid, db.span_id))]
         obs = verify.check_b(b, run, "go", "b.db_client", cache(b))
         self.assertEqual(obs.state, "fail")
         self.assertEqual(obs.problems, ["1 of 2 resolved exemplar spans are not a DB CLIENT span "
                                         "(db.system.name or db.system)"])
-        self.assertEqual(report().cell("go", "b.db_client", obs), "XFAIL")
+        self.assertEqual(xfail_report().cell("go", "b.db_client", obs), "XFAIL")
+        self.assertEqual(report().cell("go", "b.db_client", obs), "FAIL")
         # Other b cells keep "a span of the trace".
         b.exemplars = [exemplar_series("inst-go-backend", (tid, proc.span_id))]
         self.assertEqual(verify.check_b(b, run, "go", "b.demo_order", cache(b)).state, "pass")

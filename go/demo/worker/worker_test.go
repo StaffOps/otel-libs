@@ -165,6 +165,9 @@ func TestProcessUsesTheProducerAsParentAndLink(t *testing.T) {
 	for _, kv := range s.Attributes() {
 		attrs[string(kv.Key)] = kv.Value.Emit()
 	}
+	if attrs["messaging.system.name"] != "redis" || attrs["messaging.system"] != "redis" {
+		t.Errorf("messaging system keys = %v, want both redis (SV-D4 default)", attrs)
+	}
 	if attrs["messaging.operation.type"] != "process" || attrs["messaging.message.id"] != "1-0" || attrs["messaging.consumer.group.name"] != "demo-workers" || attrs["messaging.destination.name"] != "demo:go:orders" {
 		t.Errorf("attrs = %v", attrs)
 	}

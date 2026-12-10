@@ -18,9 +18,29 @@ function quoteKey(lang, customer) {
   return `demo:${lang}:quote:${customer}`;
 }
 
+const ASCII_SPACE = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g;
+
+/**
+ * The messaging system attributes of a demo span (semconv-v1.45 SV10, SV-D4):
+ * `messaging.system.name` always, and the deprecated `messaging.system` next
+ * to it unless OTEL_SEMCONV_STABILITY_OPT_IN holds `messaging` without
+ * `messaging/dup`. Tokens are trimmed of ASCII white space and compared
+ * without ASCII case, as the helper does.
+ */
+function messagingSystem(system, env = process.env) {
+  const tokens = new Set(
+    String(env.OTEL_SEMCONV_STABILITY_OPT_IN ?? '')
+      .split(',')
+      .map((t) => t.replace(ASCII_SPACE, '').replace(/[A-Z]/g, (c) => c.toLowerCase())),
+  );
+  const attributes = { 'messaging.system.name': system };
+  if (tokens.has('messaging/dup') || !tokens.has('messaging')) attributes['messaging.system'] = system;
+  return attributes;
+}
+
 function baseAttributes(operation, stream, server) {
   return {
-    'messaging.system': 'redis',
+    ...messagingSystem('redis'),
     'messaging.operation.name': operation,
     'messaging.operation.type': operation,
     'messaging.destination.name': stream,
@@ -82,4 +102,4 @@ function consumerSpan(stream, server, messageId, fields) {
   };
 }
 
-module.exports = { CONSUMER_GROUP, consumerSpan, extractContext, injectCarrier, producerSpan, quoteKey, streamKey };
+module.exports = { CONSUMER_GROUP, consumerSpan, extractContext, injectCarrier, messagingSystem, producerSpan, quoteKey, streamKey };

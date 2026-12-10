@@ -147,7 +147,8 @@ def test_ok_caches_calls_backend_and_publishes_with_context(otel):
     assert producer.kind is SpanKind.PRODUCER
     assert producer.parent.span_id == accept.context.span_id
     assert dict(producer.attributes) == {
-        "messaging.system": "redis", "messaging.operation.name": "send",
+        "messaging.system.name": "redis", "messaging.system": "redis",
+        "messaging.operation.name": "send",
         "messaging.operation.type": "send", "messaging.destination.name": "demo:python:orders",
         "server.address": "demo-redis", "server.port": 6379,
         "messaging.message.id": "1700000000000-1",

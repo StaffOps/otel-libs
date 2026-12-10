@@ -141,7 +141,11 @@ public sealed class OrderEndpoint(
     private async Task PublishAsync(IDatabase db, string scenario, string storedId)
     {
         using var producer = DemoTelemetry.Source.StartActivity($"send {DemoSettings.StreamKey}", ActivityKind.Producer);
-        producer?.SetTag("messaging.system", "redis");
+        foreach (var tag in DemoTelemetry.MessagingSystemTags("redis"))
+        {
+            producer?.SetTag(tag.Key, tag.Value);
+        }
+
         producer?.SetTag("messaging.operation.name", "send");
         producer?.SetTag("messaging.operation.type", "send");
         producer?.SetTag("messaging.destination.name", DemoSettings.StreamKey);

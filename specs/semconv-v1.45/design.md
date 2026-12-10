@@ -2121,7 +2121,12 @@ New expect keys land in the README schema and the four validators and runners
 
 ## Demo, verify, soak and dashboards (reference)
 
-- Apps write `messaging.system.name` (and `messaging.system` by default):
+- Apps write `messaging.system.name` (and `messaging.system` by default;
+  *SM10, 2026-12-10:* "by default" is the SV-D3 rule read from
+  `OTEL_SEMCONV_STABILITY_OPT_IN` by one demo helper per language, Go
+  `demokit.MessagingSystem`, Python `democommon.messaging_system`, Node.js
+  `messagingSystem` in `lib/messaging.js`, .NET `DemoTelemetry.MessagingSystemTags`;
+  the demo sets no opt-in, so both keys are written):
   `go/demo/worker/worker.go:249`, `go/demo/api/handler.go:207`,
   `python/demo/worker/worker.py:87`, `python/demo/api/api.py:122`,
   `nodejs/demo/lib/messaging.js`, `dotnet/demo/Worker/Consumer.cs:42`,
@@ -2136,7 +2141,12 @@ New expect keys land in the README schema and the four validators and runners
   `db.system.name`) — read on Tempo `main` 2026-12-04; the deployed version is
   unverified, so SM10's demo run (cells `e.edges`, `e.edge.db`) is the check.
 - Fixtures `testing/k8s/demo/fixtures/tempo-*.json` regenerated with
-  `record_parity_fixture.py`.
+  `record_parity_fixture.py`. *(Corrected 2026-12-10, SM10: the Tempo fixtures
+  are recorded by `verify.py record` (`testing/k8s/demofixtures.py`) from a live
+  demo run; `record_parity_fixture.py` records `soak-extras-parity.json`. Until
+  the SM10 run re-records them, the PRODUCER and CONSUMER spans of the four `ok`
+  fixtures carry `messaging.system.name` added by hand, so the unit tests match
+  the new `verify.py` pick.)*
 - `testing/k8s/demo/expected.json`: `go.b.db_client` `xfail:A43` → `pass` after
   SM7 (A43 closed in the same change); comment rewritten.
 - `otelhttp` v0.73.0 on the demo (read 2026-12-07): no `expected.json` cell

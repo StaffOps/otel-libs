@@ -139,7 +139,8 @@ func TestPlaceOrderOKPublishesWithContext(t *testing.T) {
 		attrs[string(kv.Key)] = kv.Value.Emit()
 	}
 	for k, v := range map[string]string{
-		"messaging.system": "redis", "messaging.operation.name": "send", "messaging.operation.type": "send",
+		"messaging.system.name": "redis", "messaging.system": "redis",
+		"messaging.operation.name": "send", "messaging.operation.type": "send",
 		"messaging.destination.name": "demo:go:orders", "messaging.message.id": "1700000000000-0",
 		"server.address": "demo-redis", "server.port": "6379",
 	} {

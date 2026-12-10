@@ -119,7 +119,7 @@ async def publish_order(deps: Deps, order_id: str, scenario: str) -> str:
     with deps.tracer.start_as_current_span(
         f"send {dc.STREAM}", kind=SpanKind.PRODUCER,
         attributes={
-            "messaging.system": "redis",
+            **dc.messaging_system("redis"),
             "messaging.operation.name": "send",
             "messaging.operation.type": "send",
             "messaging.destination.name": dc.STREAM,

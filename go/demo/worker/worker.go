@@ -245,8 +245,8 @@ func (w *worker) process(m message) {
 	ctx, span := w.tracer.Start(parent, "process "+demokit.StreamKey,
 		trace.WithSpanKind(trace.SpanKindConsumer),
 		trace.WithLinks(trace.LinkFromContext(parent)),
+		trace.WithAttributes(demokit.MessagingSystem("redis")...),
 		trace.WithAttributes(
-			attribute.String("messaging.system", "redis"),
 			attribute.String("messaging.operation.name", "process"),
 			attribute.String("messaging.operation.type", "process"),
 			attribute.String("messaging.destination.name", demokit.StreamKey),

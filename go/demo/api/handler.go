@@ -203,8 +203,8 @@ func (a *api) quote(ctx context.Context, customer string) {
 func (a *api) publish(ctx context.Context, orderID, scenario string) {
 	ctx, span := a.tracer.Start(ctx, "send "+demokit.StreamKey,
 		trace.WithSpanKind(trace.SpanKindProducer),
+		trace.WithAttributes(demokit.MessagingSystem("redis")...),
 		trace.WithAttributes(
-			attribute.String("messaging.system", "redis"),
 			attribute.String("messaging.operation.name", "send"),
 			attribute.String("messaging.operation.type", "send"),
 			attribute.String("messaging.destination.name", demokit.StreamKey),

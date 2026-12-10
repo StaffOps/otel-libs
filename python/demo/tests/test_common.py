@@ -196,3 +196,25 @@ def test_error_type_mirrors_the_helper_default():
     assert dc.error_type(dc.OrderRejectedError("x")) == "OrderRejectedError"
     assert dc.error_type(TimeoutError()) == "TimeoutError"
 
+
+
+_BOTH = {"messaging.system.name": "redis", "messaging.system": "redis"}
+_NAME_ONLY = {"messaging.system.name": "redis"}
+
+
+@pytest.mark.parametrize("opt_in,want", [
+    (None, _BOTH), ("", _BOTH), ("http,database", _BOTH), ("messaging/dup", _BOTH),
+    ("messaging,messaging/dup", _BOTH), ("messaging", _NAME_ONLY), (" MESSAGING \t", _NAME_ONLY),
+    ("http, Messaging ,rpc", _NAME_ONLY), ("messagingx", _BOTH), ("messaging/old", _BOTH),
+])
+def test_messaging_system_follows_the_opt_in(opt_in, want):
+    """SV-D4: the old key stays unless the variable holds messaging without messaging/dup."""
+    environ = {} if opt_in is None else {"OTEL_SEMCONV_STABILITY_OPT_IN": opt_in}
+    assert dc.messaging_system("redis", environ) == want
+
+
+def test_messaging_system_reads_the_process_environment(monkeypatch):
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "messaging")
+    assert dc.messaging_system("redis") == _NAME_ONLY
+    monkeypatch.delenv("OTEL_SEMCONV_STABILITY_OPT_IN")
+    assert dc.messaging_system("redis") == _BOTH

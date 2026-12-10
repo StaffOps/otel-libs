@@ -118,7 +118,8 @@ def test_consumer_span_parent_and_link_are_the_producer(otel):
     assert consumer.parent.span_id == producer.context.span_id
     assert [l.context.span_id for l in consumer.links] == [producer.context.span_id]
     assert dict(consumer.attributes) == {
-        "messaging.system": "redis", "messaging.operation.name": "process",
+        "messaging.system.name": "redis", "messaging.system": "redis",
+        "messaging.operation.name": "process",
         "messaging.operation.type": "process", "messaging.destination.name": "demo:python:orders",
         "messaging.message.id": "1-1", "messaging.consumer.group.name": "demo-workers",
         "server.address": "demo-redis", "server.port": 6379,

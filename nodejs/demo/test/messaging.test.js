@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { after, before, test } = require('node:test');
 const { ROOT_CONTEXT, SpanKind, TraceFlags, propagation, trace } = require('@opentelemetry/api');
 
-const { CONSUMER_GROUP, consumerSpan, extractContext, injectCarrier, producerSpan, quoteKey, streamKey } = require('../lib/messaging');
+const { CONSUMER_GROUP, consumerSpan, extractContext, injectCarrier, messagingSystem, producerSpan, quoteKey, streamKey } = require('../lib/messaging');
 
 // A minimal traceparent propagator (the real one is the helper's W3C global).
 const testPropagator = {
@@ -44,6 +44,7 @@ test('producerSpan: name, PRODUCER kind and DE-D6 attributes', () => {
   assert.equal(name, 'send demo:node:orders');
   assert.equal(options.kind, SpanKind.PRODUCER);
   assert.deepEqual(options.attributes, {
+    'messaging.system.name': 'redis',
     'messaging.system': 'redis',
     'messaging.operation.name': 'send',
     'messaging.operation.type': 'send',
@@ -75,6 +76,7 @@ test('consumerSpan: one link to the producer and the producer as parent', () => 
   assert.equal(options.links[0].context.traceId, '0af7651916cd43dd8448eb211c80319c');
   assert.equal(trace.getSpanContext(parent).spanId, 'b7ad6b7169203331');
   assert.deepEqual(options.attributes, {
+    'messaging.system.name': 'redis',
     'messaging.system': 'redis',
     'messaging.operation.name': 'process',
     'messaging.operation.type': 'process',
@@ -92,4 +94,18 @@ test('consumerSpan without a valid context: no link, root parent', () => {
   assert.equal(parent, ROOT_CONTEXT);
   const zero = consumerSpan('s', SERVER, '3-0', { traceparent: `00-${'0'.repeat(32)}-${'0'.repeat(16)}-01` });
   assert.deepEqual(zero.options.links, []);
+});
+
+test('messagingSystem follows OTEL_SEMCONV_STABILITY_OPT_IN (SV-D4)', () => {
+  const both = { 'messaging.system.name': 'redis', 'messaging.system': 'redis' };
+  const nameOnly = { 'messaging.system.name': 'redis' };
+  const cases = [
+    [undefined, both], ['', both], ['http,database', both], ['messaging/dup', both],
+    ['messaging,messaging/dup', both], ['messaging', nameOnly], [' MESSAGING \t', nameOnly],
+    ['http, Messaging ,rpc', nameOnly], ['messagingx', both], ['messaging/old', both],
+  ];
+  for (const [optIn, want] of cases) {
+    const env = optIn === undefined ? {} : { OTEL_SEMCONV_STABILITY_OPT_IN: optIn };
+    assert.deepEqual(messagingSystem('redis', env), want, JSON.stringify(optIn));
+  }
 });

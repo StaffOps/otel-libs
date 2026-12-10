@@ -2952,6 +2952,15 @@ Go (otel v1.47 / contrib v0.72) and Python (lockstep bounds) change what
 reaches the backend. Review dashboards, recording rules and alerts before
 upgrading.
 
+- **Demo (task SM10, 2026-12-10; specs/semconv-v1.45 B12):** the demo
+  PRODUCER and CONSUMER spans carry `messaging.system.name=redis` (semconv
+  v1.45). `messaging.system=redis` stays next to it by default and is dropped
+  when `OTEL_SEMCONV_STABILITY_OPT_IN` holds `messaging` without
+  `messaging/dup`. Queries: `{span.messaging.system="redis"}` ->
+  `{span.messaging.system.name="redis"}`. `verify.py demo` selects the
+  producer by `messaging.system.name`, and Go `b.db_client` is an expected
+  pass (A43 closed by SM7). The soak gap file `sr10-gaps.json` drops the
+  rows SM7/SM17 fixed.
 - **One database client span per call (task SM15, 2026-12-10;
   specs/semconv-v1.45 SV12, SV-D12, B78-B83).**
   - **Connect spans only on failure:** Python SQLAlchemy `connect`, Node.js pg
