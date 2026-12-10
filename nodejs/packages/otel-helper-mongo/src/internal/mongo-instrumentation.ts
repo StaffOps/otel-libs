@@ -17,8 +17,8 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { Histogram } from '@opentelemetry/api';
-import { InstrumentationBase, InstrumentationNodeModuleDefinition, InstrumentationNodeModuleFile } from '@opentelemetry/instrumentation';
-import { appDirectories, contribRegistry, MONGO_SCOPE, reportOnce } from '@staffops/otel-helper/internal/contrib';
+import { InstrumentationBase, InstrumentationNodeModuleDefinition, InstrumentationNodeModuleFile, isWrapped } from '@opentelemetry/instrumentation';
+import { appDirectories, contribRegistry, MONGO_SCOPE, reportContained, reportOnce } from '@staffops/otel-helper/internal/contrib';
 import { legacyKeysMode, SCHEMA_URL } from '@staffops/otel-helper/internal/db';
 import { wrapConnectionCommand } from './events';
 import { wrapBulkExecute, wrapClientBulkExecute, wrapExecuteOperation, wrapInsertMany, wrapSessionCall, wrapWithTransaction, type Callable } from './patches';
@@ -107,30 +107,46 @@ export class MongoDriverInstrumentation extends InstrumentationBase {
     return new InstrumentationNodeModuleDefinition('mongodb', ['*'], undefined, undefined, files);
   }
 
-  /** Wraps every target of `file` when the driver is in range and the targets have the expected shape. */
+  /**
+   * Wraps every target of `file` when the driver is in range and the targets have the expected shape.
+   * Runs inside the application's `require()` (require-in-the-middle): a throw here is the helper's own
+   * failure (AGENTS.md principle 8), so it is reported once (type only), the targets of the file already
+   * wrapped are restored, and the module is returned unpatched (MT6 follow-up, 2026-12-10: the api-range
+   * install test crashed `require('mongodb')` on 3a4de20).
+   */
   patchFile(file: string, moduleExports: unknown, version: string | undefined): unknown {
-    if (!supportedVersion(version)) {
-      reportUnsupported(version);
-      return moduleExports;
+    try {
+      if (!supportedVersion(version)) {
+        reportUnsupported(version);
+        return moduleExports;
+      }
+      const targets = TARGETS.filter((t) => t.file === file);
+      const holders = targets.map((t) => t.holder(moduleExports));
+      const missing = targets.find((t, i) => typeof read(holders[i], t.name) !== 'function');
+      if (missing !== undefined) {
+        reportMissing(`${missing.name} in ${file}`);
+        return moduleExports;
+      }
+      targets.forEach((t, i) => {
+        this._wrap(holders[i] as Record<string, Callable>, t.name, (original: Callable) => t.wrap(original));
+      });
+    } catch (err) {
+      reportContained('mongo:patch', err, `${NAME}: MongoDB is not instrumented: a driver file could not be patched; the application is not affected`, { file });
+      this.unpatchFile(file, moduleExports);
     }
-    const targets = TARGETS.filter((t) => t.file === file);
-    const holders = targets.map((t) => t.holder(moduleExports));
-    const missing = targets.find((t, i) => typeof read(holders[i], t.name) !== 'function');
-    if (missing !== undefined) {
-      reportMissing(`${missing.name} in ${file}`);
-      return moduleExports;
-    }
-    targets.forEach((t, i) => {
-      this._wrap(holders[i] as Record<string, Callable>, t.name, (original: Callable) => t.wrap(original));
-    });
     return moduleExports;
   }
 
-  /** Restores every wrapped target of `file`. */
+  /** Restores every wrapped target of `file`; a throw is reported once (type only), never into the caller. */
   unpatchFile(file: string, moduleExports: unknown): void {
     for (const t of TARGETS.filter((target) => target.file === file)) {
-      const holder = t.holder(moduleExports);
-      if (typeof read(holder, t.name) === 'function') this._unwrap(holder as Record<string, Callable>, t.name);
+      try {
+        const holder = t.holder(moduleExports);
+        const current = read(holder, t.name);
+        if (typeof current === 'function' && isWrapped(current)) this._unwrap(holder as Record<string, Callable>, t.name);
+      } catch (err) {
+        reportContained('mongo:unpatch', err, `${NAME}: a MongoDB driver function could not be restored; the application is not affected`, { file });
+      }
     }
   }
 

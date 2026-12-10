@@ -135,3 +135,33 @@ test('the duration histogram and the tracer are under the package scope (MG8)', 
   assert.equal(metric.descriptor.unit, 's');
   assert.deepEqual(metric.dataPoints[0].value.buckets.boundaries, [...mi.BUCKETS]);
 });
+
+test('a patch or unpatch that throws inside require() is reported once (type only) and never reaches the application (A70)', () => {
+  testing.reset();
+  const lines = [];
+  testing.setDiagnosticSink((line) => lines.push(line));
+  const child = mi.registry.children(mongoInstrumentation())[0];
+  // A frozen exports object: the wrap's defineProperty throws a TypeError.
+  const frozen = Object.freeze({ executeOperation: async () => 'executed' });
+  assert.equal(child.patchFile('lib/operations/execute_operation.js', frozen, '7.10.0'), frozen);
+  assert.ok(!isWrapped(frozen.executeOperation));
+  // Two targets of one file: the first is wrapped, the second throws; the first is restored.
+  const sessions = { ClientSession: function ClientSession() {} };
+  const proto = sessions.ClientSession.prototype;
+  proto.commitTransaction = function commitTransaction() {};
+  proto.withTransaction = function withTransaction() {};
+  Object.defineProperty(proto, 'abortTransaction', { value: function abortTransaction() {}, writable: false, configurable: false, enumerable: false });
+  assert.equal(child.patchFile('lib/sessions.js', sessions, '7.10.0'), sessions);
+  assert.ok(!isWrapped(proto.commitTransaction), 'restored after the failure');
+  const patchLines = lines.filter((l) => l.includes('a driver file could not be patched'));
+  assert.equal(patchLines.length, 1, lines.join('\n'));
+  assert.match(patchLines[0], /error_type=TypeError/);
+  assert.ok(!patchLines[0].includes('Cannot'), 'type only, never the error text');
+  // An unpatch that throws: a wrapped function on an object frozen afterwards.
+  const modules = fakeModules();
+  const file = 'lib/collection.js';
+  child.patchFile(file, modules[file], '7.10.0');
+  Object.freeze(modules[file].Collection.prototype);
+  assert.doesNotThrow(() => child.unpatchFile(file, modules[file]));
+  assert.equal(lines.filter((l) => l.includes('could not be restored')).length, 1, lines.join('\n'));
+});
