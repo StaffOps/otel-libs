@@ -56,6 +56,7 @@ namespace StaffOps.OtelHelper
             }
 
             CheckHealthPaths(failures, options);
+            CheckDisabledTracers(failures, options);
             CheckMetricExporters(failures, options);
             CheckDisabledSignals(failures, options);
             CheckResourceAttributes(failures, options);
@@ -155,6 +156,28 @@ namespace StaffOps.OtelHelper
                 {
                     failures.Add($"{Owner}{nameof(TelemetryOptions.HealthPaths)} item #{(i + 1).ToString(CultureInfo.InvariantCulture)} " +
                         $"({(path is null ? "null" : DiagnosticText.Echo(path))}) must be ASCII, start with \"/\" and have no query, fragment or comma.");
+                }
+            }
+        }
+
+        /// <summary>
+        /// Code disabled tracers (specs/scope-filter SF5; Go <c>WithDisabledTracers</c>, Python
+        /// <c>disabled_tracers</c>, Node.js <c>disabledTracers</c>): a null item fails; blank items are
+        /// ignored by the resolver, not failed.
+        /// </summary>
+        private static void CheckDisabledTracers(List<string> failures, TelemetryOptions options)
+        {
+            if (options.DisabledTracers is null)
+            {
+                return;
+            }
+
+            for (var i = 0; i < options.DisabledTracers.Count; i++)
+            {
+                if (options.DisabledTracers[i] is null)
+                {
+                    failures.Add($"{Owner}{nameof(TelemetryOptions.DisabledTracers)} item #{(i + 1).ToString(CultureInfo.InvariantCulture)} is null; " +
+                        "each item must be a source name pattern (a blank item is ignored).");
                 }
             }
         }

@@ -88,7 +88,10 @@ cases pass; the adapter's pending-error path is removed. *Updated 2026-12-10
 the key, its pending-error path (`PendingCodeKey`) is removed and the Python cases
 pass. *Updated 2026-12-10 (SFT6):* Node.js `setup({ disabledTracers })` exists; the
 adapter already passed the key, the helper no longer rejects it, and the 20 Node.js
-cases with the key pass (seams unchanged). The `off_*`
+cases with the key pass (seams unchanged). *Updated 2026-12-10 (SFT7):* .NET
+`TelemetryOptions.DisabledTracers` exists; the adapter maps the key directly (its
+reflection lookup and `PendingCodeKeyException` are removed) and the 20 .NET cases with the key
+pass (seams unchanged); no `xfail:SFT*` status is left in the fixture. The `off_*`
 twins carry no code key and pass in every language. A malformed value is still an
 adapter error, and so is a .NET `DisabledTracers` member that is not a writable
 `List<string>` (checked at map time).

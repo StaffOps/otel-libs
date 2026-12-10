@@ -387,6 +387,78 @@ Sampler (0.3, this branch, task C10): `parentbased_always_on` in all environment
 
 > Health paths (0.3, this branch, task C11, contract R7/D5, as Go, Python and Node.js): `/health`, `/healthz`, `/ready`, `/readyz`, `/live`, `/livez`, `/ping`, `/metrics` — or `TelemetryOptions.HealthPaths` — get no ASP.NET Core server span and no HttpClient client span. The request path is cut at `?`/`#`, percent-decoded (a malformed escape keeps the raw path), ASCII-lowercased and stripped of trailing slashes, then matched exactly: `/Health/`, `/healthz?probe=1`, `/%68ealth` and `/HEALTH%2f` are health requests, `/users/ping` and `/healthcare` are not. The `grpc.health.v1.Health` service (Check, Watch, List) gets no server or client span, whatever the list. Health requests are still counted in `http.server.request.duration` (the framework meter does not see the filter) and their child spans are dropped under the default sampler; HttpClient health calls sampled by the client are sent without the trace context the propagators write (no `traceparent` or `tracestate`, as Go's transport; C11 fix rounds 1 and 2; the application's own headers and propagated baggage are kept; an unsampled call keeps its `…-00` `traceparent`; HOW-TO §9) and stay in `http.client.request.duration`. 0.2.x: `/ping`, `/health`, `/healthz`, `/ready` only, without the trailing-slash, query or encoding rules.
 
+#### Disabled tracers (Kiota)
+
+`TelemetryOptions.DisabledTracers` (0.3, this branch, specs/scope-filter task SFT7; Go `WithDisabledTracers`,
+Python `disabled_tracers`, Node.js `disabledTracers`) lists `ActivitySource` names the helper does **not
+subscribe**. A disabled source's `StartActivity` returns `null` and leaves `Activity.Current` as it was, so
+the spans started under it keep the caller as parent: the `HttpClient` CLIENT span of a Kiota request is a
+child of your span, not of a Kiota span that is never exported, and its `traceparent` names that CLIENT
+span. Log records written there carry the caller's ids. The helper never subscribes Kiota by itself; the
+option matters when `AdditionalActivitySources` lists the Kiota sources (or a wildcard such as
+`Microsoft.*`).
+
+```csharp
+builder.Services.AddOtelHelper(opts =>
+{
+    // Kiota 2.2.0 sources (checked in its code): Microsoft.Kiota.Http.HttpClientLibrary (request adapter and
+    // middleware), Microsoft.Kiota.Abstractions (request information, API key provider),
+    // Microsoft.Kiota.Authentication.Azure (token provider). Kiota creates no meter.
+    opts.DisabledTracers = new() { "Microsoft.Kiota.*" };
+});
+```
+
+Rules:
+
+- A pattern is a glob on the **whole** source name: `*` any run of characters (`.` and `/` included), `?` one
+  character (a surrogate pair is one), every other character literal (no `[...]`). Letter case is ignored,
+  with `OrdinalIgnoreCase`, as the SDK subscribes sources; this also folds non-ASCII letters (`É` = `é`),
+  unlike the ASCII-only folding of the other contract rows. Go, Python and Node.js match case-sensitively.
+  What the SDK does with the subscribed list (OpenTelemetry 1.21.0): exact names always compare with
+  `OrdinalIgnoreCase`, as the option does; a single `prefix*` item too; but once the list has two or more
+  `prefix*` items (for example the restored `StaffOps.OtelHelper.*` with the AWS package's `AWSSDK.*`) or an item
+  with `?` or an inner `*`, those items are matched by one case-insensitive, culture-invariant regex, which can
+  differ for some non-ASCII letters. That only changes what a kept wildcard item subscribes, never which exact
+  names the option leaves out.
+- Items are trimmed, blank items ignored, exact duplicates collapsed; a `null` item fails host start. No
+  usable item: no effect and no line. There is no environment variable, and `OTEL_CONFIG_FILE`'s
+  `tracer_configurator` is not read.
+- What the option removes: the service-name source and each **exact** `AdditionalActivitySources` item a
+  pattern matches, and a **wildcard** item that is the same text as a pattern (case ignored). When such a
+  wildcard item is dropped, the protected names it covered stay subscribed (`StaffOps.OtelHelper.*` and the
+  drivers below). The whole `StaffOps.OtelHelper.*` prefix comes back, also helper names the dropped item did
+  not match.
+- Never disabled, each matching pattern warned once at start: `StaffOps.OtelHelper.*` sources, and the
+  `Npgsql` / `MySqlConnector` sources whose meter is in `AdditionalMeters` (always with
+  `AddOtelHelperSql()`, metrics on or off): the helper's DB duration recorder listens to them itself, so an
+  unsubscribed driver would still create unrecorded activities with their own span ids and break the
+  parent chain. A driver listed as a source without its meter is an ordinary name and can be disabled.
+- Not removed, warned: a different wildcard item that can match a common name with a pattern (it stays
+  subscribed: list exact names instead), and the sources an instrumentation package subscribes itself —
+  `Microsoft.AspNetCore` (server spans; SignalR and Razor components sources on .NET 9/10),
+  `System.Net.Http`, `OpenTelemetry.Instrumentation.GrpcNetClient`, and with the opt-in packages
+  `OpenTelemetry.Instrumentation.SqlClient`, `OpenTelemetry.Instrumentation.StackExchangeRedis`, `AWSSDK.*`.
+  Sources your own `AddSource` calls subscribe are outside the helper's list and stay too (not warned).
+- Traces only: a meter with the same name still exports. The server failure record (ADR-014) is unchanged:
+  the ASP.NET Core server source cannot be disabled this way, so a failed request still has its server span
+  and writes exactly one record.
+- Diagnostics, at start, with traces and the SDK on (also under `OTEL_TRACES_EXPORTER=none`), each once per
+  container: `otelhelper: INFO disabled tracers: … pattern=Microsoft.Kiota.*`; warnings for a pattern made
+  only of `*` (`disables every tracer the helper subscribes, except …`), a pattern that can match a
+  `StaffOps.OtelHelper.*` name (`that helper scope stays enabled`), a protected driver (`that database
+  driver source is kept`), a wildcard item (`not subtracted from wildcard source`), an instrumentation
+  source (`a source subscribed by an instrumentation package is not removed`), and a source the helper drops
+  only because case is ignored (`matches only when letter case is ignored`). With traces disabled or
+  `OTEL_SDK_DISABLED=true` the option is validated and writes nothing.
+
+Limitations (.NET): `Failures.RecordFailure(e)` — or `RecordFailure(e, activity)` with the `null` a disabled
+source returned — marks `Activity.Current`, the **parent**, ERROR (the documented fallback) and writes one
+record; the other languages leave the parent unmarked. `WithSpan` / `WithSpanAsync` mark nothing there and
+write the record with the parent's ids; to keep the parent unmarked, use them or guard the call with
+`if (activity is not null)` (which also drops the record). The DB duration recorder is process-wide: a
+second container that records a driver keeps creating its unrecorded activities even if this container
+disabled that source.
+
 #### gRPC server spans
 
 Without `OTEL_DOTNET_EXPERIMENTAL_ASPNETCORE_ENABLE_GRPC_INSTRUMENTATION=true` in the application configuration, gRPC server spans are **HTTP-shaped**: named `POST /pkg.Svc/Method`, with the status taken from the HTTP status, which is 200 also when the RPC fails. With the key, ASP.NET Core emits RPC spans: name `pkg.Svc/Method` (the gRPC span name of every language, contract D1 row "gRPC span names"), `rpc.system.name`, `rpc.method`, `rpc.status_code`, and ERROR only for `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE` and `DATA_LOSS` (contract A22). The key is experimental upstream (attribute changes per bump). When gRPC endpoints are mapped, traces are exported and the key is not `true`, the helper writes one warning at start.
@@ -446,6 +518,7 @@ Exemplars enabled (`ExemplarFilterType.TraceBased`) — metric → trace correla
 | `SampleRatio` | double? (in [0, 1]) | `OTEL_HELPER_SAMPLE_RATIO` (deprecated) | none (`ParentBased(TraceIdRatioBased(ratio))` when set, 1.0 included) |
 | `HealthPaths` | List\<string\>? (each ASCII, starting with `/`, no `?`, `#`, `,`) | — | `/health`, `/healthz`, `/ready`, `/readyz`, `/live`, `/livez`, `/ping`, `/metrics` (0.2.x: `/ping`, `/health`, `/healthz`, `/ready`); an empty list traces every HTTP path |
 | `AdditionalMeters` | List\<string\> | — | empty (meters `<ServiceName>` and `<ServiceName>.*` are exported without it) |
+| `DisabledTracers` | List\<string\>? (source-name globs; a null item fails host start) | — (no variable) | none: every listed source is subscribed ([Disabled tracers](#disabled-tracers-kiota)) |
 | `HttpOptInMetrics` | bool? | `OTEL_HELPER_HTTP_OPT_IN_METRICS` | `false` |
 | `ForwardSdkDiagnostics` | bool | — | `true` (SDK warnings and errors on stderr, redacted; [Helper diagnostics](#helper-diagnostics-standard-error)) |
 | `MetricExporters` | string? (`otlp`, `prometheus`, `console`, `none`) | `OTEL_METRICS_EXPORTER` | `otlp` with an endpoint, else `prometheus` |

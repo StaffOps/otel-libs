@@ -96,6 +96,7 @@ namespace StaffOps.OtelHelper
                 ResourceAttributes = new Dictionary<string, object>(code.ResourceAttributes ?? new Dictionary<string, object>()),
                 AdditionalActivitySources = code.AdditionalActivitySources.ToArray(),
                 AdditionalMeters = code.AdditionalMeters.ToArray(),
+                DisabledTracers = Tracing.DisabledTracers.Usable(code.DisabledTracers),
                 DisabledSignals = ResolveDisabledSignals(code, chosen, diagnostics),
                 DisabledMetrics = NonBlank(code.DisabledMetrics) ?? NonBlank(Env(TelemetryOptions.DisabledMetricsEnvVar)) ?? "",
                 MetricExporters = metricExporters,

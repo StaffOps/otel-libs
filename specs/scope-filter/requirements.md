@@ -209,6 +209,14 @@ check them.
 > remove the record the rulings keep (design SF-D6.c note of 2026-12-10, item 2). Context table, Node.js row: the
 > preview.114 tarballs carry a third tracer name, `@microsoft/kiota-authentication-azure` (design SF-D6.c note,
 > item 7).
+>
+> *Amended 2026-12-10 (r4.2, SFT7):* .NET joins the language list of the note above with nothing to keep: its server
+> failure record (`ServerFailures`, ASP.NET Core) needs the server activity, and the option cannot remove the
+> `Microsoft.AspNetCore` source, which the instrumentation package subscribes on the builder (warn-only, SF8), so a
+> failed request keeps its server span and exactly one record (design SF-D12 note of 2026-12-10, .NET). Context table,
+> .NET row: the Kiota 2.2.0 source names are confirmed in code, `Microsoft.Kiota.Http.HttpClientLibrary`,
+> `Microsoft.Kiota.Abstractions` and `Microsoft.Kiota.Authentication.Azure`, and Kiota creates no meter (design SF-D6.d
+> note of 2026-12-10, item 6).
 
 ### SF5 — Validation (contract R8: code values fail fast)
 

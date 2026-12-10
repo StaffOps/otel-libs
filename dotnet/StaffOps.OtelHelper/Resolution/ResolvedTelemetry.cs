@@ -87,6 +87,12 @@ namespace StaffOps.OtelHelper
         public required IReadOnlyList<string> AdditionalMeters { get; init; }
 
         /// <summary>
+        /// The usable <see cref="TelemetryOptions.DisabledTracers"/> patterns: trimmed with the contract set,
+        /// blank items dropped, duplicates collapsed (specs/scope-filter SF5); empty = the option has no effect.
+        /// </summary>
+        public IReadOnlyList<string> DisabledTracers { get; init; } = Array.Empty<string>();
+
+        /// <summary>
         /// The disabled signals after precedence (comma-separated, lowercase): code
         /// <see cref="TelemetryOptions.DisabledSignals"/>, else the entries of
         /// <c>OTEL_HELPER_DISABLED_SIGNALS</c> whose exporters no standard variable (or, for

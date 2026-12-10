@@ -253,6 +253,26 @@ namespace StaffOps.OtelHelper
         public List<string>? HealthPaths { get; set; }
 
         /// <summary>
+        /// <c>ActivitySource</c> name patterns the helper does not subscribe (the disabled tracers of the
+        /// other languages): a glob on the whole source name, <c>*</c> any run of characters (<c>.</c> and
+        /// <c>/</c> included), <c>?</c> one character, every other character literal, letter case ignored as
+        /// the SDK compares exact source names (<c>OrdinalIgnoreCase</c>, which also folds non-ASCII letters;
+        /// the SDK matches wildcard items such as <c>a.*</c> plus <c>b.*</c> with a case-insensitive regex,
+        /// which can differ for some non-ASCII letters). Items
+        /// are trimmed, blank items ignored and duplicates collapsed; a null item fails host start. A
+        /// matching service-name source or exact <see cref="AdditionalActivitySources"/> item is not
+        /// subscribed, so <c>StartActivity</c> on it returns null and <c>Activity.Current</c> stays the
+        /// caller's: a span started under it (an <c>HttpClient</c> call) parents to the caller. A
+        /// wildcard item of <see cref="AdditionalActivitySources"/> is dropped only when a pattern is the
+        /// same text. Never disabled (warned): <c>StaffOps.OtelHelper.*</c> names, the <c>Npgsql</c> and
+        /// <c>MySqlConnector</c> sources whose meter is in <see cref="AdditionalMeters"/>, the sources an
+        /// instrumentation package subscribes itself, and the application's own <c>AddSource</c> calls.
+        /// Traces only: meters and loggers are not affected. No environment variable. Not set, or no
+        /// usable item: no effect.
+        /// </summary>
+        public List<string>? DisabledTracers { get; set; }
+
+        /// <summary>
         /// Record the HTTP metrics semantic conventions make opt-in: <c>http.server.active_requests</c>,
         /// <c>http.client.active_requests</c>, <c>http.client.open_connections</c>,
         /// <c>http.client.connection.duration</c> and the .NET-only <c>http.client.request.time_in_queue</c>

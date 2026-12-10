@@ -601,7 +601,7 @@ breaks `releaseDelegate`'s identity check).
 ### SF-D6.d — .NET: never subscribe the matching sources
 
 **Choice.** Matching is case-insensitive (SF-D4). The option removes matching
-names from what the helper passes to `AddSource` (`TracerSetup.cs:156-160`):
+names from what the helper passes to `AddSource` (`TracerSetup.cs:167-170`; cite corrected 2026-12-10, SFT7, was `:156-160`):
 the service name, each exact `AdditionalActivitySources` item the
 application added, and an application wildcard item identical to a pattern.
 
@@ -687,6 +687,58 @@ letting the recorded drivers be disabled
 API across packages with a `>=` floor); protecting the drivers only while the
 recorder is leased (the same pattern would then change meaning with the
 metrics exporter or a disabled-metric pattern).
+
+> *Clarified and corrected 2026-12-10 (SFT7, implementing this decision):*
+> 1. *Clarified:* the matcher, the glob intersection, the plan and the diagnostics live in
+>    `dotnet/StaffOps.OtelHelper/Tracing/DisabledTracers.cs`; `TracerSetup.ApplyResolved` passes `plan.Sources` to
+>    `AddSource`. With no usable item the plan is the old list unchanged (service name, then each item). The plan is
+>    computed once per provider build; nothing is kept per source name.
+> 2. *Clarified, characters:* `?` is one code point (a surrogate pair is one character, a lone surrogate its own),
+>    as in Go, Python and Node.js; the SDK's own wildcard regex reads one UTF-16 unit, which differs only for a
+>    `?` against a non-BMP character in an application wildcard item (warned or dropped by text, not by match).
+>    Letter case: two characters are equal when `OrdinalIgnoreCase` says so (ASCII letters folded directly).
+>    *Clarified 2026-12-10 (SFT7 review), what the SDK does with the list, read at `core-1.21.0` (the pin,
+>    `StaffOps.OtelHelper.csproj:22`):* `TracerProviderSdk.CreateFilterPredicate` (`TracerProviderSdk.cs:466-556`)
+>    sorts the subscribed names into three groups. Exact names go to a set compared with `OrdinalIgnoreCase`
+>    (`:481,496,524,898,903`), **also when wildcards are present** (a mixed list ORs the groups, `CompositePredicate`,
+>    `:541-556,883-892`). A single `prefix*` item is `StartsWith(prefix, OrdinalIgnoreCase)` (`:531-535,906-910`). Two
+>    or more `prefix*` items (`:500-511`; for example the helper's restored `StaffOps.OtelHelper.*` together with the
+>    AWS package's `AWSSDK.*`) and every item with `?` or an inner `*` are matched by **one regex** built with
+>    `RegexOptions.IgnoreCase | RegexOptions.CultureInvariant` (`WildcardHelper.cs:63-81`, conversion `:90-126`), whose
+>    case equivalences can differ from `OrdinalIgnoreCase` for some non-ASCII letters, and whose `.` (from `?` and
+>    `*`) matches one UTF-16 unit and no line feed. A lone `*` matches everything (`:473-476`). So the helper's own
+>    decision (which exact names to leave out) uses the SDK's exact-name rule; only which names a **kept** wildcard
+>    item subscribes may differ, and that the helper warns about (glob intersection) without computing it.
+> 3. *Clarified, letter-case warning:* written for a name the helper passes to `AddSource` (service name, exact
+>    item, identical wildcard item) that it drops only because case is ignored, i.e. no pattern matches it
+>    case-sensitively; keyed per source name.
+> 4. *Clarified, identical wildcard items:* an item whose literal prefix (before its first `*` or `?`) starts with
+>    `StaffOps.OtelHelper.` is kept whole (everything it matches is protected); otherwise the dropped item gives
+>    back the protected drivers it matches (by name) and `StaffOps.OtelHelper.*` when it can match a helper name.
+>    *Clarified 2026-12-10 (SFT7 review):* the whole `StaffOps.OtelHelper.*` prefix is restored, including helper
+>    names the dropped item did not match (`StaffOps.Otel*` dropped gives back every `StaffOps.OtelHelper.` name).
+> 5. *Corrected 2026-12-10:* the core's instrumentation packages are pinned at 1.21.0 (AspNetCore, Http) and
+>    1.21.0-beta.1 (GrpcNetClient), not 1.20.1. Their sources, read in `opentelemetry-dotnet-contrib` at those tags
+>    (net10.0 paths): `Microsoft.AspNetCore` (or the host's DI `ActivitySource` name, by default the same),
+>    `Microsoft.AspNetCore.SignalR.Server` (.NET 9+), `Microsoft.AspNetCore.Components` and
+>    `Microsoft.AspNetCore.Components.Server.Circuits` (.NET 10), `System.Net.Http`, and
+>    `OpenTelemetry.Instrumentation.GrpcNetClient` (its assembly name; the legacy operation `Grpc.Net.Client.GrpcOut`
+>    is not a source name). With the core constants `OpenTelemetry.Instrumentation.SqlClient`,
+>    `OpenTelemetry.Instrumentation.StackExchangeRedis` and `AWSSDK.*` they form the warn-only list, one warning
+>    per pattern naming every source it can match.
+> 6. *Confirmed (task item "Kiota source names"; requirements Context table and Upstream facts row "Kiota .NET"):*
+>    `microsoft/kiota-dotnet` tag `v2.2.0` (commit `a5b687bcaeb7`), `VersionPrefix` 2.2.0: the sources are
+>    `Microsoft.Kiota.Http.HttpClientLibrary` (`src/http/httpClient/ObservabilityOptions.cs:19,23`, the namespace of
+>    `ObservabilityOptions`; used by `HttpClientRequestAdapter.cs:88` and every middleware handler through
+>    `ActivitySourceRegistry`), `Microsoft.Kiota.Abstractions` (`src/abstractions/RequestInformation.cs:365`,
+>    `authentication/ApiKeyAuthenticationProvider.cs:43`) and `Microsoft.Kiota.Authentication.Azure`
+>    (`src/authentication/azure/ObservabilityOptions.cs:13,17`, `AzureIdentityAccessTokenProvider.cs:50`). The
+>    serialization packages start no activity. No meter: no `System.Diagnostics.Metrics`, `IMeterFactory` or
+>    `new Meter(` anywhere under `src/` (grep, exit 1). `TracerInstrumentationName` is not virtual, so the names are
+>    fixed. `Microsoft.Kiota.*` covers all three.
+> 7. *Clarified, diagnostics:* written when traces and the SDK are on, also under `OTEL_TRACES_EXPORTER=none` (as Go
+>    and Python, which keep an SDK provider there), once per diagnostics sink; every warning starts with
+>    `tracer pattern`, and the .NET source warnings carry only their own SF-D8 substrings.
 
 ## SF-D7 — Traces only
 
@@ -996,6 +1048,17 @@ still do. Per language:
 > `scope-filter.test.cjs`, "health paths"). Documented in the Node.js README and HOW-TO. Go has the same pattern
 > with otelhttp's scope listed (`NewHTTPHandler`'s server span is the one the health rule drops); SFT8 must
 > check Go and .NET.
+>
+> *.NET, checked 2026-12-10 (SFT7; owner rulings of 2026-12-10):* .NET's server failure record is `ServerFailures`
+> (ASP.NET Core, task C20): it needs the request's activity (`ServerFailures.cs` `OnStop`: no activity, no record),
+> and a gRPC handler exception writes no helper record at all (D-NET18). A disabled source would give no activity,
+> but the server source cannot be disabled by this option: `Microsoft.AspNetCore` is subscribed on the provider
+> builder by `OpenTelemetry.Instrumentation.AspNetCore` 1.21.0, outside the helper's `AddSource` list, so a pattern
+> on it (or `*`) is warn-only (SF-D6.d note of the same date). The server span stays and a failed request writes
+> exactly one record, unchanged; test `DisabledTracersTests.A_Pattern_On_The_Server_Source_Keeps_The_Server_Span_And_One_Record`
+> (patterns `Microsoft.AspNetCore` and `*`, the source also listed in `AdditionalActivitySources`). No owner question
+> arises. For the same reason the health-path limitation above cannot occur in .NET (the server span the health
+> filter drops always exists); SFT8 still checks Go.
 
 **Justification.** An instrumentation record exists to carry detail its span
 keeps out (ADR-014); with the span gone, the parent's own instrumentation

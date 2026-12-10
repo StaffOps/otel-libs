@@ -146,6 +146,16 @@ namespace StaffOps.OtelHelper.Tracing
             };
             builder.AddProcessor(sanitizer);
 
+            // DisabledTracers (specs/scope-filter SF-D6.d): the names the helper subscribes, without the
+            // disabled ones. Reported with traces and the SDK on, as Go and Python (which keep an SDK
+            // provider under OTEL_TRACES_EXPORTER=none); silent otherwise (SF4).
+            var diagnostics = sp.GetRequiredService<IOtelHelperDiagnostics>();
+            var plan = DisabledTracers.For(resolved);
+            if (resolved.IsSignalEnabled("traces") && !resolved.SdkDisabled)
+            {
+                DisabledTracers.Report(plan, diagnostics);
+            }
+
             // "Off" (disabled signal, OTEL_TRACES_EXPORTER=none, or OTEL_SDK_DISABLED): instrumentation
             // registered, no source and no exporter (D-NET3, contract row "Signal on/off").
             var exporters = resolved.ResolvedSignalExporters("traces");
@@ -154,8 +164,7 @@ namespace StaffOps.OtelHelper.Tracing
                 return;
             }
 
-            builder.AddSource(resolved.ServiceName);
-            foreach (var source in resolved.AdditionalActivitySources)
+            foreach (var source in plan.Sources)
             {
                 builder.AddSource(source);
             }
@@ -165,7 +174,6 @@ namespace StaffOps.OtelHelper.Tracing
                 builder.AddProcessor(new DebugMarkerProcessor());
             }
 
-            var diagnostics = sp.GetRequiredService<IOtelHelperDiagnostics>();
             if (exporters.Contains("otlp")
                 && OtlpExporters.OptionsFor("traces", resolved, diagnostics, sp.GetRequiredService<ExporterClients>()) is { } otlp)
             {

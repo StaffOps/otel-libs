@@ -107,16 +107,7 @@ internal static class CaseKinds
         Action<WebApplication>? configureApp = null, Action<TelemetryOptions>? beforeCode = null,
         Action<MeterProviderBuilder>? configureMeters = null)
     {
-        Action<TelemetryOptions> map;
-        try
-        {
-            map = CodeMapper.Map(c["code"]?.AsObject());
-        }
-        catch (PendingCodeKeyException ex)
-        {
-            snap["error"] = DescribeSetupFailure(ex);
-            return null;
-        }
+        var map = CodeMapper.Map(c["code"]?.AsObject());
 
         var capture = new SpanCapture();
         IHost? host = null;

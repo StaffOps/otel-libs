@@ -73,5 +73,5 @@ SV10 pending SM10, SM13 (demo, soak inputs, CHANGELOG; the parity release gates 
 # scope-filter (r4.1; SF prefix since task SFT0, 2026-12-10). The SF-D8 parity cases citing these ids are
 # xfail:SFT4–SFT7 until each language lands, so they are not evidence yet; remove each entry when a test cites it.
 # 2026-12-10 (SFT4): Go tests now cite SF1–SF7 and SF10 (go/scopefilter_test.go), so those entries are gone;
-# SF8 (.NET only) stays until SFT7.
-SF8 .NET never subscribes: owner task: SFT7
+# SF8 (.NET only) stays until SFT7. 2026-12-10 (SFT7): .NET tests cite SF8
+# (dotnet/StaffOps.OtelHelper.Tests/DisabledTracersTests.cs), so its entry is gone too.

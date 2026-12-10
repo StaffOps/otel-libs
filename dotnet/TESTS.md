@@ -1204,3 +1204,24 @@ MYSQLCONNECTOR_VERSION=3.0.0 docker compose -f testing/docker-compose.yml run --
 |---|---|
 | Helper meter (`ScopeTests`) | `Helper_Meter_Has_The_Package_Version_And_Schema_Url_1_45` (every `StaffOps.OtelHelper.Sql` meter: the package version and `TelemetrySchemaUrl` 1.45.0, one URL for the metric), `Package_Version_Is_The_Csproj_Version_Not_The_Assembly_Version` (the informational version without build metadata equals the core csproj `<Version>`, not `0.3.0.0`), `Package_Version_Drops_Build_Metadata_Else_Falls_Back` × 5, `Package_Version_Without_Any_Version_Is_Null` |
 | Native scopes (Q9) | `Driver_And_Contrib_Sources_Keep_Their_Native_Names`: `Npgsql`, `MySqlConnector`, `OpenTelemetry.Instrumentation.SqlClient`, `OpenTelemetry.Instrumentation.StackExchangeRedis`, the `AWSSDK.` prefix |
+
+## Disabled tracers (2026-12-10, specs/scope-filter SFT7)
+
+`DisabledTracersTests` (collection `EnvVarTests`: the DB duration recorder and activity listeners are
+process-wide). Written 2026-12-10 without a local run (owner ruling of that date: no local containers); the
+first execution is the CI run of the commit.
+
+| Area | Tests |
+|---|---|
+| Option and validation (SF5) | `Usable_Trims_Drops_Blanks_And_Collapses_Duplicates`, `A_Null_Item_Fails_Host_Start` |
+| Glob and letter case (SF2) | `Matches_The_Contract_Glob_Case_Insensitively` × 17, `Letter_Case_Folding_Is_Exactly_OrdinalIgnoreCase` (every pair of 28 single-character samples, non-ASCII and surrogates: the fast path and code-point decoding against `string.Equals`), `Multi_Character_Names_Fold_As_OrdinalIgnoreCase` × 9 (mixed-case names, also against `string.Equals`), `Glob_Literals_Fold_Case` × 6 (`é*` matches `ÉCOLE`), `Intersect_Finds_A_Common_Name` × 11 (both orders), `The_Case_Sensitive_Reading_Does_Not_Fold` |
+| `AddSource` plan (SF1, SF8, SF10) | `Without_A_Usable_Pattern_The_Source_List_Is_Unchanged`, `Matching_Exact_Names_And_The_Service_Source_Are_Left_Out`, `Wildcard_Items_Are_Dropped_Only_When_Identical`, `A_Dropped_Wildcard_Item_Keeps_The_Protected_Names_It_Covered`, `Helper_Scopes_Stay_Subscribed_And_Warned` |
+| Diagnostics (SF7) | `The_Letter_Case_Warning_Covers_Only_Names_The_Helper_Adds`, `Instrumentation_Sources_Are_Warned_Not_Removed`, `Source_Warnings_Use_Their_Own_Substrings`, `Setup_Writes_The_Info_Line_And_Each_Warning_Once`, `Traces_Or_Sdk_Off_Writes_No_Line` × 2 |
+| Parent chain (SF3) | `The_HttpClient_Span_Parents_To_The_Caller_Under_A_Disabled_Kiota_Source` × 3 (local, remote-rooted, no parent; the `traceparent` the server receives; no exported span names an unexported parent) |
+| Drivers (SF8) | `Npgsql_With_The_Sql_Package_Stays_Recorded_And_Is_Warned` × 2 (metrics on and off), `Npgsql_Listed_By_The_Application_Follows_Its_Meter`, `Star_Item_With_Star_Pattern_Keeps_A_Protected_Driver` |
+| Failures (SF4, SF-D12) | `Failure_Apis_On_A_Disabled_Source` (`WithSpan` / `WithSpanAsync`: parent unmarked, records correlated to the parent; `RecordFailure(e, null)` and `RecordFailure(e)`: parent ERROR, one record), `A_Pattern_On_The_Server_Source_Keeps_The_Server_Span_And_One_Record` × 2 (`Microsoft.AspNetCore`, `*`) |
+| Traces only (SF4) | `A_Disabled_Source_Keeps_Its_Meter` (with an off twin: a listed source no pattern matches is recorded) |
+| Parity (SF9) | the 20 `scope_filter.*` cases with the code key, `pass` since SFT7 |
+
+The driver tests touch driver protection, so the second MySqlConnector leg
+(`MYSQLCONNECTOR_VERSION=3.0.0`) also runs them in CI.

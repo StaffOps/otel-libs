@@ -502,6 +502,62 @@ app.MapGet("/order/{id}", async (int id, ILogger<Program> logger) =>
 });
 ```
 
+### Disabled tracers: keep Kiota's spans out (0.3, this branch, task SFT7)
+
+A library that creates its own `ActivitySource` (Kiota-generated clients) adds a span per request,
+middleware step and serialization step once its source is subscribed. List the sources you subscribe
+broadly, and disable the ones you do not want:
+
+```csharp
+builder.Services.AddOtelHelper(opts =>
+{
+    opts.AdditionalActivitySources.Add("MyApp.Orders");
+    // Exact Kiota 2.2.0 names: Microsoft.Kiota.Http.HttpClientLibrary, Microsoft.Kiota.Abstractions,
+    // Microsoft.Kiota.Authentication.Azure.
+    opts.DisabledTracers = new() { "Microsoft.Kiota.*" };
+});
+
+using var activity = activitySource.StartActivity("load-orders");
+var orders = await graphClient.Orders.GetAsync(); // Kiota: no span of its own
+// The HttpClient CLIENT span of that call is a child of "load-orders"; a log record
+// written inside the call carries the ids of "load-orders".
+```
+
+The patterns are globs (`*`, `?`) matched on the whole source name **ignoring letter case**
+(`OrdinalIgnoreCase`, as the SDK compares exact source names; once your list has two or more `prefix*` items or
+an item with `?` or an inner `*`, the SDK matches those wildcard items with a case-insensitive regex, which can
+differ for some non-ASCII letters). Start-up writes one line naming the patterns:
+
+```
+otelhelper: INFO disabled tracers: the helper does not subscribe the ActivitySource names these patterns match (letter case ignored) pattern=Microsoft.Kiota.*
+```
+
+What the option cannot do (warned at start, README "Disabled tracers"): remove a source an instrumentation
+package subscribes (`Microsoft.AspNetCore`, `System.Net.Http`, the SqlClient, Redis and AWS sources), carve
+names out of a different wildcard item (`AdditionalActivitySources.Add("Microsoft.*")` with pattern
+`Microsoft.Kiota.*` keeps Kiota subscribed: list exact names, or use the same text for both), or disable
+`StaffOps.OtelHelper.*` and the `Npgsql` / `MySqlConnector` sources whose meter is in `AdditionalMeters`.
+Your own `AddSource` calls stay.
+
+Failures inside a disabled library's span: `WithSpan` / `WithSpanAsync` on a disabled source write the record
+with your span's ids and leave your span unmarked. `Failures.RecordFailure(e)` there marks **your span**
+ERROR (it falls back to `Activity.Current`), unlike Go, Python and Node.js:
+
+```csharp
+using var activity = disabledSource.StartActivity("step"); // null: the source is disabled
+try
+{
+    // ... work that fails and is handled ...
+}
+catch (TimeoutException e)
+{
+    if (activity is not null)          // guard: your span stays unmarked, and no record is written
+    {
+        Failures.RecordFailure(e, activity);
+    }
+}
+```
+
 ### Mark Span with Error
 
 ```csharp

@@ -1853,6 +1853,29 @@ Phase C work on this branch (no .NET release yet; the first will be
 `dotnet/v0.3.0-rc.1`, spec
 [`specs/dotnet-otel-helper/`](https://github.com/StaffOps/otel-libs/tree/main/specs/dotnet-otel-helper)):
 
+- **.NET: `TelemetryOptions.DisabledTracers` turns off named
+  `ActivitySource`s (specs/scope-filter, A65, task SFT7, 2026-12-10).**
+  - Globs (`*`, `?`) on the whole source name, letter case ignored with
+    `OrdinalIgnoreCase`, as the SDK compares exact source names. Wildcard
+    items the SDK matches with a case-insensitive regex can differ for some
+    non-ASCII letters.
+  - A matching service-name source, exact `AdditionalActivitySources` item,
+    or identical wildcard item is not subscribed. `StartActivity` returns
+    `null` and `Activity.Current` stays the caller's, so an `HttpClient` call
+    inside a Kiota request parents to your span. Kiota for .NET uses
+    `Microsoft.Kiota.Http.HttpClientLibrary`, `Microsoft.Kiota.Abstractions`
+    and `Microsoft.Kiota.Authentication.Azure`.
+  - Never disabled, and warned: `StaffOps.OtelHelper.*`, and the `Npgsql` /
+    `MySqlConnector` sources whose meter is in `AdditionalMeters`.
+  - Not removed, and warned: different wildcard items, and sources that
+    instrumentation packages subscribe (`Microsoft.AspNetCore`,
+    `System.Net.Http`, gRPC client, SqlClient, Redis, `AWSSDK.*`); so server
+    spans and the server failure record stay.
+  - One INFO line `disabled tracers:` at start. A null item fails host start.
+    No environment variable. Traces only.
+  - Under a disabled source, `Failures.RecordFailure(e)` marks the parent
+    activity ERROR (the `Activity.Current` fallback); `WithSpan` does not.
+    The .NET `scope_filter` parity cases now pass.
 - **.NET (fixed, task A60, 2026-12-02; not in `0.3.0-rc.4`): the exemplar of
   the helper's `db.client.operation.duration` is the command's own DB span.**
   In rc.4 the points of successful Npgsql statements named the parent span
