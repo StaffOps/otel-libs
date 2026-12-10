@@ -316,7 +316,14 @@ jobs:
             python/pyproject.toml
             python/ci/test-drivers.txt
       - name: Build dependencies of mysqlclient (test-only driver, no Linux wheel)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc pkg-config default-libmysqlclient-dev
+        # The runner's apt mirror sometimes misses the package for one run (seen three
+        # times on 2026-12-09/10); retry with a fresh index before failing.
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc pkg-config default-libmysqlclient-dev && exit 0
+            echo "apt attempt $i failed; retrying"; sleep 15
+          done
+          exit 1
       - run: pip install -q -c ci/${{ matrix.deps }}.txt -e ".[dev,all]" -r ci/test-drivers.txt
       - run: pip list | grep -E '^opentelemetry-(sdk|instrumentation) '
       # Includes tests/test_parity.py (parity/cases.json, strict xfail).
