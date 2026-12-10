@@ -2957,10 +2957,11 @@ upgrading.
   v1.45). `messaging.system=redis` stays next to it by default and is dropped
   when `OTEL_SEMCONV_STABILITY_OPT_IN` holds `messaging` without
   `messaging/dup`. Queries: `{span.messaging.system="redis"}` ->
-  `{span.messaging.system.name="redis"}`. `verify.py demo` selects the
-  producer by `messaging.system.name`, and Go `b.db_client` is an expected
-  pass (A43 closed by SM7). The soak gap file `sr10-gaps.json` drops the
-  rows SM7/SM17 fixed.
+  `{span.messaging.system.name="redis"}` (the old query keeps working unless
+  the opt-in drops the key). `verify.py demo` selects the producer by
+  `messaging.system.name`, and Go `b.db_client` is an expected pass (A43
+  closed by SM7). The soak gap file `sr10-gaps.json` drops the rows SM3/SM6
+  (gRPC status key) and SM17 (Go HTTP server address and port) fixed.
 - **One database client span per call (task SM15, 2026-12-10;
   specs/semconv-v1.45 SV12, SV-D12, B78-B83).**
   - **Connect spans only on failure:** Python SQLAlchemy `connect`, Node.js pg
