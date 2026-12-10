@@ -1789,6 +1789,8 @@ class Cli(Base):
             base = spec.split("*", 1)[0].rstrip("/.") or spec
             self.assertTrue(any(base == f or base.startswith(f + "/") for f in soak.FREEZE_PATHS),
                             f"{spec} not under FREEZE_PATHS {soak.FREEZE_PATHS}")
+        # semconv-v1.45 SM10 review (2026-12-10): the end-of-window checker is frozen too.
+        self.assertIn("testing/k8s/verify.py", soak.FREEZE_PATHS)
 
     def test_a_go_interval_above_3600_needs_de16_in_the_tag(self):
         """K-go-int: before demo DE16 the Go worker treated DEMO_INTERVAL_SECONDS

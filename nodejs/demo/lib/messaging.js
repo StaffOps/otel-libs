@@ -20,21 +20,36 @@ function quoteKey(lang, customer) {
 
 const ASCII_SPACE = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/g;
 
+function legacyKept(optIn) {
+  const tokens = new Set(
+    String(optIn ?? '')
+      .split(',')
+      .map((t) => t.replace(ASCII_SPACE, '').replace(/[A-Z]/g, (c) => c.toLowerCase())),
+  );
+  return tokens.has('messaging/dup') || !tokens.has('messaging');
+}
+
+let processLegacy; // the process environment's answer, read once (semconv-v1.45 SV-D3)
+
 /**
  * The messaging system attributes of a demo span (semconv-v1.45 SV10, SV-D4):
  * `messaging.system.name` always, and the deprecated `messaging.system` next
  * to it unless OTEL_SEMCONV_STABILITY_OPT_IN holds `messaging` without
  * `messaging/dup`. Tokens are trimmed of ASCII white space and compared
- * without ASCII case, as the helper does.
+ * without ASCII case, as the helper does. Without `env`, the process
+ * environment is read once per process; an `env` object (tests) is read on
+ * every call.
  */
-function messagingSystem(system, env = process.env) {
-  const tokens = new Set(
-    String(env.OTEL_SEMCONV_STABILITY_OPT_IN ?? '')
-      .split(',')
-      .map((t) => t.replace(ASCII_SPACE, '').replace(/[A-Z]/g, (c) => c.toLowerCase())),
-  );
+function messagingSystem(system, env) {
+  let legacy;
+  if (env === undefined) {
+    processLegacy ??= legacyKept(process.env.OTEL_SEMCONV_STABILITY_OPT_IN);
+    legacy = processLegacy;
+  } else {
+    legacy = legacyKept(env.OTEL_SEMCONV_STABILITY_OPT_IN);
+  }
   const attributes = { 'messaging.system.name': system };
-  if (tokens.has('messaging/dup') || !tokens.has('messaging')) attributes['messaging.system'] = system;
+  if (legacy) attributes['messaging.system'] = system;
   return attributes;
 }
 

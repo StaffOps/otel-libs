@@ -10,6 +10,7 @@ through ``__otel_error_type__``.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import re
@@ -166,19 +167,33 @@ def _ascii_lower(text: str) -> str:
     return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in text)
 
 
+def _messaging_legacy_kept(opt_in: str) -> bool:
+    tokens = {_ascii_lower(t.strip(_ASCII_SPACE)) for t in opt_in.split(",")}
+    return "messaging/dup" in tokens or "messaging" not in tokens
+
+
+@functools.lru_cache(maxsize=1)
+def _process_messaging_legacy_kept() -> bool:
+    # Read once per process (semconv-v1.45 SV-D3), on the first call.
+    return _messaging_legacy_kept(os.environ.get("OTEL_SEMCONV_STABILITY_OPT_IN", ""))
+
+
 def messaging_system(system: str, environ: dict[str, str] | None = None) -> dict[str, str]:
     """The messaging system attributes of a demo PRODUCER or CONSUMER span.
 
     ``messaging.system.name`` always; the deprecated ``messaging.system`` next to
     it unless ``OTEL_SEMCONV_STABILITY_OPT_IN`` holds ``messaging`` without
     ``messaging/dup`` (semconv-v1.45 SV10, SV-D3, SV-D4). Tokens are trimmed of
-    ASCII whitespace and compared without ASCII case, as the helper does.
+    ASCII whitespace and compared without ASCII case, as the helper does. The
+    process environment is read once per process; ``environ`` (tests) is read
+    on every call.
     """
-    env = os.environ if environ is None else environ
-    tokens = {_ascii_lower(t.strip(_ASCII_SPACE))
-              for t in env.get("OTEL_SEMCONV_STABILITY_OPT_IN", "").split(",")}
+    if environ is None:
+        legacy = _process_messaging_legacy_kept()
+    else:
+        legacy = _messaging_legacy_kept(environ.get("OTEL_SEMCONV_STABILITY_OPT_IN", ""))
     attrs = {"messaging.system.name": system}
-    if "messaging/dup" in tokens or "messaging" not in tokens:
+    if legacy:
         attrs["messaging.system"] = system
     return attrs
 

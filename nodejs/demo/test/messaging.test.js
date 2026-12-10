@@ -103,9 +103,22 @@ test('messagingSystem follows OTEL_SEMCONV_STABILITY_OPT_IN (SV-D4)', () => {
     [undefined, both], ['', both], ['http,database', both], ['messaging/dup', both],
     ['messaging,messaging/dup', both], ['messaging', nameOnly], [' MESSAGING \t', nameOnly],
     ['http, Messaging ,rpc', nameOnly], ['messagingx', both], ['messaging/old', both],
+    ['messaging,,', nameOnly], [',messaging', nameOnly], ['messaging,messaging', nameOnly],
   ];
   for (const [optIn, want] of cases) {
     const env = optIn === undefined ? {} : { OTEL_SEMCONV_STABILITY_OPT_IN: optIn };
     assert.deepEqual(messagingSystem('redis', env), want, JSON.stringify(optIn));
+  }
+});
+
+test('messagingSystem without env reads the process environment once', () => {
+  const first = messagingSystem('redis');
+  const saved = process.env.OTEL_SEMCONV_STABILITY_OPT_IN;
+  process.env.OTEL_SEMCONV_STABILITY_OPT_IN = first['messaging.system'] === undefined ? '' : 'messaging';
+  try {
+    assert.deepEqual(messagingSystem('redis'), first); // cached: the change is not seen
+  } finally {
+    if (saved === undefined) delete process.env.OTEL_SEMCONV_STABILITY_OPT_IN;
+    else process.env.OTEL_SEMCONV_STABILITY_OPT_IN = saved;
   }
 });

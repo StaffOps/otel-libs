@@ -3,12 +3,10 @@
 Standard library unittest; no cluster access. Tempo traces
 (fixtures/tempo-<lang>-<scenario>.json, Tempo's /api/traces answer, base64 ids,
 long strings cut at 240) were recorded from k8s01 for run 20261116t1812 with
-``verify.py record`` (DE20) on 2026-12-02, the four languages on the demo images
-``ce368ed`` (traces after 03:24 UTC; DE23–DE26), none edited except one key: on
-2026-12-10 (semconv-v1.45 SM10) the PRODUCER and CONSUMER spans of the four ``ok``
-traces gained ``messaging.system.name`` = ``redis`` next to ``messaging.system`` (what
-the SM10 demo apps write), until the fixtures are re-recorded from the SM10 demo run.
-Loki and Prometheus answers are built inline in their API shapes. Earlier recordings (Go, Python and
+``verify.py record --service-version 6d6dc21`` (DE20) on 2026-12-10, the four
+languages on the demo images ``6d6dc21`` (semconv-v1.45 SM10: v1.45 keys, the
+``StaffOps.OtelHelper.*`` scope names of SM14, the SM15 DB span counts), none edited.
+Loki and Prometheus answers are built inline in their API shapes. Earlier recordings (ce368ed of 2026-12-02; Go, Python and
 Node.js of 2026-11-18, .NET DE3 smoke ``de3dsmoke`` edited by hand) were replaced.
 The telemetry the images sent before A36, A37 and dotnet C20 (exception detail on
 DB, gRPC and HTTP spans, the run token in it) is rebuilt by ``pre_fix_fixture``
@@ -35,7 +33,7 @@ FIXTURES = HERE / "fixtures"
 # Run ids of the recorded smokes (the run tokens in the fixtures carry them).
 RUNS = {"go": "20261116t1812", "node": "20261116t1812", "dotnet": "20261116t1812", "python": "20261116t1812"}
 # Demo image tag of the recorded fixtures: every resource batch carries it as service.version.
-FIXTURE_IMAGE = "ce368ed"
+FIXTURE_IMAGE = "6d6dc21"
 # Fake clock. The fixtures (recorded 2026-12-02) start after it, from about
 # 1_796_181_840 s: the checks do not filter span start times by the window today,
 # so the fixtures are used as-is. A check that starts filtering them needs NOW moved.
@@ -804,7 +802,7 @@ class CheckDTest(unittest.TestCase):
         return verify.check_d(b, make_run(lang), lang, cache(b), rep)
 
     def assert_recorded_pass(self, lang: str) -> None:
-        """The 2026-12-02 recording (images ce368ed): the four cells pass and judge PASS."""
+        """The 2026-12-10 recording (images 6d6dc21, SM10): the four cells pass and judge PASS."""
         c = self.cells(lang)
         for cell, obs in c.items():
             self.assertEqual(obs.state, "pass", (lang, cell, obs.detail))
@@ -1160,6 +1158,20 @@ class CheckETest(unittest.TestCase):
         self.assertEqual(len(verify.match_ok_trace(spans, "go")), 13)
         spans = [s for s in spans_of("go", "ok") if s.kind != "producer"]
         self.assertIn("10 PRODUCER send", verify.match_ok_trace(spans, "go"))
+
+    def test_producer_is_picked_by_messaging_system_name(self) -> None:
+        # semconv-v1.45 SM10 (2026-12-10): item 10 keys on messaging.system.name; the old
+        # messaging.system alone is not enough, and its absence does not matter.
+        spans = spans_of("go", "ok")
+        prod = next(s for s in spans if s.kind == "producer")
+        self.assertEqual((prod.attrs.get("messaging.system.name"), prod.attrs.get("messaging.system")),
+                         ("redis", "redis"))
+        del prod.attrs["messaging.system.name"]
+        self.assertIn("10 PRODUCER send", verify.match_ok_trace(spans, "go"))
+        spans = spans_of("go", "ok")
+        prod = next(s for s in spans if s.kind == "producer")
+        del prod.attrs["messaging.system"]
+        self.assertEqual(verify.match_ok_trace(spans, "go"), [])
 
     def test_check_e_trace(self) -> None:
         b = FakeBackends()
@@ -1738,7 +1750,7 @@ class ReviewFixesTest(unittest.TestCase):
 
     # Cells whose pre-fix shape (pre_fix_fixture: the DB, HTTP and gRPC exception detail the
     # images sent before A36 and A37) judges FAIL: A36 and A37 closed on 2026-11-19, so a
-    # regression is caught. The recorded fixtures (2026-12-02, images ce368ed) judge PASS there;
+    # regression is caught. The recorded fixtures (2026-12-10, images 6d6dc21) judge PASS there;
     # no xfail cell is left since SM10 (2026-12-10; A43 b.db_client was not a D/G cell anyway).
     PRE_A36 = {("go", "d.db"), ("node", "d.db"), ("go", "g.sentinel.db")}
     PRE_A37 = {(lang, cell) for lang in ("python", "node") for cell in ("d.grpc", "d.http", "g.sentinel.app")}

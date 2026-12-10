@@ -197,7 +197,6 @@ def test_error_type_mirrors_the_helper_default():
     assert dc.error_type(TimeoutError()) == "TimeoutError"
 
 
-
 _BOTH = {"messaging.system.name": "redis", "messaging.system": "redis"}
 _NAME_ONLY = {"messaging.system.name": "redis"}
 
@@ -206,6 +205,7 @@ _NAME_ONLY = {"messaging.system.name": "redis"}
     (None, _BOTH), ("", _BOTH), ("http,database", _BOTH), ("messaging/dup", _BOTH),
     ("messaging,messaging/dup", _BOTH), ("messaging", _NAME_ONLY), (" MESSAGING \t", _NAME_ONLY),
     ("http, Messaging ,rpc", _NAME_ONLY), ("messagingx", _BOTH), ("messaging/old", _BOTH),
+    ("messaging,,", _NAME_ONLY), (",messaging", _NAME_ONLY), ("messaging,messaging", _NAME_ONLY),
 ])
 def test_messaging_system_follows_the_opt_in(opt_in, want):
     """SV-D4: the old key stays unless the variable holds messaging without messaging/dup."""
@@ -213,8 +213,12 @@ def test_messaging_system_follows_the_opt_in(opt_in, want):
     assert dc.messaging_system("redis", environ) == want
 
 
-def test_messaging_system_reads_the_process_environment(monkeypatch):
+def test_messaging_system_reads_the_process_environment_once(monkeypatch):
+    dc._process_messaging_legacy_kept.cache_clear()
     monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "messaging")
     assert dc.messaging_system("redis") == _NAME_ONLY
     monkeypatch.delenv("OTEL_SEMCONV_STABILITY_OPT_IN")
+    assert dc.messaging_system("redis") == _NAME_ONLY  # read once per process (SV-D3)
+    dc._process_messaging_legacy_kept.cache_clear()
     assert dc.messaging_system("redis") == _BOTH
+    dc._process_messaging_legacy_kept.cache_clear()  # leave no cached answer for other tests

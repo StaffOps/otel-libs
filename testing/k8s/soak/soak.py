@@ -1428,8 +1428,11 @@ def _state(args: argparse.Namespace, kube: Kube, record: dict, *, reservoir: boo
 
 
 # The run-start dirty check: every input of the demo image tag (demo-tag.sh's
-# pathspecs, a test keeps them covered) plus testing/k8s/demo.
-FREEZE_PATHS = ("demo", "go", "python", "nodejs", "dotnet", "testing/k8s/demo", "testing/k8s/build-demo.sh")
+# pathspecs, a test keeps them covered) plus testing/k8s/demo and verify.py, the
+# end-of-window checker (semconv-v1.45 SM10 review, 2026-12-10: a verify.py that
+# expects newer telemetry than the running images judges them wrongly).
+FREEZE_PATHS = ("demo", "go", "python", "nodejs", "dotnet", "testing/k8s/demo", "testing/k8s/build-demo.sh",
+                "testing/k8s/verify.py")
 
 
 def provenance(kube: Kube, tag: str, langs: list[str]) -> dict:

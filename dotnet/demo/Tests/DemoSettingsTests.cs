@@ -230,7 +230,7 @@ public class DemoSettingsTests
     }
 
     // SV-D4: the old key stays unless the variable holds messaging without messaging/dup; Go,
-    // Python and Node.js test the same inputs. null = unset.
+    // Python and Node.js test the same 13 inputs. null = unset.
     [Theory]
     [InlineData(null, true)]
     [InlineData("", true)]
@@ -242,6 +242,9 @@ public class DemoSettingsTests
     [InlineData("http, Messaging ,rpc", false)]
     [InlineData("messagingx", true)]
     [InlineData("messaging/old", true)]
+    [InlineData("messaging,,", false)]
+    [InlineData(",messaging", false)]
+    [InlineData("messaging,messaging", false)]
     public void MessagingSystemTags_FollowTheOptIn(string? optIn, bool oldKey)
     {
         var env = optIn is null ? Env() : Env(("OTEL_SEMCONV_STABILITY_OPT_IN", optIn));
@@ -256,5 +259,12 @@ public class DemoSettingsTests
         {
             Assert.Single(tags);
         }
+    }
+
+    [Fact]
+    public void MessagingSystemTags_WithoutEnvAnswerTheSameEveryCall()
+    {
+        // The process environment is read once (SV-D3): two calls agree.
+        Assert.Equal(DemoTelemetry.MessagingSystemTags("redis"), DemoTelemetry.MessagingSystemTags("redis"));
     }
 }

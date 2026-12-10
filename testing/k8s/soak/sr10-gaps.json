@@ -1,6 +1,6 @@
 {
  "draft": false,
- "note": "SR10 allowlist (design K-D21). Final for the soak of 2026-11 (draft set to false 2026-11-27, owner rulings of 2026-11-26 and 2026-11-27). A difference passes only on an entry with status accepted that matches kind, role (or *), item (exact, or a prefix when match is prefix), the attribute for a label key, the span kind for a span, and covers every missing language; status unmeasured makes the item UNMEASURED by owner ruling, only for the run ids in its runs field; proposed and needs-row never pass (--sr10-accept-proposed previews proposed). Accepted gaps of the soak, not allowlisted on purpose: AG14 (A54) Python without db.client.operation.duration; AG15 (A55) .NET db.client.operation.duration without db.namespace / db.operation.name / error.type; AG16 (A56) Go http.client.request.duration without error.type (measured in Go; Python and Node.js not measured); AG18 (A57) SQL query span names; AG19 (A58) Go HTTP client span name. needs-row: the item waits for its row in docs/site/library/overview.md (A50 pass). 2026-12-10 (semconv-v1.45 SM10, design 'Demo, verify, soak'): the six rpc_response_status_code span-metrics entries are removed (no language has the key; the six rpc_grpc_status_code entries stay, Go and .NET have none); the four Go server_address / server_port entries on http_server_request_duration_seconds_{count,sum} are removed (otelhttp v0.73.0 leaves no difference; network_protocol_name stays); the two url_scheme entries list go and python. Client server_port, the Python pool metric rename (db_client_connections_usage to db_client_connection_count) and the rpc.status_code / messaging.system.name dimensions are ruled from the SM10 demo run before A66.",
+ "note": "SR10 allowlist (design K-D21). Final for the soak of 2026-11 (draft set to false 2026-11-27, owner rulings of 2026-11-26 and 2026-11-27). A difference passes only on an entry with status accepted that matches kind, role (or *), item (exact, or a prefix when match is prefix), the attribute for a label key, the span kind for a span, and covers every missing language; status unmeasured makes the item UNMEASURED by owner ruling, only for the run ids in its runs field; proposed and needs-row never pass (--sr10-accept-proposed previews proposed). Accepted gaps of the soak, not allowlisted on purpose: AG14 (A54) Python without db.client.operation.duration; AG15 (A55) .NET db.client.operation.duration without db.namespace / db.operation.name / error.type; AG16 (A56) Go http.client.request.duration without error.type (measured in Go; Python and Node.js not measured); AG18 (A57) SQL query span names; AG19 (A58) Go HTTP client span name. needs-row: the item waits for its row in docs/site/library/overview.md (A50 pass). 2026-12-10 (semconv-v1.45 SM10, design 'Demo, verify, soak'): the six rpc_response_status_code span-metrics entries are removed (no language has the key; the six rpc_grpc_status_code entries stay, Go and .NET have none); the four Go server_address / server_port entries on http_server_request_duration_seconds_{count,sum} are removed (otelhttp v0.73.0 leaves no difference; network_protocol_name stays); the two url_scheme entries list go and python. Client server_port, the Python pool metric rename (db_client_connections_usage to db_client_connection_count) and the rpc.status_code / messaging.system.name dimensions are ruled from the SM10 demo run before A66. 2026-12-10 (SM10 demo run, run 20261116t1812, images 6d6dc21; owner ruling of that day): the backend db_client_connections_usage entry is removed (no language emits it; Python now emits db_client_connection_count), db_client_connection_count lists only go as missing, and the two db_client_connection_max entries name db_client_connection_limit (Node.js and .NET).",
  "entries": [
   {
    "kind": "metric",
@@ -614,11 +614,10 @@
    "role": "backend",
    "item": "db_client_connection_count",
    "langs_missing": [
-    "go",
-    "python"
+    "go"
    ],
    "status": "proposed",
-   "reason": "database connection-pool metrics differ per language (Node.js/.NET db.client.connection.*, Python db.client.connections.usage, Go db.sql.connection.*)",
+   "reason": "database connection-pool metrics differ per language (Node.js/.NET db.client.connection.*, Python db.client.connections.usage, Go db.sql.connection.*); 2026-12-10 (SM10 demo run, images 6d6dc21): Python emits db_client_connection_count (SQLAlchemy contrib 0.67b1), only Go lacks it",
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
    "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
   },
@@ -639,26 +638,26 @@
   {
    "kind": "metric",
    "role": "backend",
-   "item": "db_client_connection_max",
+   "item": "db_client_connection_limit",
    "langs_missing": [
     "go",
     "python"
    ],
    "status": "proposed",
-   "reason": "database connection-pool metrics differ per language (Node.js/.NET db.client.connection.*, Python db.client.connections.usage, Go db.sql.connection.*)",
+   "reason": "database connection-pool metrics differ per language (Node.js/.NET db.client.connection.*, Python db.client.connections.usage, Go db.sql.connection.*); 2026-12-10 (SM10 demo run, images 6d6dc21): Node.js and .NET emit db_client_connection_limit (renamed from .max in v1.45), item renamed",
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
    "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
   },
   {
    "kind": "metric attr",
    "role": "backend",
-   "item": "db_client_connection_max",
+   "item": "db_client_connection_limit",
    "langs_missing": [
     "dotnet"
    ],
    "status": "accepted",
    "attribute": "db_client_connection_pool_name",
-   "reason": "matched by the round-1 token heuristic; needs review",
+   "reason": "matched by the round-1 token heuristic; needs review; 2026-12-10 (SM10 demo run, images 6d6dc21): Node.js and .NET emit db_client_connection_limit (renamed from .max in v1.45), item renamed",
    "gaps_ref": "overview.md: .NET database query text and connection attributes (branch, task C14a)",
    "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)",
    "ruling": "owner 2026-11-26: accepted (gaps row exists)"
@@ -704,20 +703,6 @@
    "reason": "database connection-pool metrics differ per language (Node.js/.NET db.client.connection.*, Python db.client.connections.usage, Go db.sql.connection.*)",
    "gaps_ref": "overview.md#known-emitted-telemetry-gaps — (no row yet)",
    "source": "refuter classification of the k8b-20261125 FAIL items (review round 1)"
-  },
-  {
-   "kind": "metric",
-   "role": "backend",
-   "item": "db_client_connections_usage",
-   "langs_missing": [
-    "go",
-    "node",
-    "dotnet"
-   ],
-   "status": "needs-row",
-   "reason": "SQLAlchemy pool metric db.client.connections.usage: needs a new DB pool-metrics row (round-2 refuter)",
-   "gaps_ref": "overview.md: Node.js Redis metrics",
-   "source": "round-1 heuristic match on k8b-20261125 (no longer a pass)"
   },
   {
    "kind": "metric attr",

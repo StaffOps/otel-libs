@@ -1280,11 +1280,13 @@ class Rejudge(unittest.TestCase):
         # the run-scoped rule itself stays covered by Rejudge.test_unmeasured_entry_is_honoured).
         # semconv-v1.45 SM10 (2026-12-10): the six accepted rpc_response_status_code span-metrics entries
         # are removed (no language has the key since v1.45), so that run's six items of that key FAIL
-        # (was documented 254 / FAIL 93); the other SM10 removals were proposed entries.
+        # (was documented 254 / FAIL 93); the other SM10 removals were proposed entries. The SM10 demo
+        # run's ruling (2026-12-10) renames the accepted .NET pool_name entry on db_client_connection_max
+        # to db_client_connection_limit, so that run's `_max` item of that attribute FAILs too.
         out = sx.rejudge(json.loads(saved.read_text()), gaps, run="k8b-20261125")
-        self.assertEqual(out["counts"], {"documented": 248, "UNMEASURED": 7, "FAIL": 99})
+        self.assertEqual(out["counts"], {"documented": 247, "UNMEASURED": 7, "FAIL": 100})
         later = sx.rejudge(json.loads(saved.read_text()), gaps, run="k8b-later")
-        self.assertEqual(later["counts"], {"documented": 248, "UNMEASURED": 7, "FAIL": 99})
+        self.assertEqual(later["counts"], {"documented": 247, "UNMEASURED": 7, "FAIL": 100})
 
 
 class ParityRegression(unittest.TestCase):

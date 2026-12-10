@@ -42,9 +42,11 @@ public static class DemoSettings
     private static readonly Regex DigitsPattern = new("^[0-9]+$", RegexOptions.CultureInvariant);
     private static readonly HashSet<string> Warned = [];
 
-    // What the number rules trim: ASCII whitespace only, the same set in the four languages
-    // (string.Trim() would also drop U+0085, U+00A0 and other Unicode spaces).
-    private static readonly char[] AsciiSpace = [' ', '\t', '\n', '\v', '\f', '\r'];
+    /// <summary>
+    /// What the number rules and the semconv opt-in trim: ASCII whitespace only, the same set in
+    /// the four languages (string.Trim() would also drop U+0085, U+00A0 and other Unicode spaces).
+    /// </summary>
+    internal static readonly char[] AsciiSpace = [' ', '\t', '\n', '\v', '\f', '\r'];
 
     private static string RawNumber(string name, Func<string, string?>? env) =>
         ((env ?? Environment.GetEnvironmentVariable)(name) ?? "").Trim(AsciiSpace);

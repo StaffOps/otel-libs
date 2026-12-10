@@ -3,6 +3,7 @@ package demokit
 import (
 	"os"
 	"strings"
+	"sync"
 
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -14,14 +15,23 @@ const envSemconvOptIn = "OTEL_SEMCONV_STABILITY_OPT_IN"
 // MessagingSystem returns the messaging system attributes of a demo PRODUCER
 // or CONSUMER span (semconv-v1.45 SV10, SV-D4): messaging.system.name always,
 // and the deprecated messaging.system next to it unless
-// OTEL_SEMCONV_STABILITY_OPT_IN holds messaging without messaging/dup.
+// OTEL_SEMCONV_STABILITY_OPT_IN holds messaging without messaging/dup. The
+// variable is read once per process (SV-D3), on the first call.
 func MessagingSystem(system string) []attribute.KeyValue {
-	return messagingSystem(system, os.Getenv(envSemconvOptIn))
+	return messagingSystem(system, processLegacyKept())
 }
 
-func messagingSystem(system, optIn string) []attribute.KeyValue {
+// processLegacyKept is the process's answer of messagingLegacyFromEnv, read once.
+var processLegacyKept = sync.OnceValue(messagingLegacyFromEnv)
+
+// messagingLegacyFromEnv reads the variable now; unset counts as empty.
+func messagingLegacyFromEnv() bool {
+	return messagingLegacyKept(os.Getenv(envSemconvOptIn))
+}
+
+func messagingSystem(system string, legacy bool) []attribute.KeyValue {
 	attrs := []attribute.KeyValue{attribute.String("messaging.system.name", system)}
-	if messagingLegacyKept(optIn) {
+	if legacy {
 		attrs = append(attrs, attribute.String("messaging.system", system))
 	}
 	return attrs

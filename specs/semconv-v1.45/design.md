@@ -2146,7 +2146,8 @@ New expect keys land in the README schema and the four validators and runners
   demo run; `record_parity_fixture.py` records `soak-extras-parity.json`. Until
   the SM10 run re-records them, the PRODUCER and CONSUMER spans of the four `ok`
   fixtures carry `messaging.system.name` added by hand, so the unit tests match
-  the new `verify.py` pick.)*
+  the new `verify.py` pick.)* *(2026-12-10: re-recorded from the SM10 run, images
+  `6d6dc21`, with `verify.py record --service-version 6d6dc21`; no hand edits left.)*
 - `testing/k8s/demo/expected.json`: `go.b.db_client` `xfail:A43` → `pass` after
   SM7 (A43 closed in the same change); comment rewritten.
 - `otelhttp` v0.73.0 on the demo (read 2026-12-07): no `expected.json` cell

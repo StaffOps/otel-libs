@@ -21,7 +21,7 @@ import soakextras  # noqa: E402
 import verify  # noqa: E402
 
 FIXTURES = HERE / "fixtures"
-VERSION = "ce368ed"  # the demo image tag of the committed fixtures (test_verify_demo.FIXTURE_IMAGE)
+VERSION = "6d6dc21"  # the demo image tag of the committed fixtures (test_verify_demo.FIXTURE_IMAGE)
 
 
 def fixture(lang: str, scen: str) -> dict:
