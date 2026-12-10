@@ -1173,6 +1173,30 @@ a probe gives R12 evidence without changing it (as MongoDB MT7).
 
 **Alternatives.** Compose only: rejected by R12 (k8s01).
 
+> *Amended 2026-12-10 (SM11 phase 1, implementation choices; to be confirmed by the k8s01 run):*
+> 1. **Variants, not languages.** Seven Jobs, service `mysql-probe-<variant>`: `go`, `python-pymysql`,
+>    `python-mysqlclient`, `python-sqlalchemy`, `node`, `dotnet-mc26` (MySqlConnector 2.6.2) and `dotnet-mc30`
+>    (3.0.0, the two versions the .NET suite runs). `expected.json` has one row per variant.
+> 2. **Trace shape.** Each probe runs the five statements under a root span `mysql.probe`, one
+>    `mysql.probe.step` span (attribute `probe.step`) per statement, connection opened inside the root, so a
+>    connect or pre-ping span would be counted. The probes wait for TCP without the driver first.
+> 3. **`server.port`.** The MySQL Service listens on 3307, not MySQL's default, so the port must be on every
+>    span (semconv: conditionally required off the default port); the check wants `3307`.
+> 4. **Name check.** The span name equals `db.query.summary` when that is set, and starts with the statement's
+>    operation (`CREATE`, `INSERT`, `SELECT`; the 1064 statement is a `SELECT … GROUP BY BY`).
+> 5. **Histogram.** `max_over_time` of the run instance's `_count`: three points without `error_type`, one
+>    `1062`, one `1064`, each failure's `db_response_status_code` equal to it, no `db_operation_name`, scope
+>    `StaffOps.OtelHelper.Sql` when Prometheus keeps `otel_scope_name`.
+> 6. **Edge.** Service-graph series carry no run label: scoped by the client service name, as the demo's.
+> 7. **Images.** Go: the probe is a command of the test-only module `go/ext/otelsql/mysqltest` (its `go.sum`
+>    already pins go-sql-driver/mysql v1.11.0, MPL-2.0, tests only). Python: the demo's hashed lock plus
+>    `testing/k8s/mysql/python/requirements-drivers.lock` (PyMySQL 1.2.4 with cryptography for
+>    `caching_sha2_password`, mysqlclient 2.3.2 built against libmariadb; hashes from PyPI). Node.js: the
+>    workspace image with its locked development dependency mysql2 3.24.6, no new lockfile. .NET: no
+>    `packages.lock.json` (the driver version is a build argument), direct packages pinned exactly.
+> 8. **Tempo budget.** `verify.py mysql` reads Tempo through `soakextras.TempoGuard` (sequential, at most 10
+>    reads per minute, transport retries off): two reads per variant plus exemplar traces not yet cached.
+
 ## SV-D10 — Node.js records the mysql2 duration itself
 
 > *Corrected 2026-12-08 (r11, measured in SM9 against MySQL 8.4.11 and PostgreSQL 17.11 with mysql2 3.24.6,

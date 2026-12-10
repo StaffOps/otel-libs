@@ -5605,6 +5605,20 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Internal
 
+- **MySQL probe on Kubernetes (specs/semconv-v1.45 SM11, 2026-12-10).**
+  `testing/k8s/mysql/probe.sh` deploys one MySQL 8.4.11 (pinned by digest,
+  data on emptyDir, generated passwords in a file-mounted Secret) and one
+  probe Job per client in `dev-otel-libs`. Each Job runs five statements:
+  CREATE TABLE, a parameterized INSERT and SELECT, a duplicate-key INSERT
+  (1062) and a parameterized syntax error (1064). Clients: Go
+  go-sql-driver/mysql through `ext/otelsql` without `interpolateParams`,
+  Python PyMySQL, mysqlclient and SQLAlchemy with `pool_pre_ping`, Node.js
+  mysql2, .NET MySqlConnector 2.6.2 and 3.0.0. `testing/k8s/build-mysqlprobe.sh`
+  builds the images one at a time with a disk guard. `verify.py mysql --run
+  <id>` checks span attributes and scope, one DB span per call, failure
+  status and codes, correlated ERROR records, one histogram point per
+  statement, exemplars and the service-graph database edge, against
+  `testing/k8s/mysql/expected.json`.
 - Parity: new fixture kind `mongo_command` (specs/mongodb-instrumentation
   MG-D8, tasks MT0/MT3, 2026-12-10): 35 cases, 435 -> 470, strict
   `xfail:MT4`/`MT5`/`MT6`/`MT9c` until each package lands (placeholder drivers

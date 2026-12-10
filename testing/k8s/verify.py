@@ -39,6 +39,13 @@ Modes:
                      demofixtures.py): the newest worker trace per scenario, strings
                      cut at 240, Tempo read sequentially at most 10 times per minute;
                      writes testing/k8s/demo/fixtures/tempo-<lang>-<scenario>.json.
+  mysql --run <id>   the MySQL probe Jobs of testing/k8s/mysql/probe.sh (specs/semconv-v1.45
+                     SM11, design SV-D9; mysqlprobe.py): per variant (go, python-pymysql,
+                     python-mysqlclient, python-sqlalchemy, node, dotnet-mc26, dotnet-mc30)
+                     the cells span, per_call, failure, record, histogram, exemplar and edge
+                     against testing/k8s/mysql/expected.json; Tempo read through the guard
+                     (sequential, at most 10 reads per minute). Exit 1 on FAIL, XPASS,
+                     UNEXPECTED or BLOCKED.
 
 smoke: one PASS/FAIL line per check; exit 1 when any check fails. Every
 mode exits 2 on usage errors.
@@ -631,21 +638,25 @@ class TraceCache:
 
 # ── expectations and verdicts ──
 
-def load_expected(path: Path = EXPECTED_JSON) -> dict[str, dict[str, dict[str, str]]]:
-    """{lang: {cell: {"expect", "ref"}}} from expected.json, validated strictly."""
+def load_expected(path: Path = EXPECTED_JSON, cell_names: tuple[str, ...] = DEMO_CELLS,
+                  keys: tuple[str, ...] = LANGS) -> dict[str, dict[str, dict[str, str]]]:
+    """{lang: {cell: {"expect", "ref"}}} from expected.json, validated strictly.
+
+    ``cell_names`` and ``keys`` default to the demo's cells and languages; the MySQL
+    probe (mysqlprobe.py, specs/semconv-v1.45 SM11) passes its cells and variants."""
     data = json.loads(path.read_text(encoding="utf-8"))
     langs = data.get("expected")
     if not isinstance(langs, dict):
         raise ValueError(f"{path}: missing object 'expected'")
-    if "cells" in data and list(data["cells"]) != list(DEMO_CELLS):
-        raise ValueError(f"{path}: 'cells' {data['cells']} != the checker's cells {list(DEMO_CELLS)}")
+    if "cells" in data and list(data["cells"]) != list(cell_names):
+        raise ValueError(f"{path}: 'cells' {data['cells']} != the checker's cells {list(cell_names)}")
     out: dict[str, dict[str, dict[str, str]]] = {}
-    for lang in LANGS:
+    for lang in keys:
         cells = langs.get(lang)
         if not isinstance(cells, dict):
             raise ValueError(f"{path}: no cells for language {lang!r}")
-        extra = sorted(set(cells) - set(DEMO_CELLS))
-        missing = [c for c in DEMO_CELLS if c not in cells]
+        extra = sorted(set(cells) - set(cell_names))
+        missing = [c for c in cell_names if c not in cells]
         if extra or missing:
             raise ValueError(f"{path}: {lang}: unknown cells {extra}, missing cells {missing}")
         out[lang] = {}
@@ -673,7 +684,7 @@ def load_expected(path: Path = EXPECTED_JSON) -> dict[str, dict[str, dict[str, s
             out[lang][cell] = {"expect": entry["expect"], "ref": str(entry.get("ref", "")),
                                "also": [str(t) for t in also], "reason": [str(r) for r in reason],
                                "requires_series": bool(requires)}
-    unknown = sorted(set(langs) - set(LANGS))
+    unknown = sorted(set(langs) - set(keys))
     if unknown:
         raise ValueError(f"{path}: unknown languages {unknown}")
     return out
@@ -2000,6 +2011,8 @@ def main(argv: list[str] | None = None) -> int:
     soakcount.add_parser(sub)
     import demofixtures  # DE20: the fixture record path
     demofixtures.add_parser(sub)
+    import mysqlprobe  # specs/semconv-v1.45 SM11: the MySQL probe checks
+    mysqlprobe.add_parser(sub)
     args = parser.parse_args(argv)
 
     b = Backends(
@@ -2018,6 +2031,8 @@ def main(argv: list[str] | None = None) -> int:
         return soakcount.main_soak(b, args, end)
     if args.mode == "record":
         return demofixtures.main_record(b, args, end)
+    if args.mode == "mysql":
+        return mysqlprobe.main_mysql(b, args, end)
     start = end - args.since
     rep = Report()
     verify_smoke(b, args.namespace, args.run, args.langs, start, end, rep)

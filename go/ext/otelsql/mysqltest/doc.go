@@ -1,6 +1,8 @@
 // Package mysqltest tests ext/otelsql against real databases: MySQL
-// (go-sql-driver/mysql), PostgreSQL (pgx) and SQLite. It has no code and is
-// never released.
+// (go-sql-driver/mysql), PostgreSQL (pgx) and SQLite. It has no library code
+// and is never released. cmd/mysqlprobe is the Go MySQL probe of the k8s01
+// check (specs/semconv-v1.45 SM11, testing/k8s/mysql/): a test tool, built
+// into a test image only.
 //
 // It is a module of its own so that the drivers stay out of
 // ext/otelsql/go.mod: a requirement there, even one only tests use, would

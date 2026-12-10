@@ -1,0 +1,8 @@
+# Context allowlist for testing/k8s/mysql/go/Dockerfile (repository-root context).
+*
+!go/go.mod
+!go/go.sum
+!go/*.go
+!go/internal/
+!go/ext/otelsql/
+go/**/*_test.go

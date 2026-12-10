@@ -18,7 +18,9 @@ Phase K on `k8s01` ([`specs/soak-simulation/`](../../specs/soak-simulation/);
 | `build-demo.sh` | Builds and pushes the twelve demo images (`otel-libs-demo-<lang>-<app>`, tag from `demo/demo-tag.sh`); `MIN_FREE_GB` disk guard, exit 4 when the registry refuses authentication (specs/demo-environment DE4) |
 | `demo/demo.sh` | The demo environment: shared PostgreSQL + Redis and the worker/api/backend apps per language; `apply [--lang <lang> \| --all]` (K-D2 pre-flight + FailedScheduling watch), `scale --lang <lang> <n> \| --all <n>` (demo apps only), `delete --lang <lang> \| --all`, `render`; env overrides through `DEMO_ENV_FILE` ([below](#demo-env-overrides-and-scale-de13)) (DE2, DE4, DE13) |
 | `build-fakeotlp.sh` | Builds and pushes the test-only OTLP receiver `otel-libs-fakeotlp` from `testing/fakeotlp` of HEAD (tag: newest commit that touched it), the soak's hung (`--hang`) and redirect (`/parity-redirect-c/`) sinks; prints the digest to record; `PUSH=0` builds into the builder cache only; same `MIN_FREE_GB` guard and exit codes as `build-demo.sh` (specs/soak-simulation K-hang) |
-| `verify.py` | Read-only checks in Tempo, Loki and Prometheus; `smoke --run <id>`, `examples`, `demo --run <id>` (demo checks a–g against `demo/expected.json`, `--dry-run` = pre-flight only; specs/demo-environment DE-D11); the soak modes `platform --run <id>` (K1, `soakplatform.py`) and `soak <passive\|gate\|count\|shut\|identity\|labels\|cal\|extras\|report> --run <id>` (K-count, `soakcount.py`; `extras`, the K8b service-graph, canary, SR9 orphan, SR10 and severity checks, `soakextras.py`; `identity` and `labels`, K3 and K5, `soakident.py`; [below](#soak-phase-k)) |
+| `verify.py` | Read-only checks in Tempo, Loki and Prometheus; `smoke --run <id>`, `examples`, `demo --run <id>` (demo checks a–g against `demo/expected.json`, `--dry-run` = pre-flight only; specs/demo-environment DE-D11); `mysql --run <id>` (the MySQL probe cells against `mysql/expected.json`, `mysqlprobe.py`; specs/semconv-v1.45 SM11); the soak modes `platform --run <id>` (K1, `soakplatform.py`) and `soak <passive\|gate\|count\|shut\|identity\|labels\|cal\|extras\|report> --run <id>` (K-count, `soakcount.py`; `extras`, the K8b service-graph, canary, SR9 orphan, SR10 and severity checks, `soakextras.py`; `identity` and `labels`, K3 and K5, `soakident.py`; [below](#soak-phase-k)) |
+| `build-mysqlprobe.sh` | Builds and pushes the five MySQL probe images (`otel-libs-mysqlprobe-{go,python,node,dotnet26,dotnet30}`, tag = short HEAD sha); one at a time, `MIN_FREE_GB` (5) guard measured with `DF_IMAGE` (`postgres:17.11-alpine`, never pulled), exit 4 when the registry refuses authentication (specs/semconv-v1.45 SM11) |
+| `mysql/probe.sh` | The MySQL probe: MySQL 8.4.11 by digest on emptyDir and one Job per variant; `render`, `apply-db`, `run` (waves of `MAX_PARALLEL` ≤ 3, default 2), `delete-jobs`, `delete` ([below](#mysql-probe-sm11)) |
 | `soak/` | The soak run loop `soak.py` (modes `run`, `cal`, `shut`, the trap, `cleanup`), its guards and k6 script generator ([`soak/README.md`](soak/README.md)) |
 | `images/<lang>.Dockerfile` | Smoke images; `images/python-smoke.py` is the Python smoke program |
 
@@ -306,6 +308,43 @@ port-forward. One `PASS`/`FAIL` line per check, a summary, exit 1 on any FAIL.
 
 Lines whose trace flags have the sampled bit clear are skipped: they carry the
 trace_id of a span that was never recorded (see below).
+
+## MySQL probe (SM11)
+
+[specs/semconv-v1.45](../../specs/semconv-v1.45/) design SV-D9: one MySQL and one short Job per
+client, outside the demo (its PostgreSQL stays the soak baseline). Every probe runs five statements
+under a root span `mysql.probe`, one `mysql.probe.step` span (`probe.step`) each: `create`, a
+parameterized `insert` and `select`, `duplicate` (1062) and `syntax` (a parameterized 1064). Variants
+(service `mysql-probe-<variant>`): `go` (go-sql-driver/mysql through `ext/otelsql`, no
+`interpolateParams`), `python-pymysql`, `python-mysqlclient`, `python-sqlalchemy` (over PyMySQL,
+`pool_pre_ping=True`), `node` (mysql2, `execute`), `dotnet-mc26` and `dotnet-mc30` (MySqlConnector 2.6.2
+and 3.0.0). The images are built from the committed HEAD.
+
+```bash
+testing/k8s/build-mysqlprobe.sh                 # go python node dotnet26 dotnet30, one at a time
+testing/k8s/build-mysqlprobe.sh go python       # a subset
+testing/k8s/mysql/probe.sh render               # manifests, <generated> for the secret values
+testing/k8s/mysql/probe.sh apply-db             # Secret (only when absent), MySQL, Service; waits
+RUN=sm11a testing/k8s/mysql/probe.sh run        # the Jobs, two at a time; exit 1 when one failed
+python3 -I testing/k8s/verify.py mysql --run sm11a   # after >= 2 min (service-graph flush)
+testing/k8s/mysql/probe.sh delete-jobs          # keep MySQL for a rerun
+testing/k8s/mysql/probe.sh delete               # Jobs, MySQL, Service and Secret
+```
+
+MySQL runs as uid 999 with a read-only root file system, `performance_schema`, the binary log and the
+X protocol off and a 32 MiB buffer pool (requests 50m / 192Mi). The passwords are generated with
+`openssl rand -hex 24` into the Secret `probe-mysql-auth` and mounted as files; nothing prints them.
+The Service listens on 3307 (not MySQL's default) so `server.port` must be on every span. Each Job
+requests at most 25m / 128Mi.
+
+`verify.py mysql` cells per variant: `span` (attributes, name = `db.query.summary`, scope
+`StaffOps.OtelHelper.Sql`, .NET `MySqlConnector`), `per_call` (one DB CLIENT span per statement, none
+outside the steps), `failure` (ERROR, empty description, `error.type` and `db.response.status_code` =
+1062 / 1064, type-only exception event), `record` (one correlated Loki ERROR record per failure),
+`histogram` (one point per statement, no `db_operation_name`), `exemplar` (resolves to a DB CLIENT span;
+Node.js n/a) and `edge` (a `connection_type="database"` service-graph edge). Tempo is read through the
+soak's guard: sequential, at most 10 reads per minute. Options: `--variants`, `--window` (30m),
+`--settle` (2m), `--expected`, `--min-interval` (6 s).
 
 ## Soak (Phase K)
 
