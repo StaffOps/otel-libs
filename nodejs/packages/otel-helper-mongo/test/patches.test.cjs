@@ -456,7 +456,11 @@ test('the patched connection command: argument-agnostic, untouched when the pack
     await command.call({ address: 'db1.example.com:27017' }, {}, { find: 'sync' }).catch(() => undefined);
     return command.call({ address: 'db2.example.com:27017' }, {}, { find: 'items' }, {}, undefined, 'extra');
   });
-  assert.deepEqual(await inApp(() => execute(client, fakeOperation('find'))), { ok: 1, n: 'items' });
+  let result;
+  await inApp(async () => {
+    result = await execute(client, fakeOperation('find'));
+  });
+  assert.deepEqual(result, { ok: 1, n: 'items' }, 'inApp returns the parent span, so the result is captured');
   assert.deepEqual(rec.spans[0].events.map((e) => e.name), ['otelhelper.db.attempt_failed']);
   await helper.shutdown();
   assert.deepEqual(await command.call({ address: 'x' }, {}, { find: 'items' }), { ok: 1, n: 'items' });

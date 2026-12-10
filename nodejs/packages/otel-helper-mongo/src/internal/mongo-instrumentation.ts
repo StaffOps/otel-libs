@@ -38,19 +38,23 @@ export type Library = (typeof LIBRARIES)[number];
 export const BUCKETS: readonly number[] = Object.freeze([0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10]);
 export const METRIC_NAME = 'db.client.operation.duration';
 
-/** A patch target: the file, the object holding the function (exports or a class prototype), the function, its wrapper. */
+/**
+ * A patch target: the file, the object holding the function (the module's exports or a class prototype), the
+ * function, its wrapper. No parameter is named `exports`: in the CommonJS output `exports.TARGETS` would then
+ * read the driver module's exports (CI on 3a4de20: `TypeError: Cannot read properties of undefined (reading 'filter')`).
+ */
 interface Target {
   readonly file: string;
-  readonly holder: (exports: unknown) => unknown;
+  readonly holder: (moduleExports: unknown) => unknown;
   readonly name: string;
   readonly wrap: (original: Callable) => Callable;
 }
 
-const prototypeOf = (className: string) => (exports: unknown): unknown => read(read(exports, className), 'prototype');
+const prototypeOf = (className: string) => (moduleExports: unknown): unknown => read(read(moduleExports, className), 'prototype');
 
 /** The patch points (MG-D3) and the span-less wrappers, by driver file. */
 export const TARGETS: readonly Target[] = Object.freeze([
-  { file: 'lib/operations/execute_operation.js', holder: (exports: unknown) => exports, name: 'executeOperation', wrap: wrapExecuteOperation },
+  { file: 'lib/operations/execute_operation.js', holder: (moduleExports: unknown) => moduleExports, name: 'executeOperation', wrap: wrapExecuteOperation },
   { file: 'lib/bulk/common.js', holder: prototypeOf('BulkOperationBase'), name: 'execute', wrap: wrapBulkExecute },
   { file: 'lib/operations/client_bulk_write/executor.js', holder: prototypeOf('ClientBulkWriteExecutor'), name: 'execute', wrap: wrapClientBulkExecute },
   { file: 'lib/sessions.js', holder: prototypeOf('ClientSession'), name: 'commitTransaction', wrap: (o: Callable) => wrapSessionCall('commitTransaction', o) },
@@ -95,37 +99,37 @@ export class MongoDriverInstrumentation extends InstrumentationBase {
     const files = FILES.map((file) => new InstrumentationNodeModuleFile(
       join('mongodb', ...file.split('/')),
       ['*'],
-      (exports: unknown, version?: string) => this.patchFile(file, exports, version),
-      (exports?: unknown) => {
-        this.unpatchFile(file, exports);
+      (moduleExports: unknown, version?: string) => this.patchFile(file, moduleExports, version),
+      (moduleExports?: unknown) => {
+        this.unpatchFile(file, moduleExports);
       },
     ));
     return new InstrumentationNodeModuleDefinition('mongodb', ['*'], undefined, undefined, files);
   }
 
   /** Wraps every target of `file` when the driver is in range and the targets have the expected shape. */
-  patchFile(file: string, exports: unknown, version: string | undefined): unknown {
+  patchFile(file: string, moduleExports: unknown, version: string | undefined): unknown {
     if (!supportedVersion(version)) {
       reportUnsupported(version);
-      return exports;
+      return moduleExports;
     }
     const targets = TARGETS.filter((t) => t.file === file);
-    const holders = targets.map((t) => t.holder(exports));
+    const holders = targets.map((t) => t.holder(moduleExports));
     const missing = targets.find((t, i) => typeof read(holders[i], t.name) !== 'function');
     if (missing !== undefined) {
       reportMissing(`${missing.name} in ${file}`);
-      return exports;
+      return moduleExports;
     }
     targets.forEach((t, i) => {
       this._wrap(holders[i] as Record<string, Callable>, t.name, (original: Callable) => t.wrap(original));
     });
-    return exports;
+    return moduleExports;
   }
 
   /** Restores every wrapped target of `file`. */
-  unpatchFile(file: string, exports: unknown): void {
+  unpatchFile(file: string, moduleExports: unknown): void {
     for (const t of TARGETS.filter((target) => target.file === file)) {
-      const holder = t.holder(exports);
+      const holder = t.holder(moduleExports);
       if (typeof read(holder, t.name) === 'function') this._unwrap(holder as Record<string, Callable>, t.name);
     }
   }
