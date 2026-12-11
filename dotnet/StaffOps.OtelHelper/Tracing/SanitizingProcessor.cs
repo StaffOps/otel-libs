@@ -53,7 +53,7 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>Whether ASP.NET Core traces gRPC server calls as RPC spans (<see cref="GrpcServerTracingCheck.GrpcInstrumentationKey"/>).</summary>
         internal bool GrpcServerSpans { get; init; }
 
-        /// <summary>Test seam: replaces the rules (null = <see cref="DbSpanRules.Apply"/> with <see cref="LegacyDbKeys"/>).</summary>
+        /// <summary>Test seam: replaces the rules (null = <see cref="DbSpanRules.Apply(Activity, bool, bool)"/> with <see cref="LegacyDbKeys"/>).</summary>
         internal Action<Activity>? Rules { get; init; }
 
         /// <summary>The logger of the ADR-014 records (<see cref="Logging.DbExceptionLog.Category"/>), resolved on first use; null = no record.</summary>

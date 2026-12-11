@@ -226,7 +226,7 @@ namespace StaffOps.OtelHelper.Tracing
         /// Names a SQL query span per semconv v1.45, unchanged since v1.43 (contract design D16, amendment of 2026-12-01,
         /// task A57): a span with a query text (<c>db.query.text</c>, else <c>db.statement</c>) is named by
         /// its <c>db.query.summary</c> (written by <see cref="SummarizeRawText"/> from the raw text in
-        /// <see cref="Apply"/>; with <paramref name="summarize"/>, computed here when absent); without one, the
+        /// <see cref="Apply(Activity, bool, bool)"/>; with <paramref name="summarize"/>, computed here when absent); without one, the
         /// <see cref="DbQuerySummary.SpanName"/> fallback (<c>db.namespace</c>, else
         /// <c>server.address:port</c>, else <c>db.system.name</c>). Npgsql 10 names a query span
         /// <c>db.system.name</c> (<c>postgresql</c>). Spans without a text (<c>Open</c>, …) keep their
@@ -425,9 +425,9 @@ namespace StaffOps.OtelHelper.Tracing
         /// The failure detail of a MySqlConnector span that has no <c>exception</c> event, as the event the
         /// ADR-014 record is written from (null: none, or already taken). MySqlConnector 3.0 removed the event,
         /// and 2.6 writes none with <c>OTEL_SEMCONV_STABILITY_OPT_IN=database</c>: the status description, which
-        /// <see cref="Apply"/> clears, is then all there is — the exception message, which can hold a
+        /// <see cref="Apply(Activity, bool, bool)"/> clears, is then all there is — the exception message, which can hold a
         /// parameter value, or for a server error the name of its code (<c>NoSuchTable</c>). Called before
-        /// <see cref="Apply"/>. Once per span, under the lock of the event rewrite. A span whose event is
+        /// <see cref="Apply(Activity, bool, bool)"/>. Once per span, under the lock of the event rewrite. A span whose event is
         /// still to come is left to <see cref="DbExceptionEvents"/> (<see cref="EventFollows"/>).
         /// </summary>
         internal static ActivityEvent? TakeDescription(Activity activity)
