@@ -114,6 +114,7 @@ public sealed class MongoPackageTests : IDisposable
         using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<TelemetryOptions>>().Value;
         Assert.Single(options.AdditionalMeters, m => m == "StaffOps.OtelHelper.Mongo");
+        Assert.NotNull(provider.GetService<MongoRulesMarker>());
         Assert.Equal("MongoDB.Driver", OtelMongoExtensions.ActivitySourceName);
         Assert.Equal("StaffOps.OtelHelper.Mongo", OtelMongoExtensions.ScopeName);
         Assert.Equal(MongoDB.Driver.MongoTelemetry.ActivitySourceName, OtelMongoExtensions.ActivitySourceName);

@@ -63,7 +63,7 @@ namespace StaffOps.OtelHelper.Tracing
         internal const string StackExchangeRedisSource = "OpenTelemetry.Instrumentation.StackExchangeRedis";
         internal const string Redacted = "REDACTED";
 
-        /// <summary>The MongoDB .NET driver's source (MongoDB.Driver ≥ 3.7; its rules are <see cref="MongoSpanRules"/>, task MT9a).</summary>
+        /// <summary>The MongoDB .NET driver's source (MongoDB.Driver ≥ 3.9; its rules are <see cref="MongoSpanRules"/>, task MT9a).</summary>
         internal const string MongoDbSource = MongoSpanRules.Source;
 
         /// <summary>Whether <paramref name="sourceName"/> is a database client source these rules cover.</summary>
@@ -83,11 +83,29 @@ namespace StaffOps.OtelHelper.Tracing
         /// A tag is written only when its value changes, so a second pass over an unchanged span
         /// (the helper's exporters) only reads it.
         /// </summary>
-        internal static void Apply(Activity activity, bool legacyKeys)
+        internal static void Apply(Activity activity, bool legacyKeys) => Apply(activity, legacyKeys, mongoRules: false);
+
+        /// <summary>
+        /// <see cref="Apply(Activity, bool)"/>; <paramref name="mongoRules"/> = the <c>StaffOps.OtelHelper.Mongo</c>
+        /// package is installed (<see cref="MongoRulesMarker"/>). Without it a <c>MongoDB.Driver</c> span an
+        /// application subscribed itself is left as the driver wrote it (review M3, 2026-12-11).
+        /// </summary>
+        internal static void Apply(Activity activity, bool legacyKeys, bool mongoRules)
         {
             var source = activity.Source.Name;
             if (!IsDbSource(source))
             {
+                return;
+            }
+
+            // MongoDB (MG-D7): its own rules on the driver's operation, command and transaction spans.
+            if (source == MongoDbSource)
+            {
+                if (mongoRules)
+                {
+                    MongoSpanRules.Apply(activity, legacyKeys);
+                }
+
                 return;
             }
 
@@ -115,13 +133,6 @@ namespace StaffOps.OtelHelper.Tracing
             foreach (var key in parameters ?? Enumerable.Empty<string>())
             {
                 activity.SetTag(key, null);
-            }
-
-            // MongoDB (MG-D7): its own rules on the driver's operation, command and transaction spans.
-            if (source == MongoDbSource)
-            {
-                MongoSpanRules.Apply(activity, legacyKeys);
-                return;
             }
 
             // Task A57: the summary comes from the RAW text, before the sanitizer rewrites it, so .NET
@@ -501,7 +512,18 @@ namespace StaffOps.OtelHelper.Tracing
             {
                 Remove(activity, key);
             }
+
+            // The MongoDB driver writes the exception detail and the session id as attributes (review M1).
+            if (activity.Source.Name == MongoDbSource)
+            {
+                foreach (var key in MongoStrippedKeys)
+                {
+                    Remove(activity, key);
+                }
+            }
         }
+
+        private static readonly string[] MongoStrippedKeys = { "exception.message", "exception.stacktrace", "db.mongodb.lsid" };
 
         private static readonly string[] StrippedKeys = new[]
         {

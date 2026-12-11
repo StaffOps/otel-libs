@@ -366,7 +366,7 @@ each case's note names the ruling), on the recorded lists:
 | `skip:mongo-helper-span-scope` | Go, Python, Node.js | `mongo.find_span_scope_dotnet` | they create their own spans, scope `StaffOps.OtelHelper.Mongo` |
 | `skip:dotnet-mongo-no-getmore-link` | .NET | `mongo.getmore_link`, `mongo.change_stream_resume_links` | the promoted `getMore` span is the driver's; its links are fixed at creation (MG-D2, MG-D7) |
 | `skip:dotnet-mongo-no-insert-batch-size` | .NET | `mongo.bulk_batch_size_inserts` | the native `insert` never carries `db.operation.batch.size` (owner Q20, 2026-12-07) |
-| `skip:dotnet-mongo-no-failed-bulk-size` | .NET | `mongo.client_bulk_error_batch_size` | the size counts requests sent, set only when the operation succeeds (owner Q20) |
+| `skip:dotnet-mongo-no-failed-bulk-size` | .NET | `mongo.client_bulk_error_batch_size` | the size counts requests sent, set only when the operation succeeds (owner Q20). *Superseded 2026-12-11 (MT9a review M5):* .NET now sets the requests sent on a failed or cancelled bulk too, so this status is dropped when MT9c runs the case; insert-only bulks keep `skip:dotnet-mongo-no-insert-batch-size` |
 | `skip:dotnet-mongo-no-sensitive-code` | .NET | `mongo.sensitive_command_code` | no server code for a sensitive command (MG-D7) |
 | `skip:no-upstream-node-exemplars` | Node.js | `mongo.operation_duration_exemplar` | `@opentelemetry/sdk-metrics` has no exemplar support (MG6, MG-D6); `mongo.operation_duration_metric` asserts the rest of the point |
 

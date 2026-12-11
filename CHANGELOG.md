@@ -1855,7 +1855,12 @@ Phase C work on this branch (no .NET release yet; the first will be
 
 - **.NET: `StaffOps.OtelHelper.Mongo` (new opt-in package, tasks MT9a/MT9b,
   2026-12-11; specs/mongodb-instrumentation, MG-D7).** `AddOtelHelperMongo()`
-  plus `MongoClientSettings.WithOtelHelper()` for `MongoDB.Driver` 3.7 to 3.x.
+  plus `MongoClientSettings.WithOtelHelper()` for `MongoDB.Driver` 3.9 to 3.x
+  (range `[3.9.0,4.0.0)`, owner ruling 2026-12-11: 3.7 and 3.8 bring in
+  Snappier 1.0.0 (GHSA-pggp-6c3x-2xmx) and 3.7 to 3.8.1 SharpCompress 0.30.1
+  (GHSA-6c8g-7p36-r338)). The rules apply only with `AddOtelHelperMongo()`:
+  a `MongoDB.Driver` source added without it keeps the driver's own spans
+  untouched (owner ruling 2026-12-11).
   - Spans come from the driver's own `MongoDB.Driver` activity source (scope
     `MongoDB.Driver`, owner Q17); the helper rewrites them: one CLIENT span per
     operation, command spans not exported, orphan `getMore` and change-stream
@@ -1867,12 +1872,25 @@ Phase C work on this branch (no .NET release yet; the first will be
     (an existing configurator is chained).
   - Failures end ERROR with the server code in `db.response.status_code` /
     `error.type` (lowest-index write error first, write-concern errors on
-    commit) and one record in category `StaffOps.OtelHelper.Mongo` with server
-    text only; cancellation and aborts stay Unset.
+    commit) and one record in category `StaffOps.OtelHelper.Mongo`; its text
+    is the driver's exception message (a duplicate-key message quotes the key,
+    in the record only, never on the span). For a collection bulk the record's
+    `exception.type` is the driver-internal
+    `MongoDB.Driver.Core.Operations.MongoBulkWriteOperationException`, not the
+    exception the caller catches. Cancellation and aborts stay Unset. A failed
+    write retry reports the last attempt's error unless it is labelled
+    `NoWritesPerformed`.
+  - `db.operation.batch.size` (requests sent) is set on failed and cancelled
+    bulks too (owner ruling 2026-12-11), never for insert-only bulks, which
+    the driver does not tell apart from `InsertMany`.
   - `db.client.operation.duration` on the meter `StaffOps.OtelHelper.Mongo`,
     with exemplars from the operation span.
   - Core: `DbSpanRules` recognises `MongoDB.Driver`; `DisabledTracers` treats
-    it as an opt-in source (a matching pattern warns, the source stays).
+    it as an opt-in source (a matching pattern warns, the source stays); the
+    driver's source is subscribed only while a Mongo lease exists, never for
+    SQL alone. Helper failures fail closed (command spans dropped, exception
+    text and `db.mongodb.lsid` stripped) and are reported once through the
+    diagnostics sink.
 - **.NET: `TelemetryOptions.DisabledTracers` turns off named
   `ActivitySource`s (specs/scope-filter, A65, task SFT7, 2026-12-10).**
   - Globs (`*`, `?`) on the whole source name, letter case ignored with

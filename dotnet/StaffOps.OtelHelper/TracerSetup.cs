@@ -143,6 +143,7 @@ namespace StaffOps.OtelHelper.Tracing
                 ExceptionLogger = () => exceptionLogger.Value,
                 AwsExceptionLogger = () => awsExceptionLogger.Value,
                 MongoExceptionLogger = () => mongoExceptionLogger.Value,
+                MongoRules = sp.GetService<MongoRulesMarker>() is not null,
                 FailureLogger = () => failureChannel.Logger,
                 GrpcServerSpans = GrpcServerTracingCheck.KeyIsTrue(sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()),
             };

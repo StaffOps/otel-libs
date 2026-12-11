@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using MongoDB.Driver;
 using MongoDB.Driver.Core.Events;
 using OpenTelemetry.Trace;
@@ -23,7 +24,7 @@ namespace StaffOps.OtelHelper.Mongo
     /// MongoDB instrumentation as an opt-in subpackage (specs/mongodb-instrumentation, design MG-D7).
     /// </summary>
     /// <remarks>
-    /// The spans are the MongoDB .NET driver's own (<c>MongoDB.Driver</c> 3.7 or later, its
+    /// The spans are the MongoDB .NET driver's own (<c>MongoDB.Driver</c> 3.9 or later, its
     /// <c>ActivitySource</c> <c>MongoDB.Driver</c>, which is also the spans' instrumentation scope):
     /// one CLIENT span per API call, which the helper's sanitizing processor fixes — name
     /// <c>{operation} {collection}</c>, <c>db.operation.name</c> = the command the call sends, the
@@ -56,6 +57,9 @@ namespace StaffOps.OtelHelper.Mongo
             ArgumentNullException.ThrowIfNull(services);
 
             services.ConfigureOpenTelemetryTracerProvider(builder => builder.AddSource(ActivitySourceName));
+
+            // The marker that turns the core's MongoDB rules on for this container (review M3).
+            services.TryAddSingleton<MongoRulesMarker>();
 
             // PostConfigure: after every Configure, so an application that replaces the list in a later
             // Configure<TelemetryOptions> does not drop the meter.

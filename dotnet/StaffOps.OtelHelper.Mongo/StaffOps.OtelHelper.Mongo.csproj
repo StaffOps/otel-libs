@@ -8,7 +8,7 @@
 
     <PackageId>StaffOps.OtelHelper.Mongo</PackageId>
     <Version>0.3.0-rc.5</Version>
-    <Description>MongoDB (MongoDB.Driver 3.7+) instrumentation opt-in subpackage for StaffOps.OtelHelper</Description>
+    <Description>MongoDB (MongoDB.Driver 3.9+) instrumentation opt-in subpackage for StaffOps.OtelHelper</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -20,8 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- A range, not a pin (AGENTS.md "Packaging"): 3.7 is the first driver with the native
-         operation span the package rewrites (specs/mongodb-instrumentation MG-D7); 4.x may change it. -->
-    <PackageReference Include="MongoDB.Driver" Version="[3.7.0,4.0.0)" />
+    <!-- A range, not a pin (AGENTS.md "Packaging"). Floor 3.9.0 (owner ruling 2026-12-11): the first
+         driver whose dependencies have neither Snappier GHSA-pggp-6c3x-2xmx nor SharpCompress
+         GHSA-6c8g-7p36-r338; the native operation span the package rewrites exists since 3.7
+         (specs/mongodb-instrumentation MG-D7); 4.x may change it. -->
+    <PackageReference Include="MongoDB.Driver" Version="[3.9.0,4.0.0)" />
   </ItemGroup>
 </Project>

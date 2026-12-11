@@ -137,6 +137,10 @@ namespace StaffOps.OtelHelper.Metrics
         private readonly Meter _mongoMeter;
         private readonly Histogram<double> _mongoHistogram;
         private readonly ActivityListener _listener;
+
+        // The MongoDB.Driver listener (review M2): exists only while a lease names that source, so a SQL-only
+        // lease never makes MongoTelemetry.ActivitySource.HasListeners() true. Guarded by Gate.
+        private ActivityListener? _mongoListener;
         private readonly ConcurrentQueue<(Activity Activity, long StoppedAt, ExecutionContext? Context)> _pending = new();
         private int _pendingCount;
         private readonly object _drainLock = new();
@@ -170,13 +174,48 @@ namespace StaffOps.OtelHelper.Metrics
                 advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = Buckets });
             _listener = new ActivityListener
             {
-                ShouldListenTo = source => Array.IndexOf(DbMetricViews.Drivers, source.Name) >= 0 || source.Name == Tracing.MongoSpanRules.Source,
+                ShouldListenTo = source => Array.IndexOf(DbMetricViews.Drivers, source.Name) >= 0,
                 Sample = (ref ActivityCreationOptions<ActivityContext> options) => Sample(options.Source),
                 SampleUsingParentId = (ref ActivityCreationOptions<string> options) => Sample(options.Source),
                 ActivityStarted = OnStarted,
                 ActivityStopped = OnStopped,
             };
             ActivitySource.AddActivityListener(_listener);
+        }
+
+        /// <summary>Whether the MongoDB.Driver listener exists (tests).</summary>
+        internal bool ListensToMongo
+        {
+            get
+            {
+                lock (Gate)
+                {
+                    return _mongoListener is not null;
+                }
+            }
+        }
+
+        /// <summary>Creates the MongoDB.Driver listener with the first lease that names the source, disposes it with the last (under <see cref="Gate"/>).</summary>
+        private void UpdateMongoListener()
+        {
+            var wanted = _driverLeases.ContainsKey(Tracing.MongoSpanRules.Source);
+            if (wanted && _mongoListener is null)
+            {
+                _mongoListener = new ActivityListener
+                {
+                    ShouldListenTo = source => source.Name == Tracing.MongoSpanRules.Source,
+                    Sample = (ref ActivityCreationOptions<ActivityContext> options) => Sample(options.Source),
+                    SampleUsingParentId = (ref ActivityCreationOptions<string> options) => Sample(options.Source),
+                    ActivityStarted = OnStarted,
+                    ActivityStopped = OnStopped,
+                };
+                ActivitySource.AddActivityListener(_mongoListener);
+            }
+            else if (!wanted && _mongoListener is not null)
+            {
+                _mongoListener.Dispose();
+                _mongoListener = null;
+            }
         }
 
         /// <summary>The process-wide recorder while a lease is held (tests, <see cref="DrainAll"/>).</summary>
@@ -209,6 +248,7 @@ namespace StaffOps.OtelHelper.Metrics
                 }
 
                 shared._active = new HashSet<string>(shared._driverLeases.Keys, StringComparer.Ordinal);
+                shared.UpdateMongoListener();
                 return new Lease(shared, list, diagnostics);
             }
         }
@@ -319,6 +359,12 @@ namespace StaffOps.OtelHelper.Metrics
                 // E.g. an Activity.CurrentChanged handler that throws on the context's build: never
                 // into the driver's StartActivity; the point falls back to the caller's context.
                 activity.SetCustomProperty(ContextProperty, null);
+                if (activity.Source.Name == Tracing.MongoSpanRules.Source && activity.GetTagItem("db.command.name") is not null)
+                {
+                    // Fail closed (review M1): a MongoDB command span the rules could not classify is not exported.
+                    activity.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+                }
+
                 MarkFailed(e);
             }
         }
@@ -712,6 +758,7 @@ namespace StaffOps.OtelHelper.Metrics
                 }
 
                 _active = new HashSet<string>(_driverLeases.Keys, StringComparer.Ordinal);
+                UpdateMongoListener();
                 if (--_leases > 0)
                 {
                     return;
@@ -720,6 +767,8 @@ namespace StaffOps.OtelHelper.Metrics
                 // Inside the gate: a new Acquire cannot add a second listener while this one still records.
                 _disposed = true;
                 _listener.Dispose();
+                _mongoListener?.Dispose();
+                _mongoListener = null;
                 s_shared = null;
             }
 

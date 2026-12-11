@@ -514,7 +514,11 @@ public sealed class MongoServerTests : IDisposable
             InsertInTransaction(client, 1);
         }
 
-        AssertUnset(Assert.Single(p.Spans(), s => s.DisplayName == "commitTransaction admin"));
+        // From MongoDB.Driver 3.8 the commit retry runs inside one operation (CoreSession.cs 275-290 and 531-541
+        // at v3.9.0): one span, Unset; a write-concern error reply gives no attempt event (MG-D2).
+        var commit = Assert.Single(p.Spans(), s => s.DisplayName == "commitTransaction admin");
+        AssertUnset(commit);
+        Assert.Empty(commit.Events);
         Assert.Empty(p.Records());
     }
 

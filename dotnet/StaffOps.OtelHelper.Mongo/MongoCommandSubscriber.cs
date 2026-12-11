@@ -31,9 +31,10 @@ namespace StaffOps.OtelHelper.Mongo
             {
                 MongoCommandEvents.Started(Read(e.CommandName, e.DatabaseNamespace?.DatabaseName, e.RequestId, e.Command, _client));
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 MongoCommandEvents.ClearSlot();
+                MongoCommandEvents.MarkSubscriberFailed(ex);
             }
         }
 
@@ -43,9 +44,10 @@ namespace StaffOps.OtelHelper.Mongo
             {
                 MongoCommandEvents.Succeeded(e.RequestId, ReplyErrors(e.CommandName, e.Reply));
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 MongoCommandEvents.Forget(e.RequestId);
+                MongoCommandEvents.MarkSubscriberFailed(ex);
             }
         }
 
@@ -56,9 +58,10 @@ namespace StaffOps.OtelHelper.Mongo
                 var labelled = e.Failure is MongoException mongo && mongo.HasErrorLabel(NoWritesPerformed);
                 MongoCommandEvents.Failed(e.RequestId, e.Failure?.GetType().FullName, labelled);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 MongoCommandEvents.Forget(e.RequestId);
+                MongoCommandEvents.MarkSubscriberFailed(ex);
             }
         }
 

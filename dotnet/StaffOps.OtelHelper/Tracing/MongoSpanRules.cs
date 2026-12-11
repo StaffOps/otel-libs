@@ -85,7 +85,8 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>
         /// The command error of this entry as the driver throws it (MG-D7 item 1, r4.4): none when the
         /// last attempt succeeded; for a read the first failed attempt's; for a write the last one's,
-        /// unless it is labelled <c>NoWritesPerformed</c> and an earlier attempt failed.
+        /// unless it is labelled <c>NoWritesPerformed</c> and an earlier attempt failed (MongoDB.Driver
+        /// 3.8.0 and later; the package requires 3.9.0).
         /// </summary>
         internal MongoError? Effective()
         {
@@ -183,6 +184,9 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>No command and not exactly one registered client: no configured address (one diagnostics line).</summary>
         internal bool AddressUnknown { get; init; }
 
+        /// <summary>The only registered address has clients with different options: the defaults were used (one diagnostics line).</summary>
+        internal bool AmbiguousClientOptions { get; init; }
+
         internal DateTimeOffset End { get; init; }
     }
 
@@ -228,6 +232,9 @@ namespace StaffOps.OtelHelper.Tracing
 
         internal bool CommandWithoutClient { get; set; }
 
+        /// <summary>A call without command whose only registered address has clients with different options (review L5).</summary>
+        internal bool AmbiguousClientOptions { get; set; }
+
         internal string? FirstCommandName { get; set; }
 
         internal List<MongoCommandEntry> Entries { get; } = new();
@@ -252,9 +259,9 @@ namespace StaffOps.OtelHelper.Tracing
 
     /// <summary>
     /// The rules for the spans of the MongoDB .NET driver's <c>ActivitySource</c> <c>MongoDB.Driver</c>
-    /// (MongoDB.Driver ≥ 3.7; specs/mongodb-instrumentation design MG-D7, task MT9a). The driver
+    /// (MongoDB.Driver ≥ 3.9, the package's floor; specs/mongodb-instrumentation design MG-D7, task MT9a). The driver
     /// starts one operation span per API call (<c>MongoTelemetry.StartOperationActivity</c>) and one
-    /// command span per attempt under it (<c>StartCommandActivity</c>); MongoDB.Driver 3.7.0 and
+    /// command span per attempt under it (<c>StartCommandActivity</c>); MongoDB.Driver 3.7.0, 3.9.0 and
     /// 3.14.1 have the same <c>MongoTelemetry.cs</c>. The rules keep the operation span as the one
     /// CLIENT span per call and fix it (name, keys, configured address, status, <c>error.type</c>),
     /// drop the command spans from export after harvesting them into the operation's state, promote
@@ -676,8 +683,9 @@ namespace StaffOps.OtelHelper.Tracing
                 outcome = FailureOutcome(activity, state);
             }
 
+            // Requests sent, also for a failed or cancelled bulk (review M5, as Go); never for insert.
             int? batch = null;
-            if (!outcome.Failed && !outcome.Cancelled && name != "insert")
+            if (name != "insert")
             {
                 var sent = 0;
                 foreach (var entry in state.Entries)
@@ -713,6 +721,7 @@ namespace StaffOps.OtelHelper.Tracing
                 MetricTarget = client?.MetricTarget ?? true,
                 ClientWithoutExtension = withoutExtension,
                 AddressUnknown = unknown,
+                AmbiguousClientOptions = state.AmbiguousClientOptions,
                 End = activity.StartTimeUtc + activity.Duration,
             };
         }
@@ -769,7 +778,8 @@ namespace StaffOps.OtelHelper.Tracing
             }
 
             // No command was sent: the only registered address, else none (one diagnostics line).
-            var single = MongoCommandEvents.SingleClient();
+            var single = MongoCommandEvents.SingleClient(out var ambiguous);
+            state.AmbiguousClientOptions = ambiguous;
             return (single, false, single is null);
         }
 
@@ -936,7 +946,14 @@ namespace StaffOps.OtelHelper.Tracing
 
             if (!string.IsNullOrEmpty(address))
             {
-                return port is { } p ? $"{operation} {address}:{p.ToString(CultureInfo.InvariantCulture)}" : operation + " " + address;
+                if (port is not { } p)
+                {
+                    return operation + " " + address;
+                }
+
+                // An IPv6 address is bracketed before its port (review L4): [::1]:27018.
+                var host = address.Contains(':', StringComparison.Ordinal) && !address.StartsWith('[') ? "[" + address + "]" : address;
+                return $"{operation} {host}:{p.ToString(CultureInfo.InvariantCulture)}";
             }
 
             return operation;
@@ -1122,5 +1139,14 @@ namespace StaffOps.OtelHelper.Tracing
             internal string? Message;
             internal string? Stack;
         }
+    }
+
+    /// <summary>
+    /// Registered by <c>AddOtelHelperMongo()</c> (review M3, 2026-12-11): the MongoDB span rules, records
+    /// and the duration lease apply only when the package is installed in the container. An application
+    /// that subscribes <c>MongoDB.Driver</c> itself without the package keeps the driver's spans as they are.
+    /// </summary>
+    internal sealed class MongoRulesMarker
+    {
     }
 }

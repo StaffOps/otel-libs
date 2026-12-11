@@ -257,7 +257,7 @@ them. Abbreviations:
 | | Go contrib v2 | Python pymongo 0.66b2 | Node.js instrumentation-mongodb | .NET MongoDB.Driver 3.14.1 (native) |
 |---|---|---|---|---|
 | Release | **no tag**: pseudo-version, `excluded-modules` (`versions.yaml:101-110` at 049bbbff); driver-v1 module tagged v0.72.0 | 0.63b0–0.66b3, one per SDK minor (PyPI); 0.67b0 needs SDK 1.46 | 0.79.1 latest; 0.77.0 on `instrumentation ~0.300` | native since 3.7.0 (CSHARP-3124) |
-| Driver range | mongo-driver v2.10.1 (`go 1.25`) | `pymongo >= 3.1, < 5.0` (PY/package.py:5) | `mongodb >=3.3.0 <8` (NODE/src/instrumentation.ts:110-126) | 3.7+ |
+| Driver range | mongo-driver v2.10.1 (`go 1.25`) | `pymongo >= 3.1, < 5.0` (PY/package.py:5) | `mongodb >=3.3.0 <8` (NODE/src/instrumentation.ts:110-126) | 3.7+ (the package requires 3.9+, owner ruling 2026-12-11) |
 | **Granularity** | command (`event.CommandMonitor`) | **command**: a `monitoring.CommandListener` (PY/__init__.py:119,314) | **command**: patches the wire protocol (v3) and `cmap/connection.js` (v4+) (NODE/src/instrumentation.ts:116-155) | **operation span + child command span**, both CLIENT (CS/MongoTelemetry.cs:67-94,139-178) |
 | Driver hook for an operation span | **none**: `event` has only command, pool and server monitors, and command events carry no operation id (GOD/event/monitoring.go:18-91,114,181) | none public; private choke point `MongoClient._retry_internal` (server selection and retries; `operation` name; PYM/synchronous/mongo_client.py:2063, PYM/asynchronous/mongo_client.py:2069); command events carry an `operation_id` stable across retries (:1945,2090) | none public; internal choke point `executeOperation(client, operation, timeoutContext)` (NDRV/operations/execute_operation.ts:65-68) runs server selection and retries (:218-260, :375) | native operation span (above) |
 | Scope | contrib's | `opentelemetry.instrumentation.pymongo` | `@opentelemetry/instrumentation-mongodb` | `MongoDB.Driver` (CS/MongoTelemetry.cs:63-65) |
@@ -1579,6 +1579,80 @@ OpenTelemetry package, `AGENTS.md` principle 1).
 > context into `TimeoutException`), and a caller's token gives `OperationCanceledException` /
 > `TaskCanceledException`, so the cancellation rule is decided by the exception type alone. MT9b
 > tests the server's `maxTimeMS` code 50 instead of CSOT.
+
+
+> **Corrected 2026-12-11 (MT9a, review of 98afb16).** Addendum to the note above:
+>
+> 1. **The write-retry error depends on the driver version (review H1).** The rule of item 1 ("a
+>    write throws the last attempt's error unless it is labelled `NoWritesPerformed`") is
+>    MongoDB.Driver 3.8.0 and later: 3.8.0 adds `RetryabilityHelper.NoWritesPerformedErrorLabel`
+>    (`Core/Operations/RetryabilityHelper.cs` 36 at v3.8.0; absent at v3.7.0 and v3.7.1) and keeps the
+>    last error (`Core/Operations/RetryableWriteOperationExecutor.cs` 73-82 at v3.8.0). 3.7.x throws
+>    the **first** attempt's error (`throw originalException ?? ex`, same file 53-58 at v3.7.0), as
+>    for reads. The package reads the loaded driver's version once and carries the rule on each
+>    client; a command without a subscriber follows the version read by `AddOtelHelperMongo()`. CI
+>    resolves the range floor 3.7.0; a leg on the newest 3.x is part of MT9d.
+> 2. **The rules are the package's (review M3; owner ruling 2026-12-11).** `AddOtelHelperMongo()`
+>    registers a marker; without it the sanitizing processor, the record path and the duration lease
+>    leave `MongoDB.Driver` alone, so an application that adds the source itself keeps the driver's
+>    spans unchanged (command spans exported, `exception.*` attributes on spans, no warning). MT9f
+>    documents it.
+> 3. **Listener (review M2):** the duration recorder subscribes `MongoDB.Driver` only while a lease
+>    names it, so a SQL-only lease leaves the driver's `HasListeners()` false.
+> 4. **Fail closed (review M1):** a start step that throws clears `Recorded` on a command span, and
+>    the fail-closed strip also removes the driver's `exception.message`, `exception.stacktrace` and
+>    `db.mongodb.lsid`.
+> 5. **`db.operation.batch.size` on failed and cancelled bulks (review M5; owner ruling 2026-12-11,
+>    which changes the Q20 detail "set only when the operation succeeds"):** the
+>    count of requests sent is set whatever the outcome, as Go sets it. An `insert` operation still
+>    never carries it: .NET cannot tell `InsertMany` from a `BulkWrite` of inserts (both are the native
+>    `insert`), the recorded gap of `skip:dotnet-mongo-no-insert-batch-size`. For an ordered bulk that
+>    stops at its first error the count is the requests sent, which can be lower than the requests
+>    submitted.
+> 6. **Smaller fixes:** the open-request count is an `Interlocked` counter (review M4); a request
+>    over the limit and an exception swallowed by the subscriber are each reported once through the
+>    diagnostics sink, type only (L1); the span-name fallback brackets an IPv6 address before its port,
+>    `[::1]:27018` (L4); the client registry is keyed by address and options, and a call without a
+>    command whose one address has clients with different options uses the default options with
+>    one diagnostics line (L5).
+
+
+> **Corrected 2026-12-11 (MT9a, CI on 98afb16).** A retried `commitTransaction` (and
+> `abortTransaction`) is **two operation spans** on MongoDB.Driver before 3.8.0: `CommitTransaction`
+> runs a first attempt, catches an exception labelled `RetryableWriteError`
+> (`ShouldRetryEndTransactionException`, `Core/Bindings/CoreSession.cs` 653-661 at v3.7.0) and runs a
+> second attempt (326-337; abort 165-183), and each attempt goes through
+> `ExecuteEndTransactionOnPrimary`, which starts its own operation activity (582-585). The inner
+> retryable-write executor does not retry there, because retries are off inside a transaction
+> (`RetryableWriteOperationExecutor.cs` 176-189). From 3.8.0 the commit is one operation with the
+> retry inside it (`CoreSession.cs` 275-290 at v3.14.1; `secondAttempt` is gone from v3.8.0 on). The
+> rules keep one span per call on 3.7.x: a first end attempt whose last command ends with an error
+> labelled `RetryableWriteError` (read from the failed event or the reply's `errorLabels`; a network
+> error counts, which the driver labels itself) is **superseded**. It is not exported (`Recorded`
+> cleared in the sanitizing processor's `OnEnd`, ahead of the export processors), it gets no point and
+> no record, and a command error becomes the attempt event of the next commit or abort span under the
+> same `transaction` span. A write-concern error gives no event, as within one operation (MG-D2).
+> Without the extension's subscriber the labels are unknown, so the two spans stay, the first one
+> failed (recorded gap). The duration point then covers only the second attempt. The retry runs
+> with `w: majority` and `wtimeout: 10000` (`CoreSession.cs` 632-645 at v3.7.0). In CI the retried
+> commit took 10.0 s. That is consistent with the server holding the majority wait to the end of the
+> `wtimeout` (not confirmed). The test does not shorten it: a shorter `wtimeout` would turn that wait
+> into a write-concern error.
+
+
+> **Corrected 2026-12-11 (MT9b, owner ruling): floor 3.9.0 (Snappier GHSA-pggp-6c3x-2xmx, SharpCompress
+> GHSA-6c8g-7p36-r338); the pre-3.8 paths are removed.** `StaffOps.OtelHelper.Mongo` references
+> `MongoDB.Driver` `[3.9.0,4.0.0)`. Versions 3.7.0, 3.7.1 and 3.8.0 depend on Snappier 1.0.0 and
+> SharpCompress 0.30.1, and 3.8.1 still on SharpCompress 0.30.1; 3.9.0 is the first with Snappier 1.3.1
+> and SharpCompress 0.48.1 (nuspecs on nuget.org). The two notes above that handle drivers before 3.8.0
+> stay as history, but their code is gone: the first-error mode of a failed write retry (review H1) and
+> the merge of a commit or abort retried as a second operation (CI on 98afb16). From 3.8.0 the driver
+> throws the last attempt's error unless it is labelled `NoWritesPerformed`, and an end of transaction
+> retries inside one operation: `CommitTransaction` calls `ExecuteEndTransactionOnPrimary` once
+> (`Core/Bindings/CoreSession.cs` 275-290 at v3.9.0), which runs `RetryableWriteOperationExecutor` under
+> one operation activity (531-541). So item 1's rules hold as written. The package no longer reads the
+> driver version: NuGet enforces the range, and the spans are rewritten by tag names, so no runtime
+> version gate is needed (unlike the Python and Node.js patches).
 
 ## MG-D8 — Parity and validation
 

@@ -62,6 +62,12 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>The logger of the ADR-014 records of AWS SDK spans (<see cref="Logging.DbExceptionLog.AwsCategory"/>, task C14c), resolved on first use; null = no record.</summary>
         internal Func<ILogger?> AwsExceptionLogger { get; init; } = () => null;
 
+        /// <summary>Whether the <c>StaffOps.OtelHelper.Mongo</c> package is installed (<see cref="MongoRulesMarker"/>): only then are the MongoDB rules applied (review M3).</summary>
+        internal bool MongoRules { get; init; }
+
+        /// <summary>Test seam: the MongoDB start step (default <see cref="MongoSpanRules.Start(Activity)"/>).</summary>
+        internal Func<Activity, MongoActivityState?> MongoStart { get; init; } = MongoSpanRules.Start;
+
         /// <summary>The logger of the ADR-014 records of MongoDB operations (<see cref="Logging.DbExceptionLog.MongoCategory"/>, task MT9a, owner Q14), resolved on first use; null = no record.</summary>
         internal Func<ILogger?> MongoExceptionLogger { get; init; } = () => null;
 
@@ -78,17 +84,23 @@ namespace StaffOps.OtelHelper.Tracing
         /// </summary>
         public override void OnStart(Activity data)
         {
-            if (data.Source.Name != MongoSpanRules.Source)
+            if (!MongoRules || data.Source.Name != MongoSpanRules.Source)
             {
                 return;
             }
 
             try
             {
-                MongoSpanRules.Start(data);
+                MongoStart(data);
             }
             catch (Exception e)
             {
+                // Fail closed (review M1): a command span the rules could not classify is not exported.
+                if (data.GetTagItem("db.command.name") is not null)
+                {
+                    data.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+                }
+
                 ReportMongoRuleFailed(e);
             }
         }
@@ -158,7 +170,7 @@ namespace StaffOps.OtelHelper.Tracing
                 }
                 else
                 {
-                    DbSpanRules.Apply(data, LegacyDbKeys);
+                    DbSpanRules.Apply(data, LegacyDbKeys, MongoRules);
                     AwsSpanRules.Apply(data, AwsKeys);
                     AwsSpanRules.ApplyToChild(data);
                     UrlQueryRedaction.Apply(data);
@@ -180,8 +192,12 @@ namespace StaffOps.OtelHelper.Tracing
                 if (data.Source.Name == MongoSpanRules.Source)
                 {
                     // The driver records no exception event; the record comes from the harvested state,
-                    // sampled or not (MG-D7 item 6), exactly once.
-                    LogMongo(data);
+                    // sampled or not (MG-D7 item 6), exactly once. Without the package: nothing (review M3).
+                    if (MongoRules)
+                    {
+                        LogMongo(data);
+                    }
+
                     return;
                 }
 
@@ -227,7 +243,14 @@ namespace StaffOps.OtelHelper.Tracing
                     _diagnostics.ReportOnce("mongo-address-unknown", DiagnosticLevel.Info,
                         "a MongoDB call sent no command and not exactly one client is configured through the settings extension: its span has no server.address");
                 }
+                else if (final.AmbiguousClientOptions)
+                {
+                    _diagnostics.ReportOnce("mongo-client-options-ambiguous", DiagnosticLevel.Info,
+                        "a MongoDB call sent no command and clients with the same address have different settings-extension options: its metric point uses the defaults");
+                }
             }
+
+            MongoCommandEvents.ReportFailures(_diagnostics);
 
             if (MongoSpanRules.TakeRecord(data) is { } record && MongoExceptionLogger() is { } logger)
             {

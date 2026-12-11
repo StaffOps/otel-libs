@@ -14,7 +14,7 @@ using Xunit;
 namespace StaffOps.OtelHelper.Tests;
 
 /// <summary>
-/// The MongoDB activities of the driver as MongoDB.Driver 3.7–3.14 writes them
+/// The MongoDB activities of the driver as MongoDB.Driver 3.9–3.14 writes them
 /// (<c>MongoTelemetry.cs</c>: operation span tags at start, command span tags at start, the
 /// operation-level <c>RecordException</c> that skips a command error), from a test source of the same
 /// name, plus the package subscriber's values through <see cref="MongoCommandEvents"/>.
@@ -748,8 +748,8 @@ public sealed class MongoSpanRulesTests : IDisposable
         AssertFailed(spans[0], "121", "121");
         AssertFailed(spans[1], "8000", "8000");
         AssertUnset(spans[2]);
-        Assert.Equal(2, spans[2].GetTagItem("db.operation.batch.size"));
-        Assert.Null(spans[0].GetTagItem("db.operation.batch.size"));
+        // Requests sent, failed bulks included (review M5).
+        Assert.Equal(new object?[] { 2, 2, 2 }, spans.Select(s => s.GetTagItem("db.operation.batch.size")));
         var records = p.Records();
         Assert.Equal("See InnerException", records[0].Message);
         Assert.Equal("top-level cause", records[1].Message);
@@ -1015,6 +1015,7 @@ public sealed class MongoSpanRulesTests : IDisposable
 
         using var p = Build();
         Assert.Contains(MongoSpanRules.Source, DbOperationDuration.Current!.ActiveDrivers);
+        Assert.True(DbOperationDuration.Current.ListensToMongo);
         Assert.Equal(MongoSpanRules.Source, DbOperationDuration.MeterSources[MongoSpanRules.MeterName]);
         Assert.DoesNotContain(MongoSpanRules.Source, DbMetricViews.Drivers);
     }
@@ -1047,6 +1048,8 @@ public sealed class MongoSpanRulesTests : IDisposable
     [InlineData("find", "items", "shop", null, null, "find items")]
     [InlineData("find", null, "shop", null, null, "find shop")]
     [InlineData("ping", null, null, "h", 27018, "ping h:27018")]
+    [InlineData("ping", null, null, "::1", 27018, "ping [::1]:27018")]
+    [InlineData("ping", null, null, "::1", null, "ping ::1")]
     [InlineData("ping", null, null, "h", null, "ping h")]
     [InlineData("ping", null, null, null, null, "ping")]
     [InlineData("", null, null, null, null, "mongodb")]
@@ -1099,5 +1102,183 @@ public sealed class MongoSpanRulesTests : IDisposable
         }
 
         Assert.Equal(0, MongoCommandEvents.OpenRequests);
+    }
+
+    // ── review fixes of 2026-12-11 (M1–M5, L1, L4, L5) ───────────────────
+
+    [Fact]
+    public void A_Start_Step_That_Throws_Keeps_A_Command_Span_From_Export_And_Warns_Once()
+    {
+        var diagnostics = new TestDiagnostics();
+        var processor = new SanitizingProcessor(diagnostics.Sink)
+        {
+            MongoRules = true,
+            MongoStart = _ => throw new InvalidOperationException("boom"),
+        };
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name == MongoSpanRules.Source,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+        var driver = new FakeMongoDriver { Client = null };
+        using var op = driver.Operation("find");
+        processor.OnStart(op!);
+        Assert.True(op!.Recorded);
+
+        using var command = FakeMongoDriver.Source.StartActivity(ActivityKind.Client,
+            tags: new List<KeyValuePair<string, object?>> { new("db.command.name", "find"), new("db.namespace", "shop") }, name: "find");
+        processor.OnStart(command!);
+        Assert.False(command!.Recorded);
+        Assert.Single(diagnostics.Lines, l => l.Contains("could not be classified", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Strip_Removes_The_Driver_Exception_Detail_And_Session_Id_From_MongoDB_Spans_Only()
+    {
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = _ => true,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var other = new ActivitySource("mt9-review-other");
+        foreach (var source in new[] { FakeMongoDriver.Source, other })
+        {
+            using var span = source.StartActivity("x")!;
+            span.SetTag("exception.message", "secret-value");
+            span.SetTag("exception.stacktrace", "at X");
+            span.SetTag("db.mongodb.lsid", "{ id: 1 }");
+            DbSpanRules.Strip(span);
+            var mongo = source == FakeMongoDriver.Source;
+            Assert.Equal(mongo, span.GetTagItem("exception.message") is null);
+            Assert.Equal(mongo, span.GetTagItem("exception.stacktrace") is null);
+            Assert.Equal(mongo, span.GetTagItem("db.mongodb.lsid") is null);
+        }
+    }
+
+    [Fact]
+    public void A_Sql_Lease_Does_Not_Listen_To_The_MongoDB_Driver_Source()
+    {
+        using (var sql = DbOperationDuration.Acquire(new[] { DbMetricViews.NpgsqlMeter }))
+        {
+            Assert.False(sql.Recorder.ListensToMongo);
+            using (var mongo = DbOperationDuration.Acquire(new[] { MongoSpanRules.Source }))
+            {
+                Assert.True(sql.Recorder.ListensToMongo);
+            }
+
+            Assert.False(sql.Recorder.ListensToMongo);
+        }
+    }
+
+    [Fact]
+    public void Without_The_Package_A_Self_Subscribed_Driver_Source_Keeps_The_Upstream_Spans()
+    {
+        var exported = new List<Activity>();
+        var diagnostics = new TestDiagnostics();
+        var logs = new FailureHelperTests.RecordProvider();
+        var services = new ServiceCollection();
+        services.AddSingleton<IOtelHelperDiagnostics>(diagnostics.Sink);
+        services.AddLogging(b => b.AddProvider(logs));
+        services.AddOtelHelper(o =>
+        {
+            TestDiagnostics.Identified(o);
+            o.ServiceName = "mt9-svc";
+            o.OtelCollectorEndpoint = "http://127.0.0.1:4317";
+            o.PrometheusMetricsPort = 0;
+        });
+        services.ConfigureOpenTelemetryTracerProvider(b => b.AddSource(MongoSpanRules.Source).AddInMemoryExporter(exported));
+        using var provider = services.BuildServiceProvider();
+        provider.GetRequiredService<TracerProvider>();
+        provider.GetRequiredService<MeterProvider>();
+
+        var driver = new FakeMongoDriver { Client = null };
+        var op = driver.Operation("find");
+        var command = driver.Command(new FakeMongoDriver.Cmd { FailCode = 2 });
+        FakeMongoDriver.Fail(op, exceptionType: null);
+        op!.Dispose();
+        provider.GetRequiredService<TracerProvider>().ForceFlush();
+
+        Assert.True(command!.Recorded);
+        Assert.Contains(exported, a => ReferenceEquals(a, command));
+        Assert.Equal("find shop.items", op.DisplayName);
+        Assert.Equal("find shop.items", op.GetTagItem("db.operation.summary"));
+        Assert.Equal(ActivityStatusCode.Error, op.Status);
+        Assert.Null(op.GetTagItem("error.type"));
+        Assert.Equal("command failed: secret-value", command.GetTagItem("exception.message"));
+        Assert.Null(MongoSpanRules.StateOf(op));
+        Assert.Empty(logs.Records(DbExceptionLog.MongoCategory));
+        Assert.DoesNotContain(diagnostics.Lines, l => l.Contains("MongoDB", StringComparison.Ordinal));
+        Assert.Null(provider.GetService<MongoRulesMarker>());
+    }
+
+    [Fact]
+    public void With_The_Package_The_Marker_Is_Registered()
+    {
+        using var p = Build();
+        Assert.NotNull(p.Provider.GetService<MongoRulesMarker>());
+    }
+
+    [Fact]
+    public void Open_Requests_Are_Counted_And_An_Overflow_Is_Reported_Once()
+    {
+        var owner = new MongoActivityState(new Activity("op"), MongoSpanKind.Operation);
+        for (var i = 0; i <= MongoCommandEvents.MaxRequests; i++)
+        {
+            MongoCommandEvents.Track(i, new MongoCommandEntry(owner, "insert"));
+        }
+
+        Assert.Equal(MongoCommandEvents.MaxRequests, MongoCommandEvents.OpenRequests);
+        MongoCommandEvents.Forget(0);
+        MongoCommandEvents.Forget(0);
+        Assert.Equal(MongoCommandEvents.MaxRequests - 1, MongoCommandEvents.OpenRequests);
+        var diagnostics = new TestDiagnostics();
+        MongoCommandEvents.ReportFailures(diagnostics.Sink);
+        MongoCommandEvents.ReportFailures(diagnostics.Sink);
+        Assert.Single(diagnostics.Lines, l => l.Contains("more commands were open", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_Swallowed_Subscriber_Exception_Is_Reported_Once_With_Its_Type_Only()
+    {
+        MongoCommandEvents.MarkSubscriberFailed(new InvalidOperationException("secret-value"));
+        MongoCommandEvents.MarkSubscriberFailed(new FormatException());
+        var diagnostics = new TestDiagnostics();
+        MongoCommandEvents.ReportFailures(diagnostics.Sink);
+        var line = Assert.Single(diagnostics.Lines, l => l.Contains("command event could not be read", StringComparison.Ordinal));
+        Assert.Contains("InvalidOperationException", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-value", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Clients_With_One_Address_And_Different_Options_Give_The_Defaults()
+    {
+        MongoCommandEvents.RegisterClient(new MongoClientInfo("db.example.com", null, metricTarget: false));
+        Assert.False(MongoCommandEvents.SingleClient(out var ambiguous)!.MetricTarget);
+        Assert.False(ambiguous);
+        MongoCommandEvents.RegisterClient(new MongoClientInfo("db.example.com", null, metricTarget: true));
+        var client = MongoCommandEvents.SingleClient(out ambiguous);
+        Assert.True(ambiguous);
+        Assert.True(client!.MetricTarget);
+        Assert.Equal("db.example.com", client.Address);
+        MongoCommandEvents.RegisterClient(new MongoClientInfo("other.example.com", null, metricTarget: true));
+        Assert.Null(MongoCommandEvents.SingleClient());
+    }
+
+    [Fact]
+    public void Ambiguous_Client_Options_Are_Reported_Once_For_A_Call_Without_Command()
+    {
+        using var p = Build();
+        MongoCommandEvents.RegisterClient(new MongoClientInfo("db.example.com", null, metricTarget: false));
+        MongoCommandEvents.RegisterClient(new MongoClientInfo("db.example.com", null, metricTarget: true));
+        var driver = new FakeMongoDriver();
+        var op = driver.Operation("find");
+        FakeMongoDriver.Fail(op, "System.TimeoutException");
+        op!.Dispose();
+
+        Assert.Equal("db.example.com", Assert.Single(p.Spans()).GetTagItem("server.address"));
+        Assert.Equal("items", Assert.Single(p.Points()).Tags["db.collection.name"]);
+        Assert.Single(p.Diagnostics.Lines, l => l.Contains("different settings-extension options", StringComparison.Ordinal));
     }
 }

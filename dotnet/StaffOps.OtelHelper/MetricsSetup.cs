@@ -364,7 +364,9 @@ namespace StaffOps.OtelHelper.Metrics
             var recorded = helperOff || disabledPatterns.Any(p => p.IsMatch(DbOperationDuration.InstrumentName))
                 ? Array.Empty<string>()
                 : DbMetricViews.Drivers.Where(resolved.AdditionalMeters.Contains)
-                    .Concat(DbOperationDuration.MeterSources.Where(m => resolved.AdditionalMeters.Contains(m.Key)).Select(m => m.Value))
+                    .Concat(DbOperationDuration.MeterSources
+                        .Where(m => resolved.AdditionalMeters.Contains(m.Key) && sp.GetService<Tracing.MongoRulesMarker>() is not null)
+                        .Select(m => m.Value))
                     .ToArray();
             builder.AddView(instrument => DbMetricViews.View(instrument,
                 i => (helperOff && IsHelperInstrumentation(i.Meter.Name, resolved)) || DbMetricViews.Matches(i, name => disabledPatterns.Any(p => p.IsMatch(name))),

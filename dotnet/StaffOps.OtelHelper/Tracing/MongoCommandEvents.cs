@@ -109,10 +109,45 @@ namespace StaffOps.OtelHelper.Tracing
         private static MongoStartedCommand? t_slot;
 
         private static readonly ConcurrentDictionary<int, MongoCommandEntry> s_requests = new();
-        private static readonly ConcurrentDictionary<(string? Address, int? Port), MongoClientInfo> s_clients = new();
+        private static readonly ConcurrentDictionary<(string? Address, int? Port, bool MetricTarget), MongoClientInfo> s_clients = new();
+
+        // The size of s_requests, kept by hand (ConcurrentDictionary.Count takes every lock: review M4).
+        private static int s_open;
+
+        // Failures reported once through the diagnostics sink by the sanitizing processor (review L1).
+        private static int s_overflow;
+        private static int s_subscriberFailed;
+        private static string s_subscriberFailedType = string.Empty;
 
         /// <summary>Open requests (tests).</summary>
-        internal static int OpenRequests => s_requests.Count;
+        internal static int OpenRequests => Volatile.Read(ref s_open);
+
+        /// <summary>An exception the package's subscriber swallowed: one warning later (principle 8), never its text.</summary>
+        internal static void MarkSubscriberFailed(Exception e)
+        {
+            if (Interlocked.Exchange(ref s_subscriberFailed, 1) == 0)
+            {
+                Volatile.Write(ref s_subscriberFailedType, e.GetType().Name);
+            }
+        }
+
+        /// <summary>Writes the pending failure warnings once each (the sink also dedups by key).</summary>
+        internal static void ReportFailures(Diagnostics.IOtelHelperDiagnostics diagnostics)
+        {
+            if (Volatile.Read(ref s_overflow) == 1 && Interlocked.Exchange(ref s_overflow, 2) == 1)
+            {
+                diagnostics.ReportOnce("mongo-requests-overflow", Diagnostics.DiagnosticLevel.Warn,
+                    "MongoDB: more commands were open than the helper tracks; their write-error codes and error labels are missing",
+                    ("limit", MaxRequests.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            }
+
+            if (Volatile.Read(ref s_subscriberFailed) == 1 && Interlocked.Exchange(ref s_subscriberFailed, 2) == 1)
+            {
+                diagnostics.ReportOnce("mongo-subscriber-failed", Diagnostics.DiagnosticLevel.Warn,
+                    "MongoDB: a command event could not be read; that call may lack its write-error code, attempt events or address",
+                    ("error", Volatile.Read(ref s_subscriberFailedType)));
+            }
+        }
 
         /// <summary>
         /// A started command: the slot is cleared first, then filled. A sensitive command gets no
@@ -149,19 +184,39 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>Tracks <paramref name="entry"/> under its request id until the succeeded or failed event.</summary>
         internal static void Track(int requestId, MongoCommandEntry entry)
         {
-            if (s_requests.Count < MaxRequests)
+            if (Interlocked.Increment(ref s_open) > MaxRequests)
             {
+                Interlocked.Decrement(ref s_open);
+                Interlocked.CompareExchange(ref s_overflow, 1, 0);
+                return;
+            }
+
+            if (!s_requests.TryAdd(requestId, entry))
+            {
+                // The id is already tracked (not expected: the driver's counter is process-wide).
                 s_requests[requestId] = entry;
+                Interlocked.Decrement(ref s_open);
             }
         }
 
+        private static bool Remove(int requestId, out MongoCommandEntry? entry)
+        {
+            if (s_requests.TryRemove(requestId, out entry))
+            {
+                Interlocked.Decrement(ref s_open);
+                return true;
+            }
+
+            return false;
+        }
+
         /// <summary>Stops tracking <paramref name="requestId"/> (the operation ended).</summary>
-        internal static void Forget(int requestId) => s_requests.TryRemove(requestId, out _);
+        internal static void Forget(int requestId) => Remove(requestId, out _);
 
         /// <summary>A succeeded command: its reply's write and write-concern errors go to its entry.</summary>
         internal static void Succeeded(int requestId, MongoReplyErrors? errors)
         {
-            if (s_requests.TryRemove(requestId, out var entry) && errors is not null)
+            if (Remove(requestId, out var entry) && entry is not null && errors is not null)
             {
                 entry.ApplyReply(errors);
             }
@@ -170,29 +225,44 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>A failed command: its error labels (and, for a sensitive command, its exception type) go to its entry.</summary>
         internal static void Failed(int requestId, string? exceptionType, bool noWritesPerformed)
         {
-            if (s_requests.TryRemove(requestId, out var entry))
+            if (Remove(requestId, out var entry) && entry is not null)
             {
                 entry.ApplyFailure(exceptionType, noWritesPerformed);
             }
         }
 
         /// <summary>Records a client configured through the extension (the registry of item 4).</summary>
-        internal static void RegisterClient(MongoClientInfo client) => s_clients.TryAdd((client.Address, client.Port), client);
+        internal static void RegisterClient(MongoClientInfo client) => s_clients.TryAdd((client.Address, client.Port, client.MetricTarget), client);
 
         /// <summary>The only registered configured address, or null when none or several are registered.</summary>
-        internal static MongoClientInfo? SingleClient()
-        {
-            if (s_clients.Count != 1)
-            {
-                return null;
-            }
+        internal static MongoClientInfo? SingleClient() => SingleClient(out _);
 
+        /// <summary>
+        /// The only registered configured address, or null when none or several addresses are registered.
+        /// Clients with that one address but different options (review L5) make <paramref name="ambiguous"/>
+        /// true and give the address with the default options.
+        /// </summary>
+        internal static MongoClientInfo? SingleClient(out bool ambiguous)
+        {
+            ambiguous = false;
+            MongoClientInfo? first = null;
             foreach (var client in s_clients.Values)
             {
-                return client;
+                if (first is null)
+                {
+                    first = client;
+                }
+                else if (client.Address != first.Address || client.Port != first.Port)
+                {
+                    return null;
+                }
+                else
+                {
+                    ambiguous = true;
+                }
             }
 
-            return null;
+            return first is not null && ambiguous ? new MongoClientInfo(first.Address, first.Port, metricTarget: true) : first;
         }
 
         /// <summary>Forgets every registered client and open request (tests).</summary>
@@ -200,6 +270,9 @@ namespace StaffOps.OtelHelper.Tracing
         {
             s_clients.Clear();
             s_requests.Clear();
+            Volatile.Write(ref s_open, 0);
+            Volatile.Write(ref s_overflow, 0);
+            Volatile.Write(ref s_subscriberFailed, 0);
             t_slot = null;
         }
     }

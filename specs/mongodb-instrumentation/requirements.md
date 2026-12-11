@@ -119,7 +119,7 @@ Go, Python, Node.js and .NET, one opt-in package each, all in `0.3.0`
 | Go | module `github.com/staffops/otel-libs/go/ext/otelmongo` | wrapper types (`Client`, `Database`, `Collection`, `IndexView`, `SearchIndexView`, `Cursor`, `ChangeStream`, `Session`) over `go.mongodb.org/mongo-driver/v2` ≥ v2.5.0, entry point `otelmongo.Connect` (the driver has no operation hook; design MG-D3, owner Q15 accepted 2026-12-04) plus the helper's own `event.CommandMonitor` | the helper's |
 | Python | extra `staffops-otel-helper[mongo]` (not in `all`), module `staffops_otel_helper.ext.mongo` | pymongo's private `_retry_internal` and bulk `execute` paths wrapped (sync and async), a flag on the public `insert_many` (Q20), version-gated, plus the helper's own `CommandListener`; contrib pymongo not used (MG-D3, owner Q18 accepted 2026-12-04) | the helper's |
 | Node.js | `@staffops/otel-helper-mongo` | the helper's own `InstrumentationBase` patching the driver's internal `executeOperation`, `BulkOperationBase.execute`, `ClientBulkWriteExecutor.execute` and the session's commit / abort, a flag on the public `insertMany` (Q20), version-gated; contrib instrumentation-mongodb not used (MG-D3, Q18) | the helper's |
-| .NET | `StaffOps.OtelHelper.Mongo` | the native `MongoDB.Driver` (≥ 3.7) operation span, fixed by a processor; its command spans dropped (design MG-D7) | the driver's `MongoDB.Driver` for spans (documented, R9; owner Q17 decided 2026-12-04), the helper's for metric and records |
+| .NET | `StaffOps.OtelHelper.Mongo` | the native `MongoDB.Driver` (≥ 3.9, owner ruling 2026-12-11; was ≥ 3.7) operation span, fixed by a processor; its command spans dropped (design MG-D7) | the driver's `MongoDB.Driver` for spans (documented, R9; owner Q17 decided 2026-12-04), the helper's for metric and records |
 
 Requirement ids use the prefix `MG`; task MT0 makes `tools/trace_matrix.py`
 check them.
@@ -337,4 +337,4 @@ check them.
   (not an OpenTelemetry package, `AGENTS.md` principle 1; design MG-D7).
 - GridFS in Go and .NET and `ClientEncryption` in Go: no spans, a recorded
   gap (design MG-D3; promotion trigger in tasks.md).
-- MongoDB driver v1 (Go) and `MongoDB.Driver` < 3.7 (.NET).
+- MongoDB driver v1 (Go) and `MongoDB.Driver` < 3.9 (.NET; was < 3.7 until the owner ruling of 2026-12-11).
