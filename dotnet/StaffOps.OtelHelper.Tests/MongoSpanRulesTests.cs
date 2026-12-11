@@ -1151,8 +1151,9 @@ public sealed class MongoSpanRulesTests : IDisposable
             span.SetTag("db.mongodb.lsid", "{ id: 1 }");
             DbSpanRules.Strip(span);
             var mongo = source == FakeMongoDriver.Source;
-            Assert.Equal(mongo, span.GetTagItem("exception.message") is null);
-            Assert.Equal(mongo, span.GetTagItem("exception.stacktrace") is null);
+            // The exception detail is stripped from every span Strip sees; the session id from MongoDB spans only.
+            Assert.Null(span.GetTagItem("exception.message"));
+            Assert.Null(span.GetTagItem("exception.stacktrace"));
             Assert.Equal(mongo, span.GetTagItem("db.mongodb.lsid") is null);
         }
     }

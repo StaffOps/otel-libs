@@ -513,7 +513,8 @@ namespace StaffOps.OtelHelper.Tracing
                 Remove(activity, key);
             }
 
-            // The MongoDB driver writes the exception detail and the session id as attributes (review M1).
+            // The MongoDB driver also writes the session id as an attribute (review M1); the exception detail it
+            // writes as attributes is already in StrippedKeys (exception.message / exception.stacktrace, every source).
             if (activity.Source.Name == MongoDbSource)
             {
                 foreach (var key in MongoStrippedKeys)
@@ -523,7 +524,7 @@ namespace StaffOps.OtelHelper.Tracing
             }
         }
 
-        private static readonly string[] MongoStrippedKeys = { "exception.message", "exception.stacktrace", "db.mongodb.lsid" };
+        private static readonly string[] MongoStrippedKeys = { "db.mongodb.lsid" };
 
         private static readonly string[] StrippedKeys = new[]
         {
