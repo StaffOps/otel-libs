@@ -163,13 +163,15 @@ jobs:
             go/ext/otelmongo/coverage.out
 
   dotnet-test:
-    name: .NET ${{ matrix.dotnet }}${{ matrix.mysqlconnector && format(' MySqlConnector {0}', matrix.mysqlconnector) || '' }} (test + coverage)
+    name: .NET ${{ matrix.dotnet }}${{ matrix.mysqlconnector && format(' MySqlConnector {0} + MongoDB.Driver 3.14.1', matrix.mysqlconnector) || '' }} (test + coverage)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         # '' = the MySqlConnector version of the test project (2.6); 3.0 changes
         # its span shape (specs/semconv-v1.45, SM6), so it has its own leg.
+        # The same leg takes the newest MongoDB.Driver 3.x (MT9d); '' = the
+        # package floor 3.9.0 (owner ruling 2026-12-11).
         dotnet: ['10.0.x']
         mysqlconnector: ['', '3.0.0']
     defaults:
@@ -182,6 +184,7 @@ jobs:
       VSTEST_TESTHOST_SHUTDOWN_TIMEOUT: '10000'
       # MSBuild property of the test project; empty = its default.
       MySqlConnectorVersion: ${{ matrix.mysqlconnector }}
+      MongoDriverVersion: ${{ matrix.mysqlconnector && '3.14.1' || '' }}
       # Parity release gate (parity/README.md, DN11): no xfail or skip:C<n> left; runs on a
       # dotnet/v* release tag only.
       PARITY_RELEASE: ${{ startsWith(github.ref, 'refs/tags/dotnet/v') && '1' || '' }}
@@ -840,15 +843,15 @@ jobs:
           python-version: '3.11'
       - name: Pack all .NET packages (core + subpackages)
         run: |
-          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling; do
+          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling StaffOps.OtelHelper.Mongo; do
             dotnet pack "dotnet/$proj/$proj.csproj" -c Release -o packages /p:ContinuousIntegrationBuild=true
           done
-          # Exactly the five StaffOps.* packages, no bare OtelHelper* ID (DN10, ADR-011).
+          # Exactly the six StaffOps.* packages, no bare OtelHelper* ID (DN10, ADR-011).
           shopt -s nullglob
           all=(packages/*.nupkg) ours=(packages/StaffOps.OtelHelper*.nupkg)
           printf '%s\n' "${all[@]}"
-          if [ "${#all[@]}" -ne 5 ] || [ "${#ours[@]}" -ne 5 ]; then
-            echo "::error::expected exactly the five StaffOps.OtelHelper* packages"; exit 1
+          if [ "${#all[@]}" -ne 6 ] || [ "${#ours[@]}" -ne 6 ]; then
+            echo "::error::expected exactly the six StaffOps.OtelHelper* packages"; exit 1
           fi
       - run: pip install build -q && python -m build --outdir packages python
       - name: Python wheel ships py.typed (P17) and the otel_helper compat module (ADR-011)
@@ -1030,7 +1033,7 @@ jobs:
       - name: Pack with dev version
         run: |
           SHORT_SHA=${GITHUB_SHA::7}
-          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling; do
+          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling StaffOps.OtelHelper.Mongo; do
             dotnet pack "$proj/$proj.csproj" \
               -c Release \
               -o nupkgs \
@@ -1038,12 +1041,12 @@ jobs:
               /p:RepositoryUrl="https://github.com/StaffOps/otel-libs" \
               /p:ContinuousIntegrationBuild=true
           done
-          # Exactly the five StaffOps.* packages, no bare OtelHelper* ID (DN10, ADR-011).
+          # Exactly the six StaffOps.* packages, no bare OtelHelper* ID (DN10, ADR-011).
           shopt -s nullglob
           all=(nupkgs/*.nupkg) ours=(nupkgs/StaffOps.OtelHelper*.nupkg)
           printf '%s\n' "${all[@]}"
-          if [ "${#all[@]}" -ne 5 ] || [ "${#ours[@]}" -ne 5 ]; then
-            echo "::error::expected exactly the five StaffOps.OtelHelper* packages"; exit 1
+          if [ "${#all[@]}" -ne 6 ] || [ "${#ours[@]}" -ne 6 ]; then
+            echo "::error::expected exactly the six StaffOps.OtelHelper* packages"; exit 1
           fi
       - name: Push to GitHub Packages
         env:
@@ -1085,7 +1088,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
           status=0
-          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling; do
+          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling StaffOps.OtelHelper.Mongo; do
             declared=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$proj/$proj.csproj" | head -n 1)
             if [ "$declared" != "$VERSION" ]; then
               echo "::error::$proj/$proj.csproj <Version> is '$declared', the tag says '$VERSION'"; status=1
@@ -1096,7 +1099,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling; do
+          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling StaffOps.OtelHelper.Mongo; do
             dotnet pack "$proj/$proj.csproj" \
               -c Release \
               -o nupkgs \
@@ -1104,8 +1107,8 @@ jobs:
               /p:RepositoryUrl="https://github.com/StaffOps/otel-libs" \
               /p:ContinuousIntegrationBuild=true
           done
-      # Exactly the five StaffOps.* packages at the tag version, nothing else (DN10, ADR-011).
-      - name: Five StaffOps.OtelHelper* packages at the tag version
+      # Exactly the six StaffOps.* packages at the tag version, nothing else (DN10, ADR-011).
+      - name: Six StaffOps.OtelHelper* packages at the tag version
         env:
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
@@ -1113,10 +1116,10 @@ jobs:
           all=(nupkgs/*.nupkg)
           printf '%s\n' "${all[@]}"
           status=0
-          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling; do
+          for proj in StaffOps.OtelHelper StaffOps.OtelHelper.AWS StaffOps.OtelHelper.Redis StaffOps.OtelHelper.Sql StaffOps.OtelHelper.Profiling StaffOps.OtelHelper.Mongo; do
             [ -f "nupkgs/$proj.$VERSION.nupkg" ] || { echo "::error::missing nupkgs/$proj.$VERSION.nupkg"; status=1; }
           done
-          [ "${#all[@]}" -eq 5 ] || { echo "::error::expected 5 packages, found ${#all[@]}"; status=1; }
+          [ "${#all[@]}" -eq 6 ] || { echo "::error::expected 6 packages, found ${#all[@]}"; status=1; }
           exit $status
       - name: Push to GitHub Packages
         env:

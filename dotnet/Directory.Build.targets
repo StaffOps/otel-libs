@@ -1,7 +1,7 @@
 <Project>
   <!--
-    Package metadata for the five packed libraries (StaffOps.OtelHelper and
-    StaffOps.OtelHelper.{AWS,Redis,Sql,Profiling}). Here, not in
+    Package metadata for the six packed libraries (StaffOps.OtelHelper and
+    StaffOps.OtelHelper.{AWS,Redis,Sql,Profiling,Mongo}). Here, not in
     Directory.Build.props, because IsPackable is set in the project file:
     test projects, examples and a future non-packed tool (IsPackable=false)
     get none of it. Spec: specs/dotnet-otel-helper (DN10, N12, task C2).
@@ -14,7 +14,7 @@
     <RepositoryType>git</RepositoryType>
   </PropertyGroup>
   <!--
-    The package page's readme (C19 fix round 1, dev LOW): dotnet/README.md for all five. Only when
+    The package page's readme (C19 fix round 1, dev LOW): dotnet/README.md for all six. Only when
     the file is there: the example Dockerfiles pack from a context holding the two Directory.Build
     files and StaffOps.OtelHelper/ only, and a PackageReadmeFile without its file fails with NU5039
     (C19 fix round 2, code-review H1).

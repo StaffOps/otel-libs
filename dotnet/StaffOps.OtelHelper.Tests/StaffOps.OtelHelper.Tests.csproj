@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
     <MySqlConnectorVersion Condition="'$(MySqlConnectorVersion)' == ''">2.6.2</MySqlConnectorVersion>
+    <MongoDriverVersion Condition="'$(MongoDriverVersion)' == ''">3.9.0</MongoDriverVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -28,6 +29,9 @@
     <PackageReference Include="Npgsql" Version="10.0.3" />
     <!-- 2.6 is the supported floor (owner, Q6); the second leg sets MySqlConnectorVersion (environment or -p:). -->
     <PackageReference Include="MySqlConnector" Version="$(MySqlConnectorVersion)" />
+    <!-- MongoDB.Driver: 3.9.0 is the package floor (owner ruling 2026-12-11); the second leg sets
+         MongoDriverVersion to the newest 3.x (task MT9d). Same property in the parity driver. -->
+    <PackageReference Include="MongoDB.Driver" Version="$(MongoDriverVersion)" />
     <!-- AWS SDK clients of the StaffOps.OtelHelper.AWS tests (task C14c), test-only (Apache-2.0),
          against a local fake endpoint. Versions whose AWSSDK.Core range starts at 4.0.3.3, the
          floor of OpenTelemetry.Instrumentation.AWS 1.21.0, so the resolved core is unchanged;

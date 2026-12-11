@@ -1893,6 +1893,9 @@ Phase C work on this branch (no .NET release yet; the first will be
     recorded differences stay skipped (driver scope, no `getMore` link on a
     promoted span, no batch size on insert-only bulks, no code for a
     sensitive command).
+  - CI and release (MT9d): the second .NET leg runs MongoDB.Driver 3.14.1
+    (the first the 3.9.0 floor), and `publish-dotnet-release` packs and checks
+    six `StaffOps.OtelHelper*` packages.
   - Core: `DbSpanRules` recognises `MongoDB.Driver`; `DisabledTracers` treats
     it as an opt-in source (a matching pattern warns, the source stays); the
     driver's source is subscribed only while a Mongo lease exists, never for

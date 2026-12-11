@@ -12,12 +12,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <IsPackable>false</IsPackable>
+    <MongoDriverVersion Condition="'$(MongoDriverVersion)' == ''">3.9.0</MongoDriverVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- Same versions as dotnet/demo; no Grpc.Tools, the test service uses raw marshallers. -->
     <PackageReference Include="Grpc.AspNetCore.Server" Version="2.62.0" />
     <PackageReference Include="Grpc.Net.Client" Version="2.62.0" />
+    <!-- The test project's MongoDB.Driver version (MT9d): both run from the same output folder. -->
+    <PackageReference Include="MongoDB.Driver" Version="$(MongoDriverVersion)" />
   </ItemGroup>
 
   <ItemGroup>

@@ -13,7 +13,7 @@ Decision record: `specs/config-contract-v0.3/design.md` D10 (+ "A11 ruling").
 | Python | `vX.Y.Z[-rc.N]` | CI `publish-python-release` → GitHub Release (wheel + sdist) |
 | Go core | `go/vX.Y.Z[-rc.N]` | nothing (module proxy reads the tag) |
 | Go ext | `go/ext/{otelaws,otelredis,otelsql}/vX.Y.Z[-rc.N]` | same |
-| .NET | `dotnet/vX.Y.Z[-rc.N]` | CI `publish-dotnet-release` → GitHub NuGet: the five `StaffOps.OtelHelper*` packages (first published `0.3.0-rc.2`; the tag `dotnet/v0.3.0-rc.1` failed CI and published nothing; from `0.3.0-rc.1`, task C2; `0.2.x` stays published as `OtelHelper*`, no compatibility package, O2) |
+| .NET | `dotnet/vX.Y.Z[-rc.N]` | CI `publish-dotnet-release` → GitHub NuGet: the six `StaffOps.OtelHelper*` packages (`.Mongo` added in 0.3.0, task MT9d; first published `0.3.0-rc.2`; the tag `dotnet/v0.3.0-rc.1` failed CI and published nothing; from `0.3.0-rc.1`, task C2; `0.2.x` stays published as `OtelHelper*`, no compatibility package, O2) |
 | Node.js | `nodejs/vX.Y.Z[-rc.N]` | CI `publish-nodejs-npmjs` → npmjs (trusted publishing, provenance), then `publish-nodejs-ghp` → GitHub Packages; the six packages at one version. **The first release needs the one-time bootstrap below** |
 
 A `v*` tag never publishes .NET or Node.js (`*` does not match `/`). Every
@@ -26,12 +26,12 @@ normalization (`v0.3.0-rc.3` = `0.3.0rc3`), .NET with every project
 1. All tasks for the release done and validated (change-loop); CHANGELOG
    section states the version and date; migration guide current.
 2. Versions: `python/pyproject.toml` in **PEP 440** (`0.3.0rc2`, not
-   `0.3.0-rc.2`); Go needs no file change; .NET: the `<Version>` of the five packed
+   `0.3.0-rc.2`); Go needs no file change; .NET: the `<Version>` of the six packed
    projects (`dotnet/StaffOps.OtelHelper*/*.csproj` except `.Tests`; the CI
    loops list them by name) equals the tag version; the release job packs them
    with `/p:ContinuousIntegrationBuild=true` (SourceLink, normalized paths —
    `dotnet/Directory.Build.props`). Before the tag, pack locally in Docker with
-   `.git` present and check five `StaffOps.OtelHelper*.nupkg`, none named
+   `.git` present and check six `StaffOps.OtelHelper*.nupkg`, none named
    `OtelHelper*` (CI `build-lib` and `publish-dotnet` assert it; `publish-dotnet-release` also checks each file name carries the tag version before the push).
    Node.js (SemVer, not PEP 440), in Docker from the repository root:
    ```bash
@@ -401,7 +401,7 @@ Before the tag, in addition to "Before tagging":
 - `testing/verify.sh --release` green: with `PARITY_RELEASE=1` the .NET
   runner fails while a `dotnet` status is `xfail:*`, `skip:phase-c` or
   `skip:C<n>-…` (only D-NET15 skips may stay).
-- `<Version>` = the tag version (`0.3.0-rc.2` now) in the five packed projects; the examples
+- `<Version>` = the tag version (`0.3.0-rc.2` now) in the six packed projects; the examples
   (`dotnet/example/*`, `-p:OtelHelperVersion`) and `testing/e2e/dotnet-smoke`
   build on the packed packages, so pack first and run
   `SMOKE_LANGS=dotnet testing/e2e/smoke.sh`.
@@ -421,7 +421,7 @@ Before the tag, in addition to "Before tagging":
   with another core version — or do the deferred C19 M1 (a public or
   `[InternalsVisibleTo]`-free surface) first.
 
-After the tag: the `publish-dotnet-release` run is green; the five
+After the tag: the `publish-dotnet-release` run is green; the six
 `StaffOps.OtelHelper*` packages exist on GitHub Packages at the version (a
 token with `read:packages`); an install smoke in a throwaway `sdk` container
 (`dotnet new console`, the `nuget.config` mapping, `dotnet add package
@@ -540,7 +540,7 @@ task C3, 1.15.x → 1.20.x):
   metrics, logs, the `/metrics` exposition) on the same runtime, then
   `testing/e2e/dotnet-prom-scrape.sh` (scrape from another container).
 - The suite on `sdk:8.0` with coverage (`dotnet/TESTS.md`), `dotnet pack` of
-  the five packages, and a consumer of the packed packages against a
+  the six packages, and a consumer of the packed packages against a
   throwaway Collector.
 
 ## Tagging (the owner pushes tags; auto mode blocks it for the agent)
