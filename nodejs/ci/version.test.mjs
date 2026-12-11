@@ -43,7 +43,7 @@ function fixture() {
   return root;
 }
 
-/** Six npm-pack-shaped tarballs for `version`; `mutate(dir, manifest)` edits a manifest. */
+/** npm-pack-shaped tarballs, one per package, for `version`; `mutate(dir, manifest)` edits a manifest. */
 function tarballs(version, mutate = () => {}) {
   const dir = tmp('tarballs-');
   for (const pkgDir of PACKAGES) {
@@ -94,8 +94,9 @@ describe('check', () => {
 
   it('a mismatching tag reports every location, exactly', () => {
     const problems = check(ws, '9.9.9');
-    // 6 versions + 6 lock versions + 5 peers + 5 lock peers + 6 constants + one per Dockerfile.demo.
-    assert.equal(problems.length, 28 + wsDockerfiles, problems.join('\n'));
+    // Per package: version + lock version + constant; per non-core package: peer + lock peer; one per Dockerfile.demo.
+    const n = PACKAGES.length;
+    assert.equal(problems.length, 3 * n + 2 * (n - 1) + wsDockerfiles, problems.join('\n'));
     assert.ok(problems.every((p) => p.endsWith('want "9.9.9"')));
   });
 
