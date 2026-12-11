@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <LangVersion>latest</LangVersion>
+
+    <PackageId>StaffOps.OtelHelper.Mongo</PackageId>
+    <Version>0.3.0-rc.5</Version>
+    <Description>MongoDB (MongoDB.Driver 3.7+) instrumentation opt-in subpackage for StaffOps.OtelHelper</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StaffOps.OtelHelper.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StaffOps.OtelHelper\StaffOps.OtelHelper.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- A range, not a pin (AGENTS.md "Packaging"): 3.7 is the first driver with the native
+         operation span the package rewrites (specs/mongodb-instrumentation MG-D7); 4.x may change it. -->
+    <PackageReference Include="MongoDB.Driver" Version="[3.7.0,4.0.0)" />
+  </ItemGroup>
+</Project>

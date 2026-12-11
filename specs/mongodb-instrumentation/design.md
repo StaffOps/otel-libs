@@ -1522,6 +1522,64 @@ while the native span exists. Community
 `MongoDB.Driver.Core.Extensions.DiagnosticSources`: rejected (not an
 OpenTelemetry package, `AGENTS.md` principle 1).
 
+
+> **Corrected 2026-12-11 (MT9a).** Implementation notes, read in MongoDB.Driver 3.7.0 and
+> 3.14.1 (`MongoTelemetry.cs` is identical in both) and OpenTelemetry .NET core-1.21.0:
+>
+> 1. **Names fixed in MT9b**: `services.AddOtelHelperMongo()` (`AddSource("MongoDB.Driver")` on the
+>    builder, meter `StaffOps.OtelHelper.Mongo` added to `AdditionalMeters`) and
+>    `MongoClientSettings.WithOtelHelper(o => o.MetricTarget = …)`, which fails fast on frozen
+>    settings (R8).
+> 2. **Reply errors arrive after the command span stopped.** `CommandSucceededEvent` is published
+>    after `CompleteCommandActivityWithSuccess` disposed the command activity
+>    (`Core/Connections/CommandEventHelper.cs` 385-397), so item 5's "attached to the operation
+>    state" cannot ride on the activity. The started values go through the per-thread slot of
+>    item 0; the command's entry is then tracked under the driver's process-wide request id
+>    (`RequestMessage.GetNextRequestId`), and the succeeded / failed events (write errors,
+>    write-concern error, error labels) are matched by that id. An operation's open ids are
+>    dropped when it stops; at most 10 000 are tracked.
+> 3. **Sensitive commands**: the driver starts no command activity for a redacted command
+>    (`TrackCommandState`: `!shouldRedactCommand && !skipLogging`, 739). It still publishes the
+>    events, also for the authentication commands of a connection handshake, which run on the
+>    flow of whatever operation checked the connection out (`BinaryConnection` passes
+>    `IsInitializing` as `skipLogging`, which only skips logging). So only `createUser` and
+>    `updateUser` add an entry to the operation span current at their started event, carrying the
+>    failed event's exception type; handshake commands (`saslStart`, `hello` with
+>    `speculativeAuthenticate`, …) are ignored.
+> 4. **Client bulk reply cursor**: the `ok: 0` entries of a reply cursor are read for `bulkWrite`
+>    and `getMore` replies but used only when the operation is a client bulk (native name
+>    `bulkWrite` on `admin` without a collection), because a `getMore` of any other cursor returns
+>    documents that could look like those entries.
+> 5. **A cleanup command under an operation** (a client bulk's trailing `killCursors`) is cleared
+>    like an orphan and gets no entry; so "ignoring a trailing `killCursors`" holds by
+>    construction.
+> 6. **The record is written by the sanitizing processor only**, from `OnEnd` (which the SDK calls
+>    for an activity the duration listener forced, `TracerProviderSdk.cs` 214-216). The processor
+>    is in the pipeline whenever the tracer provider is built, also with the traces exporter
+>    `none`; the duration listener writes no record.
+> 7. **The attempt event needs a command error**: a previous command that ended only with a
+>    write-concern error counts for the retry decision (it may be followed by its retry) but adds
+>    no event, as MG-D2 says.
+>
+> MT9b spikes, answered from the driver source (no code run):
+> (a) **operation ↔ client link**: possible without an endpoint registry — the subscriber belongs
+> to one client and the started event precedes the command activity on the same thread
+> (`CommandEventHelper.cs` 308-317 then 756); the start step of a command under an operation copies
+> the client's configured address to the operation's state. A call that sends no command uses the
+> only registered client, else none (one diagnostics line). No MT12 for .NET unless CI disproves it.
+> (b) **write-error code from the succeeded reply**: yes, `CommandSucceededEvent.Reply`
+> (`writeErrors`, `writeConcernError`, a client bulk's cursor entries), through note 2.
+> (c) **SRV host after `FromConnectionString`**: kept — `FromUrl` resolves the URL with
+> `resolveHosts = DirectConnection`, false for SRV, so `Servers` holds the SRV name and `Scheme` is
+> `MongoDBPlusSrv` (`MongoClientSettings.cs` 929-931, 982-983; `Core/Configuration/ConnectionString.cs`
+> 661-671); it still looks up TXT records.
+> (d) **CSOT exception type**: CSOT is not public in 3.14.1 (`MongoClientSettings.cs` 760: a
+> comment says it becomes public at CSOT GA); the driver's own deadlines throw `System.TimeoutException`
+> (`OperationContext.cs` 161-187; `BinaryConnection.cs` 280-284 turns a cancellation of a timed-out
+> context into `TimeoutException`), and a caller's token gives `OperationCanceledException` /
+> `TaskCanceledException`, so the cancellation rule is decided by the exception type alone. MT9b
+> tests the server's `maxTimeMS` code 50 instead of CSOT.
+
 ## MG-D8 — Parity and validation
 
 > *Amended 2026-12-04 (R1, H4):* .NET runs the cases (no accepted skip);

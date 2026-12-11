@@ -62,11 +62,40 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>The logger of the ADR-014 records of AWS SDK spans (<see cref="Logging.DbExceptionLog.AwsCategory"/>, task C14c), resolved on first use; null = no record.</summary>
         internal Func<ILogger?> AwsExceptionLogger { get; init; } = () => null;
 
+        /// <summary>The logger of the ADR-014 records of MongoDB operations (<see cref="Logging.DbExceptionLog.MongoCategory"/>, task MT9a, owner Q14), resolved on first use; null = no record.</summary>
+        internal Func<ILogger?> MongoExceptionLogger { get; init; } = () => null;
+
         /// <summary>The logger of the failure records (<see cref="Logging.FailureLog.Category"/>, tasks C20/C23) for the HTTP backstop (<see cref="HttpExceptionDetail"/>); null = no record.</summary>
         internal Func<ILogger?> FailureLogger { get; init; } = () => null;
 
         /// <summary>Test seam: the private event list of <see cref="Activity"/> (null = this runtime has none).</summary>
         internal FieldInfo? EventsField { get; init; } = DbExceptionEvents.ActivityEventsField;
+
+        /// <summary>
+        /// The MongoDB start step (MG-D7 item 0): run here or by the duration listener, whichever
+        /// comes first. The SDK calls <c>OnStart</c> only for an activity that has all data requested
+        /// when its listener runs, so an unsampled call reaches it only through the listener.
+        /// </summary>
+        public override void OnStart(Activity data)
+        {
+            if (data.Source.Name != MongoSpanRules.Source)
+            {
+                return;
+            }
+
+            try
+            {
+                MongoSpanRules.Start(data);
+            }
+            catch (Exception e)
+            {
+                ReportMongoRuleFailed(e);
+            }
+        }
+
+        private void ReportMongoRuleFailed(Exception e)
+            => _diagnostics.ReportOnce("mongo-span-rule-failed", DiagnosticLevel.Warn,
+                "a MongoDB span could not be classified; its attempt events, address and error code may be missing", ("error", e.GetType().Name));
 
         public override void OnEnd(Activity data)
         {
@@ -148,6 +177,14 @@ namespace StaffOps.OtelHelper.Tracing
                     Log(aws: false, data, detail);
                 }
 
+                if (data.Source.Name == MongoSpanRules.Source)
+                {
+                    // The driver records no exception event; the record comes from the harvested state,
+                    // sampled or not (MG-D7 item 6), exactly once.
+                    LogMongo(data);
+                    return;
+                }
+
                 var aws = AwsSpanRules.IsAwsSource(data.Source.Name);
                 if ((aws || DbSpanRules.IsDbSource(data.Source.Name))
                     && DbExceptionEvents.Handle(data, EventsField, (span, e) => LogEvent(aws, span, e)) == DbExceptionEvents.Outcome.Unsupported)
@@ -172,6 +209,29 @@ namespace StaffOps.OtelHelper.Tracing
                 _diagnostics.ReportOnce("sanitizer-failed", DiagnosticLevel.Warn,
                     "span sanitizer failed; the span's status description, query text, connection, URL and AWS payload attributes were removed",
                     ("source", data.Source.Name), ("error", e.GetType().Name));
+            }
+        }
+
+        /// <summary>The MongoDB record of a failed operation and the diagnostics lines of a missing configured address (MG-D7 items 4, 6).</summary>
+        private void LogMongo(Activity data)
+        {
+            if (MongoSpanRules.StateOf(data)?.Final is { } final)
+            {
+                if (final.ClientWithoutExtension)
+                {
+                    _diagnostics.ReportOnce("mongo-client-without-extension", DiagnosticLevel.Warn,
+                        "a MongoDB client is not configured through the StaffOps.OtelHelper.Mongo settings extension: its spans have no server.address, no write-error codes and no attempt events between write batches");
+                }
+                else if (final.AddressUnknown)
+                {
+                    _diagnostics.ReportOnce("mongo-address-unknown", DiagnosticLevel.Info,
+                        "a MongoDB call sent no command and not exactly one client is configured through the settings extension: its span has no server.address");
+                }
+            }
+
+            if (MongoSpanRules.TakeRecord(data) is { } record && MongoExceptionLogger() is { } logger)
+            {
+                Logging.DbExceptionLog.WriteMongo(logger, data, record);
             }
         }
 

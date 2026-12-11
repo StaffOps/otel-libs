@@ -63,9 +63,12 @@ namespace StaffOps.OtelHelper.Tracing
         internal const string StackExchangeRedisSource = "OpenTelemetry.Instrumentation.StackExchangeRedis";
         internal const string Redacted = "REDACTED";
 
+        /// <summary>The MongoDB .NET driver's source (MongoDB.Driver ≥ 3.7; its rules are <see cref="MongoSpanRules"/>, task MT9a).</summary>
+        internal const string MongoDbSource = MongoSpanRules.Source;
+
         /// <summary>Whether <paramref name="sourceName"/> is a database client source these rules cover.</summary>
         internal static bool IsDbSource(string sourceName)
-            => sourceName is SqlClientSource or NpgsqlSource or MySqlConnectorSource or StackExchangeRedisSource;
+            => sourceName is SqlClientSource or NpgsqlSource or MySqlConnectorSource or StackExchangeRedisSource or MongoDbSource;
 
         /// <summary>
         /// Whether the legacy keys (<c>db.system</c>, <c>db.statement</c>) are emitted: yes unless
@@ -112,6 +115,13 @@ namespace StaffOps.OtelHelper.Tracing
             foreach (var key in parameters ?? Enumerable.Empty<string>())
             {
                 activity.SetTag(key, null);
+            }
+
+            // MongoDB (MG-D7): its own rules on the driver's operation, command and transaction spans.
+            if (source == MongoDbSource)
+            {
+                MongoSpanRules.Apply(activity, legacyKeys);
+                return;
             }
 
             // Task A57: the summary comes from the RAW text, before the sanitizer rewrites it, so .NET

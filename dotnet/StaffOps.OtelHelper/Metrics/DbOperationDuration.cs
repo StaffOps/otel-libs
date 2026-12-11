@@ -61,6 +61,16 @@ namespace StaffOps.OtelHelper.Metrics
     /// activity under an in-process parent inherits the parent's flag at start whatever the
     /// sampling result, and the SDK clears it only for the sources it samples.
     /// </para>
+    /// <para>
+    /// <b>MongoDB</b> (specs/mongodb-instrumentation MG-D6, MG-D7 item 7, task MT9a): for the driver
+    /// source <c>MongoDB.Driver</c>, leased through the meter <see cref="Tracing.MongoSpanRules.MeterName"/>
+    /// (<see cref="MeterSources"/>, separate from <see cref="DbMetricViews.Drivers"/>), one point per
+    /// operation span and per promoted orphan span, never per command span, on that meter, with the
+    /// attributes of <see cref="Tracing.MongoSpanRules.MetricTags"/>: they come from the per-operation
+    /// state the start and stop steps fill, run here or by the sanitizing processor, whichever comes
+    /// first, so the listener order does not matter. The exemplar context is built as above, for
+    /// operation and promoted spans only.
+    /// </para>
     /// </summary>
     internal sealed class DbOperationDuration
     {
@@ -68,6 +78,16 @@ namespace StaffOps.OtelHelper.Metrics
         internal const string MeterName = "StaffOps.OtelHelper.Sql";
 
         internal const string InstrumentName = "db.client.operation.duration";
+
+        /// <summary>
+        /// Helper meters whose presence in <c>AdditionalMeters</c> leases the recorder for a driver
+        /// source of another name (meter → source; MG-D7 item 7). Not part of
+        /// <see cref="DbMetricViews.Drivers"/>, which also lists the drivers scope-filter SF-D6.d protects.
+        /// </summary>
+        internal static readonly IReadOnlyDictionary<string, string> MeterSources = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [Tracing.MongoSpanRules.MeterName] = Tracing.MongoSpanRules.Source,
+        };
 
         /// <summary>The custom property that marks an activity the listener asked all data for.</summary>
         internal const string ForcedProperty = "staffops.otelhelper.db_duration_forced";
@@ -114,6 +134,8 @@ namespace StaffOps.OtelHelper.Metrics
         private volatile HashSet<string> _active = new(StringComparer.Ordinal);
         private readonly Meter _meter;
         private readonly Histogram<double> _histogram;
+        private readonly Meter _mongoMeter;
+        private readonly Histogram<double> _mongoHistogram;
         private readonly ActivityListener _listener;
         private readonly ConcurrentQueue<(Activity Activity, long StoppedAt, ExecutionContext? Context)> _pending = new();
         private int _pendingCount;
@@ -138,9 +160,17 @@ namespace StaffOps.OtelHelper.Metrics
                 description: "Duration of database client operations.",
                 tags: null,
                 advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = Buckets });
+            // The MongoDB package's meter (MG-D9): the same instrument, its own scope.
+            _mongoMeter = new Meter(new MeterOptions(Tracing.MongoSpanRules.MeterName) { Version = HelperVersion.Value, TelemetrySchemaUrl = ResourceSetup.SchemaUrl });
+            _mongoHistogram = _mongoMeter.CreateHistogram<double>(
+                InstrumentName,
+                unit: "s",
+                description: "Duration of database client operations.",
+                tags: null,
+                advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = Buckets });
             _listener = new ActivityListener
             {
-                ShouldListenTo = source => Array.IndexOf(DbMetricViews.Drivers, source.Name) >= 0,
+                ShouldListenTo = source => Array.IndexOf(DbMetricViews.Drivers, source.Name) >= 0 || source.Name == Tracing.MongoSpanRules.Source,
                 Sample = (ref ActivityCreationOptions<ActivityContext> options) => Sample(options.Source),
                 SampleUsingParentId = (ref ActivityCreationOptions<string> options) => Sample(options.Source),
                 ActivityStarted = OnStarted,
@@ -161,7 +191,7 @@ namespace StaffOps.OtelHelper.Metrics
             }
         }
 
-        /// <summary>A lease on the process-wide recorder for <paramref name="drivers"/> (a subset of <see cref="DbMetricViews.Drivers"/>).</summary>
+        /// <summary>A lease on the process-wide recorder for <paramref name="drivers"/> (a subset of <see cref="DbMetricViews.Drivers"/>, and the sources of <see cref="MeterSources"/>).</summary>
         internal static Lease Acquire(IEnumerable<string> drivers, IOtelHelperDiagnostics? diagnostics = null) => Acquire(drivers, Stopwatch.GetTimestamp, diagnostics);
 
         /// <summary>Test seam: <paramref name="now"/> replaces <see cref="Stopwatch.GetTimestamp"/> when this call creates the recorder.</summary>
@@ -262,6 +292,14 @@ namespace StaffOps.OtelHelper.Metrics
                     activity.SetCustomProperty(ForcedProperty, Forced);
                 }
 
+                // MongoDB: the start step (idempotent, shared with the sanitizing processor); only an
+                // operation or a promoted span becomes a point and needs the exemplar context.
+                if (activity.Source.Name == Tracing.MongoSpanRules.Source
+                    && (Tracing.MongoSpanRules.Start(activity) is null || !Tracing.MongoSpanRules.IsRecordedKind(activity)))
+                {
+                    return;
+                }
+
                 // MySqlConnector's other activities (Open...) never become points; Npgsql's command
                 // is told apart by tags written after Start, so each of its activities keeps one.
                 if (activity.Source.Name == DbMetricViews.MySqlConnectorMeter && activity.OperationName != "Execute")
@@ -349,7 +387,24 @@ namespace StaffOps.OtelHelper.Metrics
             try
             {
                 var context = TakeContext(activity);
-                if (!_active.Contains(activity.Source.Name) || !IsCommand(activity))
+                if (!_active.Contains(activity.Source.Name))
+                {
+                    return;
+                }
+
+                if (activity.Source.Name == Tracing.MongoSpanRules.Source)
+                {
+                    // The stop step first (also for a command span: its harvest feeds the operation's point).
+                    Tracing.MongoSpanRules.Stop(activity);
+                    if (Tracing.MongoSpanRules.IsRecordedKind(activity))
+                    {
+                        Record(activity, context);
+                    }
+
+                    return;
+                }
+
+                if (!IsCommand(activity))
                 {
                     return;
                 }
@@ -488,8 +543,21 @@ namespace StaffOps.OtelHelper.Metrics
             }
         }
 
-        /// <summary>Records one point for <paramref name="activity"/> from its tags, in the current context (its exemplar).</summary>
-        internal void Record(Activity activity) => _histogram.Record(activity.Duration.TotalSeconds, Tags(activity));
+        /// <summary>Records one point for <paramref name="activity"/> from its tags (MongoDB: from its state), in the current context (its exemplar).</summary>
+        internal void Record(Activity activity)
+        {
+            if (activity.Source.Name == Tracing.MongoSpanRules.Source)
+            {
+                if (Tracing.MongoSpanRules.MetricTags(activity) is { } mongoTags)
+                {
+                    _mongoHistogram.Record(activity.Duration.TotalSeconds, mongoTags);
+                }
+
+                return;
+            }
+
+            _histogram.Record(activity.Duration.TotalSeconds, Tags(activity));
+        }
 
         /// <summary>
         /// Records inside <paramref name="context"/>, built when <paramref name="activity"/> started
@@ -675,6 +743,7 @@ namespace StaffOps.OtelHelper.Metrics
 
             Drain(force: true);
             _meter.Dispose();
+            _mongoMeter.Dispose();
         }
 
         /// <summary>One meter provider's hold on the process-wide recorder; disposing it records what is pending.</summary>

@@ -137,10 +137,12 @@ namespace StaffOps.OtelHelper.Tracing
             // helper's exporters run its rules again on each batch, for a span changed after it ended.
             var exceptionLogger = new Lazy<Microsoft.Extensions.Logging.ILogger?>(() => ExceptionLogger(sp));
             var awsExceptionLogger = new Lazy<Microsoft.Extensions.Logging.ILogger?>(() => ExceptionLogger(sp, Logging.DbExceptionLog.AwsCategory));
+            var mongoExceptionLogger = new Lazy<Microsoft.Extensions.Logging.ILogger?>(() => ExceptionLogger(sp, Logging.DbExceptionLog.MongoCategory));
             var sanitizer = new SanitizingProcessor(sp.GetRequiredService<IOtelHelperDiagnostics>())
             {
                 ExceptionLogger = () => exceptionLogger.Value,
                 AwsExceptionLogger = () => awsExceptionLogger.Value,
+                MongoExceptionLogger = () => mongoExceptionLogger.Value,
                 FailureLogger = () => failureChannel.Logger,
                 GrpcServerSpans = GrpcServerTracingCheck.KeyIsTrue(sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()),
             };

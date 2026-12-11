@@ -359,9 +359,13 @@ namespace StaffOps.OtelHelper.Metrics
             // Task A55: the helper records db.client.operation.duration for the drivers whose meter it
             // subscribes (Npgsql, MySqlConnector) and drops theirs; only while it exports metrics.
             // Not when a disabled-metric pattern drops the instrument (no listener for nothing).
+            // MongoDB (MG-D7 item 7): the package's meter in AdditionalMeters leases the recorder for the
+            // driver source MongoDB.Driver, under the same conditions (DbOperationDuration.MeterSources).
             var recorded = helperOff || disabledPatterns.Any(p => p.IsMatch(DbOperationDuration.InstrumentName))
                 ? Array.Empty<string>()
-                : DbMetricViews.Drivers.Where(resolved.AdditionalMeters.Contains).ToArray();
+                : DbMetricViews.Drivers.Where(resolved.AdditionalMeters.Contains)
+                    .Concat(DbOperationDuration.MeterSources.Where(m => resolved.AdditionalMeters.Contains(m.Key)).Select(m => m.Value))
+                    .ToArray();
             builder.AddView(instrument => DbMetricViews.View(instrument,
                 i => (helperOff && IsHelperInstrumentation(i.Meter.Name, resolved)) || DbMetricViews.Matches(i, name => disabledPatterns.Any(p => p.IsMatch(name))),
                 recorded));
@@ -389,7 +393,12 @@ namespace StaffOps.OtelHelper.Metrics
             // The provider disposes the recorder before its final collection (deferred points included).
             if (recorded.Length > 0)
             {
-                builder.AddMeter(DbOperationDuration.MeterName);
+                // The SQL meter only for the SQL drivers; the MongoDB meter is in AdditionalMeters (added above).
+                if (recorded.Any(d => Array.IndexOf(DbMetricViews.Drivers, d) >= 0))
+                {
+                    builder.AddMeter(DbOperationDuration.MeterName);
+                }
+
                 // A lease on the process-wide recorder: two providers in one process count each command once each.
                 builder.AddInstrumentation(() => DbOperationDuration.Acquire(recorded, sp.GetRequiredService<IOtelHelperDiagnostics>()));
             }

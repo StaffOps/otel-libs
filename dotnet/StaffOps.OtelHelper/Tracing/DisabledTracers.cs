@@ -44,15 +44,18 @@ namespace StaffOps.OtelHelper.Tracing
         };
 
         /// <summary>
-        /// Sources the opt-in packages subscribe on the builder (SqlClient, StackExchange.Redis, the AWS SDK),
-        /// from the constants the core already holds. The core cannot tell whether a package is installed,
-        /// so the warning is conditional. Warn-only.
+        /// Sources the opt-in packages subscribe on the builder (SqlClient, StackExchange.Redis, the AWS SDK,
+        /// the MongoDB driver), from the constants the core already holds. The core cannot tell whether a
+        /// package is installed, so the warning is conditional. Warn-only: the MongoDB package adds
+        /// <c>MongoDB.Driver</c> with <c>AddSource</c> on the builder, so a pattern cannot remove it
+        /// (specs/mongodb-instrumentation MG-D7 item 7; scope-filter SF-D6.d).
         /// </summary>
         internal static readonly string[] OptInInstrumentationSources =
         {
             DbSpanRules.SqlClientSource,
             DbSpanRules.StackExchangeRedisSource,
             AwsSpanRules.SourcePrefix + "*",
+            DbSpanRules.MongoDbSource,
         };
 
         /// <summary>The fixed substrings the parity fixture asserts (design SF-D8).</summary>

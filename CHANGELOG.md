@@ -1853,6 +1853,26 @@ Phase C work on this branch (no .NET release yet; the first will be
 `dotnet/v0.3.0-rc.1`, spec
 [`specs/dotnet-otel-helper/`](https://github.com/StaffOps/otel-libs/tree/main/specs/dotnet-otel-helper)):
 
+- **.NET: `StaffOps.OtelHelper.Mongo` (new opt-in package, tasks MT9a/MT9b,
+  2026-12-11; specs/mongodb-instrumentation, MG-D7).** `AddOtelHelperMongo()`
+  plus `MongoClientSettings.WithOtelHelper()` for `MongoDB.Driver` 3.7 to 3.x.
+  - Spans come from the driver's own `MongoDB.Driver` activity source (scope
+    `MongoDB.Driver`, owner Q17); the helper rewrites them: one CLIENT span per
+    operation, command spans not exported, orphan `getMore` and change-stream
+    resume `aggregate` promoted to operation spans, `killCursors` /
+    `endSessions` dropped.
+  - `server.address` is the configured address; retried attempts become
+    `otelhelper.db.attempt_failed` events, read from a command-event
+    subscriber that `WithOtelHelper()` adds through `ClusterConfigurator`
+    (an existing configurator is chained).
+  - Failures end ERROR with the server code in `db.response.status_code` /
+    `error.type` (lowest-index write error first, write-concern errors on
+    commit) and one record in category `StaffOps.OtelHelper.Mongo` with server
+    text only; cancellation and aborts stay Unset.
+  - `db.client.operation.duration` on the meter `StaffOps.OtelHelper.Mongo`,
+    with exemplars from the operation span.
+  - Core: `DbSpanRules` recognises `MongoDB.Driver`; `DisabledTracers` treats
+    it as an opt-in source (a matching pattern warns, the source stays).
 - **.NET: `TelemetryOptions.DisabledTracers` turns off named
   `ActivitySource`s (specs/scope-filter, A65, task SFT7, 2026-12-10).**
   - Globs (`*`, `?`) on the whole source name, letter case ignored with

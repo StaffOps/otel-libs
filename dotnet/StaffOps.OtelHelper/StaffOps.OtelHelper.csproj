@@ -16,6 +16,8 @@
     <InternalsVisibleTo Include="StaffOps.OtelHelper.ParityDriver" />
     <!-- The diagnostics sink (D-NET5) for the profiling prerequisite warning (task C15). -->
     <InternalsVisibleTo Include="StaffOps.OtelHelper.Profiling" />
+    <!-- The MongoDB rules' subscriber bridge and client registry (specs/mongodb-instrumentation MT9a/MT9b). -->
+    <InternalsVisibleTo Include="StaffOps.OtelHelper.Mongo" />
   </ItemGroup>
 
   <ItemGroup>

@@ -27,6 +27,12 @@ namespace StaffOps.OtelHelper.Logging
         /// <summary>The logger category of the records of AWS SDK spans (task C14c; the same shape as <see cref="Category"/>).</summary>
         internal const string AwsCategory = "StaffOps.OtelHelper.Aws";
 
+        /// <summary>
+        /// The logger category of the records of MongoDB operations (specs/mongodb-instrumentation MG-D9,
+        /// owner Q14: the package scope <c>StaffOps.OtelHelper.Mongo</c>, not <see cref="Category"/>).
+        /// </summary>
+        internal const string MongoCategory = Tracing.MongoSpanRules.MeterName;
+
         /// <summary>The body of a database record whose event has neither message nor type.</summary>
         internal const string DbFallbackBody = "database client exception";
 
@@ -34,7 +40,7 @@ namespace StaffOps.OtelHelper.Logging
         internal const string AwsFallbackBody = "AWS client exception";
 
         /// <summary>Whether <paramref name="category"/> is one of the ADR-014 record categories (the C23 / C20 failure records included).</summary>
-        internal static bool IsRecordCategory(string? category) => category is Category or AwsCategory or FailureLog.Category;
+        internal static bool IsRecordCategory(string? category) => category is Category or AwsCategory or MongoCategory or FailureLog.Category;
 
         internal const string TraceIdKey = "trace_id";
         internal const string SpanIdKey = "span_id";
@@ -63,8 +69,55 @@ namespace StaffOps.OtelHelper.Logging
                 return;
             }
 
-            var type = Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.TypeKey);
-            var fullMessage = Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.MessageKey);
+            // A database record names its system and error code as the Go, Python and Node.js records do
+            // (SM11 review, owner ruling 2026-12-10): copied from the span after the DbSpanRules ran.
+            List<KeyValuePair<string, object?>>? spanKeys = null;
+            if (Tracing.DbSpanRules.IsDbSource(span.Source.Name))
+            {
+                foreach (var key in RecordSpanKeys)
+                {
+                    if (span.GetTagItem(key) is { } value)
+                    {
+                        (spanKeys ??= new()).Add(new(key, value));
+                    }
+                }
+            }
+
+            Write(logger, span, Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.TypeKey),
+                Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.MessageKey),
+                Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.StackTraceKey), e.Timestamp, spanKeys, fallbackBody);
+        }
+
+        /// <summary>
+        /// The record of a failed MongoDB operation from the strings harvested by
+        /// <see cref="Tracing.MongoSpanRules"/> (MG-D7 item 6, owner Q14): the same shape, with
+        /// <c>db.system.name=mongodb</c>, <c>error.type</c> and <c>db.response.status_code</c> from the
+        /// harvested state (the span is rewritten after the driver ended it), at the span's end.
+        /// </summary>
+        internal static void WriteMongo(ILogger logger, Activity span, Tracing.MongoRecord record)
+        {
+            if (!logger.IsEnabled(LogLevel.Error))
+            {
+                return;
+            }
+
+            var keys = new List<KeyValuePair<string, object?>> { new("db.system.name", Tracing.MongoSpanRules.SystemName) };
+            if (record.ErrorType is { } errorType)
+            {
+                keys.Add(new("error.type", errorType));
+            }
+
+            if (record.StatusCode is { } code)
+            {
+                keys.Add(new("db.response.status_code", code));
+            }
+
+            Write(logger, span, record.Type, record.Message, record.Stack, record.Time, keys, DbFallbackBody);
+        }
+
+        private static void Write(ILogger logger, Activity span, string? type, string? fullMessage, string? stack, DateTimeOffset time,
+            List<KeyValuePair<string, object?>>? spanKeys, string fallbackBody)
+        {
             // Every DB and AWS record passes here (task A71): 4096 code units of text, 12 KiB of stack.
             var message = Diagnostics.FailureText.Cut(fullMessage);
             var state = new List<KeyValuePair<string, object?>>
@@ -73,24 +126,16 @@ namespace StaffOps.OtelHelper.Logging
                 new(Tracing.DbExceptionEvents.MessageKey, message),
                 new(TraceIdKey, span.TraceId.ToHexString()),
                 new(SpanIdKey, span.SpanId.ToHexString()),
-                new(EventTimeKey, e.Timestamp.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)),
+                new(EventTimeKey, time.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)),
                 new(TraceFlagsKey, FlagsOf(span)),
             };
-            // A database record names its system and error code as the Go, Python and Node.js records do
-            // (SM11 review, owner ruling 2026-12-10): copied from the span after the DbSpanRules ran.
-            if (Tracing.DbSpanRules.IsDbSource(span.Source.Name))
+            if (spanKeys is not null)
             {
-                foreach (var key in RecordSpanKeys)
-                {
-                    if (span.GetTagItem(key) is { } value)
-                    {
-                        state.Add(new(key, value));
-                    }
-                }
+                state.AddRange(spanKeys);
             }
 
             // None for a MySqlConnector 3.0 failure (DbSpanRules.TakeDescription).
-            if (Diagnostics.FailureText.Stack(Tracing.DbExceptionEvents.Tag(e, Tracing.DbExceptionEvents.StackTraceKey), fullMessage) is { } stackTrace)
+            if (Diagnostics.FailureText.Stack(stack, fullMessage) is { } stackTrace)
             {
                 state.Insert(2, new(Tracing.DbExceptionEvents.StackTraceKey, stackTrace));
             }
