@@ -79,14 +79,21 @@ async function traced(name, fn, { env = {}, options = {} } = {}) {
 test('a find with a retried attempt is one span with one attempt event, Unset (MG2, MG4)', { skip }, async () => {
   await reset([{ _id: 1 }]);
   await failpoint('mt6-retry', { times: 1 }, { failCommands: ['find'], errorCode: 6, blockConnection: true, blockTimeMS: 50 });
-  const { spans, records, series } = await traced('mt6-retry', (c) => c.db(DB).collection('items').findOne({ _id: 1 }));
+  let members = [];
+  const { spans, records, series } = await traced('mt6-retry', async (c) => {
+    await c.db(DB).collection('items').findOne({ _id: 1 });
+    members = [...c.topology.description.servers.keys()];
+  });
   assert.deepEqual(spans.map((s) => s.name), ['find items']);
   const [span] = spans;
   assert.equal(span.status.code, SpanStatusCode.UNSET);
   assert.equal(span.attributes['error.type'], undefined);
   assert.deepEqual(span.events.map((e) => e.name), ['otelhelper.db.attempt_failed']);
   assert.equal(span.events[0].attributes['db.response.status_code'], '6');
-  assert.ok(span.attributes['network.peer.address']);
+  // MG-D2 (corrected 2026-12-11): the topology address of a member (`host:port` of its server description), on the span and the event.
+  const peer = (a) => `${String(a['network.peer.address'])}:${String(a['network.peer.port'])}`;
+  assert.ok(members.includes(peer(span.attributes)), `${peer(span.attributes)} is a topology member of ${members.join(',')}`);
+  assert.ok(members.includes(peer(span.events[0].attributes)), `${peer(span.events[0].attributes)} is a topology member`);
   assert.deepEqual(records, []);
   assert.equal(series.reduce((n, p) => n + p.value.count, 0), 1);
 });

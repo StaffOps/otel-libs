@@ -96,6 +96,7 @@ export function wrapExecuteOperation(original: Callable): Callable {
     }
     if (op !== undefined) {
       const own = op;
+      own.driverOperation = operation;
       return runAs(own, () => original.apply(this, args), (result) => {
         own.serverPeer(operation);
         own.resultCursor(result);
@@ -113,6 +114,8 @@ export function wrapExecuteOperation(original: Callable): Callable {
 
 /** An inner call of an owner: no span; the owner's peer follows the last attempt. */
 async function innerCall(owner: Operation, operation: unknown, call: () => unknown): Promise<unknown> {
+  // The inner calls of an owner run one after another (batches, commit / abort retries).
+  owner.driverOperation = operation;
   try {
     return await call();
   } finally {

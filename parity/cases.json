@@ -12707,7 +12707,7 @@
       "id": "mongo.find_network_peer",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "MG2: the last attempt's server in network.peer.address / network.peer.port (spans only, never on the metric). Node.js: from the attempt's patched Connection.prototype.command, else the operation's last server (MT6, owner ruling 2026-12-10: no command monitoring; status pass).",
+      "note": "MG2: the last attempt's server in network.peer.address / network.peer.port (spans only, never on the metric), as the driver's topology names it: one host, no brackets, port, list or path, and an integer port (MG-D2, corrected 2026-12-11, MT7 k8s01 run mt7a, owner ruling: never the socket IP; the CI member is 127.0.0.1, so the topology and socket forms coincide here and testing/k8s/mongoprobe.py checks the member name). Node.js: the attempt's operation.server.description.address, read in the patched Connection.prototype.command, else the operation's last server (MT6, owner ruling 2026-12-10: no command monitoring; status pass).",
       "env": {},
       "code": {},
       "input": {
@@ -12718,10 +12718,13 @@
           "0": {
             "attributes": {
               "network.peer.address": {
-                "absent": false
+                "absent": false,
+                "regex": "^[^\\s\\[\\]/,:]+$"
               },
               "network.peer.port": {
-                "absent": false
+                "absent": false,
+                "gte": 1,
+                "lte": 65535
               }
             }
           }
@@ -12816,7 +12819,7 @@
       "id": "mongo.retry_attempt_event",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "MG2 / owner Q16, Q19: one otelhelper.db.attempt_failed event for the failed attempt, with error.type, the code and the attempt's network.peer.*, no message or stack. Node.js from the patched Connection.prototype.command, which runs in the operation's async context (MT6, owner ruling 2026-12-10: no command monitoring; status pass).",
+      "note": "MG2 / owner Q16, Q19: one otelhelper.db.attempt_failed event for the failed attempt, with error.type, the code and the attempt's network.peer.* (the topology host and port, MG-D2 corrected 2026-12-11), no message or stack. Node.js from the patched Connection.prototype.command, which runs in the operation's async context (MT6, owner ruling 2026-12-10: no command monitoring; status pass).",
       "env": {},
       "code": {},
       "input": {
@@ -12847,13 +12850,19 @@
                   "error.type": "6",
                   "db.response.status_code": "6",
                   "network.peer.address": {
-                    "absent": false
+                    "absent": false,
+                    "regex": "^[^\\s\\[\\]/,:]+$"
                   },
                   "exception.message": {
                     "absent": true
                   },
                   "exception.stacktrace": {
                     "absent": true
+                  },
+                  "network.peer.port": {
+                    "absent": false,
+                    "gte": 1,
+                    "lte": 65535
                   }
                 }
               }

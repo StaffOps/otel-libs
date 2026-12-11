@@ -59,7 +59,10 @@
 // Failures: a call that returns an error ends ERROR with an empty description;
 // a server code becomes db.response.status_code and error.type (for a bulk
 // write, the write error with the lowest request index, then the write-concern
-// error); without one, error.type is the Go error type. mongo.ErrNoDocuments
+// error); without one, error.type is the Go error type of the cause, not of
+// the driver's code-less mongo.CommandError wrapper: the caller's deadline is
+// context.deadlineExceededError, a network failure the driver's
+// topology.ConnectionError (semconv db/mongodb.md note [5]). mongo.ErrNoDocuments
 // and the caller's cancellation (context.Canceled) are not failures; a timeout
 // is. A failed attempt that the driver retried is a span event
 // otelhelper.db.attempt_failed (error.type, the code, the attempt's peer, no

@@ -111,6 +111,8 @@ public sealed class MongoServerTests : IDisposable
         Assert.Equal(errorType, span.GetTagItem("error.type"));
         Assert.Equal(code, span.GetTagItem("db.response.status_code"));
         Assert.Null(span.GetTagItem("exception.message"));
+        Assert.Null(span.GetTagItem("exception.type"));
+        MongoSpanRulesTests.AssertTypeOnlyExceptionEvents(span);
     }
 
     /// <summary>The span and record describe the error the caller caught (MG-D7 item 1, r4.4).</summary>
@@ -200,6 +202,7 @@ public sealed class MongoServerTests : IDisposable
         var span = Assert.Single(p.Spans());
         Assert.Equal("insert items", span.DisplayName);
         AssertFailed(span, "11000", "11000");
+        MongoSpanRulesTests.AssertExceptionEvent(span, BulkException);
         Assert.Equal(caught.WriteError.Code.ToString(System.Globalization.CultureInfo.InvariantCulture), span.GetTagItem("error.type"));
         var record = Assert.Single(p.Records());
         Assert.Contains("E11000", record.Message, StringComparison.Ordinal);
@@ -401,7 +404,7 @@ public sealed class MongoServerTests : IDisposable
 
         var span = Assert.Single(p.Spans());
         AssertFailed(span, "11000", "11000");
-        Assert.Single(span.Events);
+        Assert.Single(MongoSpanRulesTests.Attempts(span));
     }
 
     [MongoFact]
@@ -457,10 +460,36 @@ public sealed class MongoServerTests : IDisposable
         var transactions = spans.Where(s => s.DisplayName == "transaction").ToList();
         Assert.NotEmpty(transactions);
         Assert.All(transactions, t => Assert.Null(t.GetTagItem("db.system.name")));
+        // Owner ruling 2026-12-11 (run mt7a): INTERNAL, so no service-graph edge to an `unknown` node; Ok mapped to Unset.
+        Assert.All(transactions, t => Assert.Equal(ActivityKind.Internal, t.Kind));
+        Assert.All(transactions, t => Assert.Equal(ActivityStatusCode.Unset, t.Status));
         var insert = spans.First(s => s.DisplayName == "insert items");
         Assert.Contains(transactions, t => t.SpanId == insert.ParentSpanId);
         Assert.All(spans.Where(s => s.DisplayName != "transaction"), AssertUnset);
         Assert.Empty(p.Records());
+    }
+
+    [MongoFact]
+    public void Failed_Sensitive_Command_Has_The_Peer_And_A_Type_Only_Exception_Event()
+    {
+        FailPoint("mt9e-sensitive", new BsonDocument { { "failCommands", new BsonArray { "createUser" } }, { "errorCode", 2 } });
+        var settings = Settings("mt9e-sensitive");
+        using var p = MongoSpanRulesTests.Build();
+        using (var client = new MongoClient(settings))
+        {
+            Assert.Throws<MongoCommandException>(() => client.GetDatabase(Db).RunCommand<BsonDocument>(new BsonDocument
+            {
+                { "createUser", "mt9e_user" }, { "pwd", "test-only" }, { "roles", new BsonArray() },
+            }));
+        }
+
+        var span = Assert.Single(p.Spans(), s => (string?)s.GetTagItem("db.operation.name") == "createUser");
+        AssertFailed(span, "MongoDB.Driver.MongoCommandException", null);
+        MongoSpanRulesTests.AssertExceptionEvent(span, "MongoDB.Driver.MongoCommandException");
+        // Review L2 (run mt7a): the started event's connection gives the peer, as the command span does elsewhere.
+        Assert.NotNull(span.GetTagItem("network.peer.address"));
+        Assert.NotNull(span.GetTagItem("network.peer.port"));
+        Assert.Equal(MongoConfiguredAddress.Of(settings).Address, span.GetTagItem("server.address"));
     }
 
     [MongoFact]

@@ -58,6 +58,13 @@ export class Operation {
   named = false;
   /** `network.peer.*` came from a patched command (else from the operation's server at the end). */
   peerFromCommand = false;
+  /**
+   * The driver operation of the call running now: this call's own, or the
+   * inner call of an owner (a bulk batch, a commit or abort attempt). Its
+   * `server` is the attempt's server (`executeOperation` sets it before each
+   * attempt), read by {@link attemptAddress}.
+   */
+  driverOperation: unknown;
   pending: PendingAttempt | undefined;
   /** `txnNumber` of the last command started. */
   txn: string | undefined;
@@ -130,10 +137,19 @@ export class Operation {
     if (this.kind === 'single' && CURSOR_CREATORS.has(this.name.toLowerCase())) this.createdCursor(read(result, 'id'));
   }
 
+  /**
+   * The topology address (`host:port` of the server description) of the
+   * server the driver selected for the current attempt (MG-D2, corrected
+   * 2026-12-11): never the socket's remote IP (`Connection.address`).
+   */
+  attemptAddress(): unknown {
+    return serverAddressOf(this.driverOperation);
+  }
+
   /** `network.peer.*` from the operation's last server, when no command gave them. */
   serverPeer(operation: unknown): void {
     if (this.peerFromCommand || this.span === undefined) return;
-    const peer = peerOf(read(read(read(operation, 'server'), 'description'), 'address'));
+    const peer = peerOf(serverAddressOf(operation));
     if (Object.keys(peer).length > 0) this.span.setAttributes(peer);
   }
 
@@ -217,6 +233,11 @@ export class Operation {
     if (failure.code !== undefined) attributes['db.response.status_code'] = failure.code;
     emitScopedFailureRecord(MONGO_SCOPE, text, attributes, this.context);
   }
+}
+
+/** `operation.server.description.address`: the topology address `executeOperation` selected (mongodb 7.x). */
+function serverAddressOf(operation: unknown): unknown {
+  return read(read(read(operation, 'server'), 'description'), 'address');
 }
 
 /** The operation of the current call, when it has not ended (a context copied from an ended call starts its own). */

@@ -1893,6 +1893,14 @@ Phase C work on this branch (no .NET release yet; the first will be
     recorded differences stay skipped (driver scope, no `getMore` link on a
     promoted span, no batch size on insert-only bulks, no code for a
     sensitive command).
+  - From the k8s01 run mt7a (2026-12-11): the driver's `transaction` span is
+    made INTERNAL with status Unset, so it adds no `unknown` node to the
+    service graph (owner ruling; through the non-public `Activity.Kind`
+    setter, as the OpenTelemetry .NET instrumentations do; without it the
+    span is not exported and one warning says so). A failed sensitive command
+    carries `network.peer.*`. `exception.type` is no longer a span attribute:
+    a failed span has one `exception` event with the type only, as in the
+    other languages.
   - CI and release (MT9d): the second .NET leg runs MongoDB.Driver 3.14.1
     (the first the 3.9.0 floor), and `publish-dotnet-release` packs and checks
     six `StaffOps.OtelHelper*` packages.
@@ -3383,6 +3391,11 @@ renamed span or a dropped metric.
   - Internal: `internal/exclog.WithScope` / `EmitScoped` (records under an
     instrumentation's own scope) and `internal/paritytest` (fixture helpers
     shared by the core and ext runners).
+  - A client-side failure reports the cause's type in `error.type`, the
+    `exception` event and the record (`context.deadlineExceededError` for a
+    client deadline, the network error type for a closed connection), not
+    the generic `mongo.CommandError` wrapper (semconv `db/mongodb.md` note 5;
+    k8s01 run mt7a, 2026-12-11).
 - **Added (Go): `WithDisabledTracers(patterns)` (specs/scope-filter, A65,
   task SFT4, 2026-12-10).**
   - Tracers whose name matches a pattern record nothing. Patterns use the
@@ -5197,6 +5210,9 @@ Unsupported instrumentation versions, task A10 (P18):
     patched. Require `mongodb` after `mongoInstrumentation()`.
   - Core: `internal/db` gains `framedStack` / `emitScopedFailureRecord`,
     `internal/contrib` gains `MONGO_SCOPE`.
+  - `network.peer.*` (spans and attempt events) is the server as the driver's
+    topology names it (member host and port), never the socket's IP, as in
+    the other languages (owner ruling 2026-12-11, k8s01 run mt7a).
   - Migration from contrib `instrumentation-mongodb`: spans per call, not per
     command; scope and names differ; `setup()` refuses both together.
 - **Node.js: `setup({ disabledTracers })` (specs/scope-filter, A65, task

@@ -231,6 +231,13 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>The MongoDB record of a failed operation and the diagnostics lines of a missing configured address (MG-D7 items 4, 6).</summary>
         private void LogMongo(Activity data)
         {
+            if (MongoSpanRules.KindSetter is null && MongoSpanRules.StateOf(data) is { Kind: MongoSpanKind.Transaction })
+            {
+                // The fallback of the owner ruling of 2026-12-11 (MongoSpanRules.ApplyTransaction): fail loud.
+                _diagnostics.ReportOnce("mongo-transaction-not-exported", DiagnosticLevel.Warn,
+                    "cannot set an activity's kind on this runtime (System.Diagnostics.Activity.Kind has no setter); MongoDB transaction spans are not exported and the operations inside a transaction have a parent span that was never exported");
+            }
+
             if (MongoSpanRules.StateOf(data)?.Final is { } final)
             {
                 if (final.ClientWithoutExtension)

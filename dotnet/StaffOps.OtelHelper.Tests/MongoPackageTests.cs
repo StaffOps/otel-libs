@@ -257,6 +257,27 @@ public sealed class MongoPackageTests : IDisposable
         Assert.Null(MongoCommandEvents.Take("createUser", "shop"));
     }
 
+    [Fact]
+    public void Sensitive_Command_Takes_Its_Peer_From_The_Connection_Endpoint()
+    {
+        // Review L2 (run mt7a): the peer as the driver writes server.address on a command span.
+        var dns = MongoCommandSubscriber.Read("createUser", "shop", 32, new BsonDocument(), null, new DnsEndPoint("m.example", 27018));
+        Assert.Equal("m.example", dns.PeerAddress);
+        Assert.Equal(27018, dns.PeerPort);
+        var ip = MongoCommandSubscriber.Read("updateUser", "shop", 33, new BsonDocument(), null, new IPEndPoint(IPAddress.Parse("10.0.0.9"), 27017));
+        Assert.Equal("10.0.0.9", ip.PeerAddress);
+        Assert.Equal(27017, ip.PeerPort);
+        Assert.Equal(((string?)null, (int?)null), MongoCommandSubscriber.Peer(null));
+        var unix = MongoCommandSubscriber.Peer(new System.Net.Sockets.UnixDomainSocketEndPoint("/tmp/mongodb-27017.sock"));
+        Assert.Equal("/tmp/mongodb-27017.sock", unix.Address);
+        Assert.Null(unix.Port);
+
+        // Other commands get theirs from the command span: none read here.
+        var find = MongoCommandSubscriber.Read("find", "shop", 34, new BsonDocument { { "find", "items" } }, null, new DnsEndPoint("m.example", 27018));
+        Assert.Null(find.PeerAddress);
+        Assert.Null(find.PeerPort);
+    }
+
     // ── completeness of the name map ─────────────────────────────────────
 
     /// <summary>

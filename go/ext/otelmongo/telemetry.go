@@ -270,18 +270,63 @@ func failureAttributes(err error) []attribute.KeyValue {
 	return []attribute.KeyValue{keyErrorType.String(errorType(err))}
 }
 
-// errorType is the D15 default type of err (the core's rule through
-// internal/exclog), else _OTHER.
+// errorType is the D15 default type (the core's rule through
+// internal/exclog) of failureCause(err), else _OTHER.
 func errorType(err error) (s string) {
 	defer func() {
 		if recover() != nil || s == "" {
 			s = errorTypeOther
 		}
 	}()
+	err = failureCause(err)
 	if exclog.TypeOf != nil {
 		return exclog.TypeOf(err)
 	}
 	return fmt.Sprintf("%T", err)
+}
+
+// failureCause is the error whose type names a failure (design MG-D5,
+// corrected 2026-12-11): semconv v1.45 db/mongodb.md note [5] prefers the
+// original error to a generic wrapper. The driver wraps every client-side
+// failure in a code-less mongo.CommandError around its internal
+// x/mongo/driver.Error (mongo.wrapErrors), so a timeout, a closed connection
+// and a server error would otherwise share one type. The caller's deadline
+// is context.DeadlineExceeded, which the driver wraps when a read or write
+// hits the context deadline (x/mongo/driver/topology transformNetworkError);
+// any other failure skips the code-less wrappers (mongo.LabeledError values
+// without a positive code that wrap another error) down to the first other
+// error, such as a network failure's x/mongo/driver/topology.ConnectionError.
+// A chain of labeled errors only (a server error, a code-less server reply)
+// keeps err. No x/mongo/driver import (MG-D5 item 4).
+func failureCause(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if codelessWrapper(e) {
+			continue
+		}
+		if _, labeled := e.(mongo.LabeledError); labeled { //nolint:errorlint // this link only, not the chain
+			return err
+		}
+		return e
+	}
+	return err
+}
+
+// codelessWrapper reports whether e is a driver wrapper without a server
+// code: a mongo.LabeledError that wraps another error and whose codes are
+// all zero.
+func codelessWrapper(e error) bool {
+	if _, labeled := e.(mongo.LabeledError); !labeled || errors.Unwrap(e) == nil { //nolint:errorlint // this link only
+		return false
+	}
+	for _, c := range mongo.ErrorCodes(e) {
+		if c > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // serverCode is the server code of a failure as a decimal string (design
@@ -359,11 +404,20 @@ func (s sensitiveError) Error() string     { return "" }
 func (s sensitiveError) Unwrap() error     { return s.err }
 func (s sensitiveError) ErrorType() string { return errorType(s.err) }
 
+// typedError gives the span's exception event and the record the type of
+// errorType (failureCause), the same as the span's error.type of a failure
+// without a server code.
+type typedError struct{ err error }
+
+func (t typedError) Error() string     { return t.err.Error() }
+func (t typedError) Unwrap() error     { return t.err }
+func (t typedError) ErrorType() string { return errorType(t.err) }
+
 func recordError(err error, sensitive bool) error {
 	if sensitive {
 		return sensitiveError{err: err}
 	}
-	return err
+	return typedError{err: err}
 }
 
 // recordMessage is the record text of err (exclog.WithMessage): empty for a

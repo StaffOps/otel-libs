@@ -68,6 +68,16 @@ namespace StaffOps.OtelHelper.Tracing
 
         /// <summary>A sensitive command (redacted by the driver, no command activity): its failure has no server code and no message.</summary>
         internal bool Sensitive { get; init; }
+
+        /// <summary>
+        /// A sensitive command's peer: the host (or IP, or socket path) of the started event's connection
+        /// endpoint, as the driver writes <c>server.address</c> on a command span (<c>MongoTelemetry.cs</c>
+        /// <c>AddConnectionTagsForSampling</c>); null for other commands, whose command span gives it.
+        /// </summary>
+        internal string? PeerAddress { get; init; }
+
+        /// <summary>The port of <see cref="PeerAddress"/> (none for a Unix socket).</summary>
+        internal int? PeerPort { get; init; }
     }
 
     /// <summary>

@@ -15,7 +15,7 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>An operation span (<c>db.operation.name</c>), or an orphan command promoted to one.</summary>
         Operation,
 
-        /// <summary>The <c>transaction</c> pseudo span (only <c>db.system.name</c>).</summary>
+        /// <summary>The <c>transaction</c> pseudo span (only <c>db.system.name</c>): exported as INTERNAL (owner ruling 2026-12-11).</summary>
         Transaction,
     }
 
@@ -251,6 +251,9 @@ namespace StaffOps.OtelHelper.Tracing
 
         internal MongoFinal? Final { get; set; }
 
+        /// <summary>Whether the type-only <c>exception</c> event was added (the rewrite runs again on the exporter's pass).</summary>
+        internal bool ExceptionEventAdded { get; set; }
+
         internal int RecordTaken;
     }
 
@@ -266,7 +269,8 @@ namespace StaffOps.OtelHelper.Tracing
     /// CLIENT span per call and fix it (name, keys, configured address, status, <c>error.type</c>),
     /// drop the command spans from export after harvesting them into the operation's state, promote
     /// a caller-driven <c>getMore</c> and a change-stream resume <c>aggregate</c> (no operation parent)
-    /// to operation spans, and take <c>db.system.name</c> off the <c>transaction</c> pseudo span.
+    /// to operation spans, and make the <c>transaction</c> pseudo span an INTERNAL span without
+    /// <c>db.system.name</c> and with status Unset (owner ruling 2026-12-11, k8s01 run mt7a).
     /// <para>
     /// The <b>start step</b> (<see cref="Start(Activity)"/>) and the <b>stop step</b> (<see cref="Stop"/>) are
     /// idempotent: the sanitizing processor's <c>OnStart</c> / <c>OnEnd</c> and the duration
@@ -348,10 +352,20 @@ namespace StaffOps.OtelHelper.Tracing
         /// <summary>The driver tags the rewrite removes from an operation or promoted span.</summary>
         private static readonly string[] RemovedKeys =
         {
-            "db.operation.summary", "db.query.summary", "db.query.text", "db.command.name", "exception.message", "exception.stacktrace",
+            "db.operation.summary", "db.query.summary", "db.query.text", "db.command.name", "exception.type", "exception.message", "exception.stacktrace",
             "db.mongodb.lsid", "db.mongodb.txn_number", "db.mongodb.server_connection_id", "db.mongodb.driver_connection_id",
             "network.transport", "otel.status_description",
         };
+
+        /// <summary>
+        /// The non-public setter of <see cref="Activity.Kind"/>, null when this runtime has none. The public
+        /// API is get-only at every step: <c>Activity.Kind</c> is <c>{ get; private set; }</c>, set once by
+        /// <c>Activity.Create</c> from the kind the source asked for (dotnet/runtime release/10.0
+        /// <c>Activity.cs</c> 170, 1182), and a sampler only reads <c>ActivityCreationOptions&lt;T&gt;.Kind</c>
+        /// and returns an <see cref="ActivitySamplingResult"/>. The OpenTelemetry .NET instrumentations
+        /// set the kind through this setter the same way (<c>ActivityInstrumentationHelper.SetKindProperty</c>).
+        /// </summary>
+        internal static readonly Action<Activity, ActivityKind>? KindSetter = CreateKindSetter();
 
         /// <summary>The state of <paramref name="activity"/>, when the start step ran.</summary>
         internal static MongoActivityState? StateOf(Activity activity) => activity.GetCustomProperty(StateProperty) as MongoActivityState;
@@ -412,6 +426,10 @@ namespace StaffOps.OtelHelper.Tracing
                     };
                 case MongoSpanKind.Command:
                     return CreateCommand(activity, takeSlot);
+                case MongoSpanKind.Transaction:
+                    // INTERNAL from the start, so a processor's OnStart already sees it.
+                    MakeInternal(activity, KindSetter);
+                    return new MongoActivityState(activity, kind);
                 default:
                     return new MongoActivityState(activity, kind);
             }
@@ -582,7 +600,19 @@ namespace StaffOps.OtelHelper.Tracing
                     operation.Client ??= client;
                 }
 
-                var entry = new MongoCommandEntry(operation, command.CommandName) { Sensitive = true };
+                // No command span to harvest: the peer comes from the started event's connection (review L2, run mt7a).
+                var entry = new MongoCommandEntry(operation, command.CommandName)
+                {
+                    Sensitive = true,
+                    PeerAddress = command.PeerAddress,
+                    PeerPort = command.PeerAddress is null ? null : command.PeerPort,
+                };
+                if (entry.PeerAddress is not null)
+                {
+                    operation.PeerAddress = entry.PeerAddress;
+                    operation.PeerPort = entry.PeerPort;
+                }
+
                 operation.Entries.Add(entry);
                 operation.RequestIds.Add(command.RequestId);
                 MongoCommandEvents.Track(command.RequestId, entry);
@@ -590,6 +620,56 @@ namespace StaffOps.OtelHelper.Tracing
         }
 
         private static void Unrecord(Activity activity) => activity.ActivityTraceFlags &= ~ActivityTraceFlags.Recorded;
+
+        private static Action<Activity, ActivityKind>? CreateKindSetter()
+        {
+            try
+            {
+                return typeof(Activity).GetProperty(nameof(Activity.Kind))?.SetMethod?.CreateDelegate<Action<Activity, ActivityKind>>();
+            }
+            catch (ArgumentException)
+            {
+                // A setter of another signature: none.
+                return null;
+            }
+        }
+
+        /// <summary>Makes <paramref name="activity"/> INTERNAL through <paramref name="setter"/>; whether it is INTERNAL now.</summary>
+        internal static bool MakeInternal(Activity activity, Action<Activity, ActivityKind>? setter)
+        {
+            if (activity.Kind != ActivityKind.Internal && setter is not null)
+            {
+                setter(activity, ActivityKind.Internal);
+            }
+
+            return activity.Kind == ActivityKind.Internal;
+        }
+
+        /// <summary>
+        /// The rewrite of the <c>transaction</c> pseudo span (owner ruling 2026-12-11, k8s01 run mt7a): no
+        /// <c>db.system.name</c> (no database edge), INTERNAL (the driver starts it CLIENT, and a CLIENT span
+        /// without a peer gives a service-graph edge to an <c>unknown</c> virtual node), status Ok mapped to
+        /// Unset as on operation spans. Without a kind setter (<paramref name="setter"/> null) the span is
+        /// not exported: its <see cref="ActivityTraceFlags.Recorded"/> flag is cleared when it ends, after
+        /// its children were sampled. Returns whether the span stays exported.
+        /// </summary>
+        internal static bool ApplyTransaction(Activity activity, Action<Activity, ActivityKind>? setter)
+        {
+            SetTag(activity, "db.system.name", null);
+            SetTag(activity, "db.system", null);
+            if (activity.Status == ActivityStatusCode.Ok)
+            {
+                activity.SetStatus(ActivityStatusCode.Unset);
+            }
+
+            if (MakeInternal(activity, setter))
+            {
+                return true;
+            }
+
+            Unrecord(activity);
+            return false;
+        }
 
         /// <summary>
         /// The stop step: a command under an operation is harvested into its entry (node, code,
@@ -977,8 +1057,7 @@ namespace StaffOps.OtelHelper.Tracing
 
             if (state.Kind == MongoSpanKind.Transaction)
             {
-                SetTag(activity, "db.system.name", null);
-                SetTag(activity, "db.system", null);
+                ApplyTransaction(activity, KindSetter);
                 return;
             }
 
@@ -1018,7 +1097,7 @@ namespace StaffOps.OtelHelper.Tracing
 
                 SetTag(activity, "error.type", final.ErrorType);
                 SetTag(activity, "db.response.status_code", final.StatusCode);
-                SetTag(activity, "exception.type", final.RecordType);
+                AddExceptionEvent(activity, state, final);
             }
             else
             {
@@ -1029,8 +1108,32 @@ namespace StaffOps.OtelHelper.Tracing
 
                 SetTag(activity, "error.type", null);
                 SetTag(activity, "db.response.status_code", null);
-                SetTag(activity, "exception.type", null);
             }
+        }
+
+        /// <summary>
+        /// The type of a failure as a type-only <c>exception</c> event, as Go, Python and Node.js write it
+        /// (MG5, ADR-014 item 1; review L3, run mt7a), never a span attribute; none without a type. Once.
+        /// </summary>
+        private static void AddExceptionEvent(Activity activity, MongoActivityState state, MongoFinal final)
+        {
+            if (string.IsNullOrEmpty(final.RecordType))
+            {
+                return;
+            }
+
+            lock (state.Gate)
+            {
+                if (state.ExceptionEventAdded)
+                {
+                    return;
+                }
+
+                state.ExceptionEventAdded = true;
+            }
+
+            var tags = new ActivityTagsCollection { [DbExceptionEvents.TypeKey] = final.RecordType };
+            activity.AddEvent(new ActivityEvent(DbExceptionEvents.EventName, final.End, tags));
         }
 
         /// <summary>The ADR-014 record of a failed operation or promoted span, once (null: none, or already taken).</summary>

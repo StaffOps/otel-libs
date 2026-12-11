@@ -41,6 +41,7 @@ ORDER = (("control", "reset"), ("step", "seed"), ("step", "find"), ("step", "cur
 IDLE_GETMORES = 3
 DOTNET_SENSITIVE_TYPE = "MongoDB.Driver.MongoCommandException"
 SELECTION_TYPE = "pymongo.errors.ServerSelectionTimeoutError"
+VIRTUAL = mongoprobe.VIRTUAL_MONGODB
 
 
 def _kv(key: str, value) -> dict:
@@ -88,9 +89,14 @@ class TraceBuilder:
         attrs: dict = {"db.system.name": "mongodb", "db.system": "mongodb", "db.operation.name": op,
                        "server.address": self.address}
         coll = None
+        if is_control or (self.lang, where) not in mongoprobe.PEERLESS:
+            # The topology member (MG-D2, corrected 2026-12-11), never the socket IP.
+            attrs["network.peer.address"] = mongoprobe.member_host(self.leg)
+            attrs["network.peer.port"] = int(mongoprobe.MEMBER_PORTS[self.leg][-1])
         if ns:
             attrs["db.namespace"] = ns
-            coll = self.coll if op in mongoprobe.COLLECTION_OPS else None
+            runcommand = not is_control and (self.lang, where) in mongoprobe.RUNCOMMAND_STEPS
+            coll = self.coll if op in mongoprobe.COLLECTION_OPS and not runcommand else None
             if coll:
                 attrs["db.collection.name"] = coll
         name = f"{op} {coll or ns}" if ns else f"{op} {self.address}"
@@ -112,7 +118,10 @@ class TraceBuilder:
             if where == "duplicate_bulk":
                 attrs["db.operation.batch.size"] = 3
             if where == "retry_find":
-                events.append((mongoprobe.ATTEMPT_EVENT, {"error.type": "6", "db.response.status_code": "6"}))
+                events.append((mongoprobe.ATTEMPT_EVENT, {
+                    "error.type": "6", "db.response.status_code": "6",
+                    "network.peer.address": mongoprobe.member_host(self.leg),
+                    "network.peer.port": int(mongoprobe.MEMBER_PORTS[self.leg][0])}))
                 duration = 250 * 10**6
         sid = self.nid()
         start = self.tick()
@@ -139,7 +148,8 @@ class TraceBuilder:
             parent = sid
             if self.lang == "dotnet" and name in ("transaction", "abort"):
                 parent = self.nid()
-                self.pseudo.append(_span(parent, sid, mongoprobe.PSEUDO_SPAN, 3, {}, self.tick(), self.tick()))
+                # INTERNAL, Unset (owner ruling 2026-12-11, run mt7a).
+                self.pseudo.append(_span(parent, sid, mongoprobe.PSEUDO_SPAN, 1, {}, self.tick(), self.tick()))
             for op in ops:
                 self.db_span(parent, name, op)
         self.app.insert(0, _span(root, "", mongoprobe.ROOT_SPAN, 1, {}, ROOT_START * 10**9, self.tick()))
@@ -201,25 +211,37 @@ def histogram_for(data: dict, variant: str) -> list[dict]:
     return out
 
 
-def edges_for(data: dict, variant: str, extra: dict | None = None) -> list[dict]:
-    counts: dict[str, int] = {}
+def _edge_series(variant: str, counts: dict[tuple[str, str], int]) -> list[dict]:
+    return [{"metric": {"client": mongoprobe.svc(variant), "server": srv, "connection_type": ct},
+             "values": [[ROOT_START + 30, str(n)], [ROOT_START + 60, str(n)]]} for (srv, ct), n in counts.items()]
+
+
+def edges_for(data: dict, variant: str, extra: dict | None = None, *, failed: bool = False,
+              other: dict | None = None) -> list[dict]:
+    """The connector's counters of a passing run: requests (or failed requests) per database node, plus
+    the language's other edges (Python: its selection failure on the ``mongodb`` virtual node).
+    ``extra`` replaces database nodes, ``other`` replaces (server, connection_type) edges."""
+    counts: dict[tuple[str, str], int] = {}
     for s in lay(data, variant).all_db():
         node = mongoprobe.node_of(s, mongoprobe.Connector())
-        if node:
-            counts[node] = counts.get(node, 0) + 1
-    counts.update(extra or {})
-    return [{"metric": {"client": mongoprobe.svc(variant), "server": node, "connection_type": "database"},
-             "values": [[ROOT_START + 30, str(n)], [ROOT_START + 60, str(n)]]} for node, n in counts.items()]
+        if node and (not failed or s.status == "error"):
+            counts[(node, "database")] = counts.get((node, "database"), 0) + 1
+    lang = mongoprobe.lang_of(variant)
+    counts.update((mongoprobe.OTHER_FAILED_EDGES if failed else mongoprobe.OTHER_EDGES).get(lang, {}))
+    counts.update({(node, "database"): n for node, n in (extra or {}).items()})
+    counts.update(other or {})
+    return _edge_series(variant, counts)
 
 
 class FakeBackends:
     """The reads mongoprobe makes, from canned answers; records every query."""
 
     def __init__(self, data: dict, variant: str = "go-rs1", *, records=None, hist=None, edges=None,
-                 exemplars=None, series=None, flags: str = "exemplar-storage", fail=None) -> None:
+                 failed=None, exemplars=None, series=None, flags: str = "exemplar-storage", fail=None) -> None:
         self.records = records if records is not None else records_for(data, variant)
         self.hist = hist if hist is not None else histogram_for(data, variant)
         self.edges = edges if edges is not None else edges_for(data, variant)
+        self.failed = failed if failed is not None else edges_for(data, variant, failed=True)
         self.exemplars = exemplars if exemplars is not None else []
         self.series = series if series is not None else []
         self.flags = flags
@@ -257,7 +279,11 @@ class FakeBackends:
     def prom_query_range(self, q: str, start: int, end: int, step: int) -> list[dict]:
         self._maybe_fail()
         self.queries.append(q)
-        return self.edges
+        if q.startswith(mongoprobe.FAILED_EDGE_METRIC + "{"):
+            return self.failed
+        if q.startswith("traces_service_graph_request_total{"):
+            return self.edges
+        raise AssertionError(f"unexpected range query {q}")
 
     def loki_lines(self, q: str, start: int, end: int, limit: int = 50) -> list[tuple[dict, str]]:
         self._maybe_fail()
@@ -347,6 +373,17 @@ class TraceCellTests(unittest.TestCase):
         self.assertEqual(layout.outside, [])
         self.assertEqual(mongoprobe._ops(layout.db["transaction"]), ["insert", "update", "commitTransaction"])
 
+    def test_dotnet_client_or_ok_pseudo_span_fails_per_call(self):
+        # The driver's own shape (CLIENT, Ok) is what the helper rewrites: an old image fails here.
+        for kind, status in ((3, 0), (1, 1)):
+            with self.subTest(kind=kind, status=status):
+                tb, data = built("dotnet-rs1")
+                tb.pseudo[0]["kind"] = kind
+                tb.pseudo[0]["status"]["code"] = status
+                obs = mongoprobe.check_per_call(lay(data, "dotnet-rs1"))
+                self.assertEqual(obs.state, verify.OBS_FAIL)
+                self.assertIn("1 transaction pseudo spans not INTERNAL and Unset", obs.detail)
+
     def test_command_span_in_a_step_fails_per_call(self):
         tb, data = built()
         extra = copy.deepcopy(find_db(data, tb.db_ids["find"][0]))
@@ -377,6 +414,69 @@ class TraceCellTests(unittest.TestCase):
         for needle in ("db.query.text present", "server.address='10.0.0.7'", "name 'find'",
                        "db.namespace='otelmongo_probe' (want 'admin')"):
             self.assertIn(needle, obs.detail)
+
+    def test_peer_is_the_topology_member_on_every_span(self):
+        # M1 of run mt7a: Node.js reported the socket IP (10.244.73.207) where the others report the member.
+        cases = (("node-rs3", "find", "network.peer.address", "10.244.73.207",
+                  "find find: network.peer.address='10.244.73.207' (want 'm.probe-mongo-rs3', an IP, not the "
+                  "topology member; MG-D2)"),
+                 ("go-rs1", "seed", "network.peer.address", "m.probe-mongo-rs1:27017",
+                  "seed delete: network.peer.address='m.probe-mongo-rs1:27017' (want 'm.probe-mongo-rs1', the "
+                  "topology member"),
+                 ("python-rs1", "cursor", "network.peer.address", None, "cursor find: network.peer.address=None"),
+                 ("dotnet-rs3", "find", "network.peer.port", 27020, "find find: network.peer.port='27020' (want one of"),
+                 ("go-rs1", "control reset", "network.peer.address", "::1",
+                  "control reset configureFailPoint: network.peer.address='::1' (want 'm.probe-mongo-rs1', an IP"))
+        for variant, where, key, value, needle in cases:
+            with self.subTest(variant=variant, where=where, value=value):
+                tb, data = built(variant)
+                set_attr(find_db(data, tb.db_ids[where][0]), key, value)
+                obs = mongoprobe.check_span(lay(data, variant))
+                self.assertEqual(obs.state, verify.OBS_FAIL)
+                self.assertIn(needle, obs.detail)
+        _, data = built("go-rs3")
+        self.assertIn("network.peer ['m.probe-mongo-rs3:27019']", mongoprobe.check_span(lay(data, "go-rs3")).detail)
+
+    def test_peerless_spans_are_pinned(self):
+        # Python's selection failure carries no peer; one that appears fails (the .NET sensitive command
+        # has its peer since review L2, 2026-12-11, and is checked like Go's below).
+        for variant, where in (("python-rs1", "selection"),):
+            with self.subTest(variant=variant):
+                tb, data = built(variant)
+                set_attr(find_db(data, tb.db_ids[where][0]), "network.peer.address", "m.probe-mongo-rs1")
+                obs = mongoprobe.check_span(lay(data, variant))
+                self.assertEqual(obs.state, verify.OBS_FAIL)
+                self.assertIn("['network.peer.address'] present (recorded without a peer", obs.detail)
+        for variant in ("go-rs1", "dotnet-rs1"):  # the Go and .NET sensitive commands are not exempt
+            with self.subTest(variant=variant):
+                tb, data = built(variant)
+                set_attr(find_db(data, tb.db_ids["sensitive"][0]), "network.peer.address", None)
+                self.assertIn("sensitive createUser: network.peer.address=None",
+                              mongoprobe.check_span(lay(data, variant)).detail)
+
+    def test_go_timeout_is_a_runcommand_without_a_collection(self):
+        tb, data = built("go-rs1")
+        timeout = find_db(data, tb.db_ids["timeout"][0])
+        self.assertEqual(timeout["name"], "find otelmongo_probe")
+        self.assertEqual(mongoprobe.check_span(lay(data)).state, verify.OBS_PASS)
+        set_attr(timeout, "db.collection.name", "items_go")
+        timeout["name"] = "find items_go"
+        obs = mongoprobe.check_span(lay(data))
+        self.assertIn("timeout find: db.collection.name='items_go' (want None)", obs.detail)
+        tb, data = built("node-rs1")  # elsewhere the timeout find names its collection
+        self.assertEqual(find_db(data, tb.db_ids["timeout"][0])["name"], "find items_node")
+
+    def test_attempt_event_peer_is_the_member(self):
+        for value, needle in (("10.244.73.207", "an IP, not the topology member"), (None, "network.peer.address=None")):
+            with self.subTest(value=value):
+                tb, data = built("node-rs1")
+                retry = find_db(data, tb.db_ids["retry_find"][0])
+                event = next(e for e in retry["events"] if e["name"] == mongoprobe.ATTEMPT_EVENT)
+                set_attr(event, "network.peer.address", value)
+                obs = mongoprobe.check_attempt(lay(data, "node-rs1"))
+                self.assertEqual(obs.state, verify.OBS_FAIL)
+                self.assertIn(f"retry_find attempt event: network.peer.address={value!r}", obs.detail)
+                self.assertIn(needle, obs.detail)
 
     def test_wrong_scope_fails(self):
         _, data = built("dotnet-rs1")
@@ -418,12 +518,18 @@ class TraceCellTests(unittest.TestCase):
                        "cancelled_find: 1 ERROR spans"):
             self.assertIn(needle, obs.detail)
 
-    def test_go_timeout_may_be_client_side_and_sensitive_needs_a_code(self):
+    def test_every_timeout_needs_50_and_sensitive_needs_a_code(self):
+        # M2 of run mt7a: the Go probe sends maxTimeMS itself; a client-side type is no longer accepted.
+        for etype in ("context.deadlineExceededError", "go.mongodb.org/mongo-driver/v2/mongo.CommandError"):
+            with self.subTest(etype=etype):
+                tb, data = built("go-rs1")
+                timeout = find_db(data, tb.db_ids["timeout"][0])
+                set_attr(timeout, "error.type", etype)
+                set_attr(timeout, "db.response.status_code", None)
+                obs = mongoprobe.check_failure(lay(data))
+                self.assertEqual(obs.state, verify.OBS_FAIL)
+                self.assertIn(f"timeout: error.type={etype!r} (want '50')", obs.detail)
         tb, data = built("go-rs1")
-        timeout = find_db(data, tb.db_ids["timeout"][0])
-        set_attr(timeout, "error.type", "context.deadlineExceededError")
-        set_attr(timeout, "db.response.status_code", None)
-        self.assertEqual(mongoprobe.check_failure(lay(data)).state, verify.OBS_PASS)
         set_attr(find_db(data, tb.db_ids["sensitive"][0]), "db.response.status_code", None)
         self.assertIn("sensitive: db.response.status_code=None", mongoprobe.check_failure(lay(data)).detail)
         tb, data = built("node-rs1")
@@ -519,17 +625,74 @@ class MetricTests(unittest.TestCase):
         obs = mongoprobe.check_edge(FakeBackends(data, edges=edges), self.WIN, lay(data), mongoprobe.Connector(),
                                     QuietReport())
         self.assertEqual(obs.state, verify.OBS_FAIL)
-        self.assertIn("node admin: +99 requests", obs.detail)
-        self.assertIn("unexpected database nodes", obs.detail)
+        self.assertIn("requests node admin: +99 (want +7)", obs.detail)
+        self.assertIn("requests unexpected database node mongodb: +1 (want +0)", obs.detail)
 
-    def test_python_selection_node_is_recorded_not_judged(self):
+    def test_python_selection_is_exactly_one_failed_request_to_the_mongodb_virtual_node(self):
+        # L4 of run mt7a: asserted, not recorded; every other language has no such edge.
         _, data = built("python-rs1")
-        edges = edges_for(data, "python-rs1", extra={"mongodb": 1})
         rep = QuietReport()
-        obs = mongoprobe.check_edge(FakeBackends(data, "python-rs1", edges=edges), self.WIN, lay(data, "python-rs1"),
+        obs = mongoprobe.check_edge(FakeBackends(data, "python-rs1"), self.WIN, lay(data, "python-rs1"),
                                     mongoprobe.Connector(), rep)
         self.assertEqual(obs.state, verify.OBS_PASS, obs.detail)
-        self.assertIn("('mongodb', 1.0)", rep.out.getvalue())
+        self.assertIn("mongodb[virtual_node]=+1/1 failed", obs.detail)
+        self.assertIn("shared virtual node 'mongodb'", rep.out.getvalue())
+        for edges, failed, needle in (
+                ({VIRTUAL: 0}, None, "requests edge mongodb[virtual_node] that is not a database edge: +0 (want +1)"),
+                ({VIRTUAL: 2}, {VIRTUAL: 2}, "requests edge mongodb[virtual_node] that is not a database edge: +2"),
+                (None, {VIRTUAL: 0}, "failed edge mongodb[virtual_node] that is not a database edge: +0 (want +1)")):
+            with self.subTest(edges=edges, failed=failed):
+                b = FakeBackends(data, "python-rs1",
+                                 edges=edges_for(data, "python-rs1", other=edges) if edges else None,
+                                 failed=edges_for(data, "python-rs1", failed=True, other=failed) if failed else None)
+                obs = mongoprobe.check_edge(b, self.WIN, lay(data, "python-rs1"), mongoprobe.Connector(), QuietReport())
+                self.assertEqual(obs.state, verify.OBS_FAIL)
+                self.assertIn(needle, obs.detail)
+
+    def test_other_edges_are_zero_for_go_node_and_dotnet(self):
+        # M3 / H1 of run mt7a: a .NET `unknown` virtual node (the transaction span) or any other edge fails.
+        for variant in ("go-rs3", "node-rs1", "dotnet-rs1", "dotnet-rs3"):
+            with self.subTest(variant=variant):
+                _, data = built(variant)
+                self.assertEqual(mongoprobe.check_edge(FakeBackends(data, variant), self.WIN, lay(data, variant),
+                                                       mongoprobe.Connector(), QuietReport()).state, verify.OBS_PASS)
+                b = FakeBackends(data, variant, edges=edges_for(data, variant, other={("unknown", "virtual_node"): 2}))
+                obs = mongoprobe.check_edge(b, self.WIN, lay(data, variant), mongoprobe.Connector(), QuietReport())
+                self.assertEqual(obs.state, verify.OBS_FAIL)
+                self.assertIn("requests edge unknown[virtual_node] that is not a database edge: +2 (want +0)",
+                              obs.detail)
+
+    def test_failed_edges_are_one_per_error_span_five_per_variant(self):
+        _, data = built("go-rs1")
+        self.assertIn("failed otelmongo_probe=+5",
+                      mongoprobe.check_edge(FakeBackends(data), self.WIN, lay(data), mongoprobe.Connector(),
+                                            QuietReport()).detail)
+        for extra, needle in (({"otelmongo_probe": 4}, "failed node otelmongo_probe: +4 (want +5)"),
+                              ({"admin": 1}, "failed unexpected database node admin: +1 (want +0)")):
+            with self.subTest(extra=extra):
+                b = FakeBackends(data, failed=edges_for(data, "go-rs1", extra, failed=True))
+                obs = mongoprobe.check_edge(b, self.WIN, lay(data), mongoprobe.Connector(), QuietReport())
+                self.assertEqual(obs.state, verify.OBS_FAIL)
+                self.assertIn(needle, obs.detail)
+        # A failing step that is not ERROR: the database nodes lose one failed request.
+        tb, data = built("go-rs1")
+        find_db(data, tb.db_ids["duplicate_insert"][0])["status"]["code"] = 0
+        obs = mongoprobe.check_edge(FakeBackends(data), self.WIN, lay(data), mongoprobe.Connector(), QuietReport())
+        self.assertIn("4 ERROR spans on database nodes (want 5", obs.detail)
+
+    def test_a_span_without_a_node_fails_outside_python(self):
+        tb, data = built("node-rs1")
+        set_attr(find_db(data, tb.db_ids["find"][0]), "db.namespace", None)
+        obs = mongoprobe.check_edge(FakeBackends(data, "node-rs1"), self.WIN, lay(data, "node-rs1"),
+                                    mongoprobe.Connector(), QuietReport())
+        self.assertEqual(obs.state, verify.OBS_FAIL)
+        self.assertIn("1 CLIENT span(s) without db.name/db.namespace ['find items_node']", obs.detail)
+
+    def test_edge_query_error(self):
+        _, data = built()
+        obs = mongoprobe.check_edge(FakeBackends(data, fail=verify.QueryError), self.WIN, lay(data),
+                                    mongoprobe.Connector(), QuietReport())
+        self.assertEqual(obs.state, verify.OBS_ERROR)
 
     def test_exemplar_must_name_an_operation_span(self):
         tb, data = built()

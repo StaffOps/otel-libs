@@ -527,7 +527,29 @@ service) are in task MT9d (r4 cited "MT9", split into MT9a–MT9f on
   M8): a .NET call with no command and more than one registered client, and
   a .NET client not configured through the extension (MG-D7 item 4), each
   with one diagnostics line; and any language shipping under the Q2
-  fallback (selected node instead). Sources per language:
+  fallback (selected node instead).
+  *Corrected 2026-12-11 (MT7, k8s01 run mt7a, owner ruling):* the value is
+  the **topology address** of the server the driver selected for the last
+  attempt: the host and port of its server description (the replica-set
+  member or seed name), for example `m.probe-mongo-rs3` / `27018`, **never
+  the socket's remote IP**. The attempt events carry the same form. Go,
+  Python and .NET already did so. Node.js read `Connection.address`, which
+  is the socket's `remoteAddress:remotePort` (mongodb 7.x
+  `lib/cmap/connection.js` `streamIdentifier`), while its own fallback read
+  the host, so one service could mix both forms. It now reads the driver
+  operation's `server.description.address`, which `executeOperation` sets
+  before each attempt (7.0.0 `lib/operations/execute_operation.js:208`,
+  7.10.0 `:214`); an attempt without one gives no `network.peer.*`. This
+  departs on purpose from the registry wording "IP address or UNIX domain
+  socket name" (SC45/registry/attributes/network.md:32): the member name is
+  MongoDB's own member identity and the value the four languages and a
+  backend query (`network.peer.address="<member>"`) share. The parity cases
+  `mongo.find_network_peer` and `mongo.retry_attempt_event` assert one host
+  (no brackets, port, list or path) and a port in 1–65535; the CI replica
+  set's member is `127.0.0.1`, so there the topology and socket forms
+  coincide, and the k8s01 MongoDB check (`testing/k8s/mongoprobe.py`)
+  asserts the member host on every operation span and attempt event.
+  Sources per language:
   - **Go**: `otelmongo.Connect(ctx, uri, opts...)` (MG-D3); an empty or
     unparsable URI fails fast (contract R8).
   - **Python**: the client the wrapped method runs on (seed list, SRV
@@ -879,7 +901,9 @@ link: rejected where a link is possible (a link is navigable in Tempo).
   (attempt events) and, for a cursor command only, the reply's cursor id (`CursorResponse.id`, which the
   cursor reads too; a plain reply's `cursor.id`). Handshake, authentication and cleanup commands are
   filtered by name. `CryptoConnection.prototype.command` calls `super.command`, so an encrypted command is
-  seen once. `network.peer.*` falls back to `operation.server`. The parity cases
+  seen once. `network.peer.*` falls back to `operation.server`. (*Corrected 2026-12-11, MG-D2:* `this.address`
+  is the socket IP; `network.peer.*` now comes from the attempt's `operation.server.description.address`
+  for the command and the fallback alike.) The parity cases
   `mongo.find_network_peer` and `mongo.retry_attempt_event` are `pass`.
   *Owner ruling 2026-12-10 (review of a7ff9e2, HIGH H1):* **never turn command monitoring on** for
   application clients. With `monitorCommands` on, mongodb 7.x deserializes every reply a second time to
@@ -1055,7 +1079,28 @@ defaults: rejected (raw text on opt-in). Redacted text by default: rejected.
      only zeros** (a client-side error returns `[0]`,
      GOD/mongo/errors.go:90-105,441-443) → D15 default, no
      `db.response.status_code`. Tested with a non-retried `closeConnection`
-     failpoint and a context deadline. `BulkWriteException` and
+     failpoint and a context deadline.
+     *Corrected 2026-12-11 (MT7, k8s01 run mt7a, finding M2):* the D15 default
+     is taken of the **cause**, not of the driver's generic wrapper, as
+     SC45/db/mongodb.md note [5] asks ("if the original exception is wrapped
+     into a generic one, the original exception SHOULD be preferred"). The
+     driver wraps every client-side failure in a code-less `mongo.CommandError`
+     around its internal `driver.Error` (`mongo.wrapErrors`), so the run's Go
+     timeout reported `go.mongodb.org/mongo-driver/v2/mongo.CommandError`,
+     the same type as a server error. Rule (`failureCause`): a chain holding
+     `context.DeadlineExceeded` (the driver's `transformNetworkError` wraps it
+     when a read or write hits the caller's deadline) reports
+     `context.deadlineExceededError`; otherwise the code-less
+     `mongo.LabeledError` links that wrap another error are skipped down to
+     the first other error (a closed connection:
+     `go.mongodb.org/mongo-driver/v2/x/mongo/driver/topology.ConnectionError`);
+     a chain of labeled errors only keeps the outer type. Still no
+     `x/mongo/driver` import. The span's `exception` event and the record get
+     the same type. Python and Node.js need no change: pymongo and the Node.js
+     driver raise their specific client-side classes (`NetworkTimeout`,
+     `AutoReconnect`, `ServerSelectionTimeoutError`; `MongoNetworkError`,
+     `MongoNetworkTimeoutError`, `MongoOperationTimeoutError`) without a generic
+     wrapper, and Node.js already unwraps `MongoBulkWriteError`. `BulkWriteException` and
      `ClientBulkWriteException` are read **before** `ErrorCodes`, by field:
      the lowest `Index` / map key of `WriteErrors`, then
      `WriteConcernError(s)`, then the client bulk's top-level `WriteError`. The error is a Go `error`, so
@@ -1692,6 +1737,8 @@ OpenTelemetry package, `AGENTS.md` principle 1).
 >    MT9a addendum) are `pass` for .NET; the remaining .NET statuses of the kind are the recorded
 >    differences `skip:dotnet-mongo-native-span-scope`, `skip:dotnet-mongo-no-getmore-link` (two cases),
 >    `skip:dotnet-mongo-no-insert-batch-size` and `skip:dotnet-mongo-no-sensitive-code`.
+
+> *Corrected 2026-12-11 (MT9e, k8s01 run mt7a, owner ruling):* (1) **Transaction pseudo span.** Item 3's "it stays a CLIENT span with no peer: the connector counts it as an expired / unpaired edge" was wrong: the gateway's `servicegraph` connector turned each .NET `transaction` span into a `virtual_node` edge to `unknown` (`traces_service_graph_request_total{connection_type="virtual_node",server="unknown"}` = 2 per variant; CLIENT, status Ok). The helper now makes it **INTERNAL** and maps its Ok status to **Unset**, and still removes `db.system.name`; it keeps parenting the operations inside the transaction and adds no node and no edge. `Activity.Kind` has no public setter at any step (`{ get; private set; }`, assigned once in `Activity.Create`, dotnet/runtime release/10.0 `Activity.cs` 170 and 1182; `ActivityCreationOptions<T>.Kind` is get-only), so the helper uses the non-public setter, as the OpenTelemetry .NET instrumentations do (`ActivityInstrumentationHelper.SetKindProperty`). Fallback when the runtime has no such setter: the span is not exported (`Recorded` cleared when it ends, after its children were sampled) and one diagnostics warning says so. MT7's `per_call` cell fails a .NET pseudo span that is not INTERNAL and Unset. (2) **Sensitive commands** (item 2): the failed span now carries `network.peer.address` / `network.peer.port` from the started event's connection endpoint (`CommandStartedEvent.ConnectionId.ServerId.EndPoint`), so MT7 no longer exempts it. (3) **Exception type** (item 2): `exception.type` is no longer kept as a span attribute; a failed operation or promoted span carries one `exception` event with only `exception.type`, as in Go, Python and Node.js (MG5, ADR-014 item 1). No event when the type is unknown.
 
 ## MG-D8 — Parity and validation
 

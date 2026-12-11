@@ -2,7 +2,8 @@
   "_comment": [
     "Expected cells of `verify.py mongo` (specs/mongodb-instrumentation MT7 and MT9e, design MG-D8; mongoprobe.py): one entry per probe variant <lang>-<leg> x cell, in the DE-D11 format of testing/k8s/demo/expected.json.",
     "Values: pass | xfail:<task> (an open task in an active tasks.md) | n/a:<reason>; xfail and n/a are strict (XPASS and UNEXPECTED fail the run). An xfail cell needs 'reason' (problem substrings).",
-    "Predictions of 2026-12-11, before the first k8s01 run: every cell passes except the Node.js exemplar (no SDK exemplars). The accepted per-language differences of the MG-D8 table are inside the checks (.NET scope MongoDB.Driver and sensitive command without a code, Go timeout 50 or a client-side type, Python's selection failure without a namespace). The MT7 run replaces each prediction with the measured cell, gaps only by owner ruling.",
+    "Predictions of 2026-12-11, before the first k8s01 run: every cell passes except the Node.js exemplar (no SDK exemplars). The accepted per-language differences of the MG-D8 table are inside the checks (.NET scope MongoDB.Driver and sensitive command without a code, Python's selection failure without a namespace). The MT7 run replaces each prediction with the measured cell, gaps only by owner ruling.",
+    "Corrected 2026-12-11 (MT7, k8s01 run mt7a, findings M1-M3): the Go timeout step sends maxTimeMS 300 itself and must answer 50 in both keys, as the other languages; network.peer.address / network.peer.port are the topology member (host and port), never an IP; the edge cell also asserts the edges that are not database edges (none, Python one failed `mongodb` virtual node) and the failed-edge counter.",
     "requires_series: the n/a cell is NA only while the histogram series of the run exist."
   ],
   "cells": [

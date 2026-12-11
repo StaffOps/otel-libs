@@ -43,7 +43,10 @@ const { MongoClient } = require('mongodb'); // after setup(); connect clients af
   `insertMany`), `server.address` = the client's **configured** address (the
   seed list, sorted, at most five, or `mongodb+srv://<host>`; `server.port`
   only for one endpoint on another port than 27017) and `network.peer.*` = the
-  server of the last attempt. A client `bulkWrite` is `bulkWrite admin`
+  server of the last attempt as the driver's topology names it (the host and
+  port of its server description, for example the replica-set member
+  `m1.example.com` / `27018`), never the socket's IP; the attempt events carry
+  the same form. A client `bulkWrite` is `bulkWrite admin`
   (namespace `admin`, no collection). Span name:
   `{operation} {collection}`, else `{operation} {namespace}`.
 - **No query text**: neither `db.query.text` nor `db.statement`, no option for

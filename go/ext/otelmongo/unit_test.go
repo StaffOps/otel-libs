@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -20,6 +21,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/topology"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -259,8 +262,58 @@ func TestErrorTypeFallbacks(t *testing.T) {
 		t.Error("recordMessage")
 	}
 	plain := errors.New("plain")
-	if recordError(plain, false) != plain {
-		t.Error("recordError must return a non-sensitive error as is")
+	rec := recordError(plain, false)
+	if !errors.Is(rec, plain) || rec.Error() != "plain" || recordMessage(rec) != "plain" {
+		t.Errorf("recordError must keep a non-sensitive error's chain and text: %v", rec)
+	}
+	if typed, ok := rec.(interface{ ErrorType() string }); !ok || typed.ErrorType() != errorType(plain) {
+		t.Error("recordError must give the record and the exception event the span's error.type")
+	}
+}
+
+// TestFailureCause: semconv v1.45 db/mongodb.md note [5] (design MG-D5,
+// corrected 2026-12-11): a client-side failure, which the driver wraps in a
+// code-less mongo.CommandError around driver.Error, reports its cause. The
+// test builds the driver's own error values (x/mongo/driver and its topology
+// package, test-only imports); the package itself does not import them.
+func TestFailureCause(t *testing.T) {
+	prev := exclog.TypeOf
+	t.Cleanup(func() { exclog.TypeOf = prev })
+	exclog.TypeOf = nil // %T: the test does not depend on the core's D15 rule
+	// What the driver returns when the caller's deadline ends a read
+	// (topology transformNetworkError, connection.ReadWireMessage, mongo.wrapErrors).
+	deadline := mongo.CommandError{Wrapped: driver.Error{Message: "incomplete read", Wrapped: topology.ConnectionError{
+		ConnectionID: "c1",
+		Wrapped:      fmt.Errorf("%w: client timed out waiting for server response: read tcp: i/o timeout", context.DeadlineExceeded),
+	}}}
+	closed := mongo.CommandError{Wrapped: driver.Error{Message: "closed", Wrapped: topology.ConnectionError{ConnectionID: "c1", Wrapped: io.EOF}}}
+	for _, tt := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"client deadline", deadline, "context.deadlineExceededError"},
+		{"deadline in server selection", topology.ServerSelectionError{Wrapped: context.DeadlineExceeded}, "context.deadlineExceededError"},
+		{"closed connection", closed, "topology.ConnectionError"},
+		{"server code", mongo.CommandError{Code: 2, Wrapped: driver.Error{Code: 2}}, "mongo.CommandError"},
+		{"code-less server error", mongo.CommandError{Wrapped: driver.Error{Message: "x"}}, "mongo.CommandError"},
+		{"code-less, nothing wrapped", mongo.CommandError{}, "mongo.CommandError"},
+		{"plain", errors.New("plain"), "*errors.errorString"},
+		{"caller's own wrapper", fmt.Errorf("op: %w", closed), "*fmt.wrapError"},
+	} {
+		if got := errorType(tt.err); got != tt.want {
+			t.Errorf("%s: errorType = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	attrs := failureAttributes(deadline)
+	if len(attrs) != 1 || attrs[0].Key != keyErrorType || attrs[0].Value.AsString() != "context.deadlineExceededError" {
+		t.Errorf("failureAttributes(deadline) = %v, want error.type only, the cause", attrs)
+	}
+	for _, sensitive := range []bool{false, true} {
+		typed, ok := recordError(deadline, sensitive).(interface{ ErrorType() string })
+		if !ok || typed.ErrorType() != "context.deadlineExceededError" {
+			t.Errorf("recordError(deadline, %v): the record and event type must be the cause", sensitive)
+		}
 	}
 }
 

@@ -15,18 +15,24 @@ on database ``admin`` through the same instrumented client (``STEPS``, ``CONTROL
               ``otelmongo_probe``), ``db.collection.name`` on collection commands only, the name
               ``{operation} {collection}`` else ``{operation} {namespace}``, the configured
               ``server.address`` (rs1: ``m.probe-mongo-rs1``, no ``server.port``), no query text,
-              and the cursor id on the cursor step's spans
+              the cursor id on the cursor step's spans, and ``network.peer.address`` /
+              ``network.peer.port`` = the topology member ``m.probe-mongo-<leg>`` and one of its
+              ports, never an IP (MG-D2, corrected 2026-12-11); none on Python's selection span
+              (``PEERLESS``; the .NET sensitive command has its peer since review L2). The Go
+              timeout step is a runCommand:
+              ``find otelmongo_probe``, no collection
   per_call    one CLIENT span per API call: each step's ``db.operation.name`` list in start order
               (``STEPS``; the change stream: one ``aggregate`` then its ``getMore`` spans, counted
               and reported), one ``configureFailPoint`` per control span, nothing outside them;
-              .NET transaction pseudo spans (no ``db.system.name``) are counted, not DB spans
+              .NET transaction pseudo spans (scope ``MongoDB.Driver``, INTERNAL, Unset, no
+              ``db.system.name``) are counted, not DB spans
   attempt     exactly one ``otelhelper.db.attempt_failed`` event, on the retried find (code 6 in
-              ``error.type`` and ``db.response.status_code``, no message), none elsewhere; the
-              retried span lasts at least the failpoint's 200 ms
+              ``error.type`` and ``db.response.status_code``, no message, the member as peer),
+              none elsewhere; the retried span lasts at least the failpoint's 200 ms
   failure     ERROR with an empty description on exactly the failing calls (failpoint 2, duplicate
               key 11000 on the insert and the bulk, ``maxTimeMS`` 50, sensitive 2; Python's
               server-selection failure: a type), the code in both keys (.NET sensitive command: a
-              type, no code; Go timeout: 50 or a client-side type), the failed bulk's
+              type, no code; every language's timeout: 50), the failed bulk's
               ``db.operation.batch.size`` 3, at most one type-only ``exception`` event; Unset for
               the retried find, the cancelled find and the abort
   record      Loki, ``{service_name=...} | db_system_name != ""``: exactly one ERROR record at each
@@ -42,13 +48,15 @@ on database ``admin`` through the same instrumented client (``STEPS``, ``CONTROL
   edge        the gateway connector's ``traces_service_graph_request_total{client=<service>,
               connection_type="database"}`` rises by exactly the number of CLIENT spans per node:
               the node is the first attribute of the connector's ``database_name_attributes`` that
-              a span carries (``otelmongo_probe``; ``admin`` for the admin calls); a Python
-              selection span without a namespace is recorded, not judged
+              a span carries (``otelmongo_probe``; ``admin`` for the admin calls); the failed
+              counter (``..._request_failed_total``) by one per ERROR span per node (five per
+              variant); edges that are not database edges: none, except Python's selection span
+              (no namespace), one failed request to the connector's ``mongodb`` virtual node
 
 INFO lines state what MT7 records rather than judges: the connector's ``database_name_attributes``
 (read from the ``otel-gateway`` OpenTelemetryCollector the cluster runs), the ``getMore`` count of
-the idle change stream, the .NET transaction pseudo spans next to the gateway's expired-edge
-increase, the node (if any) of Python's server-selection span, and the database nodes of both legs.
+the idle change stream, the .NET transaction pseudo spans (INTERNAL: no service-graph edge), the
+node (if any) of Python's server-selection span, and the database nodes of both legs.
 
 The histogram, exemplar and edge cells use a window from 60 s before the probe's root span to
 ``FLUSH_AND_SCRAPE`` (150 s) after its end; when ``now`` is not that far yet they are BLOCKED.
@@ -59,6 +67,7 @@ one attempt per read (as ``verify.py mysql``).
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import math
 import re
 import sys
@@ -121,6 +130,21 @@ HELPER_SCOPE = "StaffOps.OtelHelper.Mongo"
 SPAN_SCOPE = {"go": HELPER_SCOPE, "python": HELPER_SCOPE, "node": HELPER_SCOPE, "dotnet": "MongoDB.Driver"}
 PSEUDO_SPAN = "transaction"
 RS1_ADDRESS = "m.probe-mongo-rs1"
+# network.peer.* = the topology member of the attempt's server, never an IP (MG-D2, corrected
+# 2026-12-11, owner ruling after run mt7a): host m.probe-mongo-<leg>, one port per member (probe.sh).
+MEMBER_PORTS = {"rs1": ("27017",), "rs3": ("27017", "27018", "27019")}
+# (lang, step) whose operation span has no network.peer.*, pinned both ways: Python's selection
+# failure (no command was sent, MG-D2); the .NET sensitive command (mt7a review L2, not decided).
+PEERLESS = frozenset({("python", "selection")})
+# (lang, step) run as a runCommand: a Go runCommand names no collection ("find otelmongo_probe").
+# The Go timeout step sends maxTimeMS itself (driver v2 has no MaxTime option on Find; M2 of mt7a).
+RUNCOMMAND_STEPS = frozenset({("go", "timeout")})
+# Edges that are not database edges, (server, connection_type) -> requests, and the failed ones: none,
+# except Python's server-selection failure on the connector's shared `mongodb` virtual node (mt7a L4).
+VIRTUAL_MONGODB = ("mongodb", "virtual_node")
+OTHER_EDGES = {"python": {VIRTUAL_MONGODB: 1}}
+OTHER_FAILED_EDGES = {"python": {VIRTUAL_MONGODB: 1}}
+FAILED_EDGE_METRIC = "traces_service_graph_request_failed_total"
 QUERY_TEXT_KEYS = ("db.query.text", "db.statement", "db.query.summary")
 CURSOR_KEY = "db.mongodb.cursor_id"
 METRIC = "db_client_operation_duration_seconds"
@@ -179,6 +203,31 @@ def _result(detail: str, problems: list[str]) -> Obs:
 
 def _numeric(value: str | None) -> bool:
     return bool(value) and bool(re.fullmatch(r"-?[0-9]+", value or ""))
+
+
+def member_host(leg: str) -> str:
+    return f"m.probe-mongo-{leg}"
+
+
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
+def peer_problems(where: str, attrs: dict[str, str], leg: str) -> list[str]:
+    """network.peer.address / network.peer.port of a span or attempt event: the leg's topology member."""
+    out = []
+    address, port = attrs.get("network.peer.address"), attrs.get("network.peer.port")
+    want = member_host(leg)
+    if address != want:
+        why = "an IP, not the topology member" if address and _is_ip(address) else "the topology member"
+        out.append(f"{where}: network.peer.address={address!r} (want {want!r}, {why}; MG-D2)")
+    if port not in MEMBER_PORTS[leg]:
+        out.append(f"{where}: network.peer.port={port!r} (want one of {list(MEMBER_PORTS[leg])})")
+    return out
 
 
 # ── the probe trace ──
@@ -262,7 +311,7 @@ def layout(variant: str, spans: list[Span], times: dict[str, tuple[int, int]] | 
                            out.problems)
     by_id = {s.span_id: s for s in spans}
     for s in sorted(mine, key=lambda x: x.start_ns):
-        if s.kind == "client" and s.name == PSEUDO_SPAN and not s.is_db_client():
+        if s.name == PSEUDO_SPAN and s.scope == SPAN_SCOPE["dotnet"] and not s.is_db_client():
             out.pseudo.append(s)
             continue
         if not s.is_db_client():
@@ -319,12 +368,19 @@ def check_span(lay: Layout) -> Obs:
                 problems.append(f"{where} {op}: server.port={s.attrs['server.port']!r} (default port: absent)")
         elif "probe-mongo-rs3" not in address:
             problems.append(f"{where} {op}: server.address={address!r} (want the configured rs3 seed list)")
+        if (lang, step) in PEERLESS and not where.startswith("control "):
+            present = sorted(k for k in ("network.peer.address", "network.peer.port") if k in s.attrs)
+            if present:
+                problems.append(f"{where} {op}: {present} present (recorded without a peer; update PEERLESS)")
+        else:
+            problems.extend(peer_problems(f"{where} {op}", s.attrs, leg))
         ns = expected_namespace(step, op)
         if ns is None:
             continue  # the selection failure: no command, no namespace (recorded by the edge cell)
         if s.attrs.get("db.namespace") != ns:
             problems.append(f"{where} {op}: db.namespace={s.attrs.get('db.namespace')!r} (want {ns!r})")
-        want_coll = coll if op in COLLECTION_OPS else None
+        runcommand = (lang, step) in RUNCOMMAND_STEPS and not where.startswith("control ")
+        want_coll = coll if op in COLLECTION_OPS and not runcommand else None
         if s.attrs.get("db.collection.name") != want_coll:
             problems.append(f"{where} {op}: db.collection.name={s.attrs.get('db.collection.name')!r} "
                             f"(want {want_coll!r})")
@@ -335,8 +391,10 @@ def check_span(lay: Layout) -> Obs:
     ids = {s.attrs.get(CURSOR_KEY) for s in cursor}
     if cursor and (None in ids or len(ids) != 1):
         problems.append(f"cursor: {CURSOR_KEY} {sorted(str(i) for i in ids)} (want one id on find and getMore)")
+    peers = sorted({f"{s.attrs.get('network.peer.address')}:{s.attrs.get('network.peer.port')}"
+                    for _, s in pairs if "network.peer.address" in s.attrs})
     return _result(f"{len(pairs)} MongoDB CLIENT spans; scope {sorted({s.scope for _, s in pairs})}; "
-                   f"server.address {sorted(addresses)}", problems)
+                   f"server.address {sorted(addresses)}; network.peer {peers}", problems)
 
 
 def check_per_call(lay: Layout) -> Obs:
@@ -361,6 +419,11 @@ def check_per_call(lay: Layout) -> Obs:
                         f"{sorted({s.name for s in lay.outside})}")
     if lay.pseudo and lang_of(lay.variant) != "dotnet":
         problems.append(f"{len(lay.pseudo)} transaction pseudo spans (only .NET has them)")
+    # Owner ruling 2026-12-11 (run mt7a): the helper re-kinds the driver's CLIENT span to INTERNAL, Ok -> Unset.
+    stale = [s for s in lay.pseudo if s.kind != "internal" or s.status != "unset"]
+    if stale:
+        problems.append(f"{len(stale)} transaction pseudo spans not INTERNAL and Unset: "
+                        f"{sorted({(s.kind, s.status) for s in stale})}")
     return _result(f"CLIENT spans per step {' '.join(shown)}; controls {sum(len(v) for v in lay.cdb.values())}; "
                    f"idle getMore {lay.getmores_idle()}; outside {len(lay.outside)}; "
                    f"transaction pseudo spans {len(lay.pseudo)}", problems)
@@ -390,6 +453,7 @@ def check_attempt(lay: Layout) -> Obs:
                 problems.append(f"retry_find attempt event: {key}={attrs.get(key)!r} (want {RETRY_CODE!r})")
         if "exception.message" in attrs:
             problems.append("retry_find attempt event carries a message")
+        problems.extend(peer_problems("retry_find attempt event", attrs, leg_of(lay.variant)))
         span = retried[0]
         if span.status == "error" or "error.type" in span.attrs:
             problems.append("retry_find: the recovered call is a failure")
@@ -409,11 +473,6 @@ def _check_failure_span(lang: str, step: str, code: str | None, s: Span, problem
         if not etype or _numeric(etype) or status_code is not None:
             problems.append(f"{step}: error.type={etype!r}, db.response.status_code={status_code!r} "
                             "(want a type, no code)")
-    elif lang == "go" and step == "timeout" and not _numeric(etype):
-        # The driver sends the deadline as maxTimeMS; the client-side deadline may answer first (MG-D8).
-        if not etype or status_code is not None:
-            problems.append(f"{step}: error.type={etype!r}, db.response.status_code={status_code!r} "
-                            "(want 50 in both, or a client-side type without a code)")
     else:
         for key, value in (("error.type", etype), ("db.response.status_code", status_code)):
             if value != code:
@@ -717,8 +776,9 @@ def node_of(span: Span, conn: Connector) -> str | None:
     return None
 
 
-def edge_increases(b, win: Window, variant: str) -> dict[tuple[str, str], float]:
-    q = f"traces_service_graph_request_total{{client={verify._quote(svc(variant))}}}"
+def edge_increases(b, win: Window, variant: str, metric: str = "traces_service_graph_request_total"
+                   ) -> dict[tuple[str, str], float]:
+    q = f"{metric}{{client={verify._quote(svc(variant))}}}"
     matrix = b.prom_query_range(q, win.start, win.end, verify.STEP)
     edges: dict[tuple[str, str], float] = {}
     for series in matrix:
@@ -728,43 +788,76 @@ def edge_increases(b, win: Window, variant: str) -> dict[tuple[str, str], float]
     return edges
 
 
+def _edge_problems(what: str, want: dict[str, int], got: dict[str, float], others_want: dict,
+                   others_got: dict[tuple[str, str], float]) -> list[str]:
+    """Database nodes exactly as ``want`` (one per CLIENT span), the other edges exactly as ``others_want``."""
+    out = []
+    for node in sorted(set(want) | set(got)):
+        if not math.isclose(got.get(node, 0.0), want.get(node, 0)):
+            label = "unexpected database node " if node not in want else "node "
+            out.append(f"{what} {label}{node}: +{got.get(node, 0.0):g} (want +{want.get(node, 0)})")
+    for key in sorted(set(others_want) | set(others_got)):
+        if not math.isclose(others_got.get(key, 0.0), others_want.get(key, 0)):
+            srv, ct = key
+            out.append(f"{what} edge {srv}[{ct or 'none'}] that is not a database edge: "
+                       f"+{others_got.get(key, 0.0):g} (want +{others_want.get(key, 0)})")
+    return out
+
+
+def _split_edges(edges: dict[tuple[str, str], float]) -> tuple[dict[str, float], dict[tuple[str, str], float]]:
+    db = {srv: n for (srv, ct), n in edges.items() if ct == "database" and n > 0}
+    others = {key: n for key, n in edges.items() if key[1] != "database" and n > 0}
+    return db, others
+
+
 def check_edge(b, win: Window, lay: Layout, conn: Connector, rep) -> Obs:
+    """Requests and failed requests per edge of the probe's service (MT7 M3 of run mt7a).
+
+    Database edges: one request per CLIENT span and one failed request per ERROR span, by node.
+    Other edges: none, except Python's server-selection failure (no db.namespace) on the connector's
+    shared ``mongodb`` virtual node, once and failed (L4). The failed database requests are the
+    failing steps with a server code (``FAILING``), five per variant."""
     variant = lay.variant
+    lang = lang_of(variant)
     spans = lay.all_db()
     if not spans:
         return Obs(OBS_NODATA, "no MongoDB CLIENT span to count")
     want: dict[str, int] = {}
+    want_failed: dict[str, int] = {}
     unnamed = []
     for s in spans:
         node = node_of(s, conn)
         if node is None:
             unnamed.append(s)
-        else:
-            want[node] = want.get(node, 0) + 1
+            continue
+        want[node] = want.get(node, 0) + 1
+        if s.status == "error":
+            want_failed[node] = want_failed.get(node, 0) + 1
     try:
-        edges = edge_increases(b, win, variant)
+        db, others = _split_edges(edge_increases(b, win, variant))
+        db_failed, others_failed = _split_edges(edge_increases(b, win, variant, FAILED_EDGE_METRIC))
     except QUERY_ERRORS as exc:
         return Obs(OBS_ERROR, f"query error: {exc}")
-    db = {srv: n for (srv, ct), n in edges.items() if ct == "database" and n > 0}
-    others = {f"{srv}[{ct or 'none'}]": n for (srv, ct), n in edges.items() if ct != "database" and n > 0}
-    problems = []
-    for node, n in sorted(want.items()):
-        if not math.isclose(db.get(node, 0.0), n):
-            problems.append(f"node {node}: +{db.get(node, 0.0):g} requests (want +{n}, one per CLIENT span)")
-    extra = {srv: n for srv, n in db.items() if srv not in want}
+    problems = _edge_problems("requests", want, db, OTHER_EDGES.get(lang, {}), others)
+    problems += _edge_problems("failed", want_failed, db_failed, OTHER_FAILED_EDGES.get(lang, {}), others_failed)
+    coded = sum(1 for step, code in FAILING.items() if code is not None)
+    if sum(want_failed.values()) != coded:
+        problems.append(f"{sum(want_failed.values())} ERROR spans on database nodes (want {coded}, the failing "
+                        "steps with a server code)")
     if unnamed:
-        # Python's server-selection failure has no db.namespace: whatever node it gets is recorded (MT7).
-        rep.info(f"{variant}: {len(unnamed)} CLIENT span(s) without {'/'.join(conn.attributes)} "
-                 f"({sorted({s.name for s in unnamed})}); their node: database edges outside the expected "
-                 f"{sorted(extra.items()) or 'none'}, other edges {sorted(others.items()) or 'none'}")
-    elif extra:
-        problems.append(f"unexpected database nodes {sorted(extra.items())}")
-    if others:
-        rep.info(f"{variant}: edges that are not database edges {sorted(others.items())} "
-                 "(.NET transaction pseudo spans expire without a peer, MG-D7 item 3)")
+        names = sorted({s.name for s in unnamed})
+        if lang not in OTHER_EDGES:
+            problems.append(f"{len(unnamed)} CLIENT span(s) without {'/'.join(conn.attributes)} {names}")
+        else:
+            rep.info(f"{variant}: {len(unnamed)} CLIENT span(s) without {'/'.join(conn.attributes)} {names}: "
+                     f"the connector's shared virtual node {VIRTUAL_MONGODB[0]!r} (L4 of run mt7a; every "
+                     "Python service's selection failures meet there)")
     shown = ", ".join(f"{k}=+{v:g}" for k, v in sorted(db.items()))
-    obs = _result(f"database nodes {shown or 'none'} (want {', '.join(f'{k}=+{v}' for k, v in sorted(want.items()))}; "
-                  "scoped by service name)", problems)
+    failed = ", ".join(f"{k}=+{v:g}" for k, v in sorted(db_failed.items()))
+    other = ", ".join(f"{s}[{c or 'none'}]=+{v:g}/{others_failed.get((s, c), 0.0):g} failed"
+                      for (s, c), v in sorted(others.items()))
+    obs = _result(f"database nodes {shown or 'none'} (want {', '.join(f'{k}=+{v}' for k, v in sorted(want.items()))}); "
+                  f"failed {failed or 'none'}; other edges {other or 'none'}; scoped by service name", problems)
     if not db and not problems:
         obs = Obs(OBS_NODATA, f"no database edge of {svc(variant)} in the window")
     return obs
@@ -918,8 +1011,8 @@ def verify_variant(b, tempo: GuardedTempo, cache: verify.TraceCache, win: Window
         if node:
             nodes.setdefault(leg_of(variant), set()).add(node)
     if lay.pseudo:
-        rep.info(f"{variant}: {len(lay.pseudo)} .NET transaction pseudo span(s) (CLIENT, no db.system.name): "
-                 f"each is an expected expired / unpaired edge (MG-D7 item 3); gateway-wide expired edges "
+        rep.info(f"{variant}: {len(lay.pseudo)} .NET transaction pseudo span(s) (INTERNAL, no db.system.name): "
+                 f"no service-graph edge (MG-D7 item 3); gateway-wide expired edges "
                  f"over [{mwin.start}, {mwin.end}]: {expired_edges(b, mwin)} (all traffic, not only the probe)")
 
 

@@ -430,32 +430,20 @@ func probe(ctx context.Context, cfg settings, logger *slog.Logger) int {
 		}
 		return "canceled"
 	})
-	// 16. a server-side timeout: the driver sends maxTimeMS from the context
-	// deadline (driver v2 has no MaxTime option); the scan takes 1 s. The
-	// client-side deadline may fire first: both outcomes are accepted.
+	// 16. a server-side timeout: maxTimeMS 300 over a 1 s scan (5 documents,
+	// 200 ms each), as the other languages, so the server answers 50 every
+	// time (MT7, k8s01 run mt7a, finding M2). Driver v2 has no MaxTime option
+	// on Find and derives maxTimeMS from a context deadline only, which then
+	// races the client's own socket deadline; so the probe runs the find
+	// command itself, under the step context, which has no deadline. Its span
+	// is "find otelmongo_probe": a Go runCommand names no collection.
 	step("timeout", func(c context.Context) error {
-		tctx, cancel := context.WithTimeout(c, 500*time.Millisecond)
-		defer cancel()
-		cur, err := coll.Find(tctx, bson.D{{Key: "$where", Value: "sleep(200) || false"}})
-		if err != nil {
-			return err
-		}
-		for cur.Next(tctx) {
-		}
-		err = cur.Err()
-		_ = cur.Close(c)
-		return err
-	}, func(err error) string {
-		switch {
-		case err != nil && hasCode(err, 50):
-			logger.Info("mongoprobe: timeout step", "outcome", "server maxTimeMS (50)")
-			return ""
-		case err != nil && mongo.IsTimeout(err):
-			logger.Info("mongoprobe: timeout step", "outcome", "client-side deadline")
-			return ""
-		}
-		return "50 or timeout"
-	})
+		return db.RunCommand(c, bson.D{
+			{Key: "find", Value: cfg.collection},
+			{Key: "filter", Value: bson.D{{Key: "$where", Value: "sleep(200) || false"}}},
+			{Key: "maxTimeMS", Value: int32(300)},
+		}).Err()
+	}, code(50))
 	// 17-18. a failed sensitive command: no text may be recorded.
 	control("sensitive", once, bson.D{
 		{Key: "failCommands", Value: bson.A{"createUser"}}, {Key: "errorCode", Value: int32(2)},

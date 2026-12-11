@@ -313,8 +313,35 @@ public sealed class MongoSpanRulesTests : IDisposable
         Assert.Null(span.StatusDescription);
         Assert.Equal(errorType, span.GetTagItem("error.type"));
         Assert.Equal(code, span.GetTagItem("db.response.status_code"));
+        Assert.Null(span.GetTagItem("exception.type"));
         Assert.Null(span.GetTagItem("exception.message"));
         Assert.Null(span.GetTagItem("exception.stacktrace"));
+        AssertTypeOnlyExceptionEvents(span);
+    }
+
+    /// <summary>The retried attempts' events of <paramref name="span"/> (the type-only <c>exception</c> event left out).</summary>
+    internal static List<ActivityEvent> Attempts(Activity span)
+        => span.Events.Where(e => e.Name == MongoSpanRules.AttemptEventName).ToList();
+
+    /// <summary>MG5, ADR-014, review L3 (run mt7a): at most one <c>exception</c> event, carrying only <c>exception.type</c>.</summary>
+    internal static void AssertTypeOnlyExceptionEvents(Activity span)
+    {
+        var events = span.Events.Where(e => e.Name == "exception").ToList();
+        Assert.True(events.Count <= 1, $"{events.Count} exception events");
+        foreach (var e in events)
+        {
+            Assert.Equal(new[] { "exception.type" }, e.Tags.Select(t => t.Key).ToArray());
+        }
+    }
+
+    /// <summary>The failure type is one type-only <c>exception</c> event, not a span attribute (review L3, run mt7a).</summary>
+    internal static void AssertExceptionEvent(Activity span, string type)
+    {
+        Assert.Null(span.GetTagItem("exception.type"));
+        var e = Assert.Single(span.Events, x => x.Name == "exception");
+        var tag = Assert.Single(e.Tags);
+        Assert.Equal("exception.type", tag.Key);
+        Assert.Equal(type, tag.Value);
     }
 
     // ── one span per call, its shape, metric and exemplar ──────────────
@@ -501,6 +528,8 @@ public sealed class MongoSpanRulesTests : IDisposable
         Activity? insert;
         using (var transaction = driver.Transaction())
         {
+            // Owner ruling 2026-12-11 (run mt7a): INTERNAL from the start step, so the operations inside see it.
+            Assert.Equal(ActivityKind.Internal, transaction!.Kind);
             using (insert = driver.Operation("insert"))
             {
                 driver.Command(new FakeMongoDriver.Cmd { Name = "insert", Txn = 1, InTransaction = true, Requests = 1 });
@@ -510,17 +539,78 @@ public sealed class MongoSpanRulesTests : IDisposable
             {
                 driver.Command(new FakeMongoDriver.Cmd { Name = "commitTransaction", Database = "admin", Collection = null, Txn = 1, InTransaction = true });
             }
+
+            // The driver ends it Ok (CoreTransaction.EndTransactionActivity).
+            transaction.SetStatus(ActivityStatusCode.Ok);
         }
 
         var spans = p.Spans();
         var tx = Assert.Single(spans, s => s.DisplayName == "transaction");
         Assert.Null(tx.GetTagItem("db.system.name"));
         Assert.Null(tx.GetTagItem("db.system"));
-        Assert.Equal(ActivityKind.Client, tx.Kind);
+        Assert.Equal(ActivityKind.Internal, tx.Kind);
+        Assert.Equal(ActivityStatusCode.Unset, tx.Status);
+        Assert.True(tx.Recorded);
+        Assert.Empty(tx.Events);
         Assert.Equal(tx.SpanId, insert!.ParentSpanId);
+        Assert.True(insert.Recorded);
         Assert.Contains(spans, s => s.DisplayName == "commitTransaction admin");
         Assert.All(spans.Where(s => s != tx), AssertUnset);
         Assert.Equal(2, p.Points().Count);
+    }
+
+    [Fact]
+    public void Transaction_Kind_Setter_Exists_On_This_Runtime()
+    {
+        // Canary: Activity.Kind is { get; private set; } (dotnet/runtime release/10.0 Activity.cs 170).
+        Assert.NotNull(MongoSpanRules.KindSetter);
+        var activity = new Activity("transaction");
+        Assert.True(MongoSpanRules.MakeInternal(activity, MongoSpanRules.KindSetter));
+        MongoSpanRules.KindSetter!(activity, ActivityKind.Client);
+        Assert.Equal(ActivityKind.Client, activity.Kind);
+        Assert.True(MongoSpanRules.MakeInternal(activity, MongoSpanRules.KindSetter));
+        Assert.Equal(ActivityKind.Internal, activity.Kind);
+    }
+
+    [Fact]
+    public void Transaction_Without_A_Kind_Setter_Is_Not_Exported_And_Keeps_Its_Kind()
+    {
+        using var source = new ActivitySource("mt9e-transaction-fallback");
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = s => s == source,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var transaction = source.StartActivity("transaction", ActivityKind.Client)!;
+        transaction.SetTag("db.system.name", "mongodb");
+        transaction.SetStatus(ActivityStatusCode.Ok);
+        transaction.Stop();
+
+        Assert.False(MongoSpanRules.ApplyTransaction(transaction, setter: null));
+        Assert.False(transaction.Recorded);
+        Assert.Equal(ActivityKind.Client, transaction.Kind);
+        Assert.Equal(ActivityStatusCode.Unset, transaction.Status);
+        Assert.Null(transaction.GetTagItem("db.system.name"));
+    }
+
+    [Fact]
+    public void Transaction_With_The_Kind_Setter_Stays_Exported_And_Is_Internal()
+    {
+        using var source = new ActivitySource("mt9e-transaction-setter");
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = s => s == source,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var transaction = source.StartActivity("transaction", ActivityKind.Client)!;
+        transaction.Stop();
+
+        Assert.True(MongoSpanRules.ApplyTransaction(transaction, MongoSpanRules.KindSetter));
+        Assert.True(transaction.Recorded);
+        Assert.Equal(ActivityKind.Internal, transaction.Kind);
+        Assert.Equal(ActivityStatusCode.Unset, transaction.Status);
     }
 
     // ── retries, attempt events and the error rules (r4.4, r4.5) ─────────
@@ -579,9 +669,12 @@ public sealed class MongoSpanRulesTests : IDisposable
 
         var span = Assert.Single(p.Spans());
         AssertFailed(span, "11000", "11000");
-        Assert.Equal(BulkException, span.GetTagItem("exception.type"));
-        Assert.Empty(span.Events);
+        AssertExceptionEvent(span, BulkException);
+        Assert.Empty(Attempts(span));
         Assert.Null(span.GetTagItem("db.operation.batch.size"));
+        // The exporter's second pass adds no second event.
+        MongoSpanRules.Apply(span, legacyKeys: false);
+        AssertExceptionEvent(span, BulkException);
         var record = Assert.Single(p.Records());
         Assert.Equal("E11000 duplicate key { _id: secret-value }", record.Message);
         Assert.Equal(BulkException, record.Attributes["exception.type"]);
@@ -601,7 +694,8 @@ public sealed class MongoSpanRulesTests : IDisposable
 
         var span = Assert.Single(p.Spans());
         AssertFailed(span, "11000", "11000");
-        Assert.Single(span.Events);
+        Assert.Single(Attempts(span));
+        AssertExceptionEvent(span, BulkException);
     }
 
     [Fact]
@@ -655,7 +749,8 @@ public sealed class MongoSpanRulesTests : IDisposable
 
         var span = Assert.Single(p.Spans());
         AssertFailed(span, "6", "6");
-        Assert.Single(span.Events);
+        Assert.Single(Attempts(span));
+        AssertExceptionEvent(span, "MongoDB.Driver.MongoCommandException");
         Assert.Equal("first", Assert.Single(p.Records()).Message);
     }
 
@@ -718,7 +813,8 @@ public sealed class MongoSpanRulesTests : IDisposable
 
         var span = Assert.Single(p.Spans());
         AssertFailed(span, BulkException, null);
-        Assert.Empty(span.Events);
+        Assert.Empty(Attempts(span));
+        AssertExceptionEvent(span, BulkException);
         Assert.Null(span.GetTagItem("server.address"));
     }
 
@@ -795,7 +891,7 @@ public sealed class MongoSpanRulesTests : IDisposable
 
         var spans = p.Spans();
         AssertFailed(spans[0], "64", "64");
-        Assert.Equal(MongoSpanRules.WriteConcernException, spans[0].GetTagItem("exception.type"));
+        AssertExceptionEvent(spans[0], MongoSpanRules.WriteConcernException);
         AssertUnset(spans[1]);
         AssertFailed(spans[2], "251", "251");
         var records = p.Records();
@@ -858,7 +954,10 @@ public sealed class MongoSpanRulesTests : IDisposable
         using var p = Build();
         var driver = new FakeMongoDriver();
         var op = driver.Operation("runCommand", "shop", null);
-        MongoCommandEvents.Started(new MongoStartedCommand { CommandName = "createUser", Database = "shop", RequestId = 42, Client = driver.Client, Sensitive = true });
+        MongoCommandEvents.Started(new MongoStartedCommand
+        {
+            CommandName = "createUser", Database = "shop", RequestId = 42, Client = driver.Client, Sensitive = true, PeerAddress = "10.0.0.7", PeerPort = 27019,
+        });
         MongoCommandEvents.Failed(42, "MongoDB.Driver.MongoCommandException", noWritesPerformed: false);
         FakeMongoDriver.Fail(op, exceptionType: null);
         op!.Dispose();
@@ -867,6 +966,11 @@ public sealed class MongoSpanRulesTests : IDisposable
         Assert.Equal("createUser shop", span.DisplayName);
         Assert.Equal("createUser", span.GetTagItem("db.operation.name"));
         AssertFailed(span, "MongoDB.Driver.MongoCommandException", null);
+        AssertExceptionEvent(span, "MongoDB.Driver.MongoCommandException");
+        // Review L2 (run mt7a): the peer of the started event's connection, as on the other spans.
+        Assert.Equal("10.0.0.7", span.GetTagItem("network.peer.address"));
+        Assert.Equal(27019, span.GetTagItem("network.peer.port"));
+        Assert.Equal("db.example.com", span.GetTagItem("server.address"));
         // MG3, MG5: no message; the body and exception.message are empty, the type stays (MT9c, 2026-12-11).
         var record = Assert.Single(p.Records());
         Assert.Equal(string.Empty, record.Message);

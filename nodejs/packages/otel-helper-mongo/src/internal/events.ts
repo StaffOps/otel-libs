@@ -4,6 +4,13 @@
  * gives `network.peer.*` of each attempt, the attempt events, the cursor id a
  * reply creates and the collection of a call whose operation does not name it.
  *
+ * `network.peer.*` is the topology address of the attempt's server (MG-D2,
+ * corrected 2026-12-11, owner ruling): the driver operation's
+ * `server.description.address`, which `executeOperation` sets before each
+ * attempt (7.0.0 `lib/operations/execute_operation.js:208`, 7.10.0 `:214`).
+ * Never the connection's `address`: that is the socket's remote IP and port
+ * (`streamIdentifier` in `lib/cmap/connection.js`).
+ *
  * `command` is async in every 7.x release (7.0.0 `lib/cmap/connection.js:341`,
  * 7.10.0 `:346`) and the attempt that `executeOperation` runs awaits it
  * (`lib/sdam/server.js`), so it runs in the operation's async context and the
@@ -32,7 +39,7 @@ const NAME = '@staffops/otel-helper-mongo';
 /** The commands whose reply creates a cursor the package links `getMore` spans to, lower case. */
 const CURSOR_CREATORS: ReadonlySet<string> = new Set(['find', 'aggregate', 'listindexes', 'listcollections']);
 
-/** A command of a live operation: the operation, the command's name and the connection's address. */
+/** A command of a live operation: the operation, the command's name and the attempt server's topology address. */
 export interface Command {
   readonly op: Operation;
   readonly name: string;
@@ -42,14 +49,14 @@ export interface Command {
 }
 
 /** The live operation a command belongs to, or undefined (no live operation, an ignored command). */
-export function commandOf(connection: unknown, command: unknown): Command | undefined {
+export function commandOf(command: unknown): Command | undefined {
   const op = activeOperation(context.active());
   if (op?.span === undefined) return undefined;
   const name = firstKey(command);
   if (name === undefined) return undefined;
   const lower = name.toLowerCase();
   if ((HANDSHAKE.has(lower) || CLEANUP.has(lower)) && lower !== op.name.toLowerCase()) return undefined;
-  return { op, name, lower, command, address: read(connection, 'address') };
+  return { op, name, lower, command, address: op.attemptAddress() };
 }
 
 /** Runs a rule; a failure is contained (never into the driver's call). */
@@ -125,7 +132,7 @@ export function wrapConnectionCommand(original: Callable): Callable {
   return function command(this: unknown, ...args: unknown[]): unknown {
     let found: Command | undefined;
     try {
-      if (activeTelemetry() !== undefined) found = commandOf(this, args[1]);
+      if (activeTelemetry() !== undefined) found = commandOf(args[1]);
     } catch (err) {
       reportContained('mongo:command:of', err, `${NAME}: a MongoDB command was not recorded; the call is not affected`);
       found = undefined;

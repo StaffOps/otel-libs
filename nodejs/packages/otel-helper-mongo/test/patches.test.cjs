@@ -97,9 +97,12 @@ test('MG2: getMore spans are siblings with the cursor id and a link to the creat
 
 test('MG2 attempt events: a retried failure is one event with the code and the peer, no message; the span stays Unset', async () => {
   const client = fakeClient();
-  const execute = patches.wrapExecuteOperation(async function original() {
-    await send(started('find'), { address: 'db1.example.com:27017', error: new MongoServerError('host unreachable with a value', 6) }).catch(() => undefined);
-    await send(started('find'), { address: 'db2.example.com:27017' });
+  // executeOperation sets operation.server before each attempt; the sockets' IPs are never reported (MG-D2, 2026-12-11).
+  const execute = patches.wrapExecuteOperation(async function original(c, op) {
+    op.server = { description: { address: 'db1.example.com:27017' } };
+    await send(started('find'), { address: '10.0.0.1:27017', error: new MongoServerError('host unreachable with a value', 6) }).catch(() => undefined);
+    op.server = { description: { address: 'db2.example.com:27017' } };
+    await send(started('find'), { address: '10.0.0.2:27017' });
   });
   const { records } = await captureRecords(() => inApp(() => execute(client, fakeOperation('find'))));
   const [span] = rec.spans;
@@ -207,13 +210,13 @@ test('MG2: a copied context of an ended call starts its own span; its events tou
     copied = context.active();
   });
   const second = patches.wrapExecuteOperation(async () => {
-    await send(started('insert'), { address: 'db9.example.com:27017' });
+    await send(started('insert'), { address: '10.0.0.9:27017' });
   });
   await inApp(async () => {
     await first(client, fakeOperation('find'));
   });
   assert.equal(activeOperation(copied), undefined, 'the operation is marked done when it ends');
-  await context.with(copied, () => second(client, fakeOperation('insert')));
+  await context.with(copied, () => second(client, fakeOperation('insert', { address: 'db9.example.com:27017' })));
   assert.deepEqual(await send(started('find')), { ok: 1 }, 'a command outside any operation runs untouched');
   assert.equal(rec.spans.length, 2);
   assert.equal(rec.spans[1].name, 'insert items');
@@ -227,10 +230,10 @@ test('MG2: handshake and cleanup commands never name or touch an operation; a co
     await send({ hello: 1 }, { address: 'h.example.com:27017' });
     await send({ saslStart: 1 }, { address: 'h.example.com:27017' });
     await send({ killCursors: 'items' }, { address: 'h.example.com:27017' });
-    await send({ create: 'c2' }, { address: 'db1.example.com:27017' });
+    await send({ create: 'c2' }, { address: '10.0.0.1:27017' });
     await send(undefined);
   });
-  await inApp(() => execute(client, { commandName: 'create', ns: { db: 'shop', collection: '$cmd' } }));
+  await inApp(() => execute(client, { commandName: 'create', ns: { db: 'shop', collection: '$cmd' }, server: { description: { address: 'db1.example.com:27017' } } }));
   const [span] = rec.spans;
   assert.equal(span.name, 'create c2');
   assert.equal(span.attributes['db.collection.name'], 'c2');
@@ -304,6 +307,40 @@ test('MG2 attempt events in a bulk: a retry only with the same txnNumber outside
   const bulk = { s: { executed: false, namespace: { db: 'shop', collection: 'items' } }, batches: [{ batchType: 1, operations: [{}, {}] }], collection: { client } };
   await inApp(() => execute.call(bulk));
   assert.deepEqual(rec.spans[0].events.map((e) => e.name), ['otelhelper.db.attempt_failed']);
+});
+
+test('MG-D2 (corrected 2026-12-11): network.peer.* is the topology address of the attempt server, never the socket IP, in owners too', async () => {
+  const client = fakeClient();
+  const inner = patches.wrapExecuteOperation(async (c, op) => {
+    const quiet = (p) => p.catch(() => undefined);
+    const txn = (n) => started('insert', { txnNumber: { toString: () => n } });
+    await quiet(send(txn('5'), { address: '10.244.73.207:27018', error: new MongoServerError('retryable', 91) }));
+    op.server = { description: { address: 'm.probe-mongo-rs3:27018' } };
+    await send(txn('5'), { address: '10.244.73.208:27018' });
+  });
+  const execute = patches.wrapBulkExecute(async () => {
+    await inner(client, fakeOperation('insert', { address: 'm2.probe-mongo-rs3:27018' }));
+  });
+  const bulk = { s: { executed: false, namespace: { db: 'shop', collection: 'items' } }, batches: [{ batchType: 1, operations: [{}, {}] }], collection: { client } };
+  await inApp(() => execute.call(bulk));
+  const [span] = rec.spans;
+  assert.equal(span.attributes['network.peer.address'], 'm.probe-mongo-rs3', 'the last attempt\'s server');
+  assert.equal(span.attributes['network.peer.port'], 27018);
+  assert.deepEqual({ ...span.events[0].attributes }, { 'error.type': '91', 'db.response.status_code': '91', 'network.peer.address': 'm2.probe-mongo-rs3', 'network.peer.port': 27018 });
+  for (const value of [span.attributes['network.peer.address'], span.events[0].attributes['network.peer.address']]) {
+    assert.doesNotMatch(String(value), /^10\./, 'never the socket IP');
+  }
+});
+
+test('MG-D2: no topology address (an operation without a server) gives no network.peer.*, never the socket IP', async () => {
+  const client = fakeClient();
+  const execute = patches.wrapExecuteOperation(async () => {
+    await send(started('find'), { address: '10.0.0.3:27017' });
+  });
+  await inApp(() => execute(client, { commandName: 'find', ns: { db: 'shop', collection: 'items' } }));
+  const [span] = rec.spans;
+  assert.equal(span.attributes['network.peer.address'], undefined);
+  assert.equal(span.attributes['network.peer.port'], undefined);
 });
 
 test('MG-D2: a client bulkWrite is one span `bulkWrite admin` with its size, its getMore inside; the lowest-key code', async () => {

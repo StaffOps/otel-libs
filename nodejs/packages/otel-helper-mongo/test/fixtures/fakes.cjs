@@ -91,9 +91,11 @@ function started(commandName, extra = {}) {
 /**
  * Sends `cmd` over a connection at `address` through the package's
  * `Connection.prototype.command` wrapper (owner ruling 2026-12-10): resolves
- * `reply`, or rejects `error`.
+ * `reply`, or rejects `error`. `address` is the connection's own `address`,
+ * the socket's remote IP and port in the driver (`streamIdentifier`): the
+ * package never reports it (MG-D2, corrected 2026-12-11).
  */
-function send(cmd, { address = 'db1.example.com:27018', reply = { ok: 1 }, error } = {}) {
+function send(cmd, { address = '10.0.0.9:27018', reply = { ok: 1 }, error } = {}) {
   const command = wrapConnectionCommand(async () => {
     if (error !== undefined) throw error;
     return reply;

@@ -388,8 +388,8 @@ insertMany of 5), `find` (one batch), `cursor` (batch size 2: find and two getMo
 `duplicate_bulk` (11000; an ordered `[insert, update, insert]` bulk), `transaction` (insert, update,
 commit), `abort`, `change_stream` (idle `PROBE_IDLE_SECONDS`, 10, with `maxAwaitTimeMS` 1000),
 `cancelled_find` (a blocked find cancelled after 200 ms), `timeout` (`$where` with `sleep()` under
-`maxTimeMS` 300: code 50; Go sends the deadline as `maxTimeMS` and accepts a client-side timeout
-too) and `sensitive` (`createUser` with a failpoint, code 2); Python also `selection` (a client for
+`maxTimeMS` 300: code 50 in every language; Go sends it through `RunCommand`, so its span is
+`find otelmongo_probe` without a collection) and `sensitive` (`createUser` with a failpoint, code 2); Python also `selection` (a client for
 an absent replica-set name: a server-selection failure). The Go probe is the test-only module
 `go/ext/otelmongo/mongotest` (never tagged); the .NET probe takes `MongoDB.Driver` 3.14.1.
 

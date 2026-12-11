@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDB.Driver.Core.Events;
@@ -29,7 +31,7 @@ namespace StaffOps.OtelHelper.Mongo
         {
             try
             {
-                MongoCommandEvents.Started(Read(e.CommandName, e.DatabaseNamespace?.DatabaseName, e.RequestId, e.Command, _client));
+                MongoCommandEvents.Started(Read(e.CommandName, e.DatabaseNamespace?.DatabaseName, e.RequestId, e.Command, _client, e.ConnectionId?.ServerId?.EndPoint));
             }
             catch (Exception ex)
             {
@@ -65,8 +67,12 @@ namespace StaffOps.OtelHelper.Mongo
             }
         }
 
-        /// <summary>The started values of a command (its document may be empty when the driver redacted it).</summary>
-        internal static MongoStartedCommand Read(string commandName, string? database, int requestId, BsonDocument? command, MongoClientInfo? client)
+        /// <summary>
+        /// The started values of a command (its document may be empty when the driver redacted it). A
+        /// sensitive command also takes its peer from <paramref name="endPoint"/>, the connection's server
+        /// endpoint: it has no command span to give one (review L2, run mt7a).
+        /// </summary>
+        internal static MongoStartedCommand Read(string commandName, string? database, int requestId, BsonDocument? command, MongoClientInfo? client, EndPoint? endPoint = null)
         {
             command ??= new BsonDocument();
             var name = commandName ?? string.Empty;
@@ -77,6 +83,9 @@ namespace StaffOps.OtelHelper.Mongo
                 cursorId = Int64(command, "getMore");
                 collection = command.TryGetValue("collection", out var c) && c.IsString ? c.AsString : null;
             }
+
+            var sensitive = IsSensitive(name);
+            var peer = sensitive ? Peer(endPoint) : default;
 
             return new MongoStartedCommand
             {
@@ -90,9 +99,24 @@ namespace StaffOps.OtelHelper.Mongo
                 Collection = collection,
                 RequestCount = RequestCount(name, command),
                 AggregateWrites = name == "aggregate" && WritesOut(command),
-                Sensitive = IsSensitive(name),
+                Sensitive = sensitive,
+                PeerAddress = peer.Address,
+                PeerPort = peer.Port,
             };
         }
+
+        /// <summary>
+        /// The peer of an endpoint as the driver writes a command span's <c>server.address</c> /
+        /// <c>server.port</c> (<c>MongoTelemetry.AddConnectionTagsForSampling</c>, MongoDB.Driver 3.9–3.14):
+        /// an IP endpoint's address, a DNS endpoint's host, a Unix socket's path without a port.
+        /// </summary>
+        internal static (string? Address, int? Port) Peer(EndPoint? endPoint) => endPoint switch
+        {
+            IPEndPoint ip => (ip.Address.ToString(), (int?)ip.Port),
+            DnsEndPoint dns => (dns.Host, (int?)dns.Port),
+            UnixDomainSocketEndPoint unix => (unix.ToString(), (int?)null),
+            _ => ((string?)null, (int?)null),
+        };
 
         /// <summary>
         /// A sensitive command an application sends (the driver redacts it and starts no command
