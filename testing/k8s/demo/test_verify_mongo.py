@@ -117,7 +117,9 @@ class TraceBuilder:
         sid = self.nid()
         start = self.tick()
         self.db.append(_span(sid, parent, name, 3, attrs, start, self.tick(duration), status, events))
-        self.db_ids.setdefault(where, []).append(sid)
+        # Controls share names with steps (retry_find, failpoint_error, cancelled_find, sensitive):
+        # their spans are kept under "control <name>" so a step's mutation never hits its control.
+        self.db_ids.setdefault(f"control {where}" if is_control else where, []).append(sid)
 
     def build(self) -> dict:
         root = self.nid()
