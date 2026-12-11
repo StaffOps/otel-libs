@@ -5758,6 +5758,14 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Internal
 
+- **k8s01 MongoDB probe (MongoDB tasks MT7 / MT9e, 2026-12-11).**
+  `testing/k8s/mongo/probe.sh` (a one-member and a three-member replica set,
+  one leg at a time, at most two pods), probe Jobs in Go
+  (`go/ext/otelmongo/mongotest`, never tagged), Python, Node.js and .NET,
+  `testing/k8s/build-mongoprobe.sh` and `verify.py mongo` (design MG-D8:
+  span shape and scope, one span per call, attempt events, service-graph
+  edges, histogram and exemplars, Loki records and Loki → Tempo). CI builds
+  the Go and .NET probes.
 - **CI: Go release gate (MongoDB task MT10, 2026-12-11).** On a `go/v*` or
   `go/ext/<module>/v*` tag, `go-test` checks the tag (SemVer, a listed module,
   the `go.mod` path, an ext module's core require equal to its tag version),

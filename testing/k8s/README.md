@@ -18,9 +18,11 @@ Phase K on `k8s01` ([`specs/soak-simulation/`](../../specs/soak-simulation/);
 | `build-demo.sh` | Builds and pushes the twelve demo images (`otel-libs-demo-<lang>-<app>`, tag from `demo/demo-tag.sh`); `MIN_FREE_GB` disk guard, exit 4 when the registry refuses authentication (specs/demo-environment DE4) |
 | `demo/demo.sh` | The demo environment: shared PostgreSQL + Redis and the worker/api/backend apps per language; `apply [--lang <lang> \| --all]` (K-D2 pre-flight + FailedScheduling watch), `scale --lang <lang> <n> \| --all <n>` (demo apps only), `delete --lang <lang> \| --all`, `render`; env overrides through `DEMO_ENV_FILE` ([below](#demo-env-overrides-and-scale-de13)) (DE2, DE4, DE13) |
 | `build-fakeotlp.sh` | Builds and pushes the test-only OTLP receiver `otel-libs-fakeotlp` from `testing/fakeotlp` of HEAD (tag: newest commit that touched it), the soak's hung (`--hang`) and redirect (`/parity-redirect-c/`) sinks; prints the digest to record; `PUSH=0` builds into the builder cache only; same `MIN_FREE_GB` guard and exit codes as `build-demo.sh` (specs/soak-simulation K-hang) |
-| `verify.py` | Read-only checks in Tempo, Loki and Prometheus; `smoke --run <id>`, `examples`, `demo --run <id>` (demo checks a–g against `demo/expected.json`, `--dry-run` = pre-flight only; specs/demo-environment DE-D11); `mysql --run <id>` (the MySQL probe cells against `mysql/expected.json`, `mysqlprobe.py`; specs/semconv-v1.45 SM11); the soak modes `platform --run <id>` (K1, `soakplatform.py`) and `soak <passive\|gate\|count\|shut\|identity\|labels\|cal\|extras\|report> --run <id>` (K-count, `soakcount.py`; `extras`, the K8b service-graph, canary, SR9 orphan, SR10 and severity checks, `soakextras.py`; `identity` and `labels`, K3 and K5, `soakident.py`; [below](#soak-phase-k)) |
+| `verify.py` | Read-only checks in Tempo, Loki and Prometheus; `smoke --run <id>`, `examples`, `demo --run <id>` (demo checks a–g against `demo/expected.json`, `--dry-run` = pre-flight only; specs/demo-environment DE-D11); `mysql --run <id>` (the MySQL probe cells against `mysql/expected.json`, `mysqlprobe.py`; specs/semconv-v1.45 SM11); `mongo --run <id>` (the MongoDB probe cells against `mongo/expected.json`, `mongoprobe.py`; specs/mongodb-instrumentation MT7, MT9e); the soak modes `platform --run <id>` (K1, `soakplatform.py`) and `soak <passive\|gate\|count\|shut\|identity\|labels\|cal\|extras\|report> --run <id>` (K-count, `soakcount.py`; `extras`, the K8b service-graph, canary, SR9 orphan, SR10 and severity checks, `soakextras.py`; `identity` and `labels`, K3 and K5, `soakident.py`; [below](#soak-phase-k)) |
 | `build-mysqlprobe.sh` | Builds and pushes the five MySQL probe images (`otel-libs-mysqlprobe-{go,python,node,dotnet26,dotnet30}`, tag = short HEAD sha); one at a time, `MIN_FREE_GB` (5) guard measured with `DF_IMAGE` (`postgres:17.11-alpine`, never pulled), exit 4 when the registry refuses authentication (specs/semconv-v1.45 SM11) |
 | `mysql/probe.sh` | The MySQL probe: MySQL 8.4.11 by digest on emptyDir and one Job per variant; `render`, `apply-db`, `run` (waves of `MAX_PARALLEL` ≤ 3, default 2), `delete-jobs`, `delete` ([below](#mysql-probe-sm11)) |
+| `build-mongoprobe.sh` | Builds and pushes the four MongoDB probe images (`otel-libs-mongoprobe-{go,python,node,dotnet}`, tag = short HEAD sha); one at a time, same `MIN_FREE_GB` (5) guard and exit codes as `build-mysqlprobe.sh` (specs/mongodb-instrumentation MT7, MT9e) |
+| `mongo/probe.sh` | The MongoDB probe: per leg (`rs1` one member, `rs3` three members in one pod) a replica set of mongo 8.0.40 by digest on emptyDir and one Job per language, one at a time; `render`, `legs`, `up`, `run`, `down`, `delete-jobs`, `delete` ([below](#mongodb-probe-mt7)) |
 | `soak/` | The soak run loop `soak.py` (modes `run`, `cal`, `shut`, the trap, `cleanup`), its guards and k6 script generator ([`soak/README.md`](soak/README.md)) |
 | `images/<lang>.Dockerfile` | Smoke images; `images/python-smoke.py` is the Python smoke program |
 
@@ -350,6 +352,80 @@ BLOCKED ("verified too early") when that is still in the future. `span` also che
 OTLP int. Tempo is read through the
 soak's guard: sequential, at most 10 reads per minute. Options: `--variants`, `--window` (30m),
 `--settle` (2m), `--expected`, `--min-interval` (6 s).
+
+## MongoDB probe (MT7)
+
+[specs/mongodb-instrumentation](../../specs/mongodb-instrumentation/) design MG-D8, tasks MT7 and
+MT9e: the four MongoDB packages (`go/ext/otelmongo`, the Python `[mongo]` extra,
+`@staffops/otel-helper-mongo`, `StaffOps.OtelHelper.Mongo`) against a real replica set on k8s01,
+outside the demo. Two legs, one after the other:
+
+| Leg | Replica set | Connection string of the probes |
+|---|---|---|
+| `rs1` | one member, one pod | `mongodb://m.probe-mongo-rs1:27017/?replicaSet=rs1` |
+| `rs3` | three members, **one pod** with three `mongod` containers (27017, 27018, 27019) | `mongodb://m.probe-mongo-rs3:27017,m.probe-mongo-rs3:27018,m.probe-mongo-rs3:27019/?replicaSet=rs3` |
+
+Each member is `m.probe-mongo-<leg>:<port>`, the pod's own name in a headless Service
+(`hostname: m`, `subdomain`, `publishNotReadyAddresses`), so every `mongod` finds itself in the
+replica-set configuration without hairpin traffic. `mongod` runs directly (not the image's
+entrypoint) as uid 999 with a read-only root file system, `--setParameter enableTestCommands=1`
+(for the `failCommand` failpoints), a 256 MiB cache and its data on emptyDir (requests 25m / 192Mi
+per member). There is **no authentication**: a test-only database that lives for one leg and holds
+nothing but probe documents. `up` initiates the replica set with `mongosh` in the first container
+(`kubectl exec`) and waits for a primary (and, on `rs3`, two secondaries).
+
+**Pods.** At most **two** exist at a time: the leg's replica-set pod (one pod also on `rs3`) and one
+probe Job pod. The Jobs run one at a time (the failpoints are per server) and each finished Job is
+deleted (`KEEP_JOBS=1` keeps them; their log is printed when one fails); `legs` takes down a leg
+before it brings up the next, and `up` refuses while the other leg's replica set exists.
+
+Every probe (service `mongo-probe-<lang>-<leg>`, appName the same, database `otelmongo_probe`,
+collection `items_<lang>`) makes one trace: root `mongo.probe`, a `mongo.probe.step` span
+(`probe.step`) per step and a `mongo.probe.control` span (`probe.control`) per failpoint command,
+which runs on `admin` through the same instrumented client. Steps, in order: `seed` (deleteMany,
+insertMany of 5), `find` (one batch), `cursor` (batch size 2: find and two getMore), `retry_find`
+(failpoint code 6 once, the retry succeeds), `failpoint_error` (code 2), `duplicate_insert` and
+`duplicate_bulk` (11000; an ordered `[insert, update, insert]` bulk), `transaction` (insert, update,
+commit), `abort`, `change_stream` (idle `PROBE_IDLE_SECONDS`, 10, with `maxAwaitTimeMS` 1000),
+`cancelled_find` (a blocked find cancelled after 200 ms), `timeout` (`$where` with `sleep()` under
+`maxTimeMS` 300: code 50; Go sends the deadline as `maxTimeMS` and accepts a client-side timeout
+too) and `sensitive` (`createUser` with a failpoint, code 2); Python also `selection` (a client for
+an absent replica-set name: a server-selection failure). The Go probe is the test-only module
+`go/ext/otelmongo/mongotest` (never tagged); the .NET probe takes `MongoDB.Driver` 3.14.1.
+
+```bash
+testing/k8s/build-mongoprobe.sh                  # go python node dotnet, one at a time
+testing/k8s/mongo/probe.sh render                # manifests of both legs (offline)
+RUN=mt7a testing/k8s/mongo/probe.sh legs         # rs1: up, four Jobs, down; then rs3 the same
+python3 -I testing/k8s/verify.py mongo --run mt7a   # >= 3 min after the last Job (see below)
+# One leg by hand:
+LEGS=rs1 testing/k8s/mongo/probe.sh up
+RUN=mt7a LEGS=rs1 LANGS="go python" testing/k8s/mongo/probe.sh run
+LEGS=rs1 testing/k8s/mongo/probe.sh down
+testing/k8s/mongo/probe.sh delete                # every probe Job, Deployment and Service
+```
+
+`verify.py mongo` first reads the gateway connector's `database_name_attributes` from the
+`opentelemetry/otel-gateway` OpenTelemetryCollector (printed; absent or unreadable: the
+connector's default, `db.name` then `db.namespace`, said so). Cells per variant `<lang>-<leg>`:
+`span` (keys, scope `StaffOps.OtelHelper.Mongo` or .NET `MongoDB.Driver`, name, namespace `admin`
+for commit, abort and the failpoint commands, configured `server.address`, no query text, cursor
+id), `per_call` (each step's `db.operation.name` list, one `configureFailPoint` per control,
+nothing outside), `attempt` (one attempt event, on the retried find), `failure` (codes,
+empty descriptions, the failed bulk's batch size 3, type-only exception events; Unset for the
+retried and cancelled finds and the abort), `record` (one Loki ERROR record per failed span through
+`db_system_name != ""`, none elsewhere, the sensitive record without text), `loki_tempo` (a
+sampled record resolves to its span in Tempo), `histogram` (one point per CLIENT span by
+`error_type` and `db_namespace`), `exemplar` (resolves to the operation span; Node.js n/a) and
+`edge` (`traces_service_graph_request_total{client=<service>, connection_type="database"}` rises
+by exactly one per CLIENT span on node `otelmongo_probe`, `admin` for the admin calls). INFO lines
+report what MT7 records instead of judging: the idle change stream's `getMore` count, the .NET
+transaction pseudo spans next to the gateway-wide expired-edge increase, the node of Python's
+server-selection span, and the database nodes of both legs. As for the MySQL probe, the metric
+cells use a window ending 150 s after the probe's root span ends and are BLOCKED before that;
+Tempo is read through the soak's guard (sequential, at most 10 reads per minute). Options:
+`--variants`, `--window` (60m: it must hold both legs), `--settle` (2m), `--expected`,
+`--min-interval` (6 s).
 
 ## Soak (Phase K)
 

@@ -46,6 +46,13 @@ Modes:
                      against testing/k8s/mysql/expected.json; Tempo read through the guard
                      (sequential, at most 10 reads per minute). Exit 1 on FAIL, XPASS,
                      UNEXPECTED or BLOCKED.
+  mongo --run <id>   the MongoDB probe Jobs of testing/k8s/mongo/probe.sh (specs/mongodb-
+                     instrumentation MT7 and MT9e, design MG-D8; mongoprobe.py): per variant
+                     <lang>-<leg> (go, python, node, dotnet x rs1, rs3) the cells span, per_call,
+                     attempt, failure, record, loki_tempo, histogram, exemplar and edge against
+                     testing/k8s/mongo/expected.json; the gateway connector's
+                     database_name_attributes read first; Tempo read through the guard.
+                     Exit 1 on FAIL, XPASS, UNEXPECTED or BLOCKED.
 
 smoke: one PASS/FAIL line per check; exit 1 when any check fails. Every
 mode exits 2 on usage errors.
@@ -2013,6 +2020,8 @@ def main(argv: list[str] | None = None) -> int:
     demofixtures.add_parser(sub)
     import mysqlprobe  # specs/semconv-v1.45 SM11: the MySQL probe checks
     mysqlprobe.add_parser(sub)
+    import mongoprobe  # specs/mongodb-instrumentation MT7 / MT9e: the MongoDB probe checks
+    mongoprobe.add_parser(sub)
     args = parser.parse_args(argv)
 
     b = Backends(
@@ -2033,6 +2042,8 @@ def main(argv: list[str] | None = None) -> int:
         return demofixtures.main_record(b, args, end)
     if args.mode == "mysql":
         return mysqlprobe.main_mysql(b, args, end)
+    if args.mode == "mongo":
+        return mongoprobe.main_mongo(b, args, end)
     start = end - args.since
     rep = Report()
     verify_smoke(b, args.namespace, args.run, args.langs, start, end, rep)
