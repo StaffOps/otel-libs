@@ -63,10 +63,25 @@ public sealed class MongoPackageTests : IDisposable
     [Fact]
     public void Socket_And_Empty_Server_Lists()
     {
-        var socket = new MongoClientSettings { Servers = new[] { new MongoServerAddress("/tmp/mongodb-27017.sock", 1234) } };
-        var (address, port) = MongoConfiguredAddress.Of(socket);
-        Assert.Equal("/tmp/mongodb-27017.sock", address);
-        Assert.Null(port);
+        // MongoDB.Driver 3.9 accepts a socket path as a host; 3.14.1 rejects it in MongoServerAddress
+        // (EnsureHostIsValid, CI leg of task MT9d), so there is no socket endpoint to map there.
+        MongoServerAddress? socketServer = null;
+        try
+        {
+            socketServer = new MongoServerAddress("/tmp/mongodb-27017.sock", 1234);
+        }
+        catch (ArgumentException)
+        {
+        }
+
+        if (socketServer is not null)
+        {
+            var socket = new MongoClientSettings { Servers = new[] { socketServer } };
+            var (address, port) = MongoConfiguredAddress.Of(socket);
+            Assert.Equal("/tmp/mongodb-27017.sock", address);
+            Assert.Null(port);
+        }
+
         var none = new MongoClientSettings { Servers = Array.Empty<MongoServerAddress>() };
         var (noAddress, noPort) = MongoConfiguredAddress.Of(none);
         Assert.Null(noAddress);
