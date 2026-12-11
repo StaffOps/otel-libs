@@ -268,7 +268,13 @@ called by the Go, Python, Node.js and .NET jobs of `.github/workflows/ci.yml`; M
   `watch`: the driver's `watch()` sends nothing, and the stream's first iteration sends the
   `aggregate` and at once a `getMore` (mongodb 7.x `AbstractCursor.fetchBatch`); the label
   covers the `watch()` call and the stream's first iteration up to the start of its first
-  span, the `aggregate`.
+  span, the `aggregate`. *Corrected 2026-12-11 (MT6 CI on aa7dd47):* scenario
+  `change_stream_resume` passes the batch size 0 as the aggregate's `cursor: {batchSize: 0}`
+  option: the driver drops a `batchSize` of 0 (`if (options.batchSize && …)`, mongodb 7.x
+  `src/operations/aggregate.ts:133`), so the first batch held the change and no `getMore` was
+  sent. `client_timeout_ms` is `timeoutMS` on mongodb 7.0–7.7 only: from 7.8 the driver ignores
+  `timeoutMS` (its `mongodb.d.ts`: "`timeoutMS` has no effect"), so the runner sets the client's
+  `socketTimeoutMS` instead (a client-side deadline, `MongoNetworkTimeoutError`, as the case allows).
 
 Scenarios (database `parity_mongo`, collection `items`, a second collection
 `items2`; documents are `{_id: <int>}` unless stated; "seed" is step 1):

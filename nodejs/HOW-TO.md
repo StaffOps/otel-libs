@@ -1291,7 +1291,9 @@ What you get per call:
   carries the server's message and the stack (none of the documents; no text at
   all for `createUser` and the other sensitive commands).
 - Cancel with an `AbortSignal` (`{ signal }`): the span ends Unset, without a
-  record. `timeoutMS` is a failure (`MongoOperationTimeoutError`).
+  record. A timeout is a failure: `timeoutMS` on drivers 7.0 to 7.7
+  (`MongoOperationTimeoutError`; mongodb 7.8 and later ignore `timeoutMS`),
+  `socketTimeoutMS` (`MongoNetworkTimeoutError`), `maxTimeMS` (code `50`).
 - Find MongoDB failures in Loki with `{service_name="…"} | db_system_name="mongodb"`
   (scope `StaffOps.OtelHelper.Mongo`), and the slow calls with
   `histogram_quantile(0.99, sum by (le, db_operation_name, db_collection_name) (rate(db_client_operation_duration_seconds_bucket{db_system_name="mongodb"}[5m])))`.

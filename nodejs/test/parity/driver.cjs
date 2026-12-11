@@ -1088,6 +1088,19 @@ async function mongoOperationTable(client, recorder, labels) {
   }
 }
 
+/** Whether the installed driver honours `timeoutMS` (CSOT): mongodb 7.0 to 7.7; a no-op from 7.8. */
+function mongoCsot() {
+  const [major, minor] = require('mongodb/package.json').version.split('.').map(Number);
+  return major < 7 || (major === 7 && minor < 8);
+}
+
+/** The case's client options: appName, retryReads and, without CSOT, `socketTimeoutMS` for client_timeout_ms. */
+function mongoClientOptions(input, appName) {
+  const options = { appName, retryReads: input.retry_reads ?? true };
+  if (input.client_timeout_ms !== undefined && !mongoCsot()) options.socketTimeoutMS = input.client_timeout_ms;
+  return options;
+}
+
 /** Waits (at most `ms`) until every recorded span has ended: a cancelled call's command can outlive the caller. */
 async function mongoSpansEnded(recorder, ms) {
   const deadline = Date.now() + ms;
@@ -1106,7 +1119,10 @@ async function mongoScenario(scenario, input, client, recorder, labels, state) {
       break;
     }
     case 'find_one':
-      await mongoQuiet(() => coll.findOne({ _id: 1 }, input.client_timeout_ms === undefined ? {} : { timeoutMS: input.client_timeout_ms }));
+      // client_timeout_ms: `timeoutMS` (CSOT) up to mongodb 7.7; from 7.8 `timeoutMS` has no effect (the driver's
+      // mongodb.d.ts: "@deprecated `timeoutMS` has no effect"), so the client's `socketTimeoutMS` is the call's
+      // client-side timeout there (mongoClientOptions). Never a cancellation token.
+      await mongoQuiet(() => coll.findOne({ _id: 1 }, input.client_timeout_ms === undefined || !mongoCsot() ? {} : { timeoutMS: input.client_timeout_ms }));
       break;
     case 'find_one_cancelled': {
       const controller = new AbortController();
@@ -1162,7 +1178,11 @@ async function mongoScenario(scenario, input, client, recorder, labels, state) {
       ], { ordered: false }));
       break;
     case 'change_stream_resume': {
-      const stream = coll.watch([], { batchSize: 0, startAtOperationTime: state.opTime });
+      // Batch size 0 (empty first batch): the driver drops a `batchSize` of 0 from the aggregate
+      // (`if (options.batchSize && …)`, mongodb 7.x src/operations/aggregate.ts:133), so it goes in the
+      // aggregate's `cursor` option, which the driver sends as is (`command.cursor = options.cursor || {}`, :132)
+      // and keeps for the resume aggregate (ChangeStreamCursor.resumeOptions copies the options).
+      const stream = coll.watch([], { cursor: { batchSize: 0 }, startAtOperationTime: state.opTime });
       const deadline = Date.now() + 30_000;
       let change = null;
       try {
@@ -1329,7 +1349,7 @@ async function kindMongoCommand(c) {
     if (resolved === undefined) return snap;
     const collector = testingApi.getProviders?.()?.meterProvider?._sharedState?.metricCollectors?.[0];
     if (collector === undefined) throw new AdapterError('meter reader: the installed MeterProvider has no metric collector (SDK internals changed?)');
-    client = new mongodb.MongoClient(uri, { appName, retryReads: input.retry_reads ?? true });
+    client = new mongodb.MongoClient(uri, mongoClientOptions(input, appName));
     // (3) the scenario under parity-parent.
     const { trace, context, ROOT_CONTEXT } = api();
     let base = ROOT_CONTEXT;

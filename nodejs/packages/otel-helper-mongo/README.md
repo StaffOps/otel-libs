@@ -61,7 +61,9 @@ const { MongoClient } = require('mongodb'); // after setup(); connect clients af
   text. Never recorded: documents, `errInfo`, `keyValue`, credentials.
 - **Not failures**: the caller's cancellation (`AbortError` from your
   `signal`), an `abortTransaction` error the driver swallows, and any abort run
-  by `withTransaction`. A timeout (`timeoutMS`, `maxTimeMS`) is a failure. A
+  by `withTransaction`. A timeout is a failure: `maxTimeMS` (server code 50), `socketTimeoutMS`
+  (`MongoNetworkTimeoutError`), and `timeoutMS` on drivers 7.0 to 7.7
+  (`MongoOperationTimeoutError`; from 7.8 the driver ignores `timeoutMS`). A
   failed attempt that a retry recovers adds one span event
   `otelhelper.db.attempt_failed` (`error.type`, `db.response.status_code`, the
   attempt's `network.peer.*`; no message).

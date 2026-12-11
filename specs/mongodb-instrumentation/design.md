@@ -901,6 +901,15 @@ link: rejected where a link is possible (a link is navigable in Tempo).
   (k) GridFS (7.10.0 `lib/gridfs/index.js`, `upload.js`, `download.js`) calls only collection methods
   (`insertOne`, `find`, `deleteMany`, `createIndex`, `listIndexes`, `drop`): one span per inner operation,
   through the patched paths.
+  *Corrected 2026-12-11 (MT6 CI on aa7dd47):* (l) mongodb 7.x drops a `batchSize` of 0 from an aggregate
+  (`src/operations/aggregate.ts:133`, `if (options.batchSize && …)`), so the Node.js runner of
+  `change_stream_resume` passes it as the aggregate's `cursor: {batchSize: 0}` option (sent as is, `:132`, and
+  kept on resume); with `batchSize: 0` the first batch held the change and no `getMore` was sent (one span instead
+  of four). (m) From mongodb 7.8 `timeoutMS` (CSOT) has no effect (the driver's `mongodb.d.ts`, 32
+  "`timeoutMS` has no effect" deprecations; cursors clear it, `lib/cursor/abstract_cursor.js:49-50`), so the
+  Node.js client-side deadline of `client_timeout_ms` is the client's `socketTimeoutMS` on 7.8+
+  (`MongoNetworkTimeoutError`, a failure) and `timeoutMS` on 7.0–7.7 (`MongoOperationTimeoutError`); the package
+  itself was right (a timeout is ERROR), the call simply did not time out.
 - **.NET — the native operation span** (MG-D7; scope `MongoDB.Driver`
   documented, owner Q17).
 

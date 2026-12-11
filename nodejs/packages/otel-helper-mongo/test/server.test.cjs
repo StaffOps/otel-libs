@@ -200,3 +200,42 @@ test('killCursors and endSessions have no span; a cancelled find is Unset withou
   assert.equal(spans[0].attributes['error.type'], undefined);
   assert.deepEqual(records, []);
 });
+
+test('a client-side deadline is a failure, not a cancellation: socketTimeoutMS (every 7.x; timeoutMS is ignored from 7.8) (MG4)', { skip }, async () => {
+  await reset([{ _id: 1 }]);
+  await failpoint('mt6-deadline', { times: 1 }, { failCommands: ['find'], blockConnection: true, blockTimeMS: 1000 });
+  const { spans, records } = await traced('mt6-deadline', (c) => c.db(DB).collection('items').findOne({ _id: 1 }).catch(() => undefined), {
+    options: { retryReads: false, socketTimeoutMS: 300 },
+  });
+  assert.deepEqual(spans.map((s) => s.name), ['find items']);
+  assert.equal(spans[0].status.code, SpanStatusCode.ERROR);
+  assert.match(String(spans[0].attributes['error.type']), /^(50|\D.*)$/);
+  assert.equal(records.length, 1);
+});
+
+test('a change stream resume after a failed getMore: aggregate, getMore (ERROR 43), aggregate, getMore, linked (MG2, MG4)', { skip }, async () => {
+  await reset();
+  const opTime = await admin(async (c) => {
+    const { operationTime } = await c.db(DB).command({ ping: 1 });
+    await c.db(DB).collection('items').insertOne({ _id: 1 });
+    return operationTime;
+  });
+  await failpoint('mt6-resume', { times: 1 }, { failCommands: ['getMore'], errorCode: 43 });
+  const { spans, records } = await traced('mt6-resume', async (c) => {
+    // batch size 0 through the aggregate's cursor option: the driver drops a batchSize of 0.
+    const stream = c.db(DB).collection('items').watch([], { cursor: { batchSize: 0 }, startAtOperationTime: opTime });
+    try {
+      let change = null;
+      const deadline = Date.now() + 30_000;
+      while (change === null && Date.now() < deadline) change = await stream.tryNext();
+      assert.notEqual(change, null);
+    } finally {
+      await stream.close();
+    }
+  });
+  assert.deepEqual(spans.map((s) => s.name), ['aggregate items', 'getMore items', 'aggregate items', 'getMore items']);
+  assert.equal(spans[1].attributes['error.type'], '43');
+  assert.equal(spans[1].links[0]?.context.spanId, spans[0].spanContext().spanId);
+  assert.equal(spans[3].links[0]?.context.spanId, spans[2].spanContext().spanId);
+  assert.equal(records.length, 1);
+});
