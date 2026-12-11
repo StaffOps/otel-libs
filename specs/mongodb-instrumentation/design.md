@@ -294,6 +294,20 @@ amended for `0.3.0` by [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md)
 > task: Go `go/ext/otelmongo` tags with `v0.3.0`, and the `go/**` trigger
 > and its release gate land before final (ADR-018 is aligned by the
 > coordinator).
+>
+> *Note 2026-12-11 (MT10):* the MT10 row's "today it fires on `v*`,
+> `dotnet/v*`, `nodejs/v*` (`ci.yml:8`)" was stale when MT10 started: commit
+> c56725b (semconv v1.45) had already added `go/v*` and `go/ext/*/v*` to the
+> push trigger, set `PARITY_RELEASE` in `go-test` on `refs/tags/go/`, and made
+> the core-compatibility step blocking for every ext module on a `go/ext/*`
+> tag. MT10 therefore adds the rest of the gate in `go-test`: a step that
+> checks the tag (v0/v1 SemVer, module listed in `GO_EXT_RELEASED`, `go.mod`
+> module path, an ext module's required core equal to its tag version, ADR-017
+> ruling 3); a coverage profile for every released ext module, with the 90 %
+> gate blocking for `otelmongo` always and for the tagged module on its tag
+> (the others warn); and the core-compatibility check blocking for the tagged
+> module only (the others informational, blocking still on `v*`). The release
+> skill gains the "Go release gate" rule. parity/README.md is updated.
 
 ADR-017's Consequences list the CI, `verify.sh`, release-skill and Node.js
 tooling changes; the .NET ones (release job package list, CI MongoDB

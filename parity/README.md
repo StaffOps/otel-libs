@@ -421,14 +421,15 @@ overrides) and `release gate: no nodejs case still xfail or skipped pending a ta
 (Node.js, `nodejs`); each gate reads its own language, because each language has
 its own release (Go and Python share the `v*` tag). *Changed 2026-12-07 (semconv
 SM1):* before, Go and Python failed only on `skip:A…` and Node.js only on
-`skip:B…`, so an `xfail` passed a release. `go/v*` and `go/ext/*/v*` module tags
-trigger no CI run, so no gate, until MongoDB task MT10. For .NET the same variable
+`skip:B…`, so an `xfail` passed a release. *Changed 2026-12-11 (MongoDB MT10):*
+`go/v*` and `go/ext/*/v*` module tags start a CI run too, and `go-test` sets the
+variable there (the Go release gate, release skill). For .NET the same variable
 enables `Release_gate_no_dotnet_case_still_xfail_or_skipped_pending_a_task`,
 which fails while any `dotnet` status is `xfail:*`, `skip:phase-c` or
 `skip:C<n>-…` (DN11; C4; CI sets it on `dotnet/v*` tags); a skip that names a
 task of another spec fails the .NET suite in every run (below). *Wired 2026-11-04 (B14):*
 CI sets `PARITY_RELEASE=1` on release tags — `go-test` and `python-test` on
-`v*`, `node-test` on `nodejs/v*` — and `testing/verify.sh --release` sets it
+`v*`, `go-test` on `go/v*` and `go/ext/*/v*` (MT10), `node-test` on `nodejs/v*` — and `testing/verify.sh --release` sets it
 locally (the compose test services pass it through).
 
 ## Running

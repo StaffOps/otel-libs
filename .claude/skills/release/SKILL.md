@@ -11,8 +11,8 @@ Decision record: `specs/config-contract-v0.3/design.md` D10 (+ "A11 ruling").
 | Language | Tag | Published by |
 |---|---|---|
 | Python | `vX.Y.Z[-rc.N]` | CI `publish-python-release` → GitHub Release (wheel + sdist) |
-| Go core | `go/vX.Y.Z[-rc.N]` | nothing (module proxy reads the tag) |
-| Go ext | `go/ext/{otelaws,otelredis,otelsql}/vX.Y.Z[-rc.N]` | same |
+| Go core | `go/vX.Y.Z[-rc.N]` | nothing (module proxy reads the tag); CI runs the Go release gate (below) |
+| Go ext | `go/ext/{otelaws,otelmongo,otelredis,otelsql}/vX.Y.Z[-rc.N]` (`otelmongo` first tagged with the core `v0.3.0`, ADR-017 ruling 3, ADR-018) | same |
 | .NET | `dotnet/vX.Y.Z[-rc.N]` | CI `publish-dotnet-release` → GitHub NuGet: the six `StaffOps.OtelHelper*` packages (`.Mongo` added in 0.3.0, task MT9d; first published `0.3.0-rc.2`; the tag `dotnet/v0.3.0-rc.1` failed CI and published nothing; from `0.3.0-rc.1`, task C2; `0.2.x` stays published as `OtelHelper*`, no compatibility package, O2) |
 | Node.js | `nodejs/vX.Y.Z[-rc.N]` | CI `publish-nodejs-npmjs` → npmjs (trusted publishing, provenance), then `publish-nodejs-ghp` → GitHub Packages; the six packages at one version. **The first release needs the one-time bootstrap below** |
 
@@ -78,8 +78,9 @@ normalization (`v0.3.0-rc.3` = `0.3.0rc3`), .NET with every project
    that language is an `xfail:*` or a skip that is not on the runner's exact
    list of recorded differences (parity/README.md "Release gate"; release
    candidates included). CI sets the same
-   variable on release tags (`go-test`/`python-test` on `v*`, `node-test` on
-   `nodejs/v*`), so a pending skip fails the tag's run before any publish job.
+   variable on release tags (`go-test`/`python-test` on `v*`, `go-test` on
+   `go/v*` and `go/ext/*/v*`, `node-test` on `nodejs/v*`), so a pending skip
+   fails the tag's run before any publish job.
    **`--release` is not scoped to one language** (2026-11-04): it exports
    `PARITY_RELEASE=1` for every step the run executes, so a plain
    `--release` before a Node.js tag also fails on an open Go/Python status
@@ -88,7 +89,8 @@ normalization (`v0.3.0-rc.3` = `0.3.0rc3`), .NET with every project
    `nodejs/v*` tag `testing/verify.sh --release --only node` (plus the
    non-gating steps you want, e.g. `--only spec-lint --only trace`); before a
    `v*` tag `--release --only go --only go-ext --only py-3.10-lower --only
-   py-3.13-lower --only py-3.13-latest`, then a plain run for the rest.
+   py-3.13-lower --only py-3.13-latest`, then a plain run for the rest; before
+   a Go-only tag (`go/v*`, `go/ext/*/v*`) `--release --only go --only go-ext`.
 5. Commit, push the branch, open/update the PR to `main` and wait for its CI
    (the CI push trigger covers only `main` and tags — a pushed feature branch
    alone runs nothing).
@@ -549,16 +551,17 @@ task C3, 1.15.x → 1.20.x):
   push events and no workflow runs (rc.1 lost its CI this way). Push the
   Python tag alone, then the Go tags; push a `nodejs/v*` tag on its own too.
 - Give the owner the commands as `! cd <repo> && …` lines.
-- **Go ext/otelsql and ext/otelredis depend on the core (task A36, added
-  2026-11-19; otelredis: task A52, 2026-12-08).**
-  Both import the core's `internal/exclog` and their `go.mod`
+- **Go ext/otelsql, ext/otelredis and ext/otelmongo depend on the core (task
+  A36, added 2026-11-19; otelredis: task A52, 2026-12-08; otelmongo: task MT4).**
+  All three import the core and their `go.mod`
   replaces the core with `../..` on the branch; a consumer ignores the
   replace and fetches the required core tag. Order, every Go release:
   1. tag and push `go/vX.Y.Z[-rc.N]` (the core) first;
   2. in a commit, set `require github.com/staffops/otel-libs/go vX.Y.Z[-rc.N]`
-     in `go/ext/otelsql/go.mod` and `go/ext/otelredis/go.mod` (keep the
+     in `go/ext/otelsql/go.mod`, `go/ext/otelredis/go.mod` and
+     `go/ext/otelmongo/go.mod` (keep the
      replace), in `go/demo/go.mod` and in
-     `go/ext/otelsql/mysqltest/go.mod`, `go mod tidy` in all four
+     `go/ext/otelsql/mysqltest/go.mod`, `go mod tidy` in all five
      (`mysqltest` is test-only: never tag it). When pgx or go-sql-driver/mysql
      is raised there, re-read `ScanColumn` of both drivers: `ext/otelsql/scan.go`
      ignores its errors because it only converts in memory;
@@ -567,12 +570,40 @@ task C3, 1.15.x → 1.20.x):
      core (specs/semconv-v1.45, B27). The Go proxy serves a tag as soon as it
      is pushed and keeps it, so CI on the tag is only an alarm:
      `docker run --rm -v "$PWD:/src:ro" -w /src golang:1.26 sh go/ext/check-core.sh otelsql`,
-     then the same with `otelredis`;
-  4. tag `go/ext/otelsql/vX.Y.Z[-rc.N]` and `go/ext/otelredis/vX.Y.Z[-rc.N]` on that commit (the other ext tags
-     may go with it, at most three tags per push: more start no CI run).
+     then the same with `otelredis` and `otelmongo`;
+  4. tag `go/ext/otelsql/vX.Y.Z[-rc.N]`, `go/ext/otelredis/vX.Y.Z[-rc.N]` and
+     `go/ext/otelmongo/vX.Y.Z[-rc.N]` on that commit (`go/ext/otelaws` may go
+     with them; at most three tags per push: more start no CI run, so push the
+     four ext tags in two pushes).
   This applies to every ext module that requires the core. CI step "Ext
   modules against their required core version, without the replace" runs the
-  same check (blocking on `v*` and `go/ext/*` tags, informational elsewhere).
+  same check (blocking on `v*` tags, informational elsewhere; on a
+  `go/ext/<module>/v*` tag the release gate below runs it for that module).
+- **Go release gate (CI, task MT10, ADR-017 owner ruling 4).** `go/v*` and
+  `go/ext/*/v*` tags start `ci.yml`; GitHub starts one run per tag, and the
+  `go-test` job of each run (both Go legs) gates the module its tag names:
+  - step "Release gate - tagged Go module" fails the run when the version is
+    not a v0/v1 semantic version, the module is not in the job's
+    `GO_EXT_RELEASED` list (add a new ext module there, or nothing tests it),
+    the `go.mod` module path does not match the tag, or an ext module that
+    requires the core requires another core version than its tag (ext modules
+    mirror the core version, ruling 3: tag the core and bump the require first);
+  - `PARITY_RELEASE=1`: `TestParityNoTaskSkipsAtRelease` fails on any `go`
+    status that is an `xfail:*` or a skip other than a recorded difference;
+  - the core tests and the core coverage gate (>= 90 %) on every Go tag; the
+    ext build/vet/test loop of every released ext module;
+  - the ext coverage gate (>= 90 %): `otelmongo` always, the tagged module on
+    its `go/ext/<module>/v*` tag; the other modules only warn, so read their
+    "ext/<module> coverage" lines in the branch run before tagging them;
+  - on a `go/ext/<module>/v*` tag, "Release gate - tagged ext module against its
+    required core version" (`check-core.sh <module>`, blocking); on a `go/v*`
+    tag the core-compatibility step is informational (the require is bumped
+    after the core tag).
+  The other jobs of the run (Python, .NET, Node.js tests, builds) run as on a
+  branch: no publish job matches a `go/` tag, and `PARITY_RELEASE` stays empty
+  for the other languages. The Go proxy serves the tag before CI starts, so the
+  gate is an alarm: run "Before tagging" and step 3 above first, and fix a red
+  gate forward (next version + `retract`).
   If a bad ext tag was pushed, do not move it: fix forward with the next
   version and add a `retract` for the bad one.
   Before every core tag, check that the `go/internal/exclog` API stayed

@@ -5758,6 +5758,13 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Internal
 
+- **CI: Go release gate (MongoDB task MT10, 2026-12-11).** On a `go/v*` or
+  `go/ext/<module>/v*` tag, `go-test` checks the tag (SemVer, a listed module,
+  the `go.mod` path, an ext module's core require equal to its tag version),
+  gates the tagged module's coverage at 90 % and its core compatibility; every
+  released ext module (`GO_EXT_RELEASED`) now writes a coverage profile
+  (blocking for `otelmongo`, a warning for the others). The release skill
+  gains the Go release gate rule.
 - **MySQL probe on Kubernetes (specs/semconv-v1.45 SM11, 2026-12-10).**
   `testing/k8s/mysql/probe.sh` deploys one MySQL 8.4.11 (pinned by digest,
   data on emptyDir, generated passwords in a file-mounted Secret) and one

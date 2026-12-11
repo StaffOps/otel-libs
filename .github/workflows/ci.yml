@@ -5,8 +5,9 @@ on:
     branches: [main]
     # v* = Python release; dotnet/v* = .NET (design D10 A11 ruling); nodejs/v* =
     # Node.js (task B13, JS10). `*` never matches `/`, so v* misses the prefixed tags.
-    # go/v* and go/ext/*/v* (MongoDB task MT10): tests and gates only, the Go
-    # proxy publishes a tag by itself.
+    # go/v* and go/ext/*/v* (MongoDB task MT10): tests and the Go release gate
+    # (go-test, the "Release gate" steps), no publish job: the Go proxy serves a
+    # tag as soon as it is pushed, so the gate is an alarm, not a guard.
     tags: ['v*', 'go/v*', 'go/ext/*/v*', 'dotnet/v*', 'nodejs/v*']
   pull_request:
     branches: [main]
@@ -36,6 +37,11 @@ jobs:
       # skip that is not a recorded difference, release candidates included;
       # empty elsewhere (the test skips). Also on go/ module tags.
       PARITY_RELEASE: ${{ (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/go/')) && '1' || '' }}
+      # The released Go ext modules (each tagged go/ext/<module>/vX.Y.Z): the build,
+      # vet and test loop, the ext coverage gate, the core-compatibility steps,
+      # govulncheck and the release gate read this list. ext/otelsql/mysqltest is
+      # test-only and never tagged (release skill). A new ext module goes here.
+      GO_EXT_RELEASED: otelaws otelmongo otelredis otelsql
     # Redis for the A26 real-server tests (testing/docker-compose.yml redis-test).
     services:
       redis:
@@ -72,6 +78,44 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # MT10 (ADR-017 owner ruling 4): on a go/v* tag the tagged module is the core
+      # (its tests, coverage gate and parity gate below); on a go/ext/<module>/v*
+      # tag it is that ext module (its tests, the ext coverage gate and the
+      # core-compatibility check, blocking for it). PARITY_RELEASE (job env) gates
+      # the go statuses on both. TAG_MODULE stays unset on branches and other tags.
+      - name: Release gate - tagged Go module (go/v* and go/ext/*/v* tags, MT10)
+        if: startsWith(github.ref, 'refs/tags/go/')
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          core=github.com/staffops/otel-libs/go
+          case "$REF_NAME" in
+            go/ext/*/v*) rest=${REF_NAME#go/ext/}; module=${rest%%/*}; version=${rest#*/}; dir=ext/$module; path=$core/ext/$module ;;
+            go/v*) module=core; version=${REF_NAME#go/}; dir=.; path=$core ;;
+            *) echo "::error::unexpected Go tag $REF_NAME"; exit 1 ;;
+          esac
+          # The module paths carry no /vN suffix: only v0 and v1 tags are valid.
+          echo "$version" | grep -Eq '^v[01]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
+            || { echo "::error::$REF_NAME: $version is not a v0/v1 semantic version"; exit 1; }
+          if [ "$module" != core ]; then
+            case " $GO_EXT_RELEASED " in
+              *" $module "*) ;;
+              *) echo "::error::$REF_NAME: ext/$module is not in GO_EXT_RELEASED (ci.yml), so no step tests it"; exit 1 ;;
+            esac
+          fi
+          got=$(awk '$1 == "module" {print $2; exit}' "$dir/go.mod")
+          [ "$got" = "$path" ] || { echo "::error::$REF_NAME: $dir/go.mod declares module $got, want $path"; exit 1; }
+          if [ "$module" != core ]; then
+            # Ext modules mirror the core version (ADR-017 owner ruling 3): a module
+            # that requires the core requires the core tag of its own version.
+            want=$(awk -v m="$core" '{for (i = 1; i < NF; i++) if ($i == m && $(i + 1) ~ /^v/) {print $(i + 1); exit}}' "$dir/go.mod")
+            if [ -n "$want" ] && [ "$want" != "$version" ]; then
+              echo "::error::$REF_NAME: ext/$module requires core $want; tag go/$version first, then bump the require (release skill)"
+              exit 1
+            fi
+          fi
+          echo "Release gate: $REF_NAME -> module $module ($dir), version $version"
+          echo "TAG_MODULE=$module" >> "$GITHUB_ENV"
       - uses: ./.github/actions/fakeotlp
       # MongoDB replica set for the mongo_command parity cases (parity/README.md, design MG-D8, MT3).
       - uses: ./.github/actions/mongo
@@ -115,38 +159,56 @@ jobs:
           # ext/otelsql/mysqltest: test-only module (specs/semconv-v1.45 SM7), never released.
           # ext/otelmongo (specs/mongodb-instrumentation MT4): its MongoDB tests and the
           # mongo_command parity cases run against the replica set of the mongo step
-          # (PARITY_MONGO_URI; PARITY_REQUIRE_MONGO makes a missing URI a failure). It
-          # writes a coverage profile for the next step.
-          for d in ext/otelaws ext/otelmongo ext/otelredis ext/otelsql ext/otelsql/mysqltest demo; do
+          # (PARITY_MONGO_URI; PARITY_REQUIRE_MONGO makes a missing URI a failure).
+          # Every released ext module writes a coverage profile for the next step (MT10).
+          for d in $(printf 'ext/%s ' $GO_EXT_RELEASED) ext/otelsql/mysqltest demo; do
             cover=""
-            [ "$d" = ext/otelmongo ] && cover="-coverprofile=coverage.out -covermode=atomic"
+            case " $GO_EXT_RELEASED " in *" ${d#ext/} "*) cover="-coverprofile=coverage.out -covermode=atomic" ;; esac
             (cd "$d" && go build ./... && go vet ./... && go test $cover ./...)
           done
           for d in example/go-custom-signals ../testing/e2e/go-smoke; do
             (cd "$d" && go build -o /dev/null ./... && go vet ./...)
           done
-      - name: Go ext coverage gate (>= 90%; ext/otelmongo, MT4)
+      - name: Go ext coverage gate (>= 90%; ext/otelmongo always, the tagged module on its go/ext tag; MT4, MT10)
+        # The other modules only warn below 90 %: the number shows on every branch
+        # run, before a tag of that module fails on it (release skill).
         run: |
-          total=$(cd ext/otelmongo && go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $3); print $3}')
-          echo "ext/otelmongo coverage: ${total}%"
-          awk -v t="$total" 'BEGIN { exit !(t >= 90) }'
+          rc=0
+          for m in $GO_EXT_RELEASED; do
+            total=$(cd "ext/$m" && go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $3); print $3}') || total=""
+            echo "ext/$m coverage: ${total:-unknown}%"
+            awk -v t="$total" 'BEGIN { exit !(t != "" && t >= 90) }' && continue
+            if [ "$m" = otelmongo ] || [ "$m" = "${TAG_MODULE:-}" ]; then
+              echo "::error::ext/$m coverage ${total:-unknown}% is below 90%"; rc=1
+            else
+              echo "::warning::ext/$m coverage ${total:-unknown}% is below 90% (a go/ext/$m tag fails on it)"
+            fi
+          done
+          exit $rc
       - name: Ext modules against their required core version, without the replace (A36, B27)
         # An ext module that imports the core replaces it with ../.. on the
         # branch; a consumer gets the required core tag instead (release skill:
         # tag go/vX, bump the require, run this check, then tag the ext module).
-        # Blocking on v* and go/ext/* tags. Informational on branches and on a
-        # go/v* tag: the core is tagged before the requirement is bumped.
-        continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/go/ext/') }}
+        # Blocking on v* tags. Informational on branches, on a go/v* tag (the core
+        # is tagged before the requirement is bumped) and, for the other modules,
+        # on a go/ext/<module>/v* tag: the next step gates the tagged one (MT10).
+        continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: |
           rc=0
-          for m in otelaws otelmongo otelredis otelsql; do sh ext/check-core.sh "$m" || rc=1; done
+          for m in $GO_EXT_RELEASED; do
+            [ "$m" = "${TAG_MODULE:-}" ] && continue
+            sh ext/check-core.sh "$m" || rc=1
+          done
           exit $rc
+      - name: Release gate - tagged ext module against its required core version (go/ext/*/v* tags, MT10)
+        if: startsWith(github.ref, 'refs/tags/go/ext/')
+        run: sh ext/check-core.sh "$TAG_MODULE"
       - name: govulncheck (reachable vulnerabilities fail the job)
         # Results don't depend on the toolchain minor; one leg is enough.
         if: matrix.go == '1.27.x'
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          for d in . ext/otelaws ext/otelmongo ext/otelredis ext/otelsql ext/otelsql/mysqltest demo example/go-custom-signals ../testing/e2e/go-smoke; do
+          for d in . $(printf 'ext/%s ' $GO_EXT_RELEASED) ext/otelsql/mysqltest demo example/go-custom-signals ../testing/e2e/go-smoke; do
             echo "== $d"; (cd "$d" && "$(go env GOPATH)/bin/govulncheck" ./...)
           done
       - name: Fake receiver logs
@@ -160,7 +222,7 @@ jobs:
           name: go-coverage-${{ matrix.go }}
           path: |
             go/coverage.out
-            go/ext/otelmongo/coverage.out
+            go/ext/*/coverage.out
 
   dotnet-test:
     name: .NET ${{ matrix.dotnet }}${{ matrix.mysqlconnector && format(' MySqlConnector {0} + MongoDB.Driver 3.14.1', matrix.mysqlconnector) || '' }} (test + coverage)
