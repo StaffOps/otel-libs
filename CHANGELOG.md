@@ -1885,6 +1885,14 @@ Phase C work on this branch (no .NET release yet; the first will be
     the driver does not tell apart from `InsertMany`.
   - `db.client.operation.duration` on the meter `StaffOps.OtelHelper.Mongo`,
     with exemplars from the operation span.
+  - A failed sensitive command (`createUser`, `updateUser`) gives a record
+    with an empty body and `exception.message`, its type and codes, and no
+    stack (MG3/MG5; fixed with MT9c, 2026-12-11).
+  - Parity (MT9c): the .NET driver runs the `mongo_command` kind; the 29
+    `xfail:MT9c` cases and `mongo.client_bulk_error_batch_size` pass; five
+    recorded differences stay skipped (driver scope, no `getMore` link on a
+    promoted span, no batch size on insert-only bulks, no code for a
+    sensitive command).
   - Core: `DbSpanRules` recognises `MongoDB.Driver`; `DisabledTracers` treats
     it as an opt-in source (a matching pattern warns, the source stays); the
     driver's source is subscribed only while a Mongo lease exists, never for

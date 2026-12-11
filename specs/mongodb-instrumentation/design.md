@@ -1654,6 +1654,31 @@ OpenTelemetry package, `AGENTS.md` principle 1).
 > driver version: NuGet enforces the range, and the spans are rewritten by tag names, so no runtime
 > version gate is needed (unlike the Python and Node.js patches).
 
+
+> **Corrected 2026-12-11 (MT9c, the .NET parity runner).**
+>
+> 1. **A sensitive command's record had a message.** With no message harvested for a sensitive entry
+>    (`createUser`, `updateUser`; note 3 above), `DbExceptionLog` fell back to the exception type for the
+>    body and left `exception.message` null, against MG3 / MG5 ("body and `exception.message` empty") and
+>    case `mongo.sensitive_command_blank`. The failure of a sensitive entry now carries an empty message
+>    (`MongoSpanRules.FailureOutcome`), so the body and `exception.message` are `""`, the type and codes stay,
+>    and there is still no stack.
+> 2. **The runner's client-side deadline is the socket timeout.** The operation timeout (CSOT) is internal in
+>    MongoDB.Driver 3.x (`MongoClientSettings.Timeout`, note (d) above), so `client_timeout_ms` sets
+>    `MongoClientSettings.SocketTimeout`, as the Node.js runner uses `socketTimeoutMS`: the read times out
+>    client-side and the driver throws `MongoConnectionException` (a `TimeoutException` inside,
+>    `Core/Connections/BinaryConnection.cs` `WrapExceptionIfRequired` at v3.14.1), never a cancellation.
+> 3. **The empty first batch of `change_stream_resume`.** `ChangeStreamOptions.BatchSize` rejects 0
+>    (`Ensure.IsNullOrGreaterThanZero`), while `AggregateOperation.BatchSize` accepts it and
+>    `ChangeStreamHelper` / `ChangeStreamOperation` copy the value unchecked to the first and the resumed
+>    aggregate (v3.7.0 and v3.14.1). The runner sets the options' private `_batchSize` to 0 (a runner seam,
+>    not a package behavior), so both aggregates return an empty first batch as in the other runners.
+> 4. **Statuses.** The 29 `xfail:MT9c` cases and `mongo.client_bulk_error_batch_size` (its
+>    `skip:dotnet-mongo-no-failed-bulk-size` superseded by the owner ruling of 2026-12-11, note 5 of the
+>    MT9a addendum) are `pass` for .NET; the remaining .NET statuses of the kind are the recorded
+>    differences `skip:dotnet-mongo-native-span-scope`, `skip:dotnet-mongo-no-getmore-link` (two cases),
+>    `skip:dotnet-mongo-no-insert-batch-size` and `skip:dotnet-mongo-no-sensitive-code`.
+
 ## MG-D8 — Parity and validation
 
 > *Amended 2026-12-04 (R1, H4):* .NET runs the cases (no accepted skip);

@@ -27,7 +27,7 @@ using StaffOps.OtelHelper.Diagnostics;
 namespace StaffOps.OtelHelper.ParityDriver;
 
 /// <summary>The fixture kinds (parity/README.md, "Kinds"), one async method each.</summary>
-internal static class CaseKinds
+internal static partial class CaseKinds
 {
     private const int ShutdownDeadlineMs = 15_000;
     private const int ExportShutdownDeadlineMs = 75_000;
@@ -54,13 +54,9 @@ internal static class CaseKinds
                 "metrics_listener" => await MetricsListenerAsync(c),
                 "scope_filter" => await ScopeFilterAsync(c),
                 "fork" => new JsonObject { ["adapter_error"] = "fork is skipped on .NET (no prefork model)" },
-                // mongo_command (design MG-D8, task MT3): a placeholder until MT9c adds the scenario runner and the
-                // readers of parity/README.md. A setup error naming the task, so every case is a behavior mismatch
-                // (strict xfail:MT9c), never an adapter error. The harness spawns it only with PARITY_MONGO_URI set.
-                "mongo_command" => new JsonObject
-                {
-                    ["error"] = "mongo_command: there is no StaffOps.OtelHelper.Mongo package yet (tasks MT9b and MT9c of specs/mongodb-instrumentation)",
-                },
+                // mongo_command (design MG-D8; runner MT9c, MongoCommand.cs). The harness spawns it only with
+                // PARITY_MONGO_URI set.
+                "mongo_command" => await MongoCommandAsync(c),
                 _ => new JsonObject { ["adapter_error"] = $"unknown kind \"{kind}\"" },
             };
         }
@@ -112,7 +108,7 @@ internal static class CaseKinds
     /// <summary>Builds a host with AddOtelHelper(mapped code options); a setup failure lands in `error`.</summary>
     private static async Task<Run?> SetupAsync(JsonObject c, JsonObject snap, HostModel model = HostModel.Generic,
         Action<WebApplication>? configureApp = null, Action<TelemetryOptions>? beforeCode = null,
-        Action<MeterProviderBuilder>? configureMeters = null)
+        Action<MeterProviderBuilder>? configureMeters = null, Action<IServiceCollection>? configureServices = null)
     {
         var map = CodeMapper.Map(c["code"]?.AsObject());
 
@@ -154,6 +150,8 @@ internal static class CaseKinds
             {
                 builder.Services.ConfigureOpenTelemetryMeterProvider(configureMeters);
             }
+
+            configureServices?.Invoke(builder.Services);
 
             if (web is not null && model == HostModel.Http2Grpc)
             {

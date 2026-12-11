@@ -826,7 +826,10 @@ namespace StaffOps.OtelHelper.Tracing
                         return new Outcome { Cancelled = true };
                     }
 
-                    return Failure(error.Code, error.Type, last.Sensitive ? null : error.Message, last.Sensitive ? null : error.Stack);
+                    // A sensitive command's record carries no message: body and exception.message empty, not
+                    // absent (MG3, MG5; parity mongo.sensitive_command_blank, MT9c 2026-12-11), so the body does not
+                    // fall back to the exception type.
+                    return Failure(error.Code, error.Type, last.Sensitive ? string.Empty : error.Message, last.Sensitive ? null : error.Stack);
                 }
 
                 return Failure(null, null, null, null);

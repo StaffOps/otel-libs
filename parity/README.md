@@ -275,6 +275,22 @@ called by the Go, Python, Node.js and .NET jobs of `.github/workflows/ci.yml`; M
   sent. `client_timeout_ms` is `timeoutMS` on mongodb 7.0–7.7 only: from 7.8 the driver ignores
   `timeoutMS` (its `mongodb.d.ts`: "`timeoutMS` has no effect"), so the runner sets the client's
   `socketTimeoutMS` instead (a client-side deadline, `MongoNetworkTimeoutError`, as the case allows).
+  *.NET (MT9c, 2026-12-11):* one driver process per case (`dotnet/StaffOps.OtelHelper.ParityDriver`,
+  `MongoCommand.cs`); seeding with a `MongoClient` disposed before the host is built (no listener on
+  `MongoDB.Driver` yet); the host gets `AddOtelHelperMongo()` and the client
+  `MongoClientSettings.WithOtelHelper()`. Spans through a start-order processor on the helper's tracer
+  provider, kept when they end recorded and with `db.system.name`: the driver's operation spans and the
+  promoted spans (MG-D7: command spans have `Recorded` cleared, the `transaction` pseudo span loses
+  `db.system.name`); records through an `ILoggerProvider` on the host's logger factory, category
+  `StaffOps.OtelHelper.Mongo`, the context from the record's `span_id` transport attribute (what the helper's
+  correlation processor and stdout line read; the transport attributes are not listed); the metric through
+  an in-memory reader on the installed `MeterProvider` (the `scope_filter` seam). `client_timeout_ms` is the
+  client's `SocketTimeout`: the operation timeout (CSOT) is internal in MongoDB.Driver 3.x
+  (`MongoClientSettings.Timeout`), so, as on Node.js, a socket read timeout (`MongoConnectionException` around a
+  `TimeoutException`). `change_stream_resume` needs batch size 0, which `ChangeStreamOptions.BatchSize`
+  rejects (`> 0`): the runner sets the options' private `_batchSize` field to 0, which the driver copies
+  unchecked to the change-stream operation and its aggregate (the first and the resumed one), as the other
+  runners send `cursor: {batchSize: 0}`.
 
 Scenarios (database `parity_mongo`, collection `items`, a second collection
 `items2`; documents are `{_id: <int>}` unless stated; "seed" is step 1):
@@ -282,7 +298,7 @@ Scenarios (database `parity_mongo`, collection `items`, a second collection
 | Scenario | Seed | Calls (step 3, in order) |
 |---|---|---|
 | `find` | `_id` 1–3 | `find({})` sorted by `_id`, batch size 2; read the 2 documents of the first batch; close the cursor (a `killCursors`, inside `parity-parent`) |
-| `find_one` | `_id` 1 | `findOne({_id: 1})`; with `client_timeout_ms` the call's client-side operation timeout (Go `context.WithTimeout`, Python `pymongo.timeout()`, Node.js `timeoutMS`, .NET the operation `Timeout`): never a cancellation token |
+| `find_one` | `_id` 1 | `findOne({_id: 1})`; with `client_timeout_ms` the call's client-side operation timeout (Go `context.WithTimeout`, Python `pymongo.timeout()`, Node.js `timeoutMS`, .NET the operation `Timeout`): never a cancellation token. *Corrected 2026-12-11 (MT9c):* .NET's operation timeout is internal in MongoDB.Driver 3.x, the .NET runner sets the client's `SocketTimeout` (Node.js from mongodb 7.8 `socketTimeoutMS`, readers above) |
 | `find_one_cancelled` | `_id` 1 | `findOne({_id: 1})` cancelled by the caller 200 ms after the call starts (Go context cancel, Python an `AsyncMongoClient` task cancelled, Node.js an `AbortSignal`, .NET a `CancellationToken`) |
 | `cursor_batches` | `_id` 1–5 | `find({})` sorted by `_id`, batch size 2, iterated to the end: `find` + two `getMore` (the last batch is partial, so the server closes the cursor) |
 | `insert_many_ordered_duplicate` | `_id` 1 | ordered `insertMany([2, 1, 3])` (duplicate key at index 1) |
@@ -366,9 +382,12 @@ each case's note names the ruling), on the recorded lists:
 | `skip:mongo-helper-span-scope` | Go, Python, Node.js | `mongo.find_span_scope_dotnet` | they create their own spans, scope `StaffOps.OtelHelper.Mongo` |
 | `skip:dotnet-mongo-no-getmore-link` | .NET | `mongo.getmore_link`, `mongo.change_stream_resume_links` | the promoted `getMore` span is the driver's; its links are fixed at creation (MG-D2, MG-D7) |
 | `skip:dotnet-mongo-no-insert-batch-size` | .NET | `mongo.bulk_batch_size_inserts` | the native `insert` never carries `db.operation.batch.size` (owner Q20, 2026-12-07) |
-| `skip:dotnet-mongo-no-failed-bulk-size` | .NET | `mongo.client_bulk_error_batch_size` | the size counts requests sent, set only when the operation succeeds (owner Q20). *Superseded 2026-12-11 (MT9a review M5):* .NET now sets the requests sent on a failed or cancelled bulk too, so this status is dropped when MT9c runs the case; insert-only bulks keep `skip:dotnet-mongo-no-insert-batch-size` |
 | `skip:dotnet-mongo-no-sensitive-code` | .NET | `mongo.sensitive_command_code` | no server code for a sensitive command (MG-D7) |
 | `skip:no-upstream-node-exemplars` | Node.js | `mongo.operation_duration_exemplar` | `@opentelemetry/sdk-metrics` has no exemplar support (MG6, MG-D6); `mongo.operation_duration_metric` asserts the rest of the point |
+
+*Dropped 2026-12-11 (MT9c):* `skip:dotnet-mongo-no-failed-bulk-size` (.NET, `mongo.client_bulk_error_batch_size`).
+The owner ruling of 2026-12-11 (MT9a review M5) sets the requests sent on a failed or cancelled bulk too, so
+the case runs and passes on .NET; insert-only bulks keep `skip:dotnet-mongo-no-insert-batch-size`.
 
 Two MG-D8 table rows are not statuses: Node.js `network.peer.*` and the attempt
 event (`mongo.find_network_peer`, `mongo.retry_attempt_event`) pass (*MT6, 2026-12-10:*
@@ -382,6 +401,9 @@ of the kind are `pass` (the .NET-only twin keeps `skip:mongo-helper-span-scope`)
 2026-12-10):* the driver floor is mongodb 7.0, which has client `bulkWrite`; the Node.js statuses
 of the kind are `pass`, except the two accepted differences (`skip:mongo-helper-span-scope`,
 `skip:no-upstream-node-exemplars`).
+*.NET (MT9c, 2026-12-11):* the .NET statuses of the kind are `pass`, except the accepted differences
+`skip:dotnet-mongo-native-span-scope`, `skip:dotnet-mongo-no-getmore-link` (two cases),
+`skip:dotnet-mongo-no-insert-batch-size` and `skip:dotnet-mongo-no-sensitive-code`.
 
 Every skip is either a **recorded difference**, on the exact list of its runner
 (Go `recordedSkips`, Python `_RECORDED_SKIPS`, Node.js `PERMANENT_SKIPS`, .NET
@@ -565,8 +587,8 @@ docker compose -f testing/docker-compose.yml run --rm -e PARITY_ONLY=export.grpc
   `skip:python-only-variable`; added 2026-12-10, scope-filter SFT3), or one of the
   `mongo_command` accepted differences (`skip:dotnet-mongo-native-span-scope`,
   `skip:dotnet-mongo-no-getmore-link`, `skip:dotnet-mongo-no-insert-batch-size`,
-  `skip:dotnet-mongo-no-failed-bulk-size`, `skip:dotnet-mongo-no-sensitive-code`; added
-  2026-12-10, MongoDB MT3). `PARITY_RELEASE=1` fails while an
+  `skip:dotnet-mongo-no-sensitive-code`; added 2026-12-10, MongoDB MT3;
+  `skip:dotnet-mongo-no-failed-bulk-size` dropped 2026-12-11, MT9c). `PARITY_RELEASE=1` fails while an
   `xfail:*`, `skip:phase-c` or `skip:C<n>-…` remains (DN11; CI sets it on
   `dotnet/v*` tags). Without
   `FAKEOTLP_HOST` and `PARITY_REQUIRE_FAKEOTLP`, receiver cases are reported

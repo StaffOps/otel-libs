@@ -465,7 +465,7 @@ public class ParityHarnessTests
     [InlineData("skip:dotnet-mongo-native-span-scope", true)]
     [InlineData("skip:dotnet-mongo-no-getmore-link", true)]
     [InlineData("skip:dotnet-mongo-no-insert-batch-size", true)]
-    [InlineData("skip:dotnet-mongo-no-failed-bulk-size", true)]
+    [InlineData("skip:dotnet-mongo-no-failed-bulk-size", false)] // superseded 2026-12-11 (MT9c)
     [InlineData("skip:dotnet-mongo-no-sensitive-code", true)]
     [InlineData("skip:mongo-helper-span-scope", false)]
     [InlineData("skip:no-upstream-node-exemplars", false)]

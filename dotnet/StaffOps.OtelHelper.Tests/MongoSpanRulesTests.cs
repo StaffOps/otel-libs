@@ -867,9 +867,12 @@ public sealed class MongoSpanRulesTests : IDisposable
         Assert.Equal("createUser shop", span.DisplayName);
         Assert.Equal("createUser", span.GetTagItem("db.operation.name"));
         AssertFailed(span, "MongoDB.Driver.MongoCommandException", null);
+        // MG3, MG5: no message; the body and exception.message are empty, the type stays (MT9c, 2026-12-11).
         var record = Assert.Single(p.Records());
-        Assert.Equal("MongoDB.Driver.MongoCommandException", record.Message);
-        Assert.Null(record.Attributes["exception.message"]);
+        Assert.Equal(string.Empty, record.Message);
+        Assert.Equal(string.Empty, record.Attributes["exception.message"]);
+        Assert.Equal("MongoDB.Driver.MongoCommandException", record.Attributes["exception.type"]);
+        Assert.False(record.Attributes.ContainsKey("exception.stacktrace"));
     }
 
     // ── names, address, batch size, metric target ────────────────────────

@@ -12642,7 +12642,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -12699,7 +12699,7 @@
       "status": {
         "go": "skip:mongo-helper-span-scope",
         "python": "skip:mongo-helper-span-scope",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "skip:mongo-helper-span-scope"
       }
     },
@@ -12744,7 +12744,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -12808,7 +12808,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -12864,7 +12864,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -12913,7 +12913,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -12997,7 +12997,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13029,7 +13029,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13062,7 +13062,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13097,7 +13097,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13129,7 +13129,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13158,7 +13158,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13213,7 +13213,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13274,7 +13274,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13306,7 +13306,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13314,7 +13314,7 @@
       "id": "mongo.client_bulk_error_batch_size",
       "kind": "mongo_command",
       "requirement": "MG2",
-      "note": "MG2: the failing client bulkWrite still carries db.operation.batch.size = 2. .NET counts the requests sent and sets it only when the operation succeeds (MG-D2, owner Q20, 2026-12-07, recorded gap): accepted difference skip:dotnet-mongo-no-failed-bulk-size.",
+      "note": "MG2: the failing client bulkWrite still carries db.operation.batch.size = 2. .NET counts the requests sent and sets it only when the operation succeeds (MG-D2, owner Q20, 2026-12-07, recorded gap): accepted difference skip:dotnet-mongo-no-failed-bulk-size. Corrected 2026-12-11 (MT9c): the owner ruling of 2026-12-11 (MT9a review M5, design MG-D7 note of that date) sets the requests sent on a failed bulk too, so .NET passes; the status skip:dotnet-mongo-no-failed-bulk-size is dropped.",
       "env": {},
       "code": {},
       "input": {
@@ -13332,7 +13332,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "skip:dotnet-mongo-no-failed-bulk-size",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13387,7 +13387,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13470,7 +13470,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13496,7 +13496,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13524,7 +13524,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13593,7 +13593,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13641,7 +13641,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13690,7 +13690,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13740,7 +13740,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13835,7 +13835,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13880,7 +13880,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13923,7 +13923,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13968,7 +13968,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     },
@@ -13997,7 +13997,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "skip:no-upstream-node-exemplars"
       }
     },
@@ -14049,7 +14049,7 @@
       "status": {
         "go": "pass",
         "python": "pass",
-        "dotnet": "xfail:MT9c",
+        "dotnet": "pass",
         "nodejs": "pass"
       }
     }

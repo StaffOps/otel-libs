@@ -22,5 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\StaffOps.OtelHelper\StaffOps.OtelHelper.csproj" />
+    <!-- Kind mongo_command (specs/mongodb-instrumentation MG-D8, task MT9c); brings MongoDB.Driver. -->
+    <ProjectReference Include="..\StaffOps.OtelHelper.Mongo\StaffOps.OtelHelper.Mongo.csproj" />
   </ItemGroup>
 </Project>

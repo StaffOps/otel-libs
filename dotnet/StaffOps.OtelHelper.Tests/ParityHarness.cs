@@ -165,10 +165,11 @@ internal static class ParityHarness
         "skip:dotnet-case-insensitive",
         "skip:python-only-variable",
         // mongodb-instrumentation MG-D8 (MT3, 2026-12-10): the .NET differences of the MG-D8 table.
+        // skip:dotnet-mongo-no-failed-bulk-size is gone (MT9c, 2026-12-11): the owner ruling of 2026-12-11 sets the
+        // batch size on a failed bulk too, so mongo.client_bulk_error_batch_size runs.
         "skip:dotnet-mongo-native-span-scope",
         "skip:dotnet-mongo-no-getmore-link",
         "skip:dotnet-mongo-no-insert-batch-size",
-        "skip:dotnet-mongo-no-failed-bulk-size",
         "skip:dotnet-mongo-no-sensitive-code",
     };
 
