@@ -292,7 +292,7 @@ export function registerQueueDepth(connection: unknown, queues: readonly string[
   }
   const provider = (meterProvider as MeterProvider | undefined) ?? boundTelemetry()?.meterProvider() ?? metrics.getMeterProvider();
   const owner = registration(provider);
-  const gauge = new Gauge(connection, [...(list as string[])], (timeout as number | undefined) ?? DEFAULT_QUEUE_DEPTH_TIMEOUT_MS, owner);
+  const gauge = new Gauge(connection, [...(list as string[])], timeout ?? DEFAULT_QUEUE_DEPTH_TIMEOUT_MS, owner);
   owner.gauges.add(gauge);
   return gauge;
 }

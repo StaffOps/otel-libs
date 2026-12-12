@@ -182,7 +182,7 @@ export class RabbitMQClientInstrumentation extends InstrumentationBase {
       }
       const foreign = targets.find((t, i) => {
         const current = read(holders[i], t.name);
-        return isWrapped(current) && !OWN_WRAPPERS.has(current as object);
+        return isWrapped(current) && !OWN_WRAPPERS.has(current);
       });
       if (foreign !== undefined) {
         reportForeign(`${foreign.name} in ${file === '' ? 'its main module' : file}`);
