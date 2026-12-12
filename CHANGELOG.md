@@ -5813,6 +5813,22 @@ Unsupported instrumentation versions, task A10 (P18):
   single-member MongoDB 8.0 replica set (`enableTestCommands`) through the
   composite action `.github/actions/mongo` in the Go, Python, Node.js and
   .NET jobs. `tools/trace_matrix.py` checks the `MG` prefix.
+- Parity: new fixture kinds `kafka_message` and `amqp_message`
+  (specs/messaging-instrumentation MQ-D21, tasks MX0/MX4, 2026-12-12): 34
+  cases (16 Kafka, 18 RabbitMQ), 470 -> 504, strict `xfail:MX5`/`MX7`/`MX9`/
+  `MX11` (Kafka: Go, Python, Node.js, .NET) and `xfail:MX6`/`MX8`/`MX10`/`MX12`
+  (RabbitMQ) until each package lands (placeholder drivers answer a setup
+  error naming the task). Go statuses are not evaluated until MX5/MX6 add the
+  ext runners (`paritytest.RunBrokerCases`); the Go core runner validates and
+  skips both kinds. **From here every language's parity release gate fails
+  until its MX package lands: no release tag before then.** Four validators
+  with the same schema rows; `PARITY_KAFKA_BOOTSTRAP` / `PARITY_REQUIRE_KAFKA`
+  and `PARITY_RABBITMQ_URI` / `PARITY_REQUIRE_RABBITMQ` gates; serial runs.
+  CI adds `apache/kafka:4.4.0` (single-node KRaft, 512 MiB heap) and
+  `rabbitmq:4.4.1-alpine` service containers to the Go, Python (every leg),
+  Node.js and .NET jobs, and a host-side reachability step in the Go job.
+  `tools/trace_matrix.py` checks the `MQ` prefix. MX3: the .NET
+  OpenTelemetry 1.21.0 line (semconv SM2) is on the branch.
 - Parity: new fixture kind `scope_filter` and code key `disabled_tracers`
   (specs/scope-filter SF-D8, tasks SFT0/SFT3): 31 cases, 404 -> 435. Every
   case with the key is `xfail:SFT4`/`SFT5`/`SFT6`/`SFT7` until each language

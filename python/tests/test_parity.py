@@ -58,7 +58,15 @@ _SCHEMA = {
     # mongo_command: design MG-D8 of specs/mongodb-instrumentation (MT3, 2026-12-10).
     "mongo_command": {"span_names", "spans", "app_span_attribute_keys", "records", "record_count", "metric",
                       "operation_names"},
+    # kafka_message / amqp_message: design MQ-D21 of specs/messaging-instrumentation (MX4, 2026-12-12).
+    "kafka_message": {"span_names", "spans", "records", "record_count", "metrics", "message_headers",
+                      "handler_baggage", "dump"},
+    "amqp_message": {"span_names", "spans", "records", "record_count", "metrics", "message_headers",
+                     "handler_baggage", "dump"},
 }
+# Input keys of both messaging kinds; each kind adds its own below (MQ-D21).
+_MQ_INPUT = {"scenario", "parent", "process_parent", "link_only", "extra_links", "template", "error_type",
+             "handler_error", "stored_context", "preset_traceparent", "sentinels"}
 _INPUT_SCHEMA = {
     "sampler": {"scenario"},
     "propagation": {"traceparent", "tracestate"},
@@ -68,6 +76,8 @@ _INPUT_SCHEMA = {
     "logging": {"attributes", "in_span"},
     "scope_filter": {"scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter"},
     "mongo_command": {"scenario", "failpoint", "client_timeout_ms", "retry_reads", "metric_target", "parent"},
+    "kafka_message": _MQ_INPUT | {"duplicate_traceparent", "message_key", "key_option", "oversize"},
+    "amqp_message": _MQ_INPUT | {"queue", "exchange", "settlement", "requeue", "missing_queue"},
 }
 # scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
 # sorted snapshot and would satisfy an xfail silently, so it is a fixture error (same rules in the four runners).
@@ -98,6 +108,38 @@ _MG_SPAN_REF_RE = re.compile(r"span:(0|[1-9][0-9]*)")
 _MG_FP_INTS = {"errorCode", "blockTimeMS"}
 _MG_FP_FLAGS = {"closeConnection", "blockConnection", "failInternalCommands"}
 _MG_FP_KEYS = {"failCommands", "errorLabels", "writeConcernError", "errorExtraInfo"} | _MG_FP_INTS | _MG_FP_FLAGS
+# kafka_message / amqp_message value sets (MQ-D21, parity/README.md). Same rules in the four runners, for the reason
+# of the mongo_command ones.
+_MQ_SCENARIOS = {
+    "kafka_message": ("send_then_process", "send_fire_and_forget", "outbox_relay", "handler_failure",
+                      "broker_failure"),
+    "amqp_message": ("send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth"),
+}
+_MQ_INPUT_ENUMS = {"parent": ("app", "none"), "process_parent": ("none", "consumer"),
+                   "handler_error": ("exception", "cancelled"),
+                   "stored_context": ("valid", "missing_traceparent", "malformed_traceparent"),
+                   "queue": ("named", "anonymous", "temporary"), "exchange": ("named", "default"),
+                   "settlement": ("nack", "reject")}
+_MQ_INPUT_BOOLS = ("link_only", "preset_traceparent", "sentinels", "duplicate_traceparent", "key_option", "oversize",
+                   "requeue", "missing_queue")
+_MQ_INPUT_STRINGS = ("template", "error_type", "message_key")  # non-empty
+# Keys that mean something only in some scenarios; anywhere else they would be ignored, so they are fixture errors.
+_MQ_SCENARIO_KEYS = {"error_type": ("handler_failure",), "handler_error": ("handler_failure",),
+                     "stored_context": ("outbox_relay",), "duplicate_traceparent": ("send_then_process",),
+                     "oversize": ("send_fire_and_forget",), "missing_queue": ("queue_depth",),
+                     "settlement": ("nack", "handler_failure")}
+_MQ_SPAN_FIELDS = {"name", "kind", "scope", "schema_url", "status", "status_description", "server_address",
+                   "attributes", "event_names", "links", "parent"}
+_MQ_RECORD_FIELDS = {"severity", "body", "attributes", "context"}
+_MQ_METRIC_FIELDS = {"scope", "schema_url", "unit", "count", "series"}
+_MQ_SERIES_FIELDS = {"attributes", "count", "value", "exemplar", "server_address"}
+_MQ_METRICS = ("messaging.client.operation.duration", "messaging.client.sent.messages",
+               "messaging.client.consumed.messages", "messaging.process.duration")
+_MQ_METRIC_NAMES = {"kafka_message": _MQ_METRICS, "amqp_message": _MQ_METRICS + ("otelhelper.rabbitmq.queue.messages",)}
+_MQ_REFS = {"parent": ("app", "consumer", "stored", "root", "other"), "links": ("app", "consumer", "stored", "other"),
+            "context": ("app", "consumer", "other", "none"),
+            "exemplar": ("app", "consumer", "other", "none")}  # plus "span:<index>"; links also "extra:<index>"
+_MQ_EXTRA_REF_RE = re.compile(r"extra:(0|[1-9][0-9]*)")
 _SIGNALS = {"traces", "metrics", "logs"}
 _RECORD_FIELDS = {"proto", "tls", "port", "path", "raw_path", "encoding", "headers", "timeout_ms", "absent"}
 _MATCHER_KEYS = {"prefix", "regex", "absent", "not_contains", "all", "lte", "gte"}
@@ -309,6 +351,86 @@ def _validate_mongo(case: dict, inp: dict, expect: dict) -> list[str]:
     return errs
 
 
+def _mq_ref(path: str, v, field: str) -> list[str]:
+    if isinstance(v, str) and (v in _MQ_REFS[field] or _MG_SPAN_REF_RE.fullmatch(v)
+                               or (field == "links" and _MQ_EXTRA_REF_RE.fullmatch(v))):
+        return []
+    extra = ", extra:<index>" if field == "links" else ""
+    return [f"{path} must be one of {list(_MQ_REFS[field])}, span:<index>{extra}"]
+
+
+def _mq_field(k: str, x, path: str) -> list[str]:
+    """One field of a messaging span, record, metric or series."""
+    if k in _MG_ENUMS:
+        return [] if x in _MG_ENUMS[k] else [f"{path} must be one of {list(_MG_ENUMS[k])}"]
+    if k in ("parent", "context", "exemplar"):
+        return _mq_ref(path, x, k)
+    if k == "links":
+        if not isinstance(x, list):
+            return [f"{path} must be a list"]
+        return [e for i, r in enumerate(x) for e in _mq_ref(f"{path}[{i}]", r, "links")]
+    if k == "attributes":
+        return _mg_attrs(path, x)
+    if k == "event_names":
+        return [] if isinstance(x, list) and all(isinstance(n, str) for n in x) else [f"{path} must be a list of strings"]
+    if k == "series":
+        return _mg_indexed(path, x, _MQ_SERIES_FIELDS, _mq_field)
+    return _mg_leaf(path, x)
+
+
+def _validate_messaging(case: dict, inp: dict, expect: dict) -> list[str]:
+    """The kafka_message / amqp_message input and expect values (design MQ-D21; the same rules in the four runners)."""
+    kind = case.get("kind")
+    if kind not in _MQ_SCENARIOS:
+        return []
+    errs = []
+    scenario = inp.get("scenario")
+    if scenario not in _MQ_SCENARIOS[kind]:
+        errs.append(f"input.scenario must be one of {list(_MQ_SCENARIOS[kind])}")
+    for key in sorted(inp):
+        val = inp[key]
+        if key in _MQ_INPUT_ENUMS and val not in _MQ_INPUT_ENUMS[key]:
+            errs.append(f"input.{key} must be one of {list(_MQ_INPUT_ENUMS[key])}")
+        elif key in _MQ_INPUT_BOOLS and not isinstance(val, bool):
+            errs.append(f"input.{key} must be a boolean")
+        elif key in _MQ_INPUT_STRINGS and not (isinstance(val, str) and val):
+            errs.append(f"input.{key} must be a non-empty string")
+        elif key == "extra_links" and not (_is_int(val) and val >= 0):
+            errs.append("input.extra_links must be a non-negative integer")
+        if key in _MQ_SCENARIO_KEYS and scenario not in _MQ_SCENARIO_KEYS[key]:
+            errs.append(f"input.{key} needs input.scenario in {list(_MQ_SCENARIO_KEYS[key])}")
+    if "requeue" in inp and "settlement" not in inp:
+        errs.append("input.requeue needs input.settlement")
+    if "span_names" in expect and not (isinstance(expect["span_names"], list)
+                                       and all(isinstance(x, str) for x in expect["span_names"])):
+        errs.append("expect.span_names must be a list of strings")
+    if "record_count" in expect and not (_is_int(expect["record_count"]) and expect["record_count"] >= 0):
+        errs.append("expect.record_count must be a non-negative integer")
+    if "spans" in expect:
+        errs += _mg_indexed("expect.spans", expect["spans"], _MQ_SPAN_FIELDS, _mq_field)
+    if "records" in expect:
+        errs += _mg_indexed("expect.records", expect["records"], _MQ_RECORD_FIELDS, _mq_field)
+    if "metrics" in expect:
+        metrics = expect["metrics"]
+        if not (isinstance(metrics, dict) and metrics and set(metrics) <= set(_MQ_METRIC_NAMES[kind])):
+            errs.append(f"expect.metrics must be a non-empty object keyed by {list(_MQ_METRIC_NAMES[kind])}")
+        else:
+            for name, m in metrics.items():
+                errs += _mg_object(f"expect.metrics.{name}", m, _MQ_METRIC_FIELDS, _mq_field)
+    if "message_headers" in expect:
+        names = expect["message_headers"]
+        # Sorted, repeats kept: a header sent twice is listed twice.
+        if not (isinstance(names, list) and all(isinstance(x, str) for x in names) and names == sorted(names)):
+            errs.append("expect.message_headers must be a sorted list of strings (repeats kept)")
+    if "handler_baggage" in expect:
+        errs += _mg_leaf("expect.handler_baggage", expect["handler_baggage"])
+    if "dump" in expect:
+        dump = expect["dump"]
+        if not (isinstance(dump, dict) and dump and _MATCHER_KEYS >= dump.keys()):
+            errs.append("expect.dump must be a matcher object")
+    return errs
+
+
 def validate_case(case: dict) -> list[str]:
     """Fixture-format errors (not behavior mismatches); type-checks every asserted shape."""
     errs = [f"missing key {k!r}" for k in sorted(_REQUIRED_KEYS - case.keys())]
@@ -368,6 +490,7 @@ def validate_case(case: dict) -> list[str]:
             errs.append(f"{key} must map attribute names to values or matchers")
     errs += _validate_scope_filter(case, inp, expect)
     errs += _validate_mongo(case, inp if isinstance(inp, dict) else {}, expect)
+    errs += _validate_messaging(case, inp if isinstance(inp, dict) else {}, expect)
     errs += _check_matchers("expect", expect)
     status = case.get("status") if isinstance(case.get("status"), dict) else {}
     for lang in ("go", "python", "dotnet", "nodejs"):
@@ -457,9 +580,18 @@ def _child_env(case: dict, recv) -> dict:
 
 # ── execution ─────────────────────────────────────────────────────────────
 
+# MQ-D21 broker gates, per kind: the variable with the broker's address, and the variable (set in CI) that makes a
+# missing address a failure instead of a skip.
+_BROKER_GATES = {
+    "kafka_message": ("PARITY_KAFKA_BOOTSTRAP", "PARITY_REQUIRE_KAFKA"),
+    "amqp_message": ("PARITY_RABBITMQ_URI", "PARITY_REQUIRE_RABBITMQ"),
+}
+
 def _run_case(case: dict) -> dict:
     if case["kind"] == "mongo_command" and not os.environ.get("PARITY_MONGO_URI"):
         return {"_needs_mongo": "PARITY_MONGO_URI"}  # MG-D8 gate; the URI reaches the driver through the env
+    if case["kind"] in _BROKER_GATES and not os.environ.get(_BROKER_GATES[case["kind"]][0]):
+        return {"_needs_broker": case["kind"]}  # MQ-D21 gate; the address reaches the driver through the env
     recv = _receiver()
     try:
         env = _child_env(case, recv)
@@ -499,8 +631,8 @@ def parity_results(request) -> dict[str, dict]:
                 if getattr(item, "originalname", "") == "test_parity" and hasattr(item, "callspec")]
     todo = [c for c in selected if not _python_status(c).startswith("skip:") and not validate_case(c)]
     # One at a time: export cases share the receiver's request log; mongo_command cases share the server's single
-    # failCommand failpoint (MG-D8).
-    serial = ("export", "mongo_command")
+    # failCommand failpoint (MG-D8); the messaging cases share the broker's fixed topics and queues (MQ-D21).
+    serial = ("export", "mongo_command", "kafka_message", "amqp_message")
     results: dict[str, dict] = {}
     with ThreadPoolExecutor(max_workers=min(8, (os.cpu_count() or 2) * 2)) as pool:
         for cid, res in pool.map(_safe, [c for c in todo if c["kind"] not in serial]):
@@ -649,6 +781,11 @@ def test_parity(case: dict, parity_results: dict) -> None:
         if os.environ.get("PARITY_REQUIRE_MONGO"):
             pytest.fail(f"PARITY_REQUIRE_MONGO is set but {snap['_needs_mongo']} is not: mongo_command cases must run")
         pytest.skip(f"case needs a MongoDB replica set ({snap['_needs_mongo']} unset; see parity/README.md)")
+    if "_needs_broker" in snap:
+        address, require = _BROKER_GATES[snap["_needs_broker"]]
+        if os.environ.get(require):
+            pytest.fail(f"{require} is set but {address} is not: {snap['_needs_broker']} cases must run")
+        pytest.skip(f"case needs a broker ({address} unset; see parity/README.md)")
     if "adapter_error" in snap:
         pytest.fail(f"adapter error (fails regardless of status): {snap['adapter_error']}")
     mismatches = match_expect(case["expect"], snap)
@@ -824,6 +961,87 @@ class TestHarness:
             ({"scenario": "find"}, {"sampled": True}),
         ):
             assert validate_case({**base, "input": inp, "expect": expect}), (inp, expect)
+
+    def test_messaging_schema(self):
+        """MX4, design MQ-D21: malformed kafka_message / amqp_message values are fixture errors, never an xfail.
+        The same rows as the Go, Node.js and .NET schema tests."""
+        status = dict.fromkeys(("go", "python", "dotnet", "nodejs"), "pass")
+
+        def check(kind: str, inp: dict, expect: dict) -> list[str]:
+            return validate_case({"id": "x", "kind": kind, "env": {}, "code": {}, "input": inp, "expect": expect,
+                                  "status": status})
+
+        good = [
+            ("kafka_message",
+             {"scenario": "handler_failure", "parent": "none", "process_parent": "consumer", "link_only": True,
+              "extra_links": 0, "template": "t", "error_type": "e", "handler_error": "cancelled",
+              "preset_traceparent": False, "sentinels": True, "message_key": "k", "key_option": True},
+             {"span_names": ["send t"], "record_count": 0,
+              "message_headers": ["baggage", "traceparent", "traceparent"], "handler_baggage": {"absent": True},
+              "dump": {"not_contains": "secret"},
+              "spans": {"0": {"name": "send t", "kind": "PRODUCER", "scope": "s", "schema_url": "u", "status": "ERROR",
+                              "status_description": "", "server_address": "configured",
+                              "attributes": {"error.type": "x"}, "event_names": [],
+                              "links": ["span:0", "extra:1", "consumer", "stored"], "parent": "stored"}},
+              "records": {"0": {"severity": "ERROR", "body": "b", "context": "span:1",
+                                "attributes": {"error.type": "x"}}},
+              "metrics": {"messaging.process.duration": {
+                  "scope": "s", "schema_url": "u", "unit": "s", "count": 1,
+                  "series": {"0": {"count": 1, "value": {"gte": 0}, "exemplar": "none", "server_address": "absent",
+                                   "attributes": {"error.type": "x"}}}}}}),
+            ("amqp_message",
+             {"scenario": "nack", "settlement": "reject", "requeue": True, "queue": "temporary", "exchange": "default"},
+             {"metrics": {"otelhelper.rabbitmq.queue.messages": {"series": {"0": {"value": 3}}}}}),
+            ("amqp_message", {"scenario": "queue_depth", "missing_queue": False}, {}),
+            ("kafka_message", {"scenario": "outbox_relay", "stored_context": "missing_traceparent"}, {}),
+            ("kafka_message", {"scenario": "send_fire_and_forget", "oversize": True}, {}),
+            ("kafka_message", {"scenario": "send_then_process", "duplicate_traceparent": True}, {}),
+        ]
+        for kind, inp, expect in good:
+            assert check(kind, inp, expect) == [], (kind, inp, expect)
+        stp = {"scenario": "send_then_process"}
+        bad = [
+            ("kafka_message", {}, {}),
+            ("kafka_message", {"scenario": "nack"}, {}),
+            ("amqp_message", {"scenario": "send_fire_and_forget"}, {}),
+            ("kafka_message", {**stp, "queue": "named"}, {}),
+            ("amqp_message", {**stp, "key_option": True}, {}),
+            ("kafka_message", {**stp, "parent": "local"}, {}),
+            ("kafka_message", {**stp, "link_only": "true"}, {}),
+            ("kafka_message", {**stp, "extra_links": -1}, {}),
+            ("kafka_message", {**stp, "extra_links": 1.0}, {}),
+            ("kafka_message", {**stp, "template": ""}, {}),
+            ("kafka_message", {**stp, "error_type": "e"}, {}),
+            ("kafka_message", {"scenario": "handler_failure", "handler_error": "timeout"}, {}),
+            ("kafka_message", {**stp, "stored_context": "valid"}, {}),
+            ("amqp_message", {"scenario": "handler_failure", "requeue": True}, {}),
+            ("amqp_message", {**stp, "settlement": "nack"}, {}),
+            ("kafka_message", stp, {"metric": {"count": 1}}),
+            ("kafka_message", stp, {"spans": {"0": {"links": ["extra:x"]}}}),
+            ("kafka_message", stp, {"spans": {"0": {"parent": "extra:0"}}}),
+            ("kafka_message", stp, {"spans": {"0": {"duration_s": 1}}}),
+            ("kafka_message", stp, {"records": {"0": {"scope": "s"}}}),
+            ("kafka_message", stp, {"records": {"0": {"context": "stored"}}}),
+            ("kafka_message", stp, {"metrics": {}}),
+            ("kafka_message", stp, {"metrics": {"otelhelper.rabbitmq.queue.messages": {"count": 1}}}),
+            ("kafka_message", stp, {"metrics": {"messaging.process.duration": {"points": 1}}}),
+            ("kafka_message", stp, {"metrics": {"messaging.process.duration": {"series": {"0": {"exemplar": "root"}}}}}),
+            ("kafka_message", stp, {"message_headers": ["traceparent", "baggage"]}),
+            ("kafka_message", stp, {"message_headers": "traceparent"}),
+            ("kafka_message", stp, {"handler_baggage": {"value": "1"}}),
+            ("kafka_message", stp, {"dump": "x"}),
+            ("kafka_message", stp, {"dump": {"text": "x"}}),
+            ("kafka_message", stp, {"record_count": -1}),
+            ("kafka_message", stp, {"span_names": "send"}),
+        ]
+        for kind, inp, expect in bad:
+            assert check(kind, inp, expect), (kind, inp, expect)
+
+    def test_broker_gate(self, monkeypatch):
+        """MX4, MQ-D21: without the broker's address a messaging case is never spawned."""
+        for kind, (address, _require) in _BROKER_GATES.items():
+            monkeypatch.delenv(address, raising=False)
+            assert _run_case({"id": "x", "kind": kind}) == {"_needs_broker": kind}
 
     def test_scope_filter_schema(self):
         """SF9: the scope_filter kind of design SF-D8; malformed values are fixture errors, never an xfail."""

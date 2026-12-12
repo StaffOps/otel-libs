@@ -13,13 +13,17 @@ using System.Text.RegularExpressions;
 namespace StaffOps.OtelHelper.Tests;
 
 /// <summary>Outcome of one case in its child process.</summary>
-internal sealed record ParityResult(JsonObject? Snapshot, string? Crash = null, string? Needs = null, string? NeedsMongo = null)
+internal sealed record ParityResult(JsonObject? Snapshot, string? Crash = null, string? Needs = null, string? NeedsMongo = null,
+    string? NeedsBroker = null)
 {
     public static ParityResult Crashed(string why) => new(null, Crash: why);
     public static ParityResult NeedsReceiver(string what) => new(null, Needs: what);
 
     /// <summary>A mongo_command case without PARITY_MONGO_URI (design MG-D8): never spawned.</summary>
     public static ParityResult MongoUnavailable(string what) => new(null, NeedsMongo: what);
+
+    /// <summary>A kafka_message / amqp_message case without its broker address (design MQ-D21): never spawned.</summary>
+    public static ParityResult BrokerUnavailable(string kind) => new(null, NeedsBroker: kind);
 }
 
 /// <summary>Result of matching a snapshot against a case.</summary>
@@ -29,6 +33,7 @@ internal enum ParityVerdict
     ExpectedFailure,
     NeedsReceiver,
     NeedsMongo,
+    NeedsBroker,
     Failed,
 }
 
@@ -48,6 +53,19 @@ internal static class ParityHarness
 
     private static readonly string[] RequiredKeys = { "id", "kind", "env", "code", "expect", "status" };
 
+    // Declared before Schema and InputSchema, which read them: static fields initialize in textual order.
+    private static readonly string[] MqExpectKeys =
+    {
+        "span_names", "spans", "records", "record_count", "metrics", "message_headers", "handler_baggage", "dump",
+    };
+
+    /// <summary>Input keys of both messaging kinds; each kind adds its own in InputSchema (MQ-D21).</summary>
+    private static readonly string[] MqInput =
+    {
+        "scenario", "parent", "process_parent", "link_only", "extra_links", "template", "error_type", "handler_error",
+        "stored_context", "preset_traceparent", "sentinels",
+    };
+
     private static readonly Dictionary<string, string[]> Schema = new(StringComparer.Ordinal)
     {
         ["resolve"] = new[] { "resource", "metric_exporters", "metric_export_interval_ms", "log_level", "prometheus_metrics_port", "prometheus_metrics_host", "exemplar_filter", "http_opt_in_metrics" },
@@ -64,6 +82,9 @@ internal static class ParityHarness
         ["scope_filter"] = new[] { "span_names", "child_parent", "injected_parent", "metric_names" },
         // mongo_command: design MG-D8 of specs/mongodb-instrumentation (MT3, 2026-12-10).
         ["mongo_command"] = new[] { "span_names", "spans", "app_span_attribute_keys", "records", "record_count", "metric", "operation_names" },
+        // kafka_message / amqp_message: design MQ-D21 of specs/messaging-instrumentation (MX4, 2026-12-12).
+        ["kafka_message"] = MqExpectKeys,
+        ["amqp_message"] = MqExpectKeys,
     };
 
     private static readonly Dictionary<string, string[]> InputSchema = new(StringComparer.Ordinal)
@@ -76,6 +97,8 @@ internal static class ParityHarness
         ["logging"] = new[] { "attributes", "in_span" },
         ["scope_filter"] = new[] { "scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter" },
         ["mongo_command"] = new[] { "scenario", "failpoint", "client_timeout_ms", "retry_reads", "metric_target", "parent" },
+        ["kafka_message"] = MqInput.Concat(new[] { "duplicate_traceparent", "message_key", "key_option", "oversize" }).ToArray(),
+        ["amqp_message"] = MqInput.Concat(new[] { "queue", "exchange", "settlement", "requeue", "missing_queue" }).ToArray(),
     };
 
     // scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
@@ -134,6 +157,82 @@ internal static class ParityHarness
     private static readonly string[] MgFailpointInts = { "errorCode", "blockTimeMS" };
     private static readonly string[] MgFailpointFlags = { "closeConnection", "blockConnection", "failInternalCommands" };
     private static readonly string[] MgFailpointOther = { "failCommands", "errorLabels", "writeConcernError", "errorExtraInfo" };
+
+    // kafka_message / amqp_message value sets (MQ-D21, parity/README.md). Same rules in the four runners, for the
+    // reason of the mongo_command ones.
+    private static readonly Dictionary<string, string[]> MqScenarios = new(StringComparer.Ordinal)
+    {
+        ["kafka_message"] = new[] { "send_then_process", "send_fire_and_forget", "outbox_relay", "handler_failure", "broker_failure" },
+        ["amqp_message"] = new[] { "send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth" },
+    };
+
+    private static readonly Dictionary<string, string[]> MqInputEnums = new(StringComparer.Ordinal)
+    {
+        ["parent"] = new[] { "app", "none" },
+        ["process_parent"] = new[] { "none", "consumer" },
+        ["handler_error"] = new[] { "exception", "cancelled" },
+        ["stored_context"] = new[] { "valid", "missing_traceparent", "malformed_traceparent" },
+        ["queue"] = new[] { "named", "anonymous", "temporary" },
+        ["exchange"] = new[] { "named", "default" },
+        ["settlement"] = new[] { "nack", "reject" },
+    };
+
+    private static readonly string[] MqInputBools =
+    {
+        "link_only", "preset_traceparent", "sentinels", "duplicate_traceparent", "key_option", "oversize", "requeue", "missing_queue",
+    };
+
+    private static readonly string[] MqInputStrings = { "template", "error_type", "message_key" }; // non-empty
+
+    /// <summary>Keys that mean something only in some scenarios; anywhere else they would be ignored, so they are fixture errors.</summary>
+    private static readonly Dictionary<string, string[]> MqScenarioKeys = new(StringComparer.Ordinal)
+    {
+        ["error_type"] = new[] { "handler_failure" },
+        ["handler_error"] = new[] { "handler_failure" },
+        ["stored_context"] = new[] { "outbox_relay" },
+        ["duplicate_traceparent"] = new[] { "send_then_process" },
+        ["oversize"] = new[] { "send_fire_and_forget" },
+        ["missing_queue"] = new[] { "queue_depth" },
+        ["settlement"] = new[] { "nack", "handler_failure" },
+    };
+
+    private static readonly HashSet<string> MqSpanFields = new(StringComparer.Ordinal)
+    {
+        "name", "kind", "scope", "schema_url", "status", "status_description", "server_address", "attributes", "event_names", "links", "parent",
+    };
+
+    private static readonly HashSet<string> MqRecordFields = new(StringComparer.Ordinal) { "severity", "body", "attributes", "context" };
+    private static readonly HashSet<string> MqMetricFields = new(StringComparer.Ordinal) { "scope", "schema_url", "unit", "count", "series" };
+    private static readonly HashSet<string> MqSeriesFields = new(StringComparer.Ordinal) { "attributes", "count", "value", "exemplar", "server_address" };
+
+    private static readonly string[] MqMetrics =
+    {
+        "messaging.client.operation.duration", "messaging.client.sent.messages", "messaging.client.consumed.messages", "messaging.process.duration",
+    };
+
+    private static readonly Dictionary<string, string[]> MqMetricNames = new(StringComparer.Ordinal)
+    {
+        ["kafka_message"] = MqMetrics,
+        ["amqp_message"] = MqMetrics.Append("otelhelper.rabbitmq.queue.messages").ToArray(),
+    };
+
+    /// <summary>The named references of each field, plus "span:&lt;index&gt;"; links also "extra:&lt;index&gt;".</summary>
+    private static readonly Dictionary<string, string[]> MqRefs = new(StringComparer.Ordinal)
+    {
+        ["parent"] = new[] { "app", "consumer", "stored", "root", "other" },
+        ["links"] = new[] { "app", "consumer", "stored", "other" },
+        ["context"] = new[] { "app", "consumer", "other", "none" },
+        ["exemplar"] = new[] { "app", "consumer", "other", "none" },
+    };
+
+    private static readonly Regex MqExtraRefRe = new(@"^extra:(0|[1-9][0-9]*)\z");
+
+    /// <summary>MQ-D21 broker gates, per kind: the broker address variable, and the one (set in CI) that makes a missing address a failure.</summary>
+    internal static readonly Dictionary<string, (string Address, string Require)> BrokerGates = new(StringComparer.Ordinal)
+    {
+        ["kafka_message"] = ("PARITY_KAFKA_BOOTSTRAP", "PARITY_REQUIRE_KAFKA"),
+        ["amqp_message"] = ("PARITY_RABBITMQ_URI", "PARITY_REQUIRE_RABBITMQ"),
+    };
 
     private static readonly HashSet<string> Signals = new(StringComparer.Ordinal) { "traces", "metrics", "logs" };
 
@@ -296,6 +395,7 @@ internal static class ParityHarness
 
         ValidateScopeFilter(c, kind, expect, errs);
         ValidateMongo(c, kind, expect, errs);
+        ValidateMessaging(c, kind, expect, errs);
         errs.AddRange(CheckMatchers("expect", expect));
         ValidateStatus(c, errs);
         WalkRegexes(expect, re =>
@@ -702,6 +802,231 @@ internal static class ParityHarness
         }
     }
 
+    private static List<string> MqRef(string path, JsonNode? node, string field)
+    {
+        var text = StringOf(node);
+        if (text is not null
+            && (MqRefs[field].Contains(text) || MgSpanRefRe.IsMatch(text) || (field == "links" && MqExtraRefRe.IsMatch(text))))
+        {
+            return new List<string>();
+        }
+
+        var extra = field == "links" ? ", extra:<index>" : "";
+        return new List<string> { $"{path} must be one of [{string.Join(", ", MqRefs[field])}], span:<index>{extra}" };
+    }
+
+    /// <summary>An object of known fields (not a matcher); each field is checked by <see cref="MqField"/>.</summary>
+    private static List<string> MqObject(string path, JsonNode? node, HashSet<string> fields)
+    {
+        if (node is not JsonObject { Count: > 0 } o || o.Any(kv => MatcherKeys.Contains(kv.Key)))
+        {
+            return new List<string> { $"{path} must be an object of {FieldList(fields)}" };
+        }
+
+        var errs = new List<string>();
+        foreach (var (key, value) in o)
+        {
+            if (!fields.Contains(key))
+            {
+                errs.Add($"{path}.{key} is not a field ({FieldList(fields)})");
+            }
+            else
+            {
+                errs.AddRange(MqField(key, value, $"{path}.{key}"));
+            }
+        }
+
+        return errs;
+    }
+
+    /// <summary>A non-empty object keyed by decimal indexes, each an object of known fields.</summary>
+    private static List<string> MqIndexed(string path, JsonNode? node, HashSet<string> fields)
+    {
+        if (node is not JsonObject { Count: > 0 } o || !o.All(kv => MgIndexRe.IsMatch(kv.Key)))
+        {
+            return new List<string> { $"{path} must be a non-empty object keyed by decimal indexes" };
+        }
+
+        return o.SelectMany(kv => MqObject($"{path}.{kv.Key}", kv.Value, fields)).ToList();
+    }
+
+    /// <summary>One field of a messaging span, record, metric or series.</summary>
+    private static List<string> MqField(string key, JsonNode? x, string path)
+    {
+        var errs = new List<string>();
+        if (MgEnums.TryGetValue(key, out var allowed))
+        {
+            var text = StringOf(x);
+            if (text is null || !allowed.Contains(text))
+            {
+                errs.Add($"{path} must be one of [{string.Join(", ", allowed)}]");
+            }
+        }
+        else if (key is "parent" or "context" or "exemplar")
+        {
+            errs.AddRange(MqRef(path, x, key));
+        }
+        else if (key == "links")
+        {
+            if (x is JsonArray links)
+            {
+                for (var i = 0; i < links.Count; i++)
+                {
+                    errs.AddRange(MqRef($"{path}[{i}]", links[i], "links"));
+                }
+            }
+            else
+            {
+                errs.Add($"{path} must be a list");
+            }
+        }
+        else if (key == "attributes")
+        {
+            if (!(x is JsonObject { Count: > 0 } attrs && !attrs.Any(kv => MatcherKeys.Contains(kv.Key))))
+            {
+                errs.Add($"{path} must map attribute names to values or matchers");
+            }
+        }
+        else if (key == "event_names")
+        {
+            if (!IsStringList(x))
+            {
+                errs.Add($"{path} must be a list of strings");
+            }
+        }
+        else if (key == "series")
+        {
+            errs.AddRange(MqIndexed(path, x, MqSeriesFields));
+        }
+        else if (x is JsonArray || (x is JsonObject && !IsMatcherObject(x)))
+        {
+            // A leaf field: a JSON scalar or a matcher object (a plain object would be matched key by key and never hold).
+            errs.Add($"{path} must be a value or a matcher object");
+        }
+
+        return errs;
+    }
+
+    /// <summary>The kafka_message / amqp_message input and expect values (design MQ-D21; the same rules in the four runners).</summary>
+    private static void ValidateMessaging(JsonObject c, string kind, JsonObject expect, List<string> errs)
+    {
+        if (!MqScenarios.TryGetValue(kind, out var scenarios))
+        {
+            return;
+        }
+
+        var input = c["input"] as JsonObject ?? new JsonObject();
+        var scenario = StringOf(input["scenario"]);
+        if (scenario is null || !scenarios.Contains(scenario))
+        {
+            errs.Add($"input.scenario must be one of [{string.Join(", ", scenarios)}]");
+        }
+
+        foreach (var (key, val) in input.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            if (MqInputEnums.TryGetValue(key, out var allowed))
+            {
+                var text = StringOf(val);
+                if (text is null || !allowed.Contains(text))
+                {
+                    errs.Add($"input.{key} must be one of [{string.Join(", ", allowed)}]");
+                }
+            }
+            else if (MqInputBools.Contains(key))
+            {
+                if (!(val is JsonValue flag && flag.GetValueKind() is JsonValueKind.True or JsonValueKind.False))
+                {
+                    errs.Add($"input.{key} must be a boolean");
+                }
+            }
+            else if (MqInputStrings.Contains(key))
+            {
+                if (StringOf(val) is not { Length: > 0 })
+                {
+                    errs.Add($"input.{key} must be a non-empty string");
+                }
+            }
+            else if (key == "extra_links" && !IsIntLiteral(val, 0))
+            {
+                errs.Add("input.extra_links must be a non-negative integer");
+            }
+
+            if (MqScenarioKeys.TryGetValue(key, out var only) && (scenario is null || !only.Contains(scenario)))
+            {
+                errs.Add($"input.{key} needs input.scenario in [{string.Join(", ", only)}]");
+            }
+        }
+
+        if (input.ContainsKey("requeue") && !input.ContainsKey("settlement"))
+        {
+            errs.Add("input.requeue needs input.settlement");
+        }
+
+        if (expect.ContainsKey("span_names") && !IsStringList(expect["span_names"]))
+        {
+            errs.Add("expect.span_names must be a list of strings");
+        }
+
+        if (expect.ContainsKey("record_count") && !IsIntLiteral(expect["record_count"], 0))
+        {
+            errs.Add("expect.record_count must be a non-negative integer");
+        }
+
+        if (expect.ContainsKey("spans"))
+        {
+            errs.AddRange(MqIndexed("expect.spans", expect["spans"], MqSpanFields));
+        }
+
+        if (expect.ContainsKey("records"))
+        {
+            errs.AddRange(MqIndexed("expect.records", expect["records"], MqRecordFields));
+        }
+
+        if (expect.ContainsKey("metrics"))
+        {
+            var names = MqMetricNames[kind];
+            if (expect["metrics"] is JsonObject { Count: > 0 } metrics && metrics.All(kv => names.Contains(kv.Key)))
+            {
+                foreach (var (name, metric) in metrics)
+                {
+                    errs.AddRange(MqObject($"expect.metrics.{name}", metric, MqMetricFields));
+                }
+            }
+            else
+            {
+                errs.Add($"expect.metrics must be a non-empty object keyed by [{string.Join(", ", names)}]");
+            }
+        }
+
+        if (expect.ContainsKey("message_headers"))
+        {
+            // Sorted, repeats kept: a header sent twice is listed twice.
+            var headers = expect["message_headers"];
+            var sorted = IsStringList(headers);
+            if (sorted)
+            {
+                var items = headers!.AsArray().Select(x => (string)x!).ToList();
+                sorted = items.Zip(items.Skip(1)).All(p => string.CompareOrdinal(p.First, p.Second) <= 0);
+            }
+
+            if (!sorted)
+            {
+                errs.Add("expect.message_headers must be a sorted list of strings (repeats kept)");
+            }
+        }
+
+        if (expect.ContainsKey("handler_baggage")
+            && (expect["handler_baggage"] is JsonArray || (expect["handler_baggage"] is JsonObject && !IsMatcherObject(expect["handler_baggage"]))))
+        {
+            errs.Add("expect.handler_baggage must be a value or a matcher object");
+        }
+
+        if (expect.ContainsKey("dump") && !IsMatcherObject(expect["dump"]))
+        {
+            errs.Add("expect.dump must be a matcher object");
+        }
+    }
+
     private static bool IsWarningShape(JsonNode? warning) => warning switch
     {
         JsonValue v => v.TryGetValue<string>(out _),
@@ -1088,7 +1413,7 @@ internal static class ParityHarness
         Evaluate(c, result, !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PARITY_REQUIRE_FAKEOTLP")));
 
     public static (ParityVerdict Verdict, string Reason) Evaluate(JsonObject c, ParityResult result, bool requireReceiver,
-        bool? requireMongo = null)
+        bool? requireMongo = null, bool? requireBroker = null)
     {
         var errs = ValidateCase(c);
         if (errs.Count > 0)
@@ -1120,6 +1445,18 @@ internal static class ParityHarness
             }
 
             return (ParityVerdict.NeedsMongo, $"case needs a MongoDB replica set ({result.NeedsMongo} unset; see parity/README.md)");
+        }
+
+        if (result.NeedsBroker is not null)
+        {
+            // MQ-D21 gate: without its broker address a messaging case is not run; the require variable (CI) makes that a failure.
+            var (address, require) = BrokerGates[result.NeedsBroker];
+            if (requireBroker ?? !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(require)))
+            {
+                return (ParityVerdict.Failed, $"{require} is set but {address} is not: {result.NeedsBroker} cases must run");
+            }
+
+            return (ParityVerdict.NeedsBroker, $"case needs a broker ({address} unset; see parity/README.md)");
         }
 
         var snap = result.Snapshot!;
@@ -1270,6 +1607,13 @@ internal static class ParityHarness
         if ((string?)c["kind"] == "mongo_command" && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PARITY_MONGO_URI")))
         {
             return ParityResult.MongoUnavailable("PARITY_MONGO_URI");
+        }
+
+        // MQ-D21: the same rule for the messaging kinds' broker addresses.
+        if ((string?)c["kind"] is { } brokerKind && BrokerGates.TryGetValue(brokerKind, out var gate)
+            && string.IsNullOrEmpty(Environment.GetEnvironmentVariable(gate.Address)))
+        {
+            return ParityResult.BrokerUnavailable(brokerKind);
         }
 
         var tmp = Directory.CreateTempSubdirectory("parity-");
@@ -1455,8 +1799,10 @@ internal static class ParityRun
         var results = new System.Collections.Concurrent.ConcurrentDictionary<string, ParityResult>(StringComparer.Ordinal);
         var cases = RunnableCases;
         // One at a time: export cases share the receiver's log, mongo_command cases the server's single failCommand
-        // failpoint (MG-D8), and fixed-port cases their port.
-        var parallel = cases.Where(c => (string?)c["kind"] is not ("export" or "mongo_command") && !BindsFixedPort(c)).ToList();
+        // failpoint (MG-D8), the messaging cases the broker's fixed topics and queues (MQ-D21), and fixed-port cases
+        // their port.
+        var parallel = cases.Where(c => (string?)c["kind"] is not ("export" or "mongo_command" or "kafka_message" or "amqp_message")
+            && !BindsFixedPort(c)).ToList();
         var serial = cases.Except(parallel).OrderBy(c => (string?)c["kind"] == "export" ? 1 : 0).ToList();
 
         var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(8, Environment.ProcessorCount * 2)) };

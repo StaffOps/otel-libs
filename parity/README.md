@@ -46,6 +46,7 @@ suite runs every case. **`cases.json` is hand-maintained**: edit it directly
 | `fork` | — | Python: import the helper, `os.fork()` twice, set up in each child (gunicorn `post_fork` model). Node.js: `cluster.fork()` twice, set up in each worker (design D-JS13). Go: `skip:no-prefork-model` | `instance_ids`, `instance_ids_distinct` |
 | `scope_filter` | all optional: `scope` (non-empty string, `parity.lib`), `obtain` (`before_setup` \| `after_setup`, default `after_setup`), `parent` (`local` \| `remote` \| `none`, default `local`), `explicit_context` (boolean, `false`), `subscribe` (boolean, `true`; read by .NET only), `library_meter` (boolean, `false`) | Design SF-D8 of [`specs/scope-filter`](../specs/scope-filter/design.md) (added 2026-12-10, task SFT3): obtain the library tracer named `scope` (before or after setup); create the parent (`local` = span `parity-parent` from tracer `parity.app`; `remote` = a sampled remote context with the `logging` kind's fixed ids; `none` = empty context); start `parity-library` from the library tracer (with the parent context passed explicitly while the current context is empty when `explicit_context`), make it current, inject `traceparent`, start and end `parity-child` from `parity.app` under it; end the spans; with `library_meter` add 1 to counter `parity.lib.calls` from a meter named `scope` | `span_names` (sorted names of the recorded spans; the expectation is a sorted list of `parity-child`, `parity-library`, `parity-parent`), `child_parent` (`not_recorded` when `parity-child` is not recorded, else what its parent span id equals, tested in order: the recorded `parity-library` → `library`, a valid `parity-parent` → `parent`, the remote id → `remote`, invalid → `root`, else `other`), `injected_parent` (the same test on the injected `traceparent`'s parent id; `root` when nothing was injected), `metric_names` (sorted instrument names of the meter `scope`; needs `library_meter`) |
 | `mongo_command` | `scenario` (required, one of the scenarios below); optional `failpoint` (`{"mode": {"times": n} or "alwaysOn", "data": {…}}`, `data.failCommands` a non-empty list of strings, no `appName`), `client_timeout_ms` (positive integer), `retry_reads` (boolean, default `true`), `metric_target` (boolean, default `true`: the package's metric-target option), `parent` (`app` \| `none`, default `app`) | Design MG-D8 of [`specs/mongodb-instrumentation`](../specs/mongodb-instrumentation/design.md) (added 2026-12-10, task MT3): against the replica set of `PARITY_MONGO_URI`, run the scenario through the language's MongoDB package, under the application span `parity-parent` (tracer `parity.app`) unless `parent` is `none`; details below | `span_names`, `spans`, `app_span_attribute_keys`, `records`, `record_count`, `metric`, `operation_names` (below) |
+| `kafka_message`, `amqp_message` | `scenario` (required, one of the scenarios below) and the options of "Messaging cases" below | Design MQ-D21 of [`specs/messaging-instrumentation`](../specs/messaging-instrumentation/design.md) (added 2026-12-12, task MX4): against the broker of `PARITY_KAFKA_BOOTSTRAP` / `PARITY_RABBITMQ_URI`, run the scenario through the language's Kafka or RabbitMQ package; details below | `span_names`, `spans`, `records`, `record_count`, `metrics`, `message_headers`, `handler_baggage`, `dump` (below) |
 
 `scope_filter` (SFT3, 2026-12-10). The four validators reject, as fixture errors:
 an input value of the wrong type or outside its set; a `span_names` or
@@ -405,6 +406,132 @@ of the kind are `pass`, except the two accepted differences (`skip:mongo-helper-
 `skip:dotnet-mongo-native-span-scope`, `skip:dotnet-mongo-no-getmore-link` (two cases),
 `skip:dotnet-mongo-no-insert-batch-size` and `skip:dotnet-mongo-no-sensitive-code`.
 
+#### Messaging cases (`kafka_message`, `amqp_message`)
+
+Added 2026-12-12 (task MX4; design MQ-D21 of
+[`specs/messaging-instrumentation`](../specs/messaging-instrumentation/design.md)). Every
+case runs against a real broker: the Kafka and RabbitMQ service containers of the Go,
+Python, Node.js and .NET jobs of `.github/workflows/ci.yml`.
+
+- **Gate.** `kafka_message` reads `PARITY_KAFKA_BOOTSTRAP` (`host:port`, one broker),
+  `amqp_message` reads `PARITY_RABBITMQ_URI` (`amqp://user:password@host:port/vhost`); the
+  runner passes the variable to the driver through the environment. Without it a case is not
+  spawned: it skips (Go, Python, Node.js) or is reported "not run" (.NET); with
+  `PARITY_REQUIRE_KAFKA` / `PARITY_REQUIRE_RABBITMQ` set (CI) that is a failure, as
+  `PARITY_REQUIRE_MONGO`. The same variables in the four runners (Go
+  `paritytest.BrokerGates`, Python `_BROKER_GATES`, Node.js `BROKER_GATES`, .NET
+  `ParityHarness.BrokerGates`). `PARITY_RELEASE` checks statuses only.
+- **Serial.** The cases share fixed topics and queues, so they run one at a time in every
+  runner, after the concurrent kinds.
+- **Go.** The core runner (`go/parity_test.go`) validates every messaging case and skips it,
+  so the core module never requires a broker client. The parity tests of `go/ext/otelkafka`
+  (MX5) and `go/ext/otelrabbitmq` (MX6) read `../../../parity/cases.json` and call
+  `paritytest.RunBrokerCases` (`go/internal/paritytest/broker.go`: the gate, the shared `go`
+  status, strict xfail, serial order) with their scenario runner.
+- **Broker objects** (created by step 1 when missing, idempotently; a 'missing' error is
+  ignored). Kafka: topics `parity.messages` and `parity.small`
+  (`max.message.bytes=1024`), one partition each; consumer group `parity-group`; client id
+  `parity-client`. RabbitMQ: direct exchange `parity.exchange`; queue `parity.queue` bound
+  with routing key `parity.key`; queue `parity.reject` (`x-max-length=0`,
+  `x-overflow=reject-publish`); queue `parity.dlq`. Step 1 purges the queues the case uses.
+  Every message carries the header `x-parity-app: 1`; every RabbitMQ message the properties
+  `message_id=parity-message-id` and `correlation_id=parity-correlation-id`.
+- **Order of a case.** (1) With a client the helper does not instrument: create or purge the
+  broker objects. (2) Set up the helper with the case's `env` and `code`, install the package
+  (key option from `key_option`, destination template from `template`). (3) Run the scenario.
+  The sends run inside the application span `parity-parent` (tracer `parity.app`; not with
+  `parent: none`) with the baggage `parity=1`. The process step receives the message with a
+  raw consumer and hands it to the package's process wrapper (or the automatic process path
+  where the language has one, MQ-D3), inside the span `parity-consumer` with
+  `process_parent: consumer`, else with no current span; the link-only option from
+  `link_only`; the handler records the baggage value `parity` it sees. A delivery the handler
+  did not settle is acknowledged (or nacked without requeue after a failure) by the runner
+  after the wrapper returned, outside every span. (4) Build the snapshot from what the
+  helper's providers recorded (the readers of `mongo_command`: an in-memory span processor in
+  start order, the failure records, an in-memory metric reader collected once), then close
+  the clients. Spans and points of steps 1 and 4 must not appear in the snapshot.
+- **Fixed ids.** The outbox's stored context is
+  `00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01` with the baggage `parity=stored`
+  (ref `stored`). Extra link *i* is the sampled span `e00000000000000<i+1>` of trace
+  `0af7651916cd43dd8448eb211c8031a0` (ref `extra:<i>`); after them the runner passes one
+  invalid span context, which must be dropped. The decoy traceparent of
+  `duplicate_traceparent` / `preset_traceparent` is
+  `00-11111111111111111111111111111111-2222222222222222-01`.
+- **Sentinels** (`sentinels: true`): the header `x-parity-secret: parity-secret-header` and a
+  payload with `parity-secret-payload`; for RabbitMQ the CI broker's password and vhost
+  carry the `parity-secret` prefix as well, so they are in `PARITY_RABBITMQ_URI`.
+
+Scenarios:
+
+| Scenario | Kind | Calls (step 3) |
+|---|---|---|
+| `send_then_process` | both | send one message to `parity.messages` (Kafka) or to `parity.exchange` with routing key `parity.key` (RabbitMQ; with `exchange: default` the default exchange and routing key `parity.queue`; with `queue: anonymous` / `temporary` a server-named / exclusive auto-delete queue bound with `parity.key` replaces `parity.queue`), optionally with key `message_key` (Kafka); then process it. `preset_traceparent`: the application's headers already hold the decoy `traceparent`. `duplicate_traceparent` (Kafka): the record is sent by the raw client, not the helper, with `traceparent` twice, the decoy first and `parity-parent` last |
+| `send_fire_and_forget` | Kafka | the client's fire-and-forget send (Go `Produce` with a promise, Python `produce` then `flush()`, Node.js `send()` not awaited, then wait for the span to end, .NET `Produce(…, handler)`), to `parity.small` with 2 KiB of random bytes and no compression when `oversize`, else to `parity.messages`; no process step |
+| `outbox_relay` | both | read the stored map of `stored_context` (`valid`: the fixed stored context and baggage; `missing_traceparent`: the baggage only; `malformed_traceparent`: `traceparent: 00-parity-not-a-traceparent-01`), enter the outbox scope with it inside `parity-parent`, send one message, then process it |
+| `handler_failure` | both | as `send_then_process`, but the handler fails: it raises the language's error whose D15 override type is `error_type` with the message `parity handler failure` (`handler_error: exception`, the default), or is cancelled by the caller (`cancelled`: Go `context.Canceled`, Python `asyncio.CancelledError`, Node.js an `AbortError`, .NET `OperationCanceledException` on the caller's cancelled token); with `settlement` (RabbitMQ) it first nacks or rejects the delivery (`requeue`, default `false`) |
+| `broker_failure` | both | Kafka: send 2 KiB of random bytes, no compression, to `parity.small`, and await the result (code 10 `MESSAGE_TOO_LARGE`). RabbitMQ: on a channel with publisher confirms (Python a blocking channel, MQ-D24), publish to the default exchange with routing key `parity.reject` (a confirm nack). No process step |
+| `nack` | RabbitMQ | as `send_then_process`, but the handler nacks or rejects (`settlement`, default `nack`; `requeue`, default `false`) and returns normally |
+| `queue_depth` | RabbitMQ | publish three messages to `parity.dlq`, register the package's queue-depth gauge (MQ14) on `parity.dlq` (and on the missing queue `parity.missing` with `missing_queue`), collect the metrics once; no span is expected |
+
+Options and where they apply (a key outside its scenarios or kind is a fixture error):
+`parent` (`app` \| `none`, default `app`), `process_parent` (`none` \| `consumer`, default
+`none`), `link_only`, `extra_links` (integer ≥ 0: valid links on the send-links scope and on
+the process wrapper, MQ9), `template` (the application's destination template),
+`preset_traceparent`, `sentinels` (both kinds); `error_type`, `handler_error`
+(`handler_failure` only); `stored_context` (`outbox_relay` only); Kafka only:
+`duplicate_traceparent` (`send_then_process` only), `message_key`, `key_option`, `oversize`
+(`send_fire_and_forget` only); RabbitMQ only: `queue` (`named` \| `anonymous` \|
+`temporary`), `exchange` (`named` \| `default`), `settlement` (`nack` \| `reject`; `nack`
+and `handler_failure` only), `requeue` (needs `settlement`), `missing_queue` (`queue_depth`
+only). The string options are non-empty.
+
+Snapshot fields:
+
+| Field | Value |
+|---|---|
+| `span_names` | names of the recorded spans of the package's scope (`StaffOps.OtelHelper.Kafka` / `StaffOps.OtelHelper.RabbitMQ`), in start order; `parity-parent` and `parity-consumer` are not listed |
+| `spans` | an object keyed by the index of a span in `span_names`, each with `name`, `kind`, `scope`, `schema_url` (the scope's schema URL), `status` (`UNSET`, `ERROR`, `OK`), `status_description`, `server_address` (`configured` when `server.address` and `server.port` are the host and port of the gate's address, `other`, `absent` without `server.address`), `attributes` (each value with its JSON type), `event_names`, `links` (references, in the order: creation context, ambient span, extra links), `parent` (reference) |
+| `records` / `record_count` | the failure records of the package's spans (the D15 channel, MQ-D11; selected by `messaging.system.name`, since the logger scopes differ per language), keyed by index in emit order: `severity`, `body`, `attributes`, `context` (reference of the record's span id; `none` without a valid context), and their number |
+| `metrics` | per instrument name (the four of MQ10, and `otelhelper.rabbitmq.queue.messages` for `amqp_message`): `scope`, `schema_url`, `unit`, `count` (histogram: observations; counter: the sum; gauge: data points), `series` keyed by index in the order of their attribute sets sorted by key and value: `attributes`, `count`, `value` (gauges: the last value), `server_address` (as for spans), `exemplar` (reference of the first exemplar's span id; `none` without one). An instrument that recorded nothing is absent |
+| `message_headers` | the header names of the message as the process step received it, before extraction, sorted, a repeated header listed once per occurrence |
+| `handler_baggage` | the baggage value `parity` the handler saw; absent without one |
+| `dump` | one text: the JSON of every span (name, attributes, status description, events), record (body, attributes) and metric attribute set of the snapshot, plus `diagnostics` and `console`; asserted with `not_contains` (MQ18) |
+
+References: `span:<i>` (the span at index `i` of `span_names`), `app` (`parity-parent`),
+`consumer` (`parity-consumer`), `stored` (the stored context), `extra:<i>` (extra link
+*i*; `links` only), `root` (no parent; `parent` only), `other` (a valid id that is none of
+them), `none` (`context` and `exemplar` only).
+
+The four validators reject, as fixture errors: a missing or unknown `scenario` (per kind); an
+option of the other kind, of the wrong type, outside its set, or outside its scenarios;
+`requeue` without `settlement`; a non-integer or negative `extra_links` or `record_count`
+(integer literals as written); a `span_names` that is not a list of strings; `spans`,
+`records` or `series` that are not non-empty objects keyed by decimal indexes; an unknown
+field of a span, record, metric or series; an unknown instrument name; a `status`, `kind` or
+`server_address` outside its set; a reference outside its set; an empty or matcher
+`attributes` object; a plain object on a leaf field; a `message_headers` that is not a
+sorted list of strings; a `dump` that is not a matcher object.
+
+Diagnostics lines asserted by the cases: the outbox line names its reason (`missing
+traceparent` / `malformed traceparent`, MQ-D9 item 4) and never the map's values; the gauge's
+line names the queue (MQ-D13). These are the shared texts the package tasks implement.
+
+*Until MX5–MX12 (2026-12-12):* no language has a package yet. Each driver answers the kind
+with a setup `error` naming its task (Go: no runner until MX5 / MX6), so every case is a
+behavior mismatch and its strict status holds:
+
+| Kind | Go | Python | Node.js | .NET |
+|---|---|---|---|---|
+| `kafka_message` | `xfail:MX5` | `xfail:MX7` | `xfail:MX9` | `xfail:MX11` |
+| `amqp_message` | `xfail:MX6` | `xfail:MX8` | `xfail:MX10` | `xfail:MX12` |
+
+A placeholder never answers `adapter_pending` or an adapter error, which would fail the run.
+The Go statuses run nowhere until MX5 / MX6 add the ext runners; the release gate
+(`TestParityNoTaskSkipsAtRelease`) still fails a Go release while one is an `xfail`. Each
+package task replaces its placeholder with the scenario runner and readers above, flips its
+statuses to `pass` (or to a recorded difference with an owner ruling: Node.js has no
+exemplars, MQ-D14), and may correct an expectation of this section with a dated note.
+
 Every skip is either a **recorded difference**, on the exact list of its runner
 (Go `recordedSkips`, Python `_RECORDED_SKIPS`, Node.js `PERMANENT_SKIPS`, .NET
 `PermanentSkips` plus its Prometheus family), or names the task that flips it;
@@ -458,6 +585,11 @@ Without `PARITY_MONGO_URI`, the `mongo_command` cases skip (.NET: "not run"); wi
 `PARITY_REQUIRE_MONGO` set (CI) they fail instead. The compose services do not
 start MongoDB yet (added 2026-12-10, MT3: the CI step is the only replica set).
 
+Without `PARITY_KAFKA_BOOTSTRAP` / `PARITY_RABBITMQ_URI`, the `kafka_message` /
+`amqp_message` cases skip (.NET: "not run"); with `PARITY_REQUIRE_KAFKA` /
+`PARITY_REQUIRE_RABBITMQ` set (CI) they fail instead. The compose services do not start
+the brokers yet (added 2026-12-12, MX4: the CI service containers are the only brokers).
+
 Each case runs in its own process (Go re-executes the test binary, Python runs
 `tests/parity_driver.py`, Node runs `nodejs/test/parity/driver.cjs`, .NET runs
 `StaffOps.OtelHelper.ParityDriver`): OTel and SDK state is set-once per process — e.g. the OTel globals, and
@@ -481,7 +613,8 @@ fails on Node 22/24.
 - **Execution.** Each case is one `node:test` test (timeout 150 s). Non-export
   cases run in a `describe` with concurrency `min(8, 2 × CPUs)`, export cases
   in a second one with concurrency 1, `mongo_command` cases in a third one with
-  concurrency 1 (added 2026-12-10, MT3). A case is validated before its child is
+  concurrency 1 (added 2026-12-10, MT3), the `kafka_message` and `amqp_message` cases in a
+  fourth one with concurrency 1 (added 2026-12-12, MX4). A case is validated before its child is
   spawned. Children are spawned asynchronously; the parent kills a child after
   120 s, and the driver gives export cases 75 s (others 15 s) to shut down
   before it exits. `--test-name-pattern` selects cases; only selected cases

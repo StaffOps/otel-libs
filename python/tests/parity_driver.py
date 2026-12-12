@@ -1233,6 +1233,21 @@ def kind_mongo_command(case: dict) -> dict:  # noqa: PLR0915
     return snap
 
 
+# ── kafka_message / amqp_message (design MQ-D21 of specs/messaging-instrumentation, task MX4, 2026-12-12) ──
+# Placeholders until MX7 adds the [kafka] extra and MX8 the [rabbitmq] extra, each replacing its function with the
+# scenario runner and readers of parity/README.md. Until then a setup error naming the task, so every case is a
+# behavior mismatch (strict xfail:MX7 / xfail:MX8) and never an adapter error. The runner only spawns them with
+# PARITY_KAFKA_BOOTSTRAP / PARITY_RABBITMQ_URI set.
+def kind_kafka_message(case: dict) -> dict:  # noqa: ARG001 - the scenario is not run yet
+    return {"error": "kafka_message: staffops_otel_helper has no Kafka instrumentation yet "
+                     "(task MX7 of specs/messaging-instrumentation)"}
+
+
+def kind_amqp_message(case: dict) -> dict:  # noqa: ARG001 - the scenario is not run yet
+    return {"error": "amqp_message: staffops_otel_helper has no RabbitMQ instrumentation yet "
+                     "(task MX8 of specs/messaging-instrumentation)"}
+
+
 KINDS = {
     "resolve": kind_resolve,
     "export": kind_export,
@@ -1246,6 +1261,8 @@ KINDS = {
     "fork": kind_fork,
     "scope_filter": kind_scope_filter,
     "mongo_command": kind_mongo_command,
+    "kafka_message": kind_kafka_message,
+    "amqp_message": kind_amqp_message,
 }
 
 

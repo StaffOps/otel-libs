@@ -139,7 +139,18 @@ var snapshotSchema = map[string][]string{
 	// mongo_command: design MG-D8 of specs/mongodb-instrumentation (MT3, 2026-12-10).
 	// The core runner validates it and skips it; the runner of go/ext/otelmongo runs it (task MT4).
 	"mongo_command": {"span_names", "spans", "app_span_attribute_keys", "records", "record_count", "metric", "operation_names"},
+	// kafka_message / amqp_message: design MQ-D21 of specs/messaging-instrumentation (MX4, 2026-12-12).
+	// The core runner validates them and skips them; the runners of go/ext/otelkafka and
+	// go/ext/otelrabbitmq run them (tasks MX5, MX6) through RunBrokerCases.
+	"kafka_message": messagingExpectKeys,
+	"amqp_message":  messagingExpectKeys,
 }
+
+var messagingExpectKeys = []string{"span_names", "spans", "records", "record_count", "metrics", "message_headers", "handler_baggage", "dump"}
+
+// messagingInput: the input keys of both messaging kinds; each kind adds its own in inputSchema.
+var messagingInput = []string{"scenario", "parent", "process_parent", "link_only", "extra_links", "template", "error_type",
+	"handler_error", "stored_context", "preset_traceparent", "sentinels"}
 
 // listenerRequestRe is one metrics_listener request: "METHOD /path".
 var listenerRequestRe = regexp.MustCompile(`^[A-Z]+ /\S*$`)
@@ -153,6 +164,8 @@ var inputSchema = map[string][]string{
 	"logging":          {"attributes", "in_span"},
 	"scope_filter":     {"scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter"},
 	"mongo_command":    {"scenario", "failpoint", "client_timeout_ms", "retry_reads", "metric_target", "parent"},
+	"kafka_message":    append(append([]string{}, messagingInput...), "duplicate_traceparent", "message_key", "key_option", "oversize"),
+	"amqp_message":     append(append([]string{}, messagingInput...), "queue", "exchange", "settlement", "requeue", "missing_queue"),
 }
 
 // scope_filter value sets (SF-D8). An expectation outside them, or an unsorted
@@ -491,6 +504,232 @@ func validateMongo(c Case) []string {
 	return errs
 }
 
+// kafka_message / amqp_message value sets (MQ-D21, parity/README.md). Same
+// rules in the four runners, for the reason of the mongo_command ones.
+var (
+	messagingScenarios = map[string][]string{
+		"kafka_message": {"send_then_process", "send_fire_and_forget", "outbox_relay", "handler_failure", "broker_failure"},
+		"amqp_message":  {"send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth"},
+	}
+	messagingInputEnums = map[string][]string{
+		"parent":         {"app", "none"},
+		"process_parent": {"none", "consumer"},
+		"handler_error":  {"exception", "cancelled"},
+		"stored_context": {"valid", "missing_traceparent", "malformed_traceparent"},
+		"queue":          {"named", "anonymous", "temporary"},
+		"exchange":       {"named", "default"},
+		"settlement":     {"nack", "reject"},
+	}
+	messagingInputBools = []string{"link_only", "preset_traceparent", "sentinels", "duplicate_traceparent", "key_option",
+		"oversize", "requeue", "missing_queue"}
+	messagingInputStrings = []string{"template", "error_type", "message_key"} // non-empty
+	// messagingScenarioKeys: keys that mean something only in some scenarios;
+	// anywhere else they would be ignored, so they are fixture errors.
+	messagingScenarioKeys = map[string][]string{
+		"error_type":            {"handler_failure"},
+		"handler_error":         {"handler_failure"},
+		"stored_context":        {"outbox_relay"},
+		"duplicate_traceparent": {"send_then_process"},
+		"oversize":              {"send_fire_and_forget"},
+		"missing_queue":         {"queue_depth"},
+		"settlement":            {"nack", "handler_failure"},
+	}
+	messagingSpanFields   = []string{"name", "kind", "scope", "schema_url", "status", "status_description", "server_address", "attributes", "event_names", "links", "parent"}
+	messagingRecordFields = []string{"severity", "body", "attributes", "context"}
+	messagingMetricFields = []string{"scope", "schema_url", "unit", "count", "series"}
+	messagingSeriesFields = []string{"attributes", "count", "value", "exemplar", "server_address"}
+	messagingMetrics      = []string{"messaging.client.operation.duration", "messaging.client.sent.messages",
+		"messaging.client.consumed.messages", "messaging.process.duration"}
+	messagingMetricNames = map[string][]string{
+		"kafka_message": messagingMetrics,
+		"amqp_message":  append(append([]string{}, messagingMetrics...), "otelhelper.rabbitmq.queue.messages"),
+	}
+	// messagingRefs: the named references of each field, plus "span:<index>";
+	// links also take "extra:<index>".
+	messagingRefs = map[string][]string{
+		"parent":   {"app", "consumer", "stored", "root", "other"},
+		"links":    {"app", "consumer", "stored", "other"},
+		"context":  {"app", "consumer", "other", "none"},
+		"exemplar": {"app", "consumer", "other", "none"},
+	}
+	messagingExtraRefRe = regexp.MustCompile(`^extra:(0|[1-9][0-9]*)$`)
+)
+
+func messagingRef(path string, v any, field string) []string {
+	s, ok := v.(string)
+	if ok && (Contains(messagingRefs[field], s) || mongoSpanRefRe.MatchString(s) || (field == "links" && messagingExtraRefRe.MatchString(s))) {
+		return nil
+	}
+	extra := ""
+	if field == "links" {
+		extra = ", extra:<index>"
+	}
+	return []string{fmt.Sprintf("%s must be one of %v, span:<index>%s", path, messagingRefs[field], extra)}
+}
+
+// messagingObject checks an object of known fields (not a matcher), each field
+// with messagingField.
+func messagingObject(path string, v any, fields []string) []string {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 || isMatcher(m) {
+		return []string{fmt.Sprintf("%s must be an object of %v", path, fields)}
+	}
+	var errs []string
+	for _, k := range SortedKeys(m) {
+		if !Contains(fields, k) {
+			errs = append(errs, fmt.Sprintf("%s.%s is not a field (%v)", path, k, fields))
+			continue
+		}
+		errs = append(errs, messagingField(k, m[k], path+"."+k)...)
+	}
+	return errs
+}
+
+// messagingIndexed checks a non-empty object keyed by decimal indexes, each an
+// object of known fields.
+func messagingIndexed(path string, v any, fields []string) []string {
+	m, ok := v.(map[string]any)
+	ok = ok && len(m) > 0
+	for k := range m {
+		ok = ok && mongoIndexRe.MatchString(k)
+	}
+	if !ok {
+		return []string{path + " must be a non-empty object keyed by decimal indexes"}
+	}
+	var errs []string
+	for _, k := range SortedKeys(m) {
+		errs = append(errs, messagingObject(path+"."+k, m[k], fields)...)
+	}
+	return errs
+}
+
+// messagingField checks one field of a messaging span, record, metric or series.
+func messagingField(k string, x any, path string) []string {
+	if allowed, ok := mongoEnums[k]; ok {
+		if s, isStr := x.(string); isStr && Contains(allowed, s) {
+			return nil
+		}
+		return []string{fmt.Sprintf("%s must be one of %v", path, allowed)}
+	}
+	switch k {
+	case "parent", "context", "exemplar":
+		return messagingRef(path, x, k)
+	case "links":
+		list, ok := x.([]any)
+		if !ok {
+			return []string{path + " must be a list"}
+		}
+		var errs []string
+		for i, r := range list {
+			errs = append(errs, messagingRef(fmt.Sprintf("%s[%d]", path, i), r, "links")...)
+		}
+		return errs
+	case "attributes":
+		return mongoAttrs(path, x)
+	case "event_names":
+		if !isStringList(x) {
+			return []string{path + " must be a list of strings"}
+		}
+		return nil
+	case "series":
+		return messagingIndexed(path, x, messagingSeriesFields)
+	}
+	return mongoLeaf(path, x)
+}
+
+// validateMessaging checks the kafka_message / amqp_message input and expect
+// values (design MQ-D21; the same rules in the four runners).
+func validateMessaging(c Case) []string {
+	scenarios, ok := messagingScenarios[c.Kind]
+	if !ok {
+		return nil
+	}
+	var errs []string
+	rawInput, _ := c.Raw["input"].(map[string]any)
+	rawExpect, _ := c.Raw["expect"].(map[string]any)
+	scenario, _ := c.Input["scenario"].(string)
+	if !Contains(scenarios, scenario) {
+		errs = append(errs, fmt.Sprintf("input.scenario must be one of %v", scenarios))
+	}
+	for _, k := range SortedKeys(c.Input) {
+		v := c.Input[k]
+		if allowed, isEnum := messagingInputEnums[k]; isEnum {
+			if s, _ := v.(string); !Contains(allowed, s) {
+				errs = append(errs, fmt.Sprintf("input.%s must be one of %v", k, allowed))
+			}
+		} else if Contains(messagingInputBools, k) {
+			if _, isBool := v.(bool); !isBool {
+				errs = append(errs, fmt.Sprintf("input.%s must be a boolean", k))
+			}
+		} else if Contains(messagingInputStrings, k) {
+			if s, _ := v.(string); s == "" {
+				errs = append(errs, fmt.Sprintf("input.%s must be a non-empty string", k))
+			}
+		} else if k == "extra_links" && !intLiteral(rawInput[k], 0) {
+			errs = append(errs, "input.extra_links must be a non-negative integer")
+		}
+		if only, scoped := messagingScenarioKeys[k]; scoped && !Contains(only, scenario) {
+			errs = append(errs, fmt.Sprintf("input.%s needs input.scenario in %v", k, only))
+		}
+	}
+	if _, hasRequeue := c.Input["requeue"]; hasRequeue {
+		if _, hasSettlement := c.Input["settlement"]; !hasSettlement {
+			errs = append(errs, "input.requeue needs input.settlement")
+		}
+	}
+	if v, has := c.Expect["span_names"]; has && !isStringList(v) {
+		errs = append(errs, "expect.span_names must be a list of strings")
+	}
+	if v, has := rawExpect["record_count"]; has && !intLiteral(v, 0) {
+		errs = append(errs, "expect.record_count must be a non-negative integer")
+	}
+	if v, has := c.Expect["spans"]; has {
+		errs = append(errs, messagingIndexed("expect.spans", v, messagingSpanFields)...)
+	}
+	if v, has := c.Expect["records"]; has {
+		errs = append(errs, messagingIndexed("expect.records", v, messagingRecordFields)...)
+	}
+	if v, has := c.Expect["metrics"]; has {
+		metrics, isMap := v.(map[string]any)
+		known := isMap && len(metrics) > 0
+		for name := range metrics {
+			known = known && Contains(messagingMetricNames[c.Kind], name)
+		}
+		if !known {
+			errs = append(errs, fmt.Sprintf("expect.metrics must be a non-empty object keyed by %v", messagingMetricNames[c.Kind]))
+		} else {
+			for _, name := range SortedKeys(metrics) {
+				errs = append(errs, messagingObject("expect.metrics."+name, metrics[name], messagingMetricFields)...)
+			}
+		}
+	}
+	if v, has := c.Expect["message_headers"]; has {
+		// Sorted, repeats kept: a header sent twice is listed twice.
+		list, isList := v.([]any)
+		sorted := isList && isStringList(v)
+		for i := 1; sorted && i < len(list); i++ {
+			sorted = list[i-1].(string) <= list[i].(string)
+		}
+		if !sorted {
+			errs = append(errs, "expect.message_headers must be a sorted list of strings (repeats kept)")
+		}
+	}
+	if v, has := c.Expect["handler_baggage"]; has {
+		errs = append(errs, mongoLeaf("expect.handler_baggage", v)...)
+	}
+	if v, has := c.Expect["dump"]; has {
+		m, isMap := v.(map[string]any)
+		matcherOnly := isMap && len(m) > 0
+		for k := range m {
+			matcherOnly = matcherOnly && matcherKeys[k]
+		}
+		if !matcherOnly {
+			errs = append(errs, "expect.dump must be a matcher object")
+		}
+	}
+	return errs
+}
+
 // isStringList reports whether v is a list of strings (any order).
 func isStringList(v any) bool {
 	list, ok := v.([]any)
@@ -660,6 +899,7 @@ func ValidateCase(c Case) []string {
 	}
 	errs = append(errs, validateScopeFilter(c)...)
 	errs = append(errs, validateMongo(c)...)
+	errs = append(errs, validateMessaging(c)...)
 	errs = append(errs, checkMatcherDicts("expect", anyMapOf(c.Expect))...)
 	for _, lang := range []string{"go", "python", "dotnet", "nodejs"} {
 		if !validStatus.MatchString(c.Status[lang]) {

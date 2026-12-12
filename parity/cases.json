@@ -14061,6 +14061,1673 @@
         "dotnet": "pass",
         "nodejs": "pass"
       }
+    },
+    {
+      "id": "kafka.send_span_shape",
+      "kind": "kafka_message",
+      "requirement": "MQ2",
+      "note": "MQ2-MQ4, MQ-D6: one PRODUCER send span and one CONSUMER process span; v1.45 keys only; the key is sent but not recorded without the key option (MQ15).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "message_key": "parity-key"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "0": {
+            "name": "send parity.messages",
+            "kind": "PRODUCER",
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "status": "UNSET",
+            "server_address": "configured",
+            "parent": "app",
+            "links": [],
+            "event_names": [],
+            "attributes": {
+              "messaging.system.name": "kafka",
+              "messaging.operation.name": "send",
+              "messaging.operation.type": "send",
+              "messaging.destination.name": "parity.messages",
+              "messaging.destination.partition.id": "0",
+              "kafka.offset": {
+                "gte": 0
+              },
+              "messaging.client.id": "parity-client",
+              "kafka.message.tombstone": {
+                "absent": true
+              },
+              "kafka.message.key": {
+                "absent": true
+              },
+              "messaging.destination.template": {
+                "absent": true
+              },
+              "error.type": {
+                "absent": true
+              },
+              "network.peer.address": {
+                "absent": true
+              },
+              "kafka.cluster.id": {
+                "absent": true
+              },
+              "messaging.system": {
+                "absent": true
+              },
+              "messaging.operation": {
+                "absent": true
+              },
+              "messaging.destination": {
+                "absent": true
+              },
+              "messaging.url": {
+                "absent": true
+              },
+              "net.peer.name": {
+                "absent": true
+              }
+            }
+          },
+          "1": {
+            "name": "process parity.messages",
+            "kind": "CONSUMER",
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "status": "UNSET",
+            "server_address": "configured",
+            "parent": "span:0",
+            "links": [
+              "span:0"
+            ],
+            "event_names": [],
+            "attributes": {
+              "messaging.system.name": "kafka",
+              "messaging.operation.name": "process",
+              "messaging.operation.type": "process",
+              "messaging.destination.name": "parity.messages",
+              "messaging.consumer.group.name": "parity-group",
+              "messaging.destination.partition.id": "0",
+              "kafka.offset": {
+                "gte": 0
+              },
+              "messaging.client.id": "parity-client",
+              "kafka.message.key": {
+                "absent": true
+              },
+              "error.type": {
+                "absent": true
+              },
+              "messaging.system": {
+                "absent": true
+              },
+              "messaging.operation": {
+                "absent": true
+              },
+              "messaging.destination": {
+                "absent": true
+              },
+              "messaging.url": {
+                "absent": true
+              },
+              "net.peer.name": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 0
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.process_child_and_link",
+      "kind": "kafka_message",
+      "requirement": "MQ7",
+      "note": "MQ7, MQ-D8: the process span is a child of the creation context, links to it, and links to the ambient span parity-consumer, which differs from it.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "process_parent": "consumer"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "1": {
+            "name": "process parity.messages",
+            "parent": "span:0",
+            "links": [
+              "span:0",
+              "consumer"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.process_link_only",
+      "kind": "kafka_message",
+      "requirement": "MQ7",
+      "note": "MQ7 link-only option: no ambient span, so the process span is a root with one link to the creation context.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "link_only": true
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "1": {
+            "name": "process parity.messages",
+            "parent": "root",
+            "links": [
+              "span:0"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.headers_traceparent_baggage",
+      "kind": "kafka_message",
+      "requirement": "MQ6",
+      "note": "MQ6: the send replaces the application's own traceparent (no duplicate), injects baggage parity=1, keeps x-parity-app, injects no empty tracestate; the handler sees the baggage.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "preset_traceparent": true
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "message_headers": [
+          "baggage",
+          "traceparent",
+          "x-parity-app"
+        ],
+        "handler_baggage": "1",
+        "spans": {
+          "1": {
+            "parent": "span:0"
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.duplicate_traceparent_last_wins",
+      "kind": "kafka_message",
+      "requirement": "MQ6",
+      "note": "MQ6, MQ-D7: a record sent without the helper carries traceparent twice, a decoy first and parity-parent last; the last value wins.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "duplicate_traceparent": true
+      },
+      "expect": {
+        "span_names": [
+          "process parity.messages"
+        ],
+        "message_headers": [
+          "traceparent",
+          "traceparent",
+          "x-parity-app"
+        ],
+        "spans": {
+          "0": {
+            "name": "process parity.messages",
+            "parent": "app",
+            "links": [
+              "app"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.outbox_send_under_stored_context",
+      "kind": "kafka_message",
+      "requirement": "MQ8",
+      "note": "MQ8, MQ-D9: inside the outbox scope the send span is a child of the stored context, links to the relay span (parity-parent), injects its own context and the stored baggage.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "outbox_relay"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "message_headers": [
+          "baggage",
+          "traceparent",
+          "x-parity-app"
+        ],
+        "handler_baggage": "stored",
+        "spans": {
+          "0": {
+            "name": "send parity.messages",
+            "parent": "stored",
+            "links": [
+              "app"
+            ]
+          },
+          "1": {
+            "name": "process parity.messages",
+            "parent": "span:0",
+            "links": [
+              "span:0"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.outbox_invalid_map_diag",
+      "kind": "kafka_message",
+      "requirement": "MQ8",
+      "note": "MQ8, MQ-D9 item 4: an invalid stored map falls back to the current context, keeps the relay link, writes one diagnostics line naming the reason and never the map's values.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "outbox_relay",
+        "stored_context": "malformed_traceparent"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "0": {
+            "name": "send parity.messages",
+            "parent": "app",
+            "links": [
+              "app"
+            ]
+          }
+        },
+        "warning_count": {
+          "malformed traceparent": 1
+        },
+        "helper_log": {
+          "not_contains": "parity-not-a-traceparent"
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.extra_links",
+      "kind": "kafka_message",
+      "requirement": "MQ9",
+      "note": "MQ9, MQ-D10: two valid extra links on the send-links scope and on the process wrapper, added at start; the invalid context passed after them is dropped.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "extra_links": 2
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "0": {
+            "name": "send parity.messages",
+            "parent": "app",
+            "links": [
+              "extra:0",
+              "extra:1"
+            ]
+          },
+          "1": {
+            "name": "process parity.messages",
+            "parent": "span:0",
+            "links": [
+              "span:0",
+              "extra:0",
+              "extra:1"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.handler_failure_record",
+      "kind": "kafka_message",
+      "requirement": "MQ12",
+      "note": "MQ11, MQ12, MQ-D11: the handler fails with the D15 override type; ERROR without description, no exception event, one ERROR record in the process span's context.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "handler_failure",
+        "error_type": "parity.handler_error"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "0": {
+            "name": "send parity.messages",
+            "status": "UNSET"
+          },
+          "1": {
+            "name": "process parity.messages",
+            "status": "ERROR",
+            "status_description": "",
+            "event_names": [],
+            "attributes": {
+              "error.type": "parity.handler_error"
+            }
+          }
+        },
+        "record_count": 1,
+        "records": {
+          "0": {
+            "severity": "ERROR",
+            "body": "parity handler failure",
+            "context": "span:1",
+            "attributes": {
+              "exception.message": "parity handler failure",
+              "messaging.system.name": "kafka",
+              "messaging.destination.name": "parity.messages",
+              "messaging.operation.name": "process",
+              "error.type": "parity.handler_error"
+            }
+          }
+        },
+        "metrics": {
+          "messaging.process.duration": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "error.type": "parity.handler_error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.broker_error_message_too_large",
+      "kind": "kafka_message",
+      "requirement": "MQ11",
+      "note": "MQ11, MQ-D11, MQ-D21: 2 KiB of random bytes, no compression, to a topic with max.message.bytes=1024: the broker answers code 10; a send failure writes no record.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "broker_failure"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.small"
+        ],
+        "spans": {
+          "0": {
+            "name": "send parity.small",
+            "kind": "PRODUCER",
+            "status": "ERROR",
+            "status_description": "",
+            "event_names": [],
+            "attributes": {
+              "error.type": "MESSAGE_TOO_LARGE"
+            }
+          }
+        },
+        "record_count": 0,
+        "metrics": {
+          "messaging.client.sent.messages": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "error.type": "MESSAGE_TOO_LARGE"
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.fire_and_forget_failure",
+      "kind": "kafka_message",
+      "requirement": "MQ11",
+      "note": "MQ11, MQ-D24: a failed delivery report of a fire-and-forget send marks its span.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_fire_and_forget",
+        "oversize": true
+      },
+      "expect": {
+        "span_names": [
+          "send parity.small"
+        ],
+        "spans": {
+          "0": {
+            "name": "send parity.small",
+            "status": "ERROR",
+            "attributes": {
+              "error.type": "MESSAGE_TOO_LARGE"
+            }
+          }
+        },
+        "record_count": 0
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.cancellation_not_error",
+      "kind": "kafka_message",
+      "requirement": "MQ11",
+      "note": "MQ11, D15: a handler cancelled by the caller leaves the span Unset, without error.type or record.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "handler_failure",
+        "handler_error": "cancelled"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "1": {
+            "name": "process parity.messages",
+            "status": "UNSET",
+            "attributes": {
+              "error.type": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 0
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.message_key_opt_in",
+      "kind": "kafka_message",
+      "requirement": "MQ15",
+      "note": "MQ15, MQ-D15: with the key option a 300-code-point key (2-byte UTF-8) is cut to 256 code points on both spans, never on metrics.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "key_option": true,
+        "message_key": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "0": {
+            "attributes": {
+              "kafka.message.key": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+            }
+          },
+          "1": {
+            "attributes": {
+              "kafka.message.key": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+            }
+          }
+        },
+        "metrics": {
+          "messaging.client.sent.messages": {
+            "series": {
+              "0": {
+                "attributes": {
+                  "kafka.message.key": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.metrics_unsampled",
+      "kind": "kafka_message",
+      "requirement": "MQ10",
+      "note": "MQ10, MQ-D14: the four metrics are recorded with traces unsampled; partition, offset and client id stay off metrics.",
+      "env": {
+        "OTEL_TRACES_SAMPLER": "always_off"
+      },
+      "code": {},
+      "input": {
+        "scenario": "send_then_process"
+      },
+      "expect": {
+        "span_names": [],
+        "metrics": {
+          "messaging.client.operation.duration": {
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "unit": "s",
+            "count": 1,
+            "series": {
+              "0": {
+                "count": 1,
+                "server_address": "configured",
+                "attributes": {
+                  "messaging.system.name": "kafka",
+                  "messaging.operation.name": "send",
+                  "messaging.operation.type": "send",
+                  "messaging.destination.name": "parity.messages",
+                  "messaging.destination.partition.id": {
+                    "absent": true
+                  },
+                  "kafka.offset": {
+                    "absent": true
+                  },
+                  "messaging.client.id": {
+                    "absent": true
+                  },
+                  "error.type": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.client.sent.messages": {
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "unit": "{message}",
+            "count": 1,
+            "series": {
+              "0": {
+                "count": 1,
+                "server_address": "configured",
+                "attributes": {
+                  "messaging.system.name": "kafka",
+                  "messaging.operation.name": "send",
+                  "messaging.destination.name": "parity.messages",
+                  "error.type": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.client.consumed.messages": {
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "unit": "{message}",
+            "count": 1,
+            "series": {
+              "0": {
+                "count": 1,
+                "server_address": "configured",
+                "attributes": {
+                  "messaging.system.name": "kafka",
+                  "messaging.operation.name": "process",
+                  "messaging.destination.name": "parity.messages",
+                  "messaging.consumer.group.name": "parity-group",
+                  "messaging.destination.partition.id": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.process.duration": {
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "unit": "s",
+            "count": 1,
+            "series": {
+              "0": {
+                "count": 1,
+                "server_address": "configured",
+                "attributes": {
+                  "messaging.system.name": "kafka",
+                  "messaging.operation.name": "process",
+                  "messaging.destination.name": "parity.messages",
+                  "error.type": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.scope_and_schema",
+      "kind": "kafka_message",
+      "requirement": "MQ16",
+      "note": "MQ3, MQ16: scope StaffOps.OtelHelper.Kafka in the four languages, schema URL 1.45.0, on spans and metrics.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "0": {
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "schema_url": "https://opentelemetry.io/schemas/1.45.0"
+          },
+          "1": {
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "schema_url": "https://opentelemetry.io/schemas/1.45.0"
+          }
+        },
+        "metrics": {
+          "messaging.client.sent.messages": {
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "schema_url": "https://opentelemetry.io/schemas/1.45.0"
+          },
+          "messaging.process.duration": {
+            "scope": "StaffOps.OtelHelper.Kafka",
+            "schema_url": "https://opentelemetry.io/schemas/1.45.0"
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "kafka.no_secrets",
+      "kind": "kafka_message",
+      "requirement": "MQ18",
+      "note": "MQ18: the header x-parity-secret and the payload carry parity-secret sentinels; no span, metric, record or diagnostics line carries them.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "sentinels": true
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "dump": {
+          "not_contains": "parity-secret"
+        }
+      },
+      "status": {
+        "go": "xfail:MX5",
+        "python": "xfail:MX7",
+        "dotnet": "xfail:MX11",
+        "nodejs": "xfail:MX9"
+      }
+    },
+    {
+      "id": "amqp.send_span_shape",
+      "kind": "amqp_message",
+      "requirement": "MQ5",
+      "note": "MQ2, MQ3, MQ5, MQ-D6: publish to a named exchange with a routing key; default templates (exchange, queue) name the spans; message and conversation ids are on spans (Q10).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "0": {
+            "name": "publish parity.exchange",
+            "kind": "PRODUCER",
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "status": "UNSET",
+            "server_address": "configured",
+            "parent": "app",
+            "links": [],
+            "event_names": [],
+            "attributes": {
+              "messaging.system.name": "rabbitmq",
+              "messaging.operation.name": "publish",
+              "messaging.operation.type": "send",
+              "messaging.destination.name": "parity.exchange:parity.key",
+              "messaging.destination.template": "parity.exchange",
+              "rabbitmq.destination.routing_key": "parity.key",
+              "messaging.message.id": "parity-message-id",
+              "messaging.message.conversation_id": "parity-correlation-id",
+              "messaging.rabbitmq.destination.routing_key": {
+                "absent": true
+              },
+              "error.type": {
+                "absent": true
+              },
+              "network.peer.address": {
+                "absent": true
+              },
+              "messaging.system": {
+                "absent": true
+              },
+              "messaging.operation": {
+                "absent": true
+              },
+              "messaging.destination": {
+                "absent": true
+              },
+              "messaging.url": {
+                "absent": true
+              },
+              "net.peer.name": {
+                "absent": true
+              }
+            }
+          },
+          "1": {
+            "name": "process parity.queue",
+            "kind": "CONSUMER",
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "status": "UNSET",
+            "server_address": "configured",
+            "parent": "span:0",
+            "links": [
+              "span:0"
+            ],
+            "event_names": [],
+            "attributes": {
+              "messaging.system.name": "rabbitmq",
+              "messaging.operation.name": "process",
+              "messaging.operation.type": "process",
+              "messaging.destination.name": "parity.exchange:parity.key:parity.queue",
+              "messaging.destination.template": "parity.queue",
+              "rabbitmq.destination.routing_key": "parity.key",
+              "rabbitmq.message.delivery_tag": {
+                "gte": 1
+              },
+              "messaging.message.id": "parity-message-id",
+              "messaging.message.conversation_id": "parity-correlation-id",
+              "messaging.destination.anonymous": {
+                "absent": true
+              },
+              "messaging.destination.temporary": {
+                "absent": true
+              },
+              "otelhelper.messaging.settlement": {
+                "absent": true
+              },
+              "error.type": {
+                "absent": true
+              },
+              "messaging.system": {
+                "absent": true
+              },
+              "messaging.operation": {
+                "absent": true
+              },
+              "messaging.destination": {
+                "absent": true
+              },
+              "messaging.url": {
+                "absent": true
+              },
+              "net.peer.name": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 0
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.process_child_and_link",
+      "kind": "amqp_message",
+      "requirement": "MQ7",
+      "note": "MQ7, MQ-D8: child of the creation context, a link to it and one to parity-consumer.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "process_parent": "consumer"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "1": {
+            "name": "process parity.queue",
+            "parent": "span:0",
+            "links": [
+              "span:0",
+              "consumer"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.process_link_only",
+      "kind": "amqp_message",
+      "requirement": "MQ7",
+      "note": "MQ7 link-only option.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "link_only": true
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "1": {
+            "name": "process parity.queue",
+            "parent": "root",
+            "links": [
+              "span:0"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.headers_traceparent_baggage",
+      "kind": "amqp_message",
+      "requirement": "MQ6",
+      "note": "MQ6: the application's traceparent is replaced, baggage injected, x-parity-app kept.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "preset_traceparent": true
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "message_headers": [
+          "baggage",
+          "traceparent",
+          "x-parity-app"
+        ],
+        "handler_baggage": "1",
+        "spans": {
+          "1": {
+            "parent": "span:0"
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.outbox_send_under_stored_context",
+      "kind": "amqp_message",
+      "requirement": "MQ8",
+      "note": "MQ8, MQ-D9: send under the stored context, relay link, stored baggage.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "outbox_relay"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "message_headers": [
+          "baggage",
+          "traceparent",
+          "x-parity-app"
+        ],
+        "handler_baggage": "stored",
+        "spans": {
+          "0": {
+            "name": "publish parity.exchange",
+            "parent": "stored",
+            "links": [
+              "app"
+            ]
+          },
+          "1": {
+            "name": "process parity.queue",
+            "parent": "span:0",
+            "links": [
+              "span:0"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.outbox_invalid_map_diag",
+      "kind": "amqp_message",
+      "requirement": "MQ8",
+      "note": "MQ8, MQ-D9 item 4: a stored map without traceparent; one line naming the reason, never the map's values (its baggage parity=stored).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "outbox_relay",
+        "stored_context": "missing_traceparent"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "0": {
+            "name": "publish parity.exchange",
+            "parent": "app",
+            "links": [
+              "app"
+            ]
+          }
+        },
+        "warning_count": {
+          "missing traceparent": 1
+        },
+        "helper_log": {
+          "not_contains": "parity=stored"
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.extra_links",
+      "kind": "amqp_message",
+      "requirement": "MQ9",
+      "note": "MQ9, MQ-D10.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "extra_links": 2
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "0": {
+            "name": "publish parity.exchange",
+            "parent": "app",
+            "links": [
+              "extra:0",
+              "extra:1"
+            ]
+          },
+          "1": {
+            "name": "process parity.queue",
+            "parent": "span:0",
+            "links": [
+              "span:0",
+              "extra:0",
+              "extra:1"
+            ]
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.handler_failure_record",
+      "kind": "amqp_message",
+      "requirement": "MQ12",
+      "note": "MQ11, MQ12: ERROR, one record in the span's context; the helper does not settle the delivery (MQ13).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "handler_failure",
+        "error_type": "parity.handler_error"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "1": {
+            "name": "process parity.queue",
+            "status": "ERROR",
+            "status_description": "",
+            "event_names": [],
+            "attributes": {
+              "error.type": "parity.handler_error",
+              "otelhelper.messaging.settlement": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 1,
+        "records": {
+          "0": {
+            "severity": "ERROR",
+            "body": "parity handler failure",
+            "context": "span:1",
+            "attributes": {
+              "exception.message": "parity handler failure",
+              "messaging.system.name": "rabbitmq",
+              "messaging.destination.name": "parity.exchange:parity.key:parity.queue",
+              "messaging.operation.name": "process",
+              "error.type": "parity.handler_error"
+            }
+          }
+        },
+        "metrics": {
+          "messaging.process.duration": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "error.type": "parity.handler_error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.cancellation_not_error",
+      "kind": "amqp_message",
+      "requirement": "MQ11",
+      "note": "MQ11, D15: cancellation by the caller is not an error.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "handler_failure",
+        "handler_error": "cancelled"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "1": {
+            "name": "process parity.queue",
+            "status": "UNSET",
+            "attributes": {
+              "error.type": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 0
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.metrics_unsampled",
+      "kind": "amqp_message",
+      "requirement": "MQ10",
+      "note": "MQ10, MQ-D14: unsampled; RabbitMQ metrics carry the template, never the composite name, the delivery tag or the message ids.",
+      "env": {
+        "OTEL_TRACES_SAMPLER": "always_off"
+      },
+      "code": {},
+      "input": {
+        "scenario": "send_then_process"
+      },
+      "expect": {
+        "span_names": [],
+        "metrics": {
+          "messaging.client.operation.duration": {
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "unit": "s",
+            "count": 1,
+            "series": {
+              "0": {
+                "count": 1,
+                "server_address": "configured",
+                "attributes": {
+                  "messaging.system.name": "rabbitmq",
+                  "messaging.operation.name": "publish",
+                  "messaging.operation.type": "send",
+                  "messaging.destination.template": "parity.exchange",
+                  "messaging.destination.name": {
+                    "absent": true
+                  },
+                  "rabbitmq.destination.routing_key": {
+                    "absent": true
+                  },
+                  "messaging.message.id": {
+                    "absent": true
+                  },
+                  "error.type": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.client.sent.messages": {
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "unit": "{message}",
+            "count": 1,
+            "series": {
+              "0": {
+                "count": 1,
+                "attributes": {
+                  "messaging.destination.template": "parity.exchange",
+                  "messaging.destination.name": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.client.consumed.messages": {
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "unit": "{message}",
+            "count": 1,
+            "series": {
+              "0": {
+                "count": 1,
+                "attributes": {
+                  "messaging.operation.name": "process",
+                  "messaging.destination.template": "parity.queue",
+                  "messaging.destination.name": {
+                    "absent": true
+                  },
+                  "rabbitmq.message.delivery_tag": {
+                    "absent": true
+                  },
+                  "messaging.message.conversation_id": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.process.duration": {
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "unit": "s",
+            "count": 1,
+            "series": {
+              "0": {
+                "count": 1,
+                "attributes": {
+                  "messaging.destination.template": "parity.queue",
+                  "error.type": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.scope_and_schema",
+      "kind": "amqp_message",
+      "requirement": "MQ16",
+      "note": "MQ3, MQ16.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "0": {
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "schema_url": "https://opentelemetry.io/schemas/1.45.0"
+          },
+          "1": {
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "schema_url": "https://opentelemetry.io/schemas/1.45.0"
+          }
+        },
+        "metrics": {
+          "messaging.client.sent.messages": {
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "schema_url": "https://opentelemetry.io/schemas/1.45.0"
+          },
+          "messaging.process.duration": {
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "schema_url": "https://opentelemetry.io/schemas/1.45.0"
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.no_secrets",
+      "kind": "amqp_message",
+      "requirement": "MQ18",
+      "note": "MQ18: the URI's password and vhost (CI), the header x-parity-secret and the payload carry parity-secret sentinels; none reaches spans, metrics, records or diagnostics.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "sentinels": true
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "dump": {
+          "not_contains": "parity-secret"
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.nack_attribute_not_error",
+      "kind": "amqp_message",
+      "requirement": "MQ13",
+      "note": "MQ13, MQ-D12: a nack inside the process span sets the settlement attributes, not ERROR.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "nack",
+        "settlement": "nack",
+        "requeue": false
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "1": {
+            "name": "process parity.queue",
+            "status": "UNSET",
+            "attributes": {
+              "otelhelper.messaging.settlement": "nack",
+              "otelhelper.messaging.requeue": false,
+              "error.type": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 0
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.throw_then_nack_error",
+      "kind": "amqp_message",
+      "requirement": "MQ13",
+      "note": "MQ13, MQ11: the handler nacks, then throws: settlement attributes and ERROR.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "handler_failure",
+        "settlement": "nack",
+        "requeue": false,
+        "error_type": "parity.handler_error"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process parity.queue"
+        ],
+        "spans": {
+          "1": {
+            "name": "process parity.queue",
+            "status": "ERROR",
+            "attributes": {
+              "otelhelper.messaging.settlement": "nack",
+              "otelhelper.messaging.requeue": false,
+              "error.type": "parity.handler_error"
+            }
+          }
+        },
+        "record_count": 1
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.confirm_nack_broker_nack",
+      "kind": "amqp_message",
+      "requirement": "MQ11",
+      "note": "MQ11, MQ-D11, MQ-D21: confirms on, a queue with x-max-length=0 and x-overflow=reject-publish: the broker nacks (Python on a blocking channel, MQ-D24).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "broker_failure"
+      },
+      "expect": {
+        "span_names": [
+          "publish amq.default"
+        ],
+        "spans": {
+          "0": {
+            "name": "publish amq.default",
+            "kind": "PRODUCER",
+            "status": "ERROR",
+            "status_description": "",
+            "attributes": {
+              "error.type": "broker-nack",
+              "messaging.destination.name": "parity.reject",
+              "messaging.destination.template": "amq.default"
+            }
+          }
+        },
+        "record_count": 0
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.queue_depth_gauge",
+      "kind": "amqp_message",
+      "requirement": "MQ14",
+      "note": "MQ14, MQ-D13: three ready messages in parity.dlq; parity.missing has no point and one diagnostics line names it.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "queue_depth",
+        "missing_queue": true
+      },
+      "expect": {
+        "span_names": [],
+        "metrics": {
+          "otelhelper.rabbitmq.queue.messages": {
+            "scope": "StaffOps.OtelHelper.RabbitMQ",
+            "unit": "{message}",
+            "count": 1,
+            "series": {
+              "0": {
+                "value": 3,
+                "attributes": {
+                  "otelhelper.rabbitmq.queue.name": "parity.dlq",
+                  "otelhelper.rabbitmq.vhost.name": {
+                    "regex": "."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "warning_count": {
+          "parity.missing": 1
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.destination_template_default",
+      "kind": "amqp_message",
+      "requirement": "MQ5",
+      "note": "MQ5, MQ-D6: the default exchange; the routing key equal to the queue is omitted from the process destination.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "exchange": "default"
+      },
+      "expect": {
+        "span_names": [
+          "publish amq.default",
+          "process parity.queue"
+        ],
+        "spans": {
+          "0": {
+            "name": "publish amq.default",
+            "attributes": {
+              "messaging.destination.name": "parity.queue",
+              "messaging.destination.template": "amq.default",
+              "rabbitmq.destination.routing_key": "parity.queue"
+            }
+          },
+          "1": {
+            "name": "process parity.queue",
+            "attributes": {
+              "messaging.destination.name": "parity.queue",
+              "messaging.destination.template": "parity.queue"
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
+    },
+    {
+      "id": "amqp.anonymous_queue",
+      "kind": "amqp_message",
+      "requirement": "MQ5",
+      "note": "MQ5, MQ-D6: a server-named queue; the queue part is dropped from the name, destination and template.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "queue": "anonymous"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange",
+          "process"
+        ],
+        "spans": {
+          "1": {
+            "name": "process",
+            "attributes": {
+              "messaging.destination.anonymous": true,
+              "messaging.destination.name": "parity.exchange:parity.key",
+              "messaging.destination.template": {
+                "absent": true
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "xfail:MX6",
+        "python": "xfail:MX8",
+        "dotnet": "xfail:MX12",
+        "nodejs": "xfail:MX10"
+      }
     }
   ]
 }

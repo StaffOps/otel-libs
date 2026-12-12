@@ -266,6 +266,14 @@ func TestParity(t *testing.T) {
 				// module would make it require the driver.
 				t.Skip("mongo_command runs in the go/ext/otelmongo parity runner (design MG-D8, task MT4)")
 			}
+			if _, broker := paritytest.BrokerGates[c.Kind]; broker {
+				// kafka_message / amqp_message: validated here, run by the parity tests of
+				// go/ext/otelkafka (MX5) and go/ext/otelrabbitmq (MX6) through
+				// paritytest.RunBrokerCases, so the core never requires a broker client
+				// (design MQ-D21). Until then the go statuses run nowhere; they stay
+				// xfail:MX5 / xfail:MX6, which TestParityNoTaskSkipsAtRelease rejects.
+				t.Skip(c.Kind + " runs in its go/ext parity runner (design MQ-D21, tasks MX5 and MX6)")
+			}
 			status := c.Status["go"]
 			if strings.HasPrefix(status, "skip:") {
 				t.Skip(status)

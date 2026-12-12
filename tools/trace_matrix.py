@@ -10,10 +10,10 @@ not linked from the "Shipped (historical" item of specs/README.md), in one of
 these forms:
   "### R1 — ...", "### SR4 — ..."          (heading, levels 2-4)
   "- **G3** ...", "- **RT2 Guard** ..."    (bold bullet)
-with a prefix R, G, P, SR, SV, SF, MG, RT, JS, DN or DR (SF since task SFT0 of
+with a prefix R, G, P, SR, SV, SF, MG, MQ, RT, JS, DN or DR (SF since task SFT0 of
 specs/scope-filter, 2026-12-10; MG since task MT0 of specs/mongodb-instrumentation,
-2026-12-10). A requirement's text runs to the next
-definition or heading; it is a SHALL requirement when that text contains
+2026-12-10; MQ since task MX0 of specs/messaging-instrumentation). A
+requirement's text runs to the next definition or heading; it is a SHALL requirement when that text contains
 "SHALL".
 
 Citations (word-bounded id, T-D4):
@@ -62,7 +62,7 @@ from pathlib import Path
 
 from speclib import REPO_ROOT, active_spec_dirs, rel
 
-ID_PATTERN = r"(?:SR|SV|SF|MG|RT|JS|DN|DR|R|G|P)\d+"
+ID_PATTERN = r"(?:SR|SV|SF|MG|MQ|RT|JS|DN|DR|R|G|P)\d+"
 DEF_HEADING_RE = re.compile(rf"^#{{2,4}}\s+({ID_PATTERN})\b")
 DEF_BULLET_RE = re.compile(rf"^\s*[-*]\s+\*\*({ID_PATTERN})\b")
 HEADING_RE = re.compile(r"^#{1,6}\s")

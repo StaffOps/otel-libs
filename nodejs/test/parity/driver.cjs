@@ -1390,6 +1390,19 @@ async function kindMongoCommand(c) {
   return snap;
 }
 
+// ── kafka_message / amqp_message (design MQ-D21 of specs/messaging-instrumentation, task MX4, 2026-12-12) ──
+// Placeholders until MX9 adds @staffops/otel-helper-kafka and MX10 @staffops/otel-helper-rabbitmq, each replacing
+// its function with the scenario runner and readers of parity/README.md. Until then a setup error naming the task,
+// so every case is a behavior mismatch (strict xfail:MX9 / xfail:MX10), never adapter_pending, which fails a case
+// that is not skipped. The harness spawns them only with PARITY_KAFKA_BOOTSTRAP / PARITY_RABBITMQ_URI set.
+async function kindKafkaMessage() {
+  return { error: 'kafka_message: there is no @staffops/otel-helper-kafka package yet (task MX9 of specs/messaging-instrumentation)' };
+}
+
+async function kindAmqpMessage() {
+  return { error: 'amqp_message: there is no @staffops/otel-helper-rabbitmq package yet (task MX10 of specs/messaging-instrumentation)' };
+}
+
 const KINDS = {
   resolve: kindResolve,
   export: kindExport,
@@ -1403,6 +1416,8 @@ const KINDS = {
   fork: kindFork,
   scope_filter: kindScopeFilter,
   mongo_command: kindMongoCommand,
+  kafka_message: kindKafkaMessage,
+  amqp_message: kindAmqpMessage,
 };
 
 async function runCase(c) {

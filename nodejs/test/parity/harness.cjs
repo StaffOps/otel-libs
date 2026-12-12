@@ -42,7 +42,12 @@ const SCHEMA = {
   scope_filter: ['span_names', 'child_parent', 'injected_parent', 'metric_names'],
   // mongo_command: design MG-D8 of specs/mongodb-instrumentation (MT3, 2026-12-10).
   mongo_command: ['span_names', 'spans', 'app_span_attribute_keys', 'records', 'record_count', 'metric', 'operation_names'],
+  // kafka_message / amqp_message: design MQ-D21 of specs/messaging-instrumentation (MX4, 2026-12-12).
+  kafka_message: ['span_names', 'spans', 'records', 'record_count', 'metrics', 'message_headers', 'handler_baggage', 'dump'],
+  amqp_message: ['span_names', 'spans', 'records', 'record_count', 'metrics', 'message_headers', 'handler_baggage', 'dump'],
 };
+// Input keys of both messaging kinds; each kind adds its own below (MQ-D21).
+const MQ_INPUT = ['scenario', 'parent', 'process_parent', 'link_only', 'extra_links', 'template', 'error_type', 'handler_error', 'stored_context', 'preset_traceparent', 'sentinels'];
 const INPUT_SCHEMA = {
   sampler: ['scenario'],
   propagation: ['traceparent', 'tracestate'],
@@ -52,6 +57,8 @@ const INPUT_SCHEMA = {
   logging: ['attributes', 'in_span'],
   scope_filter: ['scope', 'obtain', 'parent', 'explicit_context', 'subscribe', 'library_meter'],
   mongo_command: ['scenario', 'failpoint', 'client_timeout_ms', 'retry_reads', 'metric_target', 'parent'],
+  kafka_message: [...MQ_INPUT, 'duplicate_traceparent', 'message_key', 'key_option', 'oversize'],
+  amqp_message: [...MQ_INPUT, 'queue', 'exchange', 'settlement', 'requeue', 'missing_queue'],
 };
 // scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
 // sorted snapshot and would satisfy an xfail silently, so it is a fixture error (same rules in the four runners).
@@ -79,6 +86,42 @@ const MG_SPAN_REF_RE = /^span:(0|[1-9][0-9]*)$/;
 const MG_FP_INTS = ['errorCode', 'blockTimeMS'];
 const MG_FP_FLAGS = ['closeConnection', 'blockConnection', 'failInternalCommands'];
 const MG_FP_KEYS = new Set(['failCommands', 'errorLabels', 'writeConcernError', 'errorExtraInfo', ...MG_FP_INTS, ...MG_FP_FLAGS]);
+// kafka_message / amqp_message value sets (MQ-D21, parity/README.md). Same rules in the four runners, for the reason
+// of the mongo_command ones.
+const MQ_SCENARIOS = {
+  kafka_message: ['send_then_process', 'send_fire_and_forget', 'outbox_relay', 'handler_failure', 'broker_failure'],
+  amqp_message: ['send_then_process', 'outbox_relay', 'handler_failure', 'broker_failure', 'nack', 'queue_depth'],
+};
+const MQ_INPUT_ENUMS = {
+  parent: ['app', 'none'], process_parent: ['none', 'consumer'], handler_error: ['exception', 'cancelled'],
+  stored_context: ['valid', 'missing_traceparent', 'malformed_traceparent'], queue: ['named', 'anonymous', 'temporary'],
+  exchange: ['named', 'default'], settlement: ['nack', 'reject'],
+};
+const MQ_INPUT_BOOLS = ['link_only', 'preset_traceparent', 'sentinels', 'duplicate_traceparent', 'key_option', 'oversize', 'requeue', 'missing_queue'];
+const MQ_INPUT_STRINGS = ['template', 'error_type', 'message_key']; // non-empty
+// Keys that mean something only in some scenarios; anywhere else they would be ignored, so they are fixture errors.
+const MQ_SCENARIO_KEYS = {
+  error_type: ['handler_failure'], handler_error: ['handler_failure'], stored_context: ['outbox_relay'],
+  duplicate_traceparent: ['send_then_process'], oversize: ['send_fire_and_forget'], missing_queue: ['queue_depth'],
+  settlement: ['nack', 'handler_failure'],
+};
+const MQ_SPAN_FIELDS = new Set(['name', 'kind', 'scope', 'schema_url', 'status', 'status_description', 'server_address', 'attributes', 'event_names', 'links', 'parent']);
+const MQ_RECORD_FIELDS = new Set(['severity', 'body', 'attributes', 'context']);
+const MQ_METRIC_FIELDS = new Set(['scope', 'schema_url', 'unit', 'count', 'series']);
+const MQ_SERIES_FIELDS = new Set(['attributes', 'count', 'value', 'exemplar', 'server_address']);
+const MQ_METRICS = ['messaging.client.operation.duration', 'messaging.client.sent.messages', 'messaging.client.consumed.messages', 'messaging.process.duration'];
+const MQ_METRIC_NAMES = { kafka_message: MQ_METRICS, amqp_message: [...MQ_METRICS, 'otelhelper.rabbitmq.queue.messages'] };
+const MQ_REFS = {
+  parent: ['app', 'consumer', 'stored', 'root', 'other'], links: ['app', 'consumer', 'stored', 'other'],
+  context: ['app', 'consumer', 'other', 'none'], exemplar: ['app', 'consumer', 'other', 'none'],
+}; // plus "span:<index>"; links also "extra:<index>"
+const MQ_EXTRA_REF_RE = /^extra:(0|[1-9][0-9]*)$/;
+// MQ-D21 broker gates, per kind: the variable with the broker's address, and the variable (set in CI) that makes a
+// missing address a failure instead of a skip.
+const BROKER_GATES = {
+  kafka_message: { address: 'PARITY_KAFKA_BOOTSTRAP', require: 'PARITY_REQUIRE_KAFKA' },
+  amqp_message: { address: 'PARITY_RABBITMQ_URI', require: 'PARITY_REQUIRE_RABBITMQ' },
+};
 const SIGNALS = new Set(['traces', 'metrics', 'logs']);
 const RECORD_FIELDS = new Set(['proto', 'tls', 'port', 'path', 'raw_path', 'encoding', 'headers', 'timeout_ms', 'absent']);
 const MATCHER_KEYS = new Set(['prefix', 'regex', 'absent', 'not_contains', 'all', 'lte', 'gte']);
@@ -91,7 +134,8 @@ const has = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
 // Keys whose numbers must be integer literals as written: response_status (D16, 2026-11-18) and the
 // mongo_command integers (MG-D8, MT3 review fix 2026-12-10: failpoint mode.times and data.errorCode /
 // blockTimeMS, client_timeout_ms, record_count).
-const INTEGER_LITERAL_KEYS = new Set(['response_status', 'times', 'client_timeout_ms', 'record_count', 'errorCode', 'blockTimeMS']);
+// The messaging kinds add extra_links (MQ-D21, MX4, 2026-12-12; record_count is shared).
+const INTEGER_LITERAL_KEYS = new Set(['response_status', 'times', 'client_timeout_ms', 'record_count', 'errorCode', 'blockTimeMS', 'extra_links']);
 
 /**
  * Parses fixture text. The numbers of INTEGER_LITERAL_KEYS must be integer literals as written (500.0
@@ -252,6 +296,81 @@ function validateMongo(c, input, expect) {
   return errs;
 }
 
+function mqRef(p, v, field) {
+  if (typeof v === 'string' && (MQ_REFS[field].includes(v) || MG_SPAN_REF_RE.test(v) || (field === 'links' && MQ_EXTRA_REF_RE.test(v)))) return [];
+  return [`${p} must be one of ${JSON.stringify(MQ_REFS[field])}, span:<index>${field === 'links' ? ', extra:<index>' : ''}`];
+}
+
+/** An object of known fields (not a matcher); each field is checked by mqField. */
+function mqObject(p, v, fields) {
+  if (!isObject(v) || Object.keys(v).length === 0 || Object.keys(v).some((k) => MATCHER_KEYS.has(k))) return [`${p} must be an object of ${JSON.stringify([...fields].sort())}`];
+  const errs = [];
+  for (const [k, x] of Object.entries(v)) {
+    if (!fields.has(k)) errs.push(`${p}.${k} is not a field (${JSON.stringify([...fields].sort())})`);
+    else errs.push(...mqField(k, x, `${p}.${k}`));
+  }
+  return errs;
+}
+
+/** A non-empty object keyed by decimal indexes, each an object of known fields. */
+function mqIndexed(p, v, fields) {
+  if (!isObject(v) || Object.keys(v).length === 0 || !Object.keys(v).every((k) => MG_INDEX_RE.test(k))) return [`${p} must be a non-empty object keyed by decimal indexes`];
+  return Object.entries(v).flatMap(([k, x]) => mqObject(`${p}.${k}`, x, fields));
+}
+
+/** One field of a messaging span, record, metric or series. */
+function mqField(k, x, p) {
+  if (has(MG_ENUMS, k)) return MG_ENUMS[k].includes(x) ? [] : [`${p} must be one of ${JSON.stringify(MG_ENUMS[k])}`];
+  if (k === 'parent' || k === 'context' || k === 'exemplar') return mqRef(p, x, k);
+  if (k === 'links') return Array.isArray(x) ? x.flatMap((r, i) => mqRef(`${p}[${i}]`, r, 'links')) : [`${p} must be a list`];
+  if (k === 'attributes') return mgAttrs(p, x);
+  if (k === 'event_names') return isStringList(x) ? [] : [`${p} must be a list of strings`];
+  if (k === 'series') return mqIndexed(p, x, MQ_SERIES_FIELDS);
+  return mgLeaf(p, x);
+}
+
+/** The kafka_message / amqp_message input and expect values (design MQ-D21; the same rules in the four runners). */
+function validateMessaging(c, input, expect) {
+  if (!has(MQ_SCENARIOS, c.kind)) return [];
+  const errs = [];
+  const scenario = input.scenario;
+  if (!MQ_SCENARIOS[c.kind].includes(scenario)) errs.push(`input.scenario must be one of ${JSON.stringify(MQ_SCENARIOS[c.kind])}`);
+  for (const key of Object.keys(input).sort()) {
+    const val = input[key];
+    if (has(MQ_INPUT_ENUMS, key)) {
+      if (!MQ_INPUT_ENUMS[key].includes(val)) errs.push(`input.${key} must be one of ${JSON.stringify(MQ_INPUT_ENUMS[key])}`);
+    } else if (MQ_INPUT_BOOLS.includes(key)) {
+      if (typeof val !== 'boolean') errs.push(`input.${key} must be a boolean`);
+    } else if (MQ_INPUT_STRINGS.includes(key)) {
+      if (typeof val !== 'string' || val === '') errs.push(`input.${key} must be a non-empty string`);
+    } else if (key === 'extra_links' && !(isInt(val) && val >= 0)) {
+      errs.push('input.extra_links must be a non-negative integer');
+    }
+    if (has(MQ_SCENARIO_KEYS, key) && !MQ_SCENARIO_KEYS[key].includes(scenario)) errs.push(`input.${key} needs input.scenario in ${JSON.stringify(MQ_SCENARIO_KEYS[key])}`);
+  }
+  if (has(input, 'requeue') && !has(input, 'settlement')) errs.push('input.requeue needs input.settlement');
+  if (has(expect, 'span_names') && !isStringList(expect.span_names)) errs.push('expect.span_names must be a list of strings');
+  if (has(expect, 'record_count') && !(isInt(expect.record_count) && expect.record_count >= 0)) errs.push('expect.record_count must be a non-negative integer');
+  if (has(expect, 'spans')) errs.push(...mqIndexed('expect.spans', expect.spans, MQ_SPAN_FIELDS));
+  if (has(expect, 'records')) errs.push(...mqIndexed('expect.records', expect.records, MQ_RECORD_FIELDS));
+  if (has(expect, 'metrics')) {
+    const metrics = expect.metrics;
+    const names = MQ_METRIC_NAMES[c.kind];
+    if (!(isObject(metrics) && Object.keys(metrics).length > 0 && Object.keys(metrics).every((n) => names.includes(n)))) {
+      errs.push(`expect.metrics must be a non-empty object keyed by ${JSON.stringify(names)}`);
+    } else {
+      for (const [name, m] of Object.entries(metrics)) errs.push(...mqObject(`expect.metrics.${name}`, m, MQ_METRIC_FIELDS));
+    }
+  }
+  // Sorted, repeats kept: a header sent twice is listed twice.
+  if (has(expect, 'message_headers') && !(isStringList(expect.message_headers) && expect.message_headers.every((x, i, l) => i === 0 || l[i - 1] <= x))) {
+    errs.push('expect.message_headers must be a sorted list of strings (repeats kept)');
+  }
+  if (has(expect, 'handler_baggage')) errs.push(...mgLeaf('expect.handler_baggage', expect.handler_baggage));
+  if (has(expect, 'dump') && !isMatcherObject(expect.dump)) errs.push('expect.dump must be a matcher object');
+  return errs;
+}
+
 /** Fixture-format errors (not behavior mismatches); type-checks every asserted shape. */
 function validateCase(c) {
   const errs = REQUIRED_KEYS.filter((k) => !has(c, k)).sort().map((k) => `missing key ${JSON.stringify(k)}`);
@@ -308,6 +427,7 @@ function validateCase(c) {
   }
   errs.push(...validateScopeFilter(c, isObject(c.input) ? c.input : {}, expect));
   errs.push(...validateMongo(c, isObject(c.input) ? c.input : {}, expect));
+  errs.push(...validateMessaging(c, isObject(c.input) ? c.input : {}, expect));
   errs.push(...checkMatchers('expect', expect));
   const status = isObject(c.status) ? c.status : {};
   for (const lang of LANGS) if (!STATUS_RE.test(String(status[lang] ?? ''))) errs.push(`status.${lang} invalid`);
@@ -440,6 +560,8 @@ async function runCase(c, opts = {}) {
 async function runCaseUnchecked(c, { env = process.env } = {}) {
   // MG-D8 gate: without a MongoDB URI the case skips (fails under PARITY_REQUIRE_MONGO); the URI reaches the driver through the env.
   if (c.kind === 'mongo_command' && !env.PARITY_MONGO_URI) return { _needs_mongo: 'PARITY_MONGO_URI' };
+  // MQ-D21 gate, the same rule for the messaging kinds; the address reaches the driver through the env.
+  if (has(BROKER_GATES, c.kind) && !env[BROKER_GATES[c.kind].address]) return { _needs_broker: c.kind };
   const recv = receiver(env);
   let childEnvironment;
   let prepared;
@@ -577,7 +699,7 @@ function matchExpect(expect, snap) {
  * problems fail whatever the status; only a behavior mismatch satisfies an
  * xfail; an xfail that passes fails (strict).
  */
-function verdict(c, snap, { requireReceiver = Boolean(process.env.PARITY_REQUIRE_FAKEOTLP), requireMongo = Boolean(process.env.PARITY_REQUIRE_MONGO) } = {}) {
+function verdict(c, snap, { requireReceiver = Boolean(process.env.PARITY_REQUIRE_FAKEOTLP), requireMongo = Boolean(process.env.PARITY_REQUIRE_MONGO), env = process.env } = {}) {
   const errs = validateCase(c);
   if (errs.length) return { ok: false, reason: `fixture error (fails regardless of status): ${errs.join('; ')}` };
   if (has(snap, '_crash')) return { ok: false, reason: snap._crash };
@@ -588,6 +710,11 @@ function verdict(c, snap, { requireReceiver = Boolean(process.env.PARITY_REQUIRE
   if (has(snap, '_needs_mongo')) {
     if (requireMongo) return { ok: false, reason: `PARITY_REQUIRE_MONGO is set but ${snap._needs_mongo} is not: mongo_command cases must run` };
     return { ok: true, skip: `case needs a MongoDB replica set (${snap._needs_mongo} unset; see parity/README.md)` };
+  }
+  if (has(snap, '_needs_broker')) {
+    const gate = BROKER_GATES[snap._needs_broker];
+    if (env[gate.require]) return { ok: false, reason: `${gate.require} is set but ${gate.address} is not: ${snap._needs_broker} cases must run` };
+    return { ok: true, skip: `case needs a broker (${gate.address} unset; see parity/README.md)` };
   }
   if (has(snap, 'adapter_error')) return { ok: false, reason: `adapter error (fails regardless of status): ${snap.adapter_error}` };
   if (has(snap, 'adapter_pending')) return { ok: false, reason: `adapter pending (fails unless the case is skipped): ${snap.adapter_pending}` };
@@ -602,6 +729,6 @@ function verdict(c, snap, { requireReceiver = Boolean(process.env.PARITY_REQUIRE
 }
 
 module.exports = {
-  CASES_PATH, CHILD_TIMEOUT_MS, PERMANENT_SKIPS, SCHEMA, NeedsReceiver,
+  CASES_PATH, CHILD_TIMEOUT_MS, PERMANENT_SKIPS, SCHEMA, BROKER_GATES, NeedsReceiver,
   loadCases, parseFixture, nodeStatus, pendingAtRelease, validateCase, receiver, expand, destIps, childEnv, runCase, matchExpect, verdict,
 };

@@ -23,7 +23,9 @@
 // Environment: FAKEOTLP_* (testing/README.md), PARITY_REQUIRE_FAKEOTLP (a
 // receiver-dependent case fails instead of skipping), PARITY_MONGO_URI and
 // PARITY_REQUIRE_MONGO (mongo_command cases, design MG-D8: without the URI they
-// skip, or fail when required), PARITY_RELEASE (release
+// skip, or fail when required), PARITY_KAFKA_BOOTSTRAP / PARITY_REQUIRE_KAFKA and
+// PARITY_RABBITMQ_URI / PARITY_REQUIRE_RABBITMQ (kafka_message / amqp_message cases,
+// design MQ-D21, the same rule), PARITY_RELEASE (release
 // gate: no `xfail:…` and only recorded-difference skips left for nodejs), PARITY_CASES (fixture path).
 
 const test = require('node:test');
@@ -36,7 +38,7 @@ const os = require('node:os');
 const path = require('node:path');
 const tls = require('node:tls');
 const {
-  CASES_PATH, PERMANENT_SKIPS, SCHEMA, NeedsReceiver,
+  CASES_PATH, PERMANENT_SKIPS, SCHEMA, BROKER_GATES, NeedsReceiver,
   loadCases, parseFixture, nodeStatus, pendingAtRelease, validateCase, receiver, expand, destIps, childEnv, runCase, matchExpect, verdict,
 } = require('./harness.cjs');
 
@@ -70,7 +72,8 @@ function caseTest(c) {
 }
 
 // mongo_command cases share the server's single failCommand failpoint (MG-D8), so they run one at a time too.
-const SERIAL_KINDS = new Set(['export', 'mongo_command']);
+// The messaging cases share the broker's fixed topics and queues (MQ-D21, MX4): one at a time as well.
+const SERIAL_KINDS = new Set(['export', 'mongo_command', 'kafka_message', 'amqp_message']);
 
 describe('parity: non-export cases (concurrent)', { concurrency: NON_EXPORT_CONCURRENCY }, () => {
   for (const c of CASES.filter((x) => !SERIAL_KINDS.has(x.kind))) caseTest(c);
@@ -82,6 +85,10 @@ describe('parity: export cases (serial, shared receiver log)', { concurrency: 1 
 
 describe('parity: mongo_command cases (serial, shared failpoint)', { concurrency: 1 }, () => {
   for (const c of CASES.filter((x) => x.kind === 'mongo_command')) caseTest(c);
+});
+
+describe('parity: kafka_message and amqp_message cases (serial, shared broker)', { concurrency: 1 }, () => {
+  for (const c of CASES.filter((x) => x.kind === 'kafka_message' || x.kind === 'amqp_message')) caseTest(c);
 });
 
 describe('parity fixture', () => {
@@ -342,6 +349,92 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
     }
   });
 
+  test('messaging schema (MX4, design MQ-D21): malformed values are fixture errors, never an xfail', () => {
+    // The same rows as the Go, Python and .NET schema tests; parsed as fixture text, so integer literals are
+    // checked as written (extra_links 1.0).
+    const mq = (kind, input, expect) => parseFixture(`{"cases": [{"id": "x", "kind": "${kind}", "env": {}, "code": {}, "status": {"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}, "input": ${input}, "expect": ${expect}}]}`).cases[0];
+    const k = 'kafka_message';
+    const a = 'amqp_message';
+    const good = [
+      [k, `{"scenario": "handler_failure", "parent": "none", "process_parent": "consumer", "link_only": true,
+            "extra_links": 0, "template": "t", "error_type": "e", "handler_error": "cancelled",
+            "preset_traceparent": false, "sentinels": true, "message_key": "k", "key_option": true}`,
+      `{"span_names": ["send t"], "record_count": 0,
+        "message_headers": ["baggage", "traceparent", "traceparent"], "handler_baggage": {"absent": true},
+        "dump": {"not_contains": "secret"},
+        "spans": {"0": {"name": "send t", "kind": "PRODUCER", "scope": "s", "schema_url": "u", "status": "ERROR",
+          "status_description": "", "server_address": "configured", "attributes": {"error.type": "x"},
+          "event_names": [], "links": ["span:0", "extra:1", "consumer", "stored"], "parent": "stored"}},
+        "records": {"0": {"severity": "ERROR", "body": "b", "context": "span:1", "attributes": {"error.type": "x"}}},
+        "metrics": {"messaging.process.duration": {"scope": "s", "schema_url": "u", "unit": "s", "count": 1,
+          "series": {"0": {"count": 1, "value": {"gte": 0}, "exemplar": "none", "server_address": "absent",
+            "attributes": {"error.type": "x"}}}}}}`],
+      [a, '{"scenario": "nack", "settlement": "reject", "requeue": true, "queue": "temporary", "exchange": "default"}',
+        '{"metrics": {"otelhelper.rabbitmq.queue.messages": {"series": {"0": {"value": 3}}}}}'],
+      [a, '{"scenario": "queue_depth", "missing_queue": false}', '{}'],
+      [k, '{"scenario": "outbox_relay", "stored_context": "missing_traceparent"}', '{}'],
+      [k, '{"scenario": "send_fire_and_forget", "oversize": true}', '{}'],
+      [k, '{"scenario": "send_then_process", "duplicate_traceparent": true}', '{}'],
+    ];
+    for (const [kind, input, expect] of good) assert.deepEqual(validateCase(mq(kind, input, expect)), [], input + expect);
+    const stp = '{"scenario": "send_then_process"}';
+    const bad = [
+      [k, '{}', '{}'],
+      [k, '{"scenario": "nack"}', '{}'],
+      [a, '{"scenario": "send_fire_and_forget"}', '{}'],
+      [k, '{"scenario": "send_then_process", "queue": "named"}', '{}'],
+      [a, '{"scenario": "send_then_process", "key_option": true}', '{}'],
+      [k, '{"scenario": "send_then_process", "parent": "local"}', '{}'],
+      [k, '{"scenario": "send_then_process", "link_only": "true"}', '{}'],
+      [k, '{"scenario": "send_then_process", "extra_links": -1}', '{}'],
+      [k, '{"scenario": "send_then_process", "extra_links": 1.0}', '{}'],
+      [k, '{"scenario": "send_then_process", "template": ""}', '{}'],
+      [k, '{"scenario": "send_then_process", "error_type": "e"}', '{}'],
+      [k, '{"scenario": "handler_failure", "handler_error": "timeout"}', '{}'],
+      [k, '{"scenario": "send_then_process", "stored_context": "valid"}', '{}'],
+      [a, '{"scenario": "handler_failure", "requeue": true}', '{}'],
+      [a, '{"scenario": "send_then_process", "settlement": "nack"}', '{}'],
+      [k, stp, '{"metric": {"count": 1}}'],
+      [k, stp, '{"spans": {"0": {"links": ["extra:x"]}}}'],
+      [k, stp, '{"spans": {"0": {"parent": "extra:0"}}}'],
+      [k, stp, '{"spans": {"0": {"duration_s": 1}}}'],
+      [k, stp, '{"records": {"0": {"scope": "s"}}}'],
+      [k, stp, '{"records": {"0": {"context": "stored"}}}'],
+      [k, stp, '{"metrics": {}}'],
+      [k, stp, '{"metrics": {"otelhelper.rabbitmq.queue.messages": {"count": 1}}}'],
+      [k, stp, '{"metrics": {"messaging.process.duration": {"points": 1}}}'],
+      [k, stp, '{"metrics": {"messaging.process.duration": {"series": {"0": {"exemplar": "root"}}}}}'],
+      [k, stp, '{"message_headers": ["traceparent", "baggage"]}'],
+      [k, stp, '{"message_headers": "traceparent"}'],
+      [k, stp, '{"handler_baggage": {"value": "1"}}'],
+      [k, stp, '{"dump": "x"}'],
+      [k, stp, '{"dump": {"text": "x"}}'],
+      [k, stp, '{"record_count": -1}'],
+      [k, stp, '{"span_names": "send"}'],
+    ];
+    for (const [kind, input, expect] of bad) assert.notDeepEqual(validateCase(mq(kind, input, expect)), [], kind + input + expect);
+  });
+
+  test('messaging gate (MX4, design MQ-D21): no broker address, no child; the placeholders are behavior mismatches', async () => {
+    const status = { go: 'pass', python: 'pass', dotnet: 'pass', nodejs: 'xfail:MX9' };
+    const kafka = { id: 'kafka.x', kind: 'kafka_message', env: {}, code: {}, input: { scenario: 'send_then_process' }, expect: { span_names: [] }, status };
+    const amqp = { ...kafka, id: 'amqp.x', kind: 'amqp_message', status: { ...status, nodejs: 'xfail:MX10' } };
+    const env = { PATH: process.env.PATH ?? '' };
+    for (const [c, gate] of [[kafka, BROKER_GATES.kafka_message], [amqp, BROKER_GATES.amqp_message]]) {
+      const missing = await runCase(c, { env });
+      assert.deepEqual(missing, { _needs_broker: c.kind });
+      assert.equal(verdict(c, missing, { env: {} }).ok, true);
+      assert.match(String(verdict(c, missing, { env: {} }).skip), new RegExp(gate.address));
+      assert.equal(verdict(c, missing, { env: { [gate.require]: '1' } }).ok, false);
+      // With an address the placeholder answers a setup error naming its task: the strict xfail holds.
+      const placeholder = await runCase(c, { env: { ...env, [gate.address]: 'localhost:1' } });
+      assert.match(String(placeholder.error), c.kind === 'kafka_message' ? /task MX9/ : /task MX10/, JSON.stringify(placeholder));
+      const v = verdict(c, placeholder, { env: {} });
+      assert.equal(v.ok, true, v.reason);
+      assert.ok(v.xfail, JSON.stringify(v));
+    }
+  });
+
   test('schema rejects fixture typos', () => {
     assert.ok(validateCase({ ...base, kind: 'bogus', expect: {} }).length);
     assert.ok(validateCase({ ...base, kind: 'toString', expect: {} }).length);
@@ -449,7 +542,9 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
     // http_server/grpc_server run since B7 (metricsHandler); their spans and metrics since B6; logging since B8.
     // mongo_command: without PARITY_MONGO_URI in `env` the harness does not spawn it (_needs_mongo); with it, the
     // MT6 placeholder answers a setup error, never adapter_pending (MG-D8, MT3).
-    const runnable = new Set(['resolve', 'sampler', 'propagation', 'fork', 'metrics_scrape', 'metrics_listener', 'http_server', 'grpc_server', 'logging', 'scope_filter', 'mongo_command']);
+    // kafka_message / amqp_message: the same, with PARITY_KAFKA_BOOTSTRAP / PARITY_RABBITMQ_URI and the MX9 / MX10
+    // placeholders (MQ-D21, MX4; the placeholders themselves are checked in the messaging gate test).
+    const runnable = new Set(['resolve', 'sampler', 'propagation', 'fork', 'metrics_scrape', 'metrics_listener', 'http_server', 'grpc_server', 'logging', 'scope_filter', 'mongo_command', 'kafka_message', 'amqp_message']);
     for (const kind of Object.keys(SCHEMA)) {
       if (kind === 'export') continue; // needs the receiver; covered by the export check below
       const res = await runCase({ id: kind, kind, env: {}, code: {}, input: { scenario: 'root', requests: [], method: '/x' } }, { env });

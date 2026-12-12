@@ -1308,6 +1308,34 @@ factories built by hand and depend on registration order.
 > 4. *New cases: duplicate traceparent, anonymous queue, fire-and-forget
 >    failure.*
 
+> **Corrected 2026-12-12 (MX4).** What MX4 landed differs from the text below in
+> four points; `parity/README.md` "Messaging cases" is the contract.
+> 1. *Gate variables:* `PARITY_KAFKA_BOOTSTRAP` and `PARITY_RABBITMQ_URI`, not
+>    `KAFKA_TEST_BOOTSTRAP` / `RABBITMQ_TEST_URI`: the `PARITY_` prefix of the MongoDB
+>    gate (`PARITY_MONGO_URI`, MG-D8 correction (a)), which the runners pass to the
+>    drivers. `PARITY_REQUIRE_KAFKA` / `PARITY_REQUIRE_RABBITMQ` as below.
+> 2. *KRaft set, checked against `apache/kafka:4.4.0`* (`docker/examples/README.md:38`
+>    and the single-node plaintext compose file at the tag): the example also sets
+>    `KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR=1`,
+>    `KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR=1` and `KAFKA_LOG_DIRS`, added in CI.
+>    `docs/getting-started/docker.md:123-126`, cited below, does not exist at 4.4.0 (the file has 76 lines).
+>    RabbitMQ is `rabbitmq:4.4.1-alpine`.
+> 3. *Shapes:* the scenario list adds options instead of scenarios for cancellation
+>    (`handler_failure` + `handler_error: cancelled`), the invalid outbox map
+>    (`stored_context`), duplicates (`duplicate_traceparent`), the anonymous queue
+>    (`queue`) and the default exchange (`exchange`); the expected snapshot adds
+>    `message_headers` (sorted names, repeats kept), `handler_baggage` and `dump`
+>    (MQ18, asserted with `not_contains`); parent and link roles are `span:<i>`, `app`,
+>    `consumer`, `stored`, `extra:<i>`, `root`, `other`. The Go schema is in
+>    `go/internal/paritytest` (moved there by MongoDB MT4), and the Go ext runners
+>    call `paritytest.RunBrokerCases`.
+> 4. *Per-client verification of `MESSAGE_TOO_LARGE` and of the `reject-publish` nack*
+>    moves to the package tasks (MX5–MX12): at MX4 no language has a runner, so the
+>    cases `kafka.broker_error_message_too_large`, `kafka.fire_and_forget_failure` and
+>    `amqp.confirm_nack_broker_nack` prove it per client when their status flips to
+>    `pass` (a client-side check firing first gives another `error.type` and fails
+>    them).
+
 **Choice.**
 
 - **Kinds** `kafka_message` and `amqp_message` in `parity/cases.json`. The

@@ -11,7 +11,9 @@
 // PARITY_TASKS (tasks.md path), PARITY_REQUIRE_FAKEOTLP (a receiver-dependent
 // case fails instead of being reported as not run), PARITY_MONGO_URI and
 // PARITY_REQUIRE_MONGO (mongo_command cases, design MG-D8: not run without the
-// URI, a failure when required), PARITY_RELEASE (release
+// URI, a failure when required), PARITY_KAFKA_BOOTSTRAP / PARITY_REQUIRE_KAFKA and
+// PARITY_RABBITMQ_URI / PARITY_REQUIRE_RABBITMQ (kafka_message / amqp_message
+// cases, design MQ-D21, the same rule), PARITY_RELEASE (release
 // gate), PARITY_ONLY (comma-separated ids to run), PARITY_RESULTS (write every
 // outcome as JSON to this path). Requirement: DN11.
 
@@ -65,6 +67,7 @@ public class ParityTests
         {
             case ParityVerdict.NeedsReceiver:
             case ParityVerdict.NeedsMongo:
+            case ParityVerdict.NeedsBroker:
                 _output.WriteLine($"not run: {reason}");
                 break;
             case ParityVerdict.ExpectedFailure:
@@ -297,6 +300,104 @@ public class ParityHarnessTests
         var valid = Case("""{"scenario": "find"}""", "{}");
         Assert.Equal(ParityVerdict.NeedsMongo, ParityHarness.Evaluate(valid, ParityResult.MongoUnavailable("PARITY_MONGO_URI"), false, requireMongo: false).Verdict);
         Assert.Equal(ParityVerdict.Failed, ParityHarness.Evaluate(valid, ParityResult.MongoUnavailable("PARITY_MONGO_URI"), false, requireMongo: true).Verdict);
+    }
+
+    /// <summary>
+    /// MX4, design MQ-D21: malformed kafka_message / amqp_message values are fixture errors, never an xfail. The same
+    /// rows as the Go, Python and Node.js schema tests.
+    /// </summary>
+    [Fact]
+    public void Messaging_schema_rejects_malformed_cases()
+    {
+        const string Status = """{"go": "pass", "python": "pass", "dotnet": "pass", "nodejs": "pass"}""";
+        const string K = "kafka_message";
+        const string A = "amqp_message";
+        JsonObject Case(string kind, string input, string expect) =>
+            Obj($$"""{"id": "x", "kind": "{{kind}}", "env": {}, "code": {}, "input": {{input}}, "expect": {{expect}}, "status": {{Status}}}""");
+
+        foreach (var (kind, input, expect) in new[]
+        {
+            (K,
+                """
+                {"scenario": "handler_failure", "parent": "none", "process_parent": "consumer", "link_only": true,
+                 "extra_links": 0, "template": "t", "error_type": "e", "handler_error": "cancelled",
+                 "preset_traceparent": false, "sentinels": true, "message_key": "k", "key_option": true}
+                """,
+                """
+                {"span_names": ["send t"], "record_count": 0,
+                 "message_headers": ["baggage", "traceparent", "traceparent"], "handler_baggage": {"absent": true},
+                 "dump": {"not_contains": "secret"},
+                 "spans": {"0": {"name": "send t", "kind": "PRODUCER", "scope": "s", "schema_url": "u", "status": "ERROR",
+                   "status_description": "", "server_address": "configured", "attributes": {"error.type": "x"},
+                   "event_names": [], "links": ["span:0", "extra:1", "consumer", "stored"], "parent": "stored"}},
+                 "records": {"0": {"severity": "ERROR", "body": "b", "context": "span:1", "attributes": {"error.type": "x"}}},
+                 "metrics": {"messaging.process.duration": {"scope": "s", "schema_url": "u", "unit": "s", "count": 1,
+                   "series": {"0": {"count": 1, "value": {"gte": 0}, "exemplar": "none", "server_address": "absent",
+                     "attributes": {"error.type": "x"}}}}}}
+                """),
+            (A, """{"scenario": "nack", "settlement": "reject", "requeue": true, "queue": "temporary", "exchange": "default"}""",
+                """{"metrics": {"otelhelper.rabbitmq.queue.messages": {"series": {"0": {"value": 3}}}}}"""),
+            (A, """{"scenario": "queue_depth", "missing_queue": false}""", "{}"),
+            (K, """{"scenario": "outbox_relay", "stored_context": "missing_traceparent"}""", "{}"),
+            (K, """{"scenario": "send_fire_and_forget", "oversize": true}""", "{}"),
+            (K, """{"scenario": "send_then_process", "duplicate_traceparent": true}""", "{}"),
+        })
+        {
+            var errs = ParityHarness.ValidateCase(Case(kind, input, expect));
+            Assert.True(errs.Count == 0, $"{input} {expect}: {string.Join("; ", errs)}");
+        }
+
+        const string Stp = """{"scenario": "send_then_process"}""";
+        foreach (var (kind, input, expect) in new[]
+        {
+            (K, "{}", "{}"),
+            (K, """{"scenario": "nack"}""", "{}"),
+            (A, """{"scenario": "send_fire_and_forget"}""", "{}"),
+            (K, """{"scenario": "send_then_process", "queue": "named"}""", "{}"),
+            (A, """{"scenario": "send_then_process", "key_option": true}""", "{}"),
+            (K, """{"scenario": "send_then_process", "parent": "local"}""", "{}"),
+            (K, """{"scenario": "send_then_process", "link_only": "true"}""", "{}"),
+            (K, """{"scenario": "send_then_process", "extra_links": -1}""", "{}"),
+            (K, """{"scenario": "send_then_process", "extra_links": 1.0}""", "{}"),
+            (K, """{"scenario": "send_then_process", "template": ""}""", "{}"),
+            (K, """{"scenario": "send_then_process", "error_type": "e"}""", "{}"),
+            (K, """{"scenario": "handler_failure", "handler_error": "timeout"}""", "{}"),
+            (K, """{"scenario": "send_then_process", "stored_context": "valid"}""", "{}"),
+            (A, """{"scenario": "handler_failure", "requeue": true}""", "{}"),
+            (A, """{"scenario": "send_then_process", "settlement": "nack"}""", "{}"),
+            (K, Stp, """{"metric": {"count": 1}}"""),
+            (K, Stp, """{"spans": {"0": {"links": ["extra:x"]}}}"""),
+            (K, Stp, """{"spans": {"0": {"parent": "extra:0"}}}"""),
+            (K, Stp, """{"spans": {"0": {"duration_s": 1}}}"""),
+            (K, Stp, """{"records": {"0": {"scope": "s"}}}"""),
+            (K, Stp, """{"records": {"0": {"context": "stored"}}}"""),
+            (K, Stp, """{"metrics": {}}"""),
+            (K, Stp, """{"metrics": {"otelhelper.rabbitmq.queue.messages": {"count": 1}}}"""),
+            (K, Stp, """{"metrics": {"messaging.process.duration": {"points": 1}}}"""),
+            (K, Stp, """{"metrics": {"messaging.process.duration": {"series": {"0": {"exemplar": "root"}}}}}"""),
+            (K, Stp, """{"message_headers": ["traceparent", "baggage"]}"""),
+            (K, Stp, """{"message_headers": "traceparent"}"""),
+            (K, Stp, """{"handler_baggage": {"value": "1"}}"""),
+            (K, Stp, """{"dump": "x"}"""),
+            (K, Stp, """{"dump": {"text": "x"}}"""),
+            (K, Stp, """{"record_count": -1}"""),
+            (K, Stp, """{"span_names": "send"}"""),
+        })
+        {
+            Assert.True(ParityHarness.ValidateCase(Case(kind, input, expect)).Count > 0, $"{kind} {input} {expect}");
+        }
+
+        // The gate: without the broker address the case is not run; the require variable turns that into a failure.
+        var valid = Case(K, Stp, "{}");
+        Assert.Equal(ParityVerdict.NeedsBroker, ParityHarness.Evaluate(valid, ParityResult.BrokerUnavailable(K), false, requireBroker: false).Verdict);
+        Assert.Equal(ParityVerdict.Failed, ParityHarness.Evaluate(valid, ParityResult.BrokerUnavailable(K), false, requireBroker: true).Verdict);
+        var amqp = Case(A, Stp, "{}");
+        Assert.Contains("PARITY_RABBITMQ_URI", ParityHarness.Evaluate(amqp, ParityResult.BrokerUnavailable(A), false, requireBroker: false).Reason);
+        Assert.Contains("PARITY_REQUIRE_RABBITMQ", ParityHarness.Evaluate(amqp, ParityResult.BrokerUnavailable(A), false, requireBroker: true).Reason);
+
+        // The MX11 / MX12 placeholders answer a setup error: a behavior mismatch, so the strict xfail holds.
+        var xfail = Obj($$"""{"id": "x", "kind": "{{K}}", "env": {}, "code": {}, "input": {{Stp}}, "expect": {"span_names": []}, "status": {"go": "pass", "python": "pass", "dotnet": "xfail:MX11", "nodejs": "pass"}}""");
+        Assert.Equal(ParityVerdict.ExpectedFailure, ParityHarness.Evaluate(xfail, new ParityResult(Obj("""{"error": "kafka_message: no package yet (task MX11)"}"""))).Verdict);
     }
 
     /// <summary>SF9: the scope_filter kind of design SF-D8; malformed values are fixture errors, never an xfail.</summary>

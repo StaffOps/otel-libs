@@ -83,3 +83,27 @@ SV10 pending SM10, SM13 (demo, soak inputs, CHANGELOG; the parity release gates 
 # go/exclog_test.go), so those entries are gone. MG7 stays until the cases pass in every language.
 MG7 pending MT9c (mongo_command parity cases pass per language; Go flipped in MT4, Python in MT5, Node.js in MT6)
 MG9 pending MT11 (demo leg; testing/k8s is not a citation path)
+#
+# messaging-instrumentation (r4.2; MQ prefix since task MX0, 2026-12-12, landed with MX4 instead of the first
+# package task, as MG). The MQ-D21 parity cases (kafka_message, amqp_message) are xfail:MX5–MX12 in every
+# language, so they are not evidence yet; remove each entry when a package test or a passing case cites the id.
+MQ1 pending MX5, MX6, MX7, MX8, MX9, MX10, MX11, MX12 (opt-in packages; core dependency checks; .NET on 1.21, MX3)
+MQ2 pending MX5–MX12 (send and process span kinds and names)
+MQ3 pending MX5–MX12 (common messaging attributes, no pre-v1.45 key, schema URL)
+MQ4 pending MX5, MX7, MX9, MX11 (Kafka attributes)
+MQ5 pending MX6, MX8, MX10, MX12 (RabbitMQ attributes, templates, anonymous and temporary queues)
+MQ6 pending MX5–MX12 (header propagation, last value wins)
+MQ7 pending MX5–MX12 (process parent and links, link-only option)
+MQ8 pending MX5–MX12 (outbox API)
+MQ9 pending MX5–MX12 (extra links API)
+MQ10 pending MX5–MX12 (the four messaging metrics)
+MQ11 pending MX5–MX12 (failure status and error.type)
+MQ12 pending MX5–MX12 (correlated failure record)
+MQ13 pending MX6, MX8, MX10, MX12 (RabbitMQ settlement attribute)
+MQ14 pending MX13 inside MX6, MX8, MX10, MX12 (dead-letter queue depth gauge)
+MQ15 pending MX5, MX7, MX9, MX11 (Kafka message key opt-in)
+MQ16 pending MX5–MX12 (scope names)
+MQ17 pending MX5–MX12 (no double instrumentation)
+MQ18 pending MX5–MX12 (no secrets, no payload)
+MQ19 pending MX5–MX12, MX15 (messaging parity cases pass per language; k8s01 validation)
+MQ20 pending MX18–MX21 (demo leg; testing/k8s is not a citation path)

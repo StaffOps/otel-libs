@@ -31,6 +31,13 @@ jobs:
       run:
         working-directory: go
     env:
+      # Brokers of the kafka_message / amqp_message parity cases (the kafka and rabbitmq services
+      # below; parity/README.md, MQ-D21, MX4): with the REQUIRE variables a missing address fails
+      # the run instead of skipping the cases.
+      PARITY_KAFKA_BOOTSTRAP: localhost:9092
+      PARITY_REQUIRE_KAFKA: '1'
+      PARITY_RABBITMQ_URI: amqp://parity:parity-secret-password@localhost:5672/parity-secret-vhost
+      PARITY_REQUIRE_RABBITMQ: '1'
       # Parity release gate (parity/README.md): on the joint v* release tag (Go
       # and Python ship the contract together, ADR-004)
       # TestParityNoTaskSkipsAtRelease fails while a status is an xfail or a
@@ -44,6 +51,47 @@ jobs:
       GO_EXT_RELEASED: otelaws otelmongo otelredis otelsql
     # Redis for the A26 real-server tests (testing/docker-compose.yml redis-test).
     services:
+      # Kafka and RabbitMQ for the kafka_message / amqp_message parity cases (parity/README.md,
+      # specs/messaging-instrumentation MQ-D21, MX4). Setting any KAFKA_* variable replaces the
+      # image's defaults, so the whole single-node KRaft set is given, as in the example of the
+      # pinned tag (docker/examples/docker-compose-files/single-node/plaintext at 4.4.0).
+      kafka:
+        image: apache/kafka:4.4.0
+        env:
+          KAFKA_NODE_ID: '1'
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1'
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1'
+          KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: '1'
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+          KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+          # The image default is a 1 GiB heap; 14 matrix legs share runners with -race and timing tests.
+          KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+        ports: ['9092:9092']
+        # The check starts a JVM: a longer interval keeps it off the runner's CPU.
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 10s --health-timeout 20s --health-retries 18 --health-start-period 20s
+      rabbitmq:
+        image: rabbitmq:4.4.1-alpine
+        env:
+          # Throwaway user and vhost; the parity-secret prefix is the MQ18 sentinel of the
+          # amqp.no_secrets case (it must never reach telemetry).
+          RABBITMQ_DEFAULT_USER: parity
+          RABBITMQ_DEFAULT_PASS: parity-secret-password
+          RABBITMQ_DEFAULT_VHOST: parity-secret-vhost
+        ports: ['5672:5672']
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 3s --health-timeout 10s --health-retries 60 --health-start-period 10s
       redis:
         image: redis:7.4.12-alpine
         # A service container takes no command: the throwaway password is set
@@ -136,6 +184,13 @@ jobs:
       # Includes TestParity (parity/cases.json, strict xfail). Parity cases run
       # in child processes that write coverage to PARITY_GOCOVERDIR; it is
       # merged into the profile (go tool cover sums duplicate blocks).
+      - name: Brokers reachable from the host (kafka_message / amqp_message parity, MX4)
+        # The service health checks run inside the containers; this proves the host side
+        # (port mapping, advertised listener, the throwaway vhost) before MX5/MX6 connect.
+        run: |
+          timeout 60 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/9092) 2>/dev/null; do sleep 1; done'
+          timeout 60 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/5672) 2>/dev/null; do sleep 1; done'
+          docker exec "${{ job.services.rabbitmq.id }}" rabbitmqctl -q list_vhosts | grep -qx parity-secret-vhost
       - name: Test
         run: |
           mkdir -p "$RUNNER_TEMP/parity-cov"
@@ -218,6 +273,8 @@ jobs:
         run: |
           docker logs fakeotlp || true
           docker logs mongo 2>&1 | tail -n 200 || true
+          docker logs "${{ job.services.kafka.id }}" 2>&1 | tail -n 200 || true
+          docker logs "${{ job.services.rabbitmq.id }}" 2>&1 | tail -n 200 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -242,6 +299,13 @@ jobs:
       run:
         working-directory: dotnet
     env:
+      # Brokers of the kafka_message / amqp_message parity cases (the kafka and rabbitmq services
+      # below; parity/README.md, MQ-D21, MX4): with the REQUIRE variables a missing address fails
+      # the run instead of skipping the cases.
+      PARITY_KAFKA_BOOTSTRAP: localhost:9092
+      PARITY_REQUIRE_KAFKA: '1'
+      PARITY_RABBITMQ_URI: amqp://parity:parity-secret-password@localhost:5672/parity-secret-vhost
+      PARITY_REQUIRE_RABBITMQ: '1'
       # vstest kills the test host ~100 ms after the last test, often before
       # coverlet.msbuild writes its hit files (total drops, gate fails); give
       # the host 10 s to exit (dotnet/TESTS.md).
@@ -262,6 +326,47 @@ jobs:
       REDIS_TEST_URL: redis://default:otel-test-only@localhost:6379/0
       REDIS_TEST_REQUIRE: '1'
     services:
+      # Kafka and RabbitMQ for the kafka_message / amqp_message parity cases (parity/README.md,
+      # specs/messaging-instrumentation MQ-D21, MX4). Setting any KAFKA_* variable replaces the
+      # image's defaults, so the whole single-node KRaft set is given, as in the example of the
+      # pinned tag (docker/examples/docker-compose-files/single-node/plaintext at 4.4.0).
+      kafka:
+        image: apache/kafka:4.4.0
+        env:
+          KAFKA_NODE_ID: '1'
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1'
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1'
+          KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: '1'
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+          KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+          # The image default is a 1 GiB heap; 14 matrix legs share runners with -race and timing tests.
+          KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+        ports: ['9092:9092']
+        # The check starts a JVM: a longer interval keeps it off the runner's CPU.
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 10s --health-timeout 20s --health-retries 18 --health-start-period 20s
+      rabbitmq:
+        image: rabbitmq:4.4.1-alpine
+        env:
+          # Throwaway user and vhost; the parity-secret prefix is the MQ18 sentinel of the
+          # amqp.no_secrets case (it must never reach telemetry).
+          RABBITMQ_DEFAULT_USER: parity
+          RABBITMQ_DEFAULT_PASS: parity-secret-password
+          RABBITMQ_DEFAULT_VHOST: parity-secret-vhost
+        ports: ['5672:5672']
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 3s --health-timeout 10s --health-retries 60 --health-start-period 10s
       postgres:
         image: postgres:17.11-alpine
         env:
@@ -328,6 +433,8 @@ jobs:
         run: |
           docker logs fakeotlp || true
           docker logs mongo 2>&1 | tail -n 200 || true
+          docker logs "${{ job.services.kafka.id }}" 2>&1 | tail -n 200 || true
+          docker logs "${{ job.services.rabbitmq.id }}" 2>&1 | tail -n 200 || true
         working-directory: .
       - uses: actions/upload-artifact@v4
         if: always()
@@ -349,6 +456,13 @@ jobs:
       run:
         working-directory: python
     env:
+      # Brokers of the kafka_message / amqp_message parity cases (the kafka and rabbitmq services
+      # below; parity/README.md, MQ-D21, MX4): with the REQUIRE variables a missing address fails
+      # the run instead of skipping the cases.
+      PARITY_KAFKA_BOOTSTRAP: localhost:9092
+      PARITY_REQUIRE_KAFKA: '1'
+      PARITY_RABBITMQ_URI: amqp://parity:parity-secret-password@localhost:5672/parity-secret-vhost
+      PARITY_REQUIRE_RABBITMQ: '1'
       # Parity driver subprocesses write parallel coverage files that pytest-cov combines.
       PARITY_COVERAGE_DATA: ${{ github.workspace }}/python/.coverage
       # Parity release gate (parity/README.md): test_no_task_skips_at_release
@@ -364,6 +478,47 @@ jobs:
     # Redis for the A26 real-server tests, PostgreSQL and MySQL for the SM8
     # driver tests (as in testing/docker-compose.yml).
     services:
+      # Kafka and RabbitMQ for the kafka_message / amqp_message parity cases (parity/README.md,
+      # specs/messaging-instrumentation MQ-D21, MX4). Setting any KAFKA_* variable replaces the
+      # image's defaults, so the whole single-node KRaft set is given, as in the example of the
+      # pinned tag (docker/examples/docker-compose-files/single-node/plaintext at 4.4.0).
+      kafka:
+        image: apache/kafka:4.4.0
+        env:
+          KAFKA_NODE_ID: '1'
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1'
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1'
+          KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: '1'
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+          KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+          # The image default is a 1 GiB heap; 14 matrix legs share runners with -race and timing tests.
+          KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+        ports: ['9092:9092']
+        # The check starts a JVM: a longer interval keeps it off the runner's CPU.
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 10s --health-timeout 20s --health-retries 18 --health-start-period 20s
+      rabbitmq:
+        image: rabbitmq:4.4.1-alpine
+        env:
+          # Throwaway user and vhost; the parity-secret prefix is the MQ18 sentinel of the
+          # amqp.no_secrets case (it must never reach telemetry).
+          RABBITMQ_DEFAULT_USER: parity
+          RABBITMQ_DEFAULT_PASS: parity-secret-password
+          RABBITMQ_DEFAULT_VHOST: parity-secret-vhost
+        ports: ['5672:5672']
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 3s --health-timeout 10s --health-retries 60 --health-start-period 10s
       redis:
         image: redis:7.4.12-alpine
         # A service container takes no command: the throwaway password is set
@@ -462,6 +617,8 @@ jobs:
         run: |
           docker logs fakeotlp || true
           docker logs mongo 2>&1 | tail -n 200 || true
+          docker logs "${{ job.services.kafka.id }}" 2>&1 | tail -n 200 || true
+          docker logs "${{ job.services.rabbitmq.id }}" 2>&1 | tail -n 200 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -483,6 +640,13 @@ jobs:
       run:
         working-directory: nodejs
     env:
+      # Brokers of the kafka_message / amqp_message parity cases (the kafka and rabbitmq services
+      # below; parity/README.md, MQ-D21, MX4): with the REQUIRE variables a missing address fails
+      # the run instead of skipping the cases.
+      PARITY_KAFKA_BOOTSTRAP: localhost:9092
+      PARITY_REQUIRE_KAFKA: '1'
+      PARITY_RABBITMQ_URI: amqp://parity:parity-secret-password@localhost:5672/parity-secret-vhost
+      PARITY_REQUIRE_RABBITMQ: '1'
       # Parity release gate (parity/README.md): on a nodejs/v* tag the runner's
       # "release gate" test fails while a nodejs status is an xfail or a skip
       # that is not a recorded difference; empty elsewhere (the test skips).
@@ -491,6 +655,47 @@ jobs:
     # @staffops/otel-helper-redis (task B10b): the same throwaway credentials
     # and images as testing/docker-compose.yml.
     services:
+      # Kafka and RabbitMQ for the kafka_message / amqp_message parity cases (parity/README.md,
+      # specs/messaging-instrumentation MQ-D21, MX4). Setting any KAFKA_* variable replaces the
+      # image's defaults, so the whole single-node KRaft set is given, as in the example of the
+      # pinned tag (docker/examples/docker-compose-files/single-node/plaintext at 4.4.0).
+      kafka:
+        image: apache/kafka:4.4.0
+        env:
+          KAFKA_NODE_ID: '1'
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1'
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1'
+          KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: '1'
+          KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: '1'
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+          KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+          # The image default is a 1 GiB heap; 14 matrix legs share runners with -race and timing tests.
+          KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+        ports: ['9092:9092']
+        # The check starts a JVM: a longer interval keeps it off the runner's CPU.
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 10s --health-timeout 20s --health-retries 18 --health-start-period 20s
+      rabbitmq:
+        image: rabbitmq:4.4.1-alpine
+        env:
+          # Throwaway user and vhost; the parity-secret prefix is the MQ18 sentinel of the
+          # amqp.no_secrets case (it must never reach telemetry).
+          RABBITMQ_DEFAULT_USER: parity
+          RABBITMQ_DEFAULT_PASS: parity-secret-password
+          RABBITMQ_DEFAULT_VHOST: parity-secret-vhost
+        ports: ['5672:5672']
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 3s --health-timeout 10s --health-retries 60 --health-start-period 10s
       postgres:
         image: postgres:17.11-alpine
         env:
@@ -585,6 +790,8 @@ jobs:
         run: |
           docker logs fakeotlp || true
           docker logs mongo 2>&1 | tail -n 200 || true
+          docker logs "${{ job.services.kafka.id }}" 2>&1 | tail -n 200 || true
+          docker logs "${{ job.services.rabbitmq.id }}" 2>&1 | tail -n 200 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
