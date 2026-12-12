@@ -181,7 +181,7 @@ namespace StaffOps.OtelHelper.Kafka
                     return (host, KafkaTelemetry.DefaultPort);
                 }
 
-                return rest[0] == ':' && Port(rest[1..]) is { } bracketPort ? (host, bracketPort) : (null, 0);
+                return rest[0] == ':' && ParsePort(rest[1..]) is { } bracketPort ? (host, bracketPort) : (null, 0);
             }
 
             var colons = entry.Count(c => c == ':');
@@ -197,10 +197,10 @@ namespace StaffOps.OtelHelper.Kafka
 
             var colon = entry.IndexOf(':');
             var name = entry[..colon];
-            return name.Length > 0 && Port(entry[(colon + 1)..]) is { } port ? (name, port) : (null, 0);
+            return name.Length > 0 && ParsePort(entry[(colon + 1)..]) is { } port ? (name, port) : (null, 0);
         }
 
-        private static int? Port(string text)
+        private static int? ParsePort(string text)
         {
             if (text.Length == 0 || !text.All(char.IsAsciiDigit) || text.Length > 5)
             {

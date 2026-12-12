@@ -141,7 +141,7 @@ namespace StaffOps.OtelHelper.RabbitMQ
         {
             internal static IDisposable Set<T>(AsyncLocal<T> local, T value)
             {
-                var scope = new Scope<T>(local, local.Value);
+                var scope = new Scope<T>(local, local.Value!); // AsyncLocal<T>.Value is T?; restored as read
                 local.Value = value;
                 return scope;
             }
