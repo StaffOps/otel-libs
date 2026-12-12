@@ -972,3 +972,14 @@ def test_real_producer_without_a_broker_reports_a_local_timeout():
                                         **t.providers())
         assert isinstance(consumer, kafka.KafkaConsumer)
         consumer.close()
+
+
+@pytest.mark.parametrize("reported", [("2.11.0", 0x020b00ff), "2.16.2", ["2.12.1", 0]])
+def test_version_gate_reads_tuple_and_string_versions(reported):
+    """confluent-kafka's version() is a (str, int) tuple up to 2.11 and a plain string later (2.16)."""
+    class Module:
+        @staticmethod
+        def version():
+            return reported
+
+    assert kafka._supported(Module) is True

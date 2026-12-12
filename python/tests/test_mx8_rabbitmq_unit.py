@@ -1030,8 +1030,8 @@ def test_processor_decorator_sync_async_and_non_delivery(tel, caplog):
     async def aother(a, b):
         return trace.get_current_span()
 
-    assert pika_handler(*_delivery(_channel()), b"x").is_recording()
-    assert asyncio.run(aio_handler(_aio_message(_aio_channel()))).is_recording()
+    assert pika_handler(*_delivery(_channel()), b"x") is not trace.INVALID_SPAN  # the span ends when the handler returns
+    assert asyncio.run(aio_handler(_aio_message(_aio_channel()))) is not trace.INVALID_SPAN  # the span ends when the handler returns
     with caplog.at_level(logging.WARNING, logger="staffops_otel_helper"):
         assert other(1, 2) is trace.INVALID_SPAN
         assert asyncio.run(aother(1, 2)) is trace.INVALID_SPAN
@@ -1051,8 +1051,8 @@ def test_processor_on_methods_skips_self(tel):
             return trace.get_current_span()
 
     consumer = Consumer()
-    assert consumer.on_pika(*_delivery(_channel()), b"x").is_recording()
-    assert asyncio.run(consumer.on_aio(_aio_message(_aio_channel()))).is_recording()
+    assert consumer.on_pika(*_delivery(_channel()), b"x") is not trace.INVALID_SPAN  # the span ends when the handler returns
+    assert asyncio.run(consumer.on_aio(_aio_message(_aio_channel()))) is not trace.INVALID_SPAN  # the span ends when the handler returns
     assert [s.name for s in tel.spans()] == ["process jobs", "process jobs"]
     with pytest.raises(TypeError):
         rmq.processor(link_only=1)

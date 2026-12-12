@@ -1645,8 +1645,7 @@ def _install_pika_filter() -> None:
     manager = logging.Logger.manager
     for name in list(manager.loggerDict):
         if name == "pika" or name.startswith("pika."):
-            logger = logging.getLogger(name)
-            logger.addFilter(gauge_filter)
+            logging.getLogger(name).addFilter(gauge_filter)
 
 
 class _Request:

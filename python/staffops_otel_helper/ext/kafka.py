@@ -1042,9 +1042,18 @@ def _import_client() -> Any:
     return confluent_kafka
 
 
+def _version_text(confluent_kafka: Any) -> str:
+    """The client version string: ``version()`` is a ``(str, int)`` tuple up to 2.11 and a plain string in later
+    releases (2.16 returns ``"2.16.2"``), so the first item of a string would be its first character."""
+    value = confluent_kafka.version()
+    if isinstance(value, (tuple, list)):
+        value = value[0]
+    return str(value)
+
+
 def _version(confluent_kafka: Any) -> tuple | None:
     try:
-        text = confluent_kafka.version()[0]
+        text = _version_text(confluent_kafka)
         major, minor = text.split(".")[:2]
         return int(major), int(minor)
     except Exception:  # noqa: BLE001
@@ -1056,7 +1065,7 @@ def _supported(confluent_kafka: Any) -> bool:
     if version is not None and SUPPORTED[0] <= version and version[0] < SUPPORTED[1]:
         return True
     try:
-        text = confluent_kafka.version()[0]
+        text = _version_text(confluent_kafka)
     except Exception:  # noqa: BLE001
         text = "?"
     warn_once_per_process(
