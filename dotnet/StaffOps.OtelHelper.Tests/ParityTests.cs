@@ -396,7 +396,7 @@ public class ParityHarnessTests
         Assert.Contains("PARITY_REQUIRE_RABBITMQ", ParityHarness.Evaluate(amqp, ParityResult.BrokerUnavailable(A), false, requireBroker: true).Reason);
 
         // The MX11 / MX12 placeholders answer a setup error: a behavior mismatch, so the strict xfail holds.
-        var xfail = Obj($$"""{"id": "x", "kind": "{{K}}", "env": {}, "code": {}, "input": {{Stp}}, "expect": {"span_names": []}, "status": {"go": "pass", "python": "pass", "dotnet": "xfail:MX11", "nodejs": "pass"}}""");
+        var xfail = Obj($$"""{"id": "x", "kind": "{{K}}", "env": {}, "code": {}, "input": {{Stp}}, "expect": {"span_names": []}, "status": {"go": "pass", "python": "pass", "dotnet": "xfail:MX11", "nodejs": "pass"} }""");
         Assert.Equal(ParityVerdict.ExpectedFailure, ParityHarness.Evaluate(xfail, new ParityResult(Obj("""{"error": "kafka_message: no package yet (task MX11)"}"""))).Verdict);
     }
 
