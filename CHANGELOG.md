@@ -3365,6 +3365,112 @@ renamed span or a dropped metric.
 
 ### Go — detailed changes
 
+- **Added (Go): `go/ext/otelkafka` (franz-go `kgo` v1.22.4; task MX5,
+  2026-12-12; specs/messaging-instrumentation).**
+  - `otelkafka.New(opts...)` returns one instrumentation per `kgo.Client`;
+    `k.ClientOpts()` installs its hooks (`HookNewClient`,
+    `HookProduceRecordBuffered`, `HookProduceRecordUnbuffered`). franz-go's
+    `kotel` plugin is not used. Options: `WithTracerProvider`,
+    `WithMeterProvider`, `WithMessageKey`, `WithLinkOnly`,
+    `WithDestinationTemplate`, `WithServerAddress`.
+  - One PRODUCER span `send {topic}` per produced record, from buffering to
+    the promise (linger and broker acknowledgement included), with
+    `messaging.destination.partition.id` and `kafka.offset` after the ack.
+    `k.Process(ctx, rec, fn, opts...)` gives the CONSUMER span
+    `process {topic}`. Semconv v1.45.0 keys only; `server.address` /
+    `server.port` are the client's first seed broker; `messaging.client.id`
+    when configured (franz-go's default `kgo` is not recorded);
+    `messaging.consumer.group.name` from the client's group.
+  - Propagation through the global propagator into a new header slice
+    (the caller's is never written; every header the propagator owns, a stale
+    `tracestate` included, is replaced); a repeated header's last value wins;
+    `fn` runs with the extracted baggage. The process span is a child of the
+    creation context and links to it (and to the ambient span); `LinkOnly()` /
+    `WithLinkOnly()` give the semconv link-only shape; `WithLinks(...)` adds
+    links.
+  - Outbox: `StoreContext(ctx)` and `WithOutbox(ctx, stored)` (send span under
+    the stored context, linked to the relay span; the first diagnostics line
+    at once, then at most one per reason every five minutes with the count
+    since the last line, owner ruling 2026-12-12). Send links:
+    `WithSendLinks(ctx, links...)`.
+  - Failures: a send failure is ERROR with the Kafka protocol name
+    (`MESSAGE_TOO_LARGE`, also for franz-go's own size check) or the D15
+    type, and writes no record. A handler error or panic is ERROR with the
+    D15 type and one ERROR record in the process span's context under scope
+    `StaffOps.OtelHelper.Kafka`; the panic is re-raised. `context.Canceled`
+    is not a failure. No exception event.
+  - Metrics: `messaging.client.operation.duration`,
+    `messaging.client.sent.messages`, `messaging.client.consumed.messages`,
+    `messaging.process.duration`, sampled or not, recorded with the span
+    current (exemplars name the messaging span); never the partition, offset,
+    key or client id.
+  - A client that also has `kotel` hooks gets no helper send span (one
+    diagnostics line). The Go `kafka_message` parity cases pass.
+  - CI: `otelkafka` joins `GO_EXT_RELEASED`; its ≥ 90 % coverage gate is
+    blocking, as `otelmongo`'s. `testing/verify.sh` builds and tests it.
+- **Added (Go): `go/ext/otelrabbitmq` (github.com/rabbitmq/amqp091-go >= v1.17.0;
+  task MX6, 2026-12-12; specs/messaging-instrumentation).**
+  - `otelrabbitmq.Dial(url, opts...)` / `DialConfig(url, cfg, opts...)` return the
+    connection and an `*Instrumentation` whose `server.address` / `server.port`
+    are the URL's host and port (never its userinfo or vhost);
+    `New(WithServerAddress(host, port))` for a connection made otherwise.
+    Options per instrumentation: `WithTracerProvider`, `WithMeterProvider`,
+    `WithConfirmTimeout` (default 30 s), `WithLinkOnly`; invalid values make
+    `New` fail. Per call: `LinkOnly()`, `WithLinks(...)`,
+    `WithDestinationTemplate(string)`, `WithQueue(name)` (a delivery that did
+    not come through `Consume`), `WithQueueFlags(QueueFlags{Anonymous, Temporary})`.
+  - Send: `inst.Publish(ctx, ch, ...)` over `PublishWithContext` and
+    `inst.PublishWithDeferredConfirm(ctx, ch, ...)` over
+    `PublishWithDeferredConfirmWithContext`: one PRODUCER span
+    `publish {exchange}` (`amq.default` for the default exchange), semconv
+    v1.45.0 keys only, the context and baggage injected with the global
+    propagator into a copy of the headers. A raw `Channel.PublishWithContext`
+    has no span and no propagation.
+  - Deferred confirms (design MQ-D24): the span ends when the confirm
+    resolves. A nack is `error.type=broker-nack`; a confirm lost to a channel
+    or connection close ends the span with the close reason
+    (`connection-forced`, `frame-error`, `channel-error` for an application
+    close) as soon as the close is notified, with or without
+    `Config.Recovery`; no confirm within the timeout is `confirm-timeout`.
+  - Consume / process: `otelrabbitmq.Consume(ch, queue, ...)` records the queue
+    on each delivery and wraps its `Acknowledger`; `inst.Process(ctx, d, fn,
+    opts...)` is the CONSUMER span `process {queue}`, a child of the creation
+    context with a link to it (and to the caller's span); `LinkOnly()` /
+    `WithLinkOnly()` give the semconv link-only shape. Server-named (`amq.gen-*`)
+    and `WithQueueFlags` queues set `messaging.destination.anonymous` /
+    `temporary` and are left out of the name. A `Nack` / `Reject` on an active
+    process span sets `otelhelper.messaging.settlement` /
+    `otelhelper.messaging.requeue` and keeps its status (`multiple=true` covers
+    every active span of the channel); `otelrabbitmq.Nack` / `Reject` for other
+    deliveries.
+  - Outbox: `StoreContext`, `WithOutbox` (send span under the stored context, a
+    link to the relay span, the stored baggage injected), `WithSendLinks`. An
+    invalid stored map writes its diagnostics line at once, then at most one
+    line per reason every 5 minutes with the count since the last line (owner
+    ruling 2026-12-12, all four languages); none with `OTEL_PROPAGATORS=none`.
+  - Failures: a send failure marks the span only (lower-hyphen AMQP names,
+    else the Go type); a handler error or panic is ERROR with its D15 type and
+    one correlated ERROR record under scope `StaffOps.OtelHelper.RabbitMQ`;
+    cancellation is not a failure; no exception event.
+  - Metrics: `messaging.client.operation.duration`,
+    `messaging.client.sent.messages`, `messaging.client.consumed.messages`,
+    `messaging.process.duration`, sampled or not, each in its span's context
+    (exemplars). Their destination is `messaging.destination.template`: the
+    template, else the exchange (`amq.default`), never the composite
+    destination name or the routing key (an anonymous queue gives one series
+    per exchange; design MQ-D14 correction).
+  - `inst.RegisterQueueDepth(conn, queues, opts...)` adds the gauge
+    `otelhelper.rabbitmq.queue.messages` (ready count from a passive declare;
+    `WithQueueDepthTimeout(d)`, default 2 s). The vhost appears only on this
+    gauge (`otelhelper.rabbitmq.vhost.name`), never on spans or the other
+    metrics. With `Config.Recovery` the gauge never closes its channel, so it
+    cannot stop the application's connection recovery; a missing or refused
+    queue is read last, so it does not hide the others.
+  - The Go `amqp_message` parity cases pass (18). The parity and test queues
+    are durable (RabbitMQ 4 deprecates transient non-exclusive queues). Limits
+    recorded in the package documentation: one goroutine per channel that uses
+    deferred confirms until the channel closes; a real nack followed at once by
+    a close can be reported with the close reason.
 - **Added (Go): `go/ext/otelmongo` (MongoDB Go driver v2 >= v2.5.0; task
   MT4, 2026-12-10; specs/mongodb-instrumentation).**
   - Wrapper types (`Client`, `Database`, `Collection`, `IndexView`,

@@ -262,6 +262,29 @@ record attribute changes in CHANGELOG.
 
 ## MQ-D3 — Package names, layout and entry points
 
+> **Corrected 2026-12-12 (MX6).** Go RabbitMQ, final names: `otelrabbitmq.Dial(url, opts...)` and
+> `DialConfig(url, cfg, opts...)` return `(*amqp.Connection, *Instrumentation, error)`, and
+> `New(opts...) (*Instrumentation, error)` serves a connection made otherwise (`WithServerAddress(host,
+> port)`). `Publish`, `PublishWithDeferredConfirm` (it returns the library's `*amqp.DeferredConfirmation`),
+> `Process(ctx, d, fn, opts...)` and `RegisterQueueDepth(conn, queues, opts...) (*QueueDepth, error)` are
+> methods of `*Instrumentation`: an `*amqp.Channel` exposes no connection, so the address, tracer and meter
+> come from it. Package functions: `Consume(ch, queue, consumer, autoAck, exclusive, noLocal, noWait, args,
+> opts...)`, `Nack(ctx, d, multiple, requeue)`, `Reject(ctx, d, requeue)`, `StoreContext`, `WithOutbox`,
+> `WithSendLinks`. Options: `WithTracerProvider`, `WithMeterProvider`, `WithConfirmTimeout`, `WithLinkOnly`
+> (per instrumentation); per call `LinkOnly()`, `WithLinks(...)`, `WithDestinationTemplate(string)`,
+> `WithQueue(name)` (a delivery that did not come through `Consume`) and
+> `WithQueueFlags(QueueFlags{Anonymous, Temporary})`; `WithQueueDepthTimeout(d)` for the gauge. The module
+> is on the otel v1.48.0 line, as `ext/otelkafka`.
+
+> **Corrected 2026-12-12 (MX5).** Go Kafka, final names: `otelkafka.New(opts...) (*Kafka, error)` (an
+> invalid option value is an error, R8), one `*Kafka` per `kgo.Client`, `k.ClientOpts()` for
+> `kgo.NewClient`, and `Process` is a method, `k.Process(ctx, rec, fn, opts...)`, because the process span
+> takes the client's group, client id and address. Per-call options `LinkOnly()` and `WithLinks(...)`;
+> per-instrumentation `WithLinkOnly()`, `WithMessageKey()`, `WithDestinationTemplate(func(topic) string)`,
+> `WithServerAddress(host, port)`, `WithTracerProvider`, `WithMeterProvider`. Outbox and send links are
+> package functions (`StoreContext`, `WithOutbox`, `WithSendLinks`). The module is on the otel v1.48.0
+> line (as `ext/otelmongo`), not v1.47.0.
+
 **Choice.**
 
 | Language | Kafka | RabbitMQ | Layout |
@@ -326,6 +349,12 @@ per client with the same API. Rename only with a deprecation re-export
 - `otelamqp` for Go: rejected, for name parity with the other three.
 
 ## MQ-D4 — Semconv v1.45 keys only, no legacy mode
+
+> **Corrected 2026-12-12 (MX5).** "Go's otel v1.47.0 ships semconv only up to v1.43.0" is out of date
+> for Go: the ext modules are on otel v1.48.0, which ships `go.opentelemetry.io/otel/semconv/v1.45.0`
+> (with `messagingconv`), already used by `ext/otelmongo`. `go/ext/otelkafka` uses its keys, schema URL
+> and the four `messagingconv` instruments, and a test pins the key strings, so no local constants are
+> needed in Go. Python and Node.js keep local constants as chosen.
 
 **Choice.** The packages emit v1.45 keys only (R10), with the schema URL
 `https://opentelemetry.io/schemas/1.45.0`. The `OTEL_SEMCONV_STABILITY_OPT_IN`
@@ -397,6 +426,19 @@ in the four languages.
   SC45/messaging-spans.md:305-307.
 
 ## MQ-D6 — Span names, destinations and server attributes
+
+> **Corrected 2026-12-12 (MX6).** Go RabbitMQ: `Consume` keeps no consumer tag → queue map. Consumer
+> tags are unique per channel only, so a process-wide map would mix two channels that use the same tag.
+> The wrapped `Acknowledger` of each delivery carries its queue and its `WithQueueFlags` flags, and
+> `Process` reads them from it. A delivery from a raw `ch.Consume` gets its queue from `WithQueue`, else
+> none.
+
+> **Corrected 2026-12-12 (MX5).** Go Kafka's configured address is the first entry of the client's
+> seed brokers, read with `client.OptValue(kgo.SeedBrokers)` when the client is created
+> (`HookNewClient`), not a bootstrap list given to `otelkafka.New`, so it is configured once;
+> `WithServerAddress` overrides it. A seed without a port gets 9092, franz-go's default, and
+> `server.port` is always set. franz-go sends the client id `kgo` when the application sets none; that
+> default is not recorded as `messaging.client.id` (MQ4 "when configured").
 
 > *Corrected 2026-12-04 (r2).*
 > 1. *r1 used the full semconv destination in RabbitMQ span names and
@@ -611,6 +653,14 @@ the default.
 - Parent only, no link: rejected by R4.
 
 ## MQ-D9 — Outbox: send span under the stored context (R5)
+
+> **Corrected 2026-12-12 (MX5).** Item 4 (and MQ8) ask for one line "per process per reason" and for a
+> count "since the last line", which together allow only a count of 1. Go writes the first occurrence of
+> a reason at once (count 1), then at most one line per reason per five minutes, carrying the count since
+> the last line. The line names the reason (`missing traceparent` / `malformed traceparent`) and never
+> the map's values. The other languages should use the same rule. When the global propagator reads no
+> `traceparent` (`OTEL_PROPAGATORS=none`) no line is written. *Owner ruling 2026-12-12:* the rule is
+> adopted for the four languages (requirements MQ8 note); `go/ext/otelrabbitmq` follows it too.
 
 > *Corrected 2026-12-04 (r2, review M11; .NET ruling).* The diagnostics for an
 > invalid stored map are now written once per process per reason, with a
@@ -859,6 +909,33 @@ settle CLIENT spans (the MQ-D5 reversal).
 
 ## MQ-D13 — Dead-letter queue depth gauge (R8)
 
+> **Corrected 2026-12-12 (MX6).** Go, read at AMQPGO v1.17.0:
+> 1. `Channel.QueueDeclarePassive(name, durable, autoDelete, exclusive, noWait, args)` exists
+>    (channel.go:1151); its `Queue.Messages` is the reply's message count, the ready count
+>    (types.go:228-232).
+> 2. The r4 fallback condition holds from the source. A `Close()` on a channel whose connection is down
+>    sets `closeInit` and returns (channel.go:682, :690). The next connection recovery reopens every
+>    registered channel in Phase 1 and fails on that one: `reconnectChannel` answers `ErrClosed` for
+>    `closeInit` (channel.go:2437-2439; connection.go:1809-1815). It retries until it gives up
+>    (connection.go:1827-1829), so the application's connection never recovers. The Go gauge cannot
+>    take a connection of its own: it gets the application's `*amqp.Connection`, whose URL is private.
+>    So with `Config.Recovery` it **never closes its channel**:
+>    - a declare pending at the deadline keeps the channel busy, and later collections skip it until
+>      that declare returns (no other request is sent on it, so no reply can be mismatched);
+>    - a channel the broker closed (404) is used again only after a change to `StateOpen`, seen
+>      through `NotifyStateChange`;
+>    - failing queues are read last, so a missing queue does not hide the others;
+>    - `Unregister` leaves the channel to close with the connection.
+>
+>    Without recovery the r2 rule stands: close at the deadline and never reuse; a channel a 404 closed
+>    is replaced within the same collection.
+> 3. A `Close()` with a declare pending does not hang: `Channel.call` holds no lock while it waits
+>    (channel.go:343-382), so both waiters return, at worst with a mismatched reply as an error.
+>
+> `TestQueueDepthRecoveryAgainstBroker` checks a 404, a connection lost during a declare and
+> `Unregister` during an outage, against the CI broker through a TCP proxy. It has not run yet (CI is
+> the first run).
+
 > *Corrected 2026-12-04 (r2).*
 > 1. *r1 reused the Collector `rabbitmqreceiver` name and keys
 >    (`rabbitmq.message.current`, `state=ready`) and claimed that one query
@@ -953,6 +1030,18 @@ the utility in favor of the receiver.
 - The management HTTP API: rejected (plugin, credentials).
 
 ## MQ-D14 — Metrics recorded by the helper
+
+> **Corrected 2026-12-12 (MX6, coordinator ruling on review H1).** The table's fallback "else
+> `messaging.destination.name`" is wrong for RabbitMQ. When no template applies, that name is the
+> composite `{exchange}:{routing key}`, which brings the routing key's cardinality into the metrics,
+> against "never the composite destination name" below. This happens for an anonymous or temporary
+> queue, and for a delivery whose queue is unknown.
+>
+> The rule: when no template applies, RabbitMQ points carry `messaging.destination.template` = the
+> exchange (`amq.default` for the default exchange), never the routing key or the composite name. The
+> spans keep their composite `messaging.destination.name` and no template. Go:
+> `metricDestination(template, exchange)` in `go/ext/otelrabbitmq/telemetry.go`. Test:
+> `TestProcessMetricsWithoutTemplateUseTheExchange` (routing keys `rk-1` / `rk-2`, one series).
 
 > *Corrected 2026-12-04 (r2).* r1 did not require metrics to be recorded in
 > the span's context. Exemplars would then name the parent, as in A43/A60
@@ -1088,6 +1177,14 @@ MQ16; CHANGELOG).
 - Per-language package paths: rejected by R9.
 
 ## MQ-D17 — Guard against double instrumentation
+
+> **Corrected 2026-12-12 (MX5).** The Go Kafka row's **(not verified)** item is verified at FRANZ
+> v1.22.4: `client.OptValue(kgo.WithHooks)` returns `[]any{[]kgo.Hook(cfg.hooks)}`
+> (`pkg/kgo/client.go:319-320`), and `HookNewClient` runs before any client goroutine
+> (`client.go:599-605`), so the helper reads it there and compares each hook's package path with
+> `github.com/twmb/franz-go/plugin/kotel` (the helper's own hook is skipped). A kotel hook turns the
+> helper's send hooks off for that client, with one line; `Process` still works. Not tested against the
+> real kotel package (it is not a dependency); the test uses a stand-in type.
 
 > *Corrected 2026-12-04 (r2, .NET ruling).* The r1 .NET rows assumed the
 > helper subscribed the upstream sources. They are rewritten: the helper
@@ -1336,6 +1433,17 @@ factories built by hand and depend on registration order.
 >    `pass` (a client-side check firing first gives another `error.type` and fails
 >    them).
 
+> **Corrected 2026-12-12 (MX5).** franz-go side of item 4, read at FRANZ v1.22.4: a broker answer with
+> code 10 becomes `kerr.MessageTooLarge` wrapped with `fmt.Errorf` (`pkg/kgo/sink.go:1151-1153`), and the
+> client's own size checks return the same `kerr.MessageTooLarge` (`producer.go:661-666`,
+> `sink.go:1798`), so `errors.As` gives `MESSAGE_TOO_LARGE` either way; the default limits
+> (`BrokerMaxWriteBytes` 100 MiB, `ProducerBatchMaxBytes` about 1 MB) let a 2 KiB record reach the broker.
+> The unbuffered hook runs before the promise (`producer.go:897-910`), so a fire-and-forget span has
+> ended when the promise is called. The live proof is the CI run of `kafka.broker_error_message_too_large`,
+> `kafka.fire_and_forget_failure` and `TestIntegrationSendAndProcess` (not run on the owner's machine).
+> The Go Kafka runner consumes with a group consumer of `parity-group` (no commits, from the start of the
+> topic) and hands only the record at the sent partition and offset to `Process`.
+
 **Choice.**
 
 - **Kinds** `kafka_message` and `amqp_message` in `parity/cases.json`. The
@@ -1562,6 +1670,24 @@ it in CHANGELOG.
 - RabbitMQ.Client 6.x: end-of-life.
 
 ## MQ-D24 — Where a send span (and its duration) ends
+
+> **Corrected 2026-12-12 (MX6).** Order checked at AMQPGO v1.17.0:
+> - a channel shutdown sends the error to the `NotifyClose` listeners (channel.go:283-302) before
+>   `closeResources` closes them and resolves the pending confirms not acked (:2239, :2268), so the
+>   drain of rule 2 sees the reason first;
+> - with `Config.Recovery` neither happens; the confirms resolve at the reopen's `confirms.reset`
+>   (:2538);
+> - a lost connection reaches the channels as code 501, `frame-error` (the reader's `FrameError`,
+>   connection.go:1042).
+>
+> Tests:
+> - `TestDeferredConfirmOutcomes` and `TestDeferredConfirmBusyOwner` cover every rule with a fake
+>   channel, including the busy owner and recovery given up;
+> - `TestDeferredConfirmConnectionLossAgainstBroker` and `TestDeferredConfirmRecoveryAgainstBroker` run
+>   against a real broker through a TCP proxy that holds the ack and drops the connection.
+>
+> The application-close case (`channel-error`) is tested with the fake only: on a real broker the held
+> ack arrives before `close-ok`.
 
 > *Added 2026-12-04 (r2, review M3, H3; observability M6).* r1 left this open
 > per client. confluent-kafka's per-message callback **replaces** the global

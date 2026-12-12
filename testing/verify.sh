@@ -84,7 +84,11 @@ step_go_ext() {
   "${compose[@]}" run --rm go-tests sh -ec '
     # ext/otelmongo: its MongoDB tests and mongo_command parity cases skip without
     # PARITY_MONGO_URI (the CI job starts a replica set, .github/actions/mongo).
-    for d in ext/otelaws ext/otelmongo ext/otelredis ext/otelsql ext/otelsql/mysqltest demo; do
+    # ext/otelkafka: its broker tests and kafka_message parity cases skip without
+    # PARITY_KAFKA_BOOTSTRAP (the CI job has a Kafka service container, MX5).
+    # ext/otelrabbitmq: its broker tests and amqp_message parity cases skip without
+    # PARITY_RABBITMQ_URI (the CI job has a RabbitMQ service container, MX6).
+    for d in ext/otelaws ext/otelkafka ext/otelmongo ext/otelrabbitmq ext/otelredis ext/otelsql ext/otelsql/mysqltest demo; do
       echo "== $d"; (cd "$d" && go build ./... && go vet ./... && go test -count=1 ./...)
     done
     for d in example/go-custom-signals ../testing/e2e/go-smoke; do

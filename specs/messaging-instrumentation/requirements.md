@@ -304,6 +304,13 @@ Terms:
 
 ### MQ8 — Outbox API (R5)
 
+> **Corrected 2026-12-12 (owner ruling, MX5/MX6).** "One line per process per reason" and "a count
+> since the last line" together allowed only a count of 1. The owner ruled on 2026-12-12: the first
+> occurrence of a reason writes its line at once (count 1); after that, at most one line per reason
+> every 5 minutes, carrying the count since the last line. The rule applies to all four languages.
+> No line is written when the global propagator reads no `traceparent` (`OTEL_PROPAGATORS=none`;
+> design MQ-D9).
+
 - Each package SHALL provide:
   - a function that returns the current context as a string map
     (`traceparent`, `tracestate`, `baggage`), for storage with an outbox row;
@@ -411,6 +418,17 @@ Terms:
 - The helper SHALL NOT acknowledge, nack or reject a delivery on its own.
 
 ### MQ14 — Dead-letter queue depth gauge (R8)
+
+> **Corrected 2026-12-12 (MX6).** "Abandoned, and its channel or connection closed" does not hold for
+> Go with amqp091-go `Config.Recovery`. A `Close()` on a channel while its connection is down makes
+> every connection-recovery attempt fail, so the application's connection would never recover (design
+> MQ-D13, MX6 note). With recovery, the Go gauge never closes its channel:
+> - a timed-out declare keeps the channel busy, and later collections skip it until that declare
+>   returns;
+> - a channel the broker closed is read again after the library reopens it;
+> - `Unregister` leaves the channel to close with the connection.
+>
+> Without recovery the requirement stands as written.
 
 - Each RabbitMQ package SHALL provide an opt-in function that registers an
   observable gauge for the queues the application names (design MQ-D13):

@@ -48,7 +48,7 @@ jobs:
       # vet and test loop, the ext coverage gate, the core-compatibility steps,
       # govulncheck and the release gate read this list. ext/otelsql/mysqltest is
       # test-only and never tagged (release skill). A new ext module goes here.
-      GO_EXT_RELEASED: otelaws otelmongo otelredis otelsql
+      GO_EXT_RELEASED: otelaws otelkafka otelmongo otelrabbitmq otelredis otelsql
     # Redis for the A26 real-server tests (testing/docker-compose.yml redis-test).
     services:
       # Kafka and RabbitMQ for the kafka_message / amqp_message parity cases (parity/README.md,
@@ -217,16 +217,22 @@ jobs:
           # ext/otelmongo (specs/mongodb-instrumentation MT4): its MongoDB tests and the
           # mongo_command parity cases run against the replica set of the mongo step
           # (PARITY_MONGO_URI; PARITY_REQUIRE_MONGO makes a missing URI a failure).
+          # ext/otelkafka (specs/messaging-instrumentation MX5): its broker tests and the
+          # kafka_message parity cases run against the kafka service container
+          # (PARITY_KAFKA_BOOTSTRAP; PARITY_REQUIRE_KAFKA makes a missing address a failure).
+          # ext/otelrabbitmq (specs/messaging-instrumentation MX6): its broker tests and the
+          # amqp_message parity cases run against the rabbitmq service (PARITY_RABBITMQ_URI,
+          # PARITY_REQUIRE_RABBITMQ in the job env).
           # Every released ext module writes a coverage profile for the next step (MT10).
           for d in $(printf 'ext/%s ' $GO_EXT_RELEASED) ext/otelsql/mysqltest ext/otelmongo/mongotest demo; do
             cover=""
             case " $GO_EXT_RELEASED " in *" ${d#ext/} "*) cover="-coverprofile=coverage.out -covermode=atomic" ;; esac
-            (cd "$d" && go build ./... && go vet ./... && go test $cover ./...)
+            (cd "$d" && go build ./... && go vet ./... && go test -timeout 20m $cover ./...)
           done
           for d in example/go-custom-signals ../testing/e2e/go-smoke; do
             (cd "$d" && go build -o /dev/null ./... && go vet ./...)
           done
-      - name: Go ext coverage gate (>= 90%; ext/otelmongo always, the tagged module on its go/ext tag; MT4, MT10)
+      - name: Go ext coverage gate (>= 90%; ext/otelmongo, ext/otelkafka and ext/otelrabbitmq always, the tagged module on its go/ext tag; MT4, MX5, MX6, MT10)
         # The other modules only warn below 90 %: the number shows on every branch
         # run, before a tag of that module fails on it (release skill).
         run: |
@@ -235,7 +241,7 @@ jobs:
             total=$(cd "ext/$m" && go tool cover -func=coverage.out | awk '/^total:/ {sub("%", "", $3); print $3}') || total=""
             echo "ext/$m coverage: ${total:-unknown}%"
             awk -v t="$total" 'BEGIN { exit !(t != "" && t >= 90) }' && continue
-            if [ "$m" = otelmongo ] || [ "$m" = "${TAG_MODULE:-}" ]; then
+            if [ "$m" = otelmongo ] || [ "$m" = otelkafka ] || [ "$m" = otelrabbitmq ] || [ "$m" = "${TAG_MODULE:-}" ]; then
               echo "::error::ext/$m coverage ${total:-unknown}% is below 90%"; rc=1
             else
               echo "::warning::ext/$m coverage ${total:-unknown}% is below 90% (a go/ext/$m tag fails on it)"

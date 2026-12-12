@@ -434,6 +434,11 @@ Python, Node.js and .NET jobs of `.github/workflows/ci.yml`.
   `parity-client`. RabbitMQ: direct exchange `parity.exchange`; queue `parity.queue` bound
   with routing key `parity.key`; queue `parity.reject` (`x-max-length=0`,
   `x-overflow=reject-publish`); queue `parity.dlq`. Step 1 purges the queues the case uses.
+  *Added 2026-12-12 (MX6):* the exchange and the three queues are declared **durable**, not
+  exclusive and not auto-delete, by every runner (the same flags, so a declare on a shared
+  broker never answers `precondition-failed`). RabbitMQ 4 deprecates transient non-exclusive
+  queues (deprecated feature `transient_nonexcl_queues`). The `queue: anonymous` /
+  `temporary` queues are exclusive and auto-delete, which the deprecation does not cover.
   Every message carries the header `x-parity-app: 1`; every RabbitMQ message the properties
   `message_id=parity-message-id` and `correlation_id=parity-correlation-id`.
 - **Order of a case.** (1) With a client the helper does not instrument: create or purge the
@@ -516,18 +521,18 @@ Diagnostics lines asserted by the cases: the outbox line names its reason (`miss
 traceparent` / `malformed traceparent`, MQ-D9 item 4) and never the map's values; the gauge's
 line names the queue (MQ-D13). These are the shared texts the package tasks implement.
 
-*Until MX5–MX12 (2026-12-12):* no language has a package yet. Each driver answers the kind
-with a setup `error` naming its task (Go: no runner until MX5 / MX6), so every case is a
-behavior mismatch and its strict status holds:
+*Until MX7–MX12 (2026-12-12):* Go runs both kinds through the ext runners of MX5 / MX6
+(`paritytest.RunBrokerCases`; the core runner validates and skips them). Each other driver
+answers the kind with a setup `error` naming its task, so every case is a behavior mismatch
+and its strict status holds:
 
 | Kind | Go | Python | Node.js | .NET |
 |---|---|---|---|---|
-| `kafka_message` | `xfail:MX5` | `xfail:MX7` | `xfail:MX9` | `xfail:MX11` |
-| `amqp_message` | `xfail:MX6` | `xfail:MX8` | `xfail:MX10` | `xfail:MX12` |
+| `kafka_message` | `pass` (MX5, 2026-12-12: `go/ext/otelkafka/parity_test.go`) | `xfail:MX7` | `xfail:MX9` | `xfail:MX11` |
+| `amqp_message` | `pass` (MX6, 2026-12-12: `go/ext/otelrabbitmq/parity_test.go`) | `xfail:MX8` | `xfail:MX10` | `xfail:MX12` |
 
 A placeholder never answers `adapter_pending` or an adapter error, which would fail the run.
-The Go statuses run nowhere until MX5 / MX6 add the ext runners; the release gate
-(`TestParityNoTaskSkipsAtRelease`) still fails a Go release while one is an `xfail`. Each
+The release gates still fail a language's release while one of its statuses is an `xfail`. Each
 package task replaces its placeholder with the scenario runner and readers above, flips its
 statuses to `pass` (or to a recorded difference with an owner ruling: Node.js has no
 exemplars, MQ-D14), and may correct an expectation of this section with a dated note.
