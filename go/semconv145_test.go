@@ -557,9 +557,17 @@ func okHandler() http.Handler {
 }
 
 // recordedHTTPMetrics are the http_* metric families in the scrape, without the two durations.
+// The server duration is recorded after the handler returns, which can be a moment after the
+// client has its response, so the scrape is retried for up to 2 s until both durations are in.
 func recordedHTTPMetrics(t *testing.T) string {
 	t.Helper()
-	_, body := scrape(t)
+	var body string
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		_, body = scrape(t)
+		if strings.Count(body, "_request_duration_seconds histogram") >= 2 || time.Now().After(deadline) {
+			break
+		}
+	}
 	var names []string
 	durations := 0
 	for _, line := range strings.Split(body, "\n") {
