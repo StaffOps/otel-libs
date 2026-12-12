@@ -205,7 +205,8 @@ test('consume: an automatic CONSUMER span around the callback, child of the send
     'messaging.message.id': 'mid', 'messaging.message.conversation_id': 'cid',
     'server.address': 'broker.example.com', 'server.port': 5672,
   });
-  assert.deepEqual(seen, [[processSpan.spanContext().spanId, 'v', 'x']]);
+  // The delivered message is the fixture's (content `payload`), not the published one.
+  assert.deepEqual(seen, [[processSpan.spanContext().spanId, 'v', 'payload']]);
   assert.ok(processSpan.ended);
   const m = await metrics();
   assert.deepEqual(m['messaging.client.consumed.messages'].points.map((p) => p.attributes), [{

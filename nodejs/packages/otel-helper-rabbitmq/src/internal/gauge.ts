@@ -60,12 +60,25 @@ export function failureKind(err: unknown): string {
 /** Whether a read was abandoned: read through a call, since an `await` can change it (no stale narrowing). */
 const isAbandoned = (state: { readonly abandoned: boolean }): boolean => state.abandoned;
 
-function sleep(ms: number): Promise<'timeout'> {
-  return new Promise((resolve) => {
-    setTimeout(() => {
+/**
+ * The deadline of one collection and its cancel. The timer is not unref'd: the SDK awaits the collection, and
+ * an unref'd deadline in front of a read that never settles let the event loop drain with the collection still
+ * pending (MX10 CI run 49015212826, Node 22.15: node:test cancelled the file). It is cleared as soon as the
+ * read settles, so it holds the process for at most one collection.
+ */
+function deadline(ms: number): { readonly expired: Promise<'timeout'>; cancel(): void } {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => {
       resolve('timeout');
-    }, ms).unref();
+    }, ms);
   });
+  return {
+    expired,
+    cancel: () => {
+      clearTimeout(timer);
+    },
+  };
 }
 
 /** One registration: its connection, queues and the state of its reads. */
@@ -98,7 +111,9 @@ class Gauge implements QueueDepth {
       void work.then(() => {
         this.#busy = false;
       });
-      const outcome = await Promise.race([work, sleep(this.timeoutMs)]);
+      const limit = deadline(this.timeoutMs);
+      const outcome = await Promise.race([work, limit.expired]);
+      limit.cancel();
       if (outcome === 'timeout') {
         state.abandoned = true;
         this.#drop();

@@ -105,14 +105,16 @@ test('the ready count per queue with the vhost; a missing queue: no point, one l
   assert.ok(model.channels.at(-1).closed, 'its channel is closed');
 });
 
-test('a read past the deadline is abandoned: no point, a timeout line, the channel closed; a busy read sends nothing new', async () => {
+test('a read past the deadline is abandoned: no point, a timeout line, the channel closed; a busy read sends nothing new', async (t) => {
   const rec = start(instrumentation);
   let hang = true;
   const model = fakeModel((queue) => (hang ? new Promise(() => {}) : Promise.resolve({ queue, messageCount: 5 })));
   const gauge = amqp.registerQueueDepth(model, ['q'], { timeoutMs: 30 });
+  t.after(() => gauge.unregister());
   assert.deepEqual(await collect(), {});
   assert.ok(model.channels[0].closed, 'closed at the deadline');
-  assert.equal(rec.diagnostics.filter((l) => l.includes('kind="timeout"')).length, 1);
+  // `timeout` has no space, so the diagnostics line does not quote it (`kind=timeout`).
+  assert.equal(rec.diagnostics.filter((l) => / kind=timeout(\s|$)/.test(l)).length, 1, rec.diagnostics.join('\n'));
   const reads = model.channels.flatMap((c) => c.reads).length;
   assert.deepEqual(await collect(), {}, 'the abandoned read never settles: busy');
   assert.equal(model.channels.flatMap((c) => c.reads).length, reads, 'no new request while the previous read runs');
