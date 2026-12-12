@@ -19,6 +19,8 @@ COPY nodejs/packages/otel-helper-redis/package.json packages/otel-helper-redis/
 COPY nodejs/packages/otel-helper-sql/package.json packages/otel-helper-sql/
 COPY nodejs/packages/otel-helper-winston/package.json packages/otel-helper-winston/
 COPY nodejs/packages/otel-helper-mongo/package.json packages/otel-helper-mongo/
+COPY nodejs/packages/otel-helper-kafka/package.json packages/otel-helper-kafka/
+COPY nodejs/packages/otel-helper-rabbitmq/package.json packages/otel-helper-rabbitmq/
 RUN npm ci --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY nodejs/packages/ ./packages/
 # The core first: the -sql package compiles against its types.

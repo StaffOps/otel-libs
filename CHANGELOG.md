@@ -5419,6 +5419,92 @@ Unsupported instrumentation versions, task A10 (P18):
 
 ### Changed
 
+- **Node.js: `@staffops/otel-helper-kafka` (new opt-in package, task MX9,
+  2026-12-12; specs/messaging-instrumentation).** `kafkaInstrumentation()` for
+  `kafkajs` 2.0-2.2 (tests and parity on 2.2.4; the install check in CI also
+  patches 2.0.0 and 2.1.0), the package's own `InstrumentationBase` (contrib
+  `instrumentation-kafkajs` is not used). Scope `StaffOps.OtelHelper.Kafka`,
+  schema URL 1.45.0, semantic conventions v1.45 keys only.
+  - One PRODUCER span per `producer.send()` / `sendBatch()` (transactions
+    included), ended when the promise settles: `send {topic}`,
+    `server.address` / `server.port` = the first configured broker (the
+    `Kafka` class is replaced by a subclass that records `brokers` and
+    `clientId`), `messaging.client.id`, partition and offset after the ack,
+    `kafka.message.tombstone`. A call of several messages is one span with
+    `messaging.batch.message_count` (Go, Python and .NET: one span per
+    record); several topics give `send` without a destination.
+  - One CONSUMER span per message given to an `eachMessage` handler
+    (automatic) or to `withProcessSpan(payload, fn, { consumer, linkOnly, links })`
+    (`eachBatch` handlers), from the handler's start until it settles: child
+    of the creation context and linked to it (link-only option), the ambient
+    span linked when different; `messaging.consumer.group.name`, partition,
+    offset; the handler runs with the extracted baggage. A wrapper inside the
+    automatic span of the same message reuses it. The automatic span starts
+    from the root context: a span or baggage active where `consumer.run()` was
+    called is not linked, not a parent and not seen by the handler.
+    `withProcessSpan()` throws a `TypeError` for a payload that is not an object.
+  - Headers: the global propagator writes into a copy of each message and of
+    its headers (owned keys replaced, others kept); a repeated header is read
+    by its last value.
+  - `storeContext()`, `withOutbox(stored, fn)` (send span a child of the stored
+    context, relay link, stored baggage; an invalid map writes one line per
+    reason at once, then at most one every five minutes with a count) and
+    `withSendLinks(links, fn)`.
+  - Failures: a send ends ERROR with `error.type` = the Kafka protocol name of
+    the kafkajs protocol error found through `.cause` (`MESSAGE_TOO_LARGE`; the
+    franz-go `kerr` names, as Go and Python), else the D15 type; no record. A
+    handler failure ends ERROR with its D15 type and writes one ERROR record
+    (message, type, stack, messaging keys) in the span's context; an
+    `AbortError` stays Unset.
+  - The four messaging metrics (`messaging.client.operation.duration`,
+    `messaging.client.sent.messages`, `messaging.client.consumed.messages`,
+    `messaging.process.duration`), sampled or not, never with partition,
+    offset, key or header values; no exemplars in Node.js.
+  - Options: `recordMessageKey` (`kafka.message.key`, 256 code points, spans
+    only), `linkOnly`, `destinationTemplate(topic)`. Invalid values throw.
+  - `setup()` refuses contrib `instrumentation-kafkajs` next to the package; a
+    kafkajs method wrapped by another instrumentation is left alone with one
+    diagnostics line; another kafkajs version gets one line and no patch; a
+    context that suppresses tracing passes through untraced. Create the
+    instrumentation (or call `setup()`) before requiring `kafkajs`.
+  - The 16 `kafka_message` parity cases pass for Node.js; the package's broker
+    tests run against the CI Kafka service.
+- **Node.js: `@staffops/otel-helper-rabbitmq` (new opt-in package, task MX10,
+  2026-12-12; specs/messaging-instrumentation).** `rabbitmqInstrumentation()`
+  for `amqplib` 2.2.1-2.4 (promise and callback APIs; the floor is 2.2.1
+  because before it `waitForConfirms()` resolved as a success after a close
+  once every publish had a callback, which the package always gives), through the package's
+  own `InstrumentationBase`; contrib `instrumentation-amqplib` is not used and
+  `setup()` refuses it next to the package. Scope
+  `StaffOps.OtelHelper.RabbitMQ`, schema URL 1.45.0, semconv v1.45 keys only.
+  - PRODUCER `publish {exchange | amq.default | template}` for every
+    `publish` / `sendToQueue`; a confirm channel's span ends at the broker's
+    confirm (nack `broker-nack`, a confirm lost to a close the close reason:
+    `not-found`, `connection-forced`, `channel-error`). No confirm timeout in
+    Node.js: the span stays open until the ack, nack or close. Injection into a copy
+    of `options.headers`. `server.address` / `server.port` are the host and
+    port given to `connect()`.
+  - CONSUMER `process {queue}` around every `consume` callback, ended when it
+    returns, throws or its promise settles; child of the creation context and
+    linked to it (`linkOnly` option). `withProcessSpan()` for `get()` results
+    and handed-on deliveries. Anonymous / temporary queues (`assertQueue('')`,
+    `exclusive`, `autoDelete`) give plain `process`.
+  - Handler failures end ERROR with the D15 `error.type` and one record in the
+    span's context; `AbortError` stays Unset. `nack` / `reject` / `nackAll`
+    set `otelhelper.messaging.settlement` / `requeue`, never the status.
+  - The four messaging metrics (template else exchange; no exemplars),
+    `storeContext()` / `withOutbox()`, `withSendLinks()`,
+    `withSendTemplate()`, and `registerQueueDepth()` (the gauge
+    `otelhelper.rabbitmq.queue.messages` via `checkQueue`). In Node.js the
+    gauge's last value stays exported after a queue stops being read (the
+    SDK's cumulative temporality; Go drops it).
+  - Another amqplib version gets one diagnostics line and nothing is patched.
+    A publish under `suppressTracing()` is not traced. Known difference: a
+    `Basic.Return` (312 `no-route`) is not mapped in Node.js, as in Go
+    (Python maps it). `withProcessSpan()` returns a native `Promise` for a
+    thenable result.
+  - Parity: the 18 Node.js `amqp_message` cases are `pass`. Tests run on
+    amqplib 2.4.4; the install test checks the patch points on 2.2.1.
 - **Node.js: `@staffops/otel-helper-mongo` (new opt-in package, task MT6,
   2026-12-10; specs/mongodb-instrumentation).** `mongoInstrumentation()` for
   the `mongodb` driver 7.0-7.10.

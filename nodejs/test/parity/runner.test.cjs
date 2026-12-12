@@ -415,7 +415,7 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
     for (const [kind, input, expect] of bad) assert.notDeepEqual(validateCase(mq(kind, input, expect)), [], kind + input + expect);
   });
 
-  test('messaging gate (MX4, design MQ-D21): no broker address, no child; the placeholders are behavior mismatches', async () => {
+  test('messaging gate (MX4, design MQ-D21): no broker address, no child; with PARITY_REQUIRE_* that is a failure', async () => {
     const status = { go: 'pass', python: 'pass', dotnet: 'pass', nodejs: 'xfail:MX9' };
     const kafka = { id: 'kafka.x', kind: 'kafka_message', env: {}, code: {}, input: { scenario: 'send_then_process' }, expect: { span_names: [] }, status };
     const amqp = { ...kafka, id: 'amqp.x', kind: 'amqp_message', status: { ...status, nodejs: 'xfail:MX10' } };
@@ -426,12 +426,8 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       assert.equal(verdict(c, missing, { env: {} }).ok, true);
       assert.match(String(verdict(c, missing, { env: {} }).skip), new RegExp(gate.address));
       assert.equal(verdict(c, missing, { env: { [gate.require]: '1' } }).ok, false);
-      // With an address the placeholder answers a setup error naming its task: the strict xfail holds.
-      const placeholder = await runCase(c, { env: { ...env, [gate.address]: 'localhost:1' } });
-      assert.match(String(placeholder.error), c.kind === 'kafka_message' ? /task MX9/ : /task MX10/, JSON.stringify(placeholder));
-      const v = verdict(c, placeholder, { env: {} });
-      assert.equal(v.ok, true, v.reason);
-      assert.ok(v.xfail, JSON.stringify(v));
+      // Both kinds have their runner since MX9 / MX10 (2026-12-12): with an address a case talks to the broker,
+      // so the placeholders' setup errors are gone.
     }
   });
 
@@ -542,8 +538,8 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
     // http_server/grpc_server run since B7 (metricsHandler); their spans and metrics since B6; logging since B8.
     // mongo_command: without PARITY_MONGO_URI in `env` the harness does not spawn it (_needs_mongo); with it, the
     // MT6 placeholder answers a setup error, never adapter_pending (MG-D8, MT3).
-    // kafka_message / amqp_message: the same, with PARITY_KAFKA_BOOTSTRAP / PARITY_RABBITMQ_URI and the MX9 / MX10
-    // placeholders (MQ-D21, MX4; the placeholders themselves are checked in the messaging gate test).
+    // kafka_message / amqp_message: the same, with PARITY_KAFKA_BOOTSTRAP / PARITY_RABBITMQ_URI (MQ-D21, MX4; their
+    // runners since MX9 / MX10, 2026-12-12; the gate itself is checked in the messaging gate test).
     const runnable = new Set(['resolve', 'sampler', 'propagation', 'fork', 'metrics_scrape', 'metrics_listener', 'http_server', 'grpc_server', 'logging', 'scope_filter', 'mongo_command', 'kafka_message', 'amqp_message']);
     for (const kind of Object.keys(SCHEMA)) {
       if (kind === 'export') continue; // needs the receiver; covered by the export check below

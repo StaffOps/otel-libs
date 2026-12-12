@@ -433,6 +433,16 @@ Python, Node.js and .NET jobs of `.github/workflows/ci.yml`.
   with `flush()`, and reads the sent message with a `kafka_consumer()` that has `group.id` set but is
   **assigned** the sent partition at the sent offset (no group join, no commit; Go joins `parity-group`).
   The `dump`'s `console` is the driver's own `sys.stdout` / `sys.stderr` text.
+- **Node.js, Kafka** (*added 2026-12-12, MX9*). `kindKafkaMessage` of `nodejs/test/parity/driver.cjs` creates
+  `kafkaInstrumentation()` before it requires kafkajs (so `setup()` patches the cached entry and the patched `Kafka`
+  constructor records the brokers), creates the topics with an admin client (never instrumented), sends with a
+  producer of the patched class (`acks: -1`, no compression), and reads the sent message with a group consumer of
+  `parity-group` (no commits, from the start of the topic) through `eachBatch`, which has no automatic span,
+  handing only the message at the sent partition and offset to `withProcessSpan()` with the consumer (as Go hands
+  it to `Process`). The raw send of `duplicate_traceparent` runs in a context that suppresses tracing. The
+  fire-and-forget send is not awaited by the scenario; the runner waits for its promise before the snapshot. The
+  `dump`'s `console` is the child's own stdout and stderr text; every kafkajs client logs nothing
+  (`logLevel.NOTHING`). Metrics have no exemplars (`exemplar: none`, MQ-D14).
 - **Python, RabbitMQ** (*added 2026-12-12, MX8*). `kind_amqp_message` of `tests/parity_driver.py` creates
   the broker objects (and seeds `parity.dlq` for `queue_depth`) on a pika connection closed before
   `instrument_rabbitmq()`, whose patches are per class. The client is pika's `BlockingConnection` (the confirm
@@ -443,6 +453,14 @@ Python, Node.js and .NET jobs of `.github/workflows/ci.yml`.
   the virtual host included, and would reach the `console` of `amqp.no_secrets` through the helper's stdout
   log handler (the application's library logging, not the helper's telemetry). The `dump`'s `console` is the
   driver's own `sys.stdout` / `sys.stderr` text.
+- **Node.js, RabbitMQ** (*added 2026-12-12, MX10*). `kindAmqpMessage` of `nodejs/test/parity/driver.cjs` calls
+  `setup()` with `rabbitmqInstrumentation()` first and requires amqplib after it (its files are patched on load, so
+  `connect()` records the configured address); step 1 then runs on its own amqplib connection in a context that
+  suppresses tracing (`suppressTracing()`'s key), which the package honours on sends, so none of its calls reaches
+  the snapshot (the other runners do step 1 before installing the package). The process step reads with the raw
+  `get` of a channel and hands the delivery to `withProcessSpan()`; the cancelled handler throws an `AbortError`.
+  The `dump`'s `console` is the child's own stdout and stderr text. Metrics have no exemplars (`exemplar: none`,
+  MQ-D14).
 - **Broker objects** (created by step 1 when missing, idempotently; a 'missing' error is
   ignored). Kafka: topics `parity.messages` and `parity.small`
   (`max.message.bytes=1024`), one partition each; consumer group `parity-group`; client id
@@ -536,15 +554,15 @@ Diagnostics lines asserted by the cases: the outbox line names its reason (`miss
 traceparent` / `malformed traceparent`, MQ-D9 item 4) and never the map's values; the gauge's
 line names the queue (MQ-D13). These are the shared texts the package tasks implement.
 
-*Until MX7–MX12 (2026-12-12):* Go runs both kinds through the ext runners of MX5 / MX6
+*Until MX7–MX12 (2026-12-12; Python since MX7 / MX8, Node.js since MX9 / MX10):* Go runs both kinds through the ext runners of MX5 / MX6
 (`paritytest.RunBrokerCases`; the core runner validates and skips them). Each other driver
 answers the kind with a setup `error` naming its task, so every case is a behavior mismatch
 and its strict status holds:
 
 | Kind | Go | Python | Node.js | .NET |
 |---|---|---|---|---|
-| `kafka_message` | `pass` (MX5, 2026-12-12: `go/ext/otelkafka/parity_test.go`) | `pass` (MX7, 2026-12-12: `kind_kafka_message` in `python/tests/parity_driver.py`) | `xfail:MX9` | `xfail:MX11` |
-| `amqp_message` | `pass` (MX6, 2026-12-12: `go/ext/otelrabbitmq/parity_test.go`) | `pass` (MX8, 2026-12-12: `kind_amqp_message` in `python/tests/parity_driver.py`) | `xfail:MX10` | `xfail:MX12` |
+| `kafka_message` | `pass` (MX5, 2026-12-12: `go/ext/otelkafka/parity_test.go`) | `pass` (MX7, 2026-12-12: `kind_kafka_message` in `python/tests/parity_driver.py`) | `pass` (MX9, 2026-12-12: `kindKafkaMessage` in `nodejs/test/parity/driver.cjs`) | `xfail:MX11` |
+| `amqp_message` | `pass` (MX6, 2026-12-12: `go/ext/otelrabbitmq/parity_test.go`) | `pass` (MX8, 2026-12-12: `kind_amqp_message` in `python/tests/parity_driver.py`) | `pass` (MX10, 2026-12-12: `kindAmqpMessage` in `nodejs/test/parity/driver.cjs`) | `xfail:MX12` |
 
 A placeholder never answers `adapter_pending` or an adapter error, which would fail the run.
 The release gates still fail a language's release while one of its statuses is an `xfail`. Each

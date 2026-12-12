@@ -1390,17 +1390,772 @@ async function kindMongoCommand(c) {
   return snap;
 }
 
-// ── kafka_message / amqp_message (design MQ-D21 of specs/messaging-instrumentation, task MX4, 2026-12-12) ──
-// Placeholders until MX9 adds @staffops/otel-helper-kafka and MX10 @staffops/otel-helper-rabbitmq, each replacing
-// its function with the scenario runner and readers of parity/README.md. Until then a setup error naming the task,
-// so every case is a behavior mismatch (strict xfail:MX9 / xfail:MX10), never adapter_pending, which fails a case
-// that is not skipped. The harness spawns them only with PARITY_KAFKA_BOOTSTRAP / PARITY_RABBITMQ_URI set.
-async function kindKafkaMessage() {
-  return { error: 'kafka_message: there is no @staffops/otel-helper-kafka package yet (task MX9 of specs/messaging-instrumentation)' };
+// ── kafka_message (design MQ-D21 of specs/messaging-instrumentation; MX4 fixture, MX9 runner, 2026-12-12) ──
+// Order and readers of parity/README.md ("Messaging cases"). The package's factory is created before kafkajs is
+// required, so setup() patches the cached entry; the broker objects are created first with an admin client
+// (admin calls are never instrumented). Sends go through a producer of the patched class (a raw send, for
+// duplicate_traceparent, runs in a context that suppresses tracing). The process step consumes with a group
+// consumer of parity-group (no commits, from the start of the topic) through `eachBatch`, which has no automatic
+// span, and hands only the message at the sent partition and offset to withProcessSpan() with the consumer
+// (Go hands it to Process the same way). Spans through a start-order span processor passed to setup(); records
+// from the helper's stdout JSON channel (no logs exporter), selected by messaging.system.name; metrics from the
+// installed SDK MeterProvider's first metric collector; no exemplars in Node.js ("none").
+const KF_TOPIC = 'parity.messages';
+const KF_SMALL = 'parity.small';
+const KF_GROUP = 'parity-group';
+const KF_CLIENT_ID = 'parity-client';
+const KF_SCOPE = 'StaffOps.OtelHelper.Kafka';
+const KF_STORED_TP = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
+const KF_STORED_SPAN = 'b7ad6b7169203331';
+const KF_DECOY_TP = '00-11111111111111111111111111111111-2222222222222222-01';
+const KF_EXTRA_TRACE = '0af7651916cd43dd8448eb211c8031a0';
+const KF_MALFORMED_TP = '00-parity-not-a-traceparent-01';
+const KF_SUPPRESS_KEY = Symbol.for('OpenTelemetry SDK Context Key SUPPRESS_TRACING');
+const KF_STDOUT_RESERVED = new Set(['time', 'level', 'msg', 'logger', 'trace_id', 'span_id']);
+
+/** The package's spans in start order (a SpanProcessor). */
+function kafkaSpanRecorder() {
+  const spans = [];
+  return {
+    spans,
+    onStart(span) {
+      if (span.instrumentationScope?.name === KF_SCOPE) spans.push(span);
+    },
+    onEnd() {},
+    forceFlush: async () => {},
+    shutdown: async () => {},
+  };
 }
 
-async function kindAmqpMessage() {
-  return { error: 'amqp_message: there is no @staffops/otel-helper-rabbitmq package yet (task MX10 of specs/messaging-instrumentation)' };
+/** The host and port of PARITY_KAFKA_BOOTSTRAP (one broker, host:port). */
+function kafkaAddress(addr) {
+  const at = addr.lastIndexOf(':');
+  const port = Number(addr.slice(at + 1));
+  if (at <= 0 || !Number.isInteger(port) || port < 1 || addr.includes(',')) throw new AdapterError('PARITY_KAFKA_BOOTSTRAP must be one host:port (parity/README.md, messaging "Gate")');
+  return { host: addr.slice(0, at), port };
+}
+
+/** The extra_links valid span contexts (extra:<i>), then one invalid one that must be dropped. */
+function kafkaExtraLinks(input) {
+  const n = Number.isInteger(input.extra_links) ? input.extra_links : 0;
+  if (n <= 0) return [];
+  const links = [];
+  for (let i = 0; i < n; i += 1) {
+    links.push({ traceId: KF_EXTRA_TRACE, spanId: `e${(i + 1).toString(16).padStart(15, '0')}`, traceFlags: 1, isRemote: true });
+  }
+  links.push({ traceId: '0'.repeat(32), spanId: INVALID_SPAN_ID, traceFlags: 0 });
+  return links;
+}
+
+/** The outbox map of stored_context (default valid). */
+function kafkaStoredMap(input) {
+  switch (input.stored_context) {
+    case 'missing_traceparent':
+      return { baggage: 'parity=stored' };
+    case 'malformed_traceparent':
+      return { traceparent: KF_MALFORMED_TP };
+    default:
+      return { traceparent: KF_STORED_TP, baggage: 'parity=stored' };
+  }
+}
+
+/** The message of a case: x-parity-app, the sentinels, the decoy traceparent, the key. */
+function kafkaMessage(input, value) {
+  const headers = { 'x-parity-app': '1' };
+  if (input.sentinels === true) headers['x-parity-secret'] = 'parity-secret-header';
+  if (input.preset_traceparent === true) headers.traceparent = KF_DECOY_TP;
+  const message = { value, headers };
+  if (typeof input.message_key === 'string') message.key = input.message_key;
+  return message;
+}
+
+/** Creates the topics (one partition each); an existing topic is kept. Admin calls are not instrumented. */
+async function kafkaSeed(kafkajs, addr) {
+  const admin = new kafkajs.Kafka({ brokers: [addr], clientId: 'parity-admin', logLevel: kafkajs.logLevel.NOTHING }).admin();
+  await admin.connect();
+  try {
+    const existing = new Set(await admin.listTopics());
+    const topics = [
+      { topic: KF_TOPIC, numPartitions: 1, replicationFactor: 1 },
+      { topic: KF_SMALL, numPartitions: 1, replicationFactor: 1, configEntries: [{ name: 'max.message.bytes', value: '1024' }] },
+    ].filter((t) => !existing.has(t.topic));
+    if (topics.length > 0) {
+      try {
+        await admin.createTopics({ waitForLeaders: true, topics });
+      } catch (err) {
+        // Another runner created it in between: an "already exists" answer is not an error.
+        if (!/TOPIC_ALREADY_EXISTS|already exists/i.test(`${err?.type ?? ''} ${err?.message ?? ''}`)) throw err;
+      }
+    }
+  } finally {
+    await admin.disconnect();
+  }
+}
+
+/** Consumes `sent` (topic, partition, offset) with a group consumer of parity-group; returns the message and the consumer. */
+async function kafkaReceive(run, sent, handle) {
+  const consumer = new run.Kafka({ brokers: [run.addr], clientId: KF_CLIENT_ID, logLevel: run.quiet }).consumer({ groupId: KF_GROUP, maxWaitTimeInMs: 250 });
+  await consumer.connect();
+  let settle;
+  const finished = new Promise((resolve) => {
+    settle = resolve;
+  });
+  const timer = setTimeout(() => settle(new AdapterError('consume: the sent message did not arrive within 60 s')), 60_000);
+  try {
+    await consumer.subscribe({ topics: [sent.topic], fromBeginning: true });
+    const { ROOT_CONTEXT, context } = api();
+    await context.with(ROOT_CONTEXT, () => consumer.run({
+      autoCommit: false,
+      eachBatch: async ({ batch }) => {
+        if (batch.partition !== sent.partition) return;
+        for (const message of batch.messages) {
+          if (message.offset !== sent.offset) continue;
+          try {
+            await handle(message, consumer);
+            settle(undefined);
+          } catch (err) {
+            settle(err instanceof AdapterError ? err : new AdapterError(`process: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`));
+          }
+          return;
+        }
+      },
+    }));
+    const outcome = await finished;
+    if (outcome instanceof Error) throw outcome;
+  } finally {
+    clearTimeout(timer);
+    await consumer.disconnect().catch(() => undefined);
+  }
+}
+
+/** The header names as received (sorted; a repeated header, an array in kafkajs, once per occurrence). */
+function kafkaHeaderNames(headers) {
+  const names = [];
+  for (const [k, v] of Object.entries(headers ?? {})) {
+    for (let i = 0; i < (Array.isArray(v) ? v.length : 1); i += 1) names.push(k);
+  }
+  return names.sort();
+}
+
+function kafkaSnapshot(run, spans, lines, metricData, consoleText) {
+  const index = new Map(spans.map((s, i) => [s.spanContext().spanId, i]));
+  const extras = new Map(Array.from({ length: 16 }, (_, i) => [`e${(i + 1).toString(16).padStart(15, '0')}`, `extra:${i}`]));
+  const ref = (spanId, named) => {
+    if (!spanId || spanId === INVALID_SPAN_ID) return named;
+    if (run.parent !== undefined && spanId === run.parent.spanContext().spanId) return 'app';
+    if (run.consumerSpan !== undefined && spanId === run.consumerSpan.spanContext().spanId) return 'consumer';
+    if (spanId === KF_STORED_SPAN) return 'stored';
+    if (index.has(spanId)) return `span:${index.get(spanId)}`;
+    return extras.get(spanId) ?? 'other';
+  };
+  const serverField = (attrs) => {
+    if (attrs['server.address'] === undefined) return 'absent';
+    return attrs['server.address'] === run.address.host && attrs['server.port'] === run.address.port ? 'configured' : 'other';
+  };
+  const snap = { span_names: spans.map((s) => s.name), spans: {} };
+  const dumpSpans = [];
+  spans.forEach((s, i) => {
+    const attrs = { ...s.attributes };
+    snap.spans[String(i)] = {
+      name: s.name,
+      kind: MG_SPAN_KINDS[s.kind] ?? String(s.kind),
+      scope: s.instrumentationScope.name,
+      schema_url: s.instrumentationScope.schemaUrl ?? '',
+      status: STATUS_NAMES[s.status.code] ?? String(s.status.code),
+      status_description: s.status.message ?? '',
+      server_address: serverField(attrs),
+      attributes: attrs,
+      event_names: s.events.map((e) => e.name),
+      links: s.links.map((l) => ref(l.context.spanId, 'other')),
+      parent: ref(s.parentSpanContext?.spanId, 'root'),
+    };
+    dumpSpans.push({ name: s.name, attributes: attrs, status_description: s.status.message ?? '', events: s.events.map((e) => ({ name: e.name, attributes: e.attributes })) });
+  });
+  const records = {};
+  const dumpRecords = [];
+  for (const line of lines) {
+    if (line['messaging.system.name'] !== 'kafka') continue;
+    const attributes = {};
+    for (const [k, v] of Object.entries(line)) if (!KF_STDOUT_RESERVED.has(k)) attributes[k] = v;
+    records[String(Object.keys(records).length)] = { severity: String(line.level ?? '').toUpperCase(), body: line.msg, attributes, context: ref(line.span_id, 'none') };
+    dumpRecords.push({ body: line.msg, attributes });
+  }
+  snap.records = records;
+  snap.record_count = Object.keys(records).length;
+  const metrics = {};
+  const dumpMetrics = [];
+  for (const sm of metricData?.scopeMetrics ?? []) {
+    if (sm.scope.name !== KF_SCOPE) continue;
+    for (const m of sm.metrics) {
+      const series = m.dataPoints.map((p) => {
+        const attrs = { ...p.attributes };
+        dumpMetrics.push(attrs);
+        const key = Object.entries(attrs).map(([k, v]) => `${k}=${v}`).sort().join('\x00');
+        const count = typeof p.value === 'number' ? p.value : p.value.count;
+        return [key, { attributes: attrs, count, server_address: serverField(attrs), exemplar: p.exemplars?.[0]?.spanId ? ref(p.exemplars[0].spanId, 'none') : 'none' }];
+      }).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      if (series.length === 0) continue;
+      metrics[m.descriptor.name] = {
+        scope: sm.scope.name,
+        schema_url: sm.scope.schemaUrl ?? '',
+        unit: m.descriptor.unit,
+        count: series.reduce((sum, [, v]) => sum + v.count, 0),
+        series: Object.fromEntries(series.map(([, v], i) => [String(i), v])),
+      };
+    }
+  }
+  snap.metrics = metrics;
+  if (run.headers !== undefined) snap.message_headers = run.headers;
+  if (run.baggage !== undefined) snap.handler_baggage = run.baggage;
+  snap.dump = JSON.stringify({ spans: dumpSpans, records: dumpRecords, metrics: dumpMetrics, diagnostics: captured.join('\n'), console: consoleText });
+  return snap;
+}
+
+/** Step 3: the calls of the case's scenario; the sends' own errors are the telemetry under test. */
+async function kafkaScenario(run, kafka, kafkajs, producer) {
+  const { input } = run;
+  const { context, propagation, ROOT_CONTEXT, trace } = api();
+  let appCtx = propagation.setBaggage(ROOT_CONTEXT, propagation.createBaggage({ parity: { value: '1' } }));
+  if ((input.parent ?? 'app') !== 'none') {
+    run.parent = trace.getTracer('parity.app').startSpan('parity-parent', {}, appCtx);
+    appCtx = trace.setSpan(appCtx, run.parent);
+  }
+  const links = kafkaExtraLinks(input);
+  const inScopes = (fn) => {
+    const send = links.length > 0 ? () => kafka.withSendLinks(links, fn) : fn;
+    const outboxed = input.scenario === 'outbox_relay' ? () => kafka.withOutbox(kafkaStoredMap(input), send) : send;
+    return context.with(appCtx, outboxed);
+  };
+  const payload = () => (input.sentinels === true ? 'parity-secret-payload' : 'parity-message');
+  const request = (topic, value) => ({ topic, acks: -1, compression: kafkajs.CompressionTypes.None, messages: [kafkaMessage(input, value)] });
+  const endParent = () => run.parent?.end();
+  switch (input.scenario) {
+    case 'send_then_process':
+    case 'handler_failure':
+    case 'outbox_relay': {
+      let result;
+      try {
+        if (input.duplicate_traceparent === true) {
+          const carrier = {};
+          propagation.inject(appCtx, carrier);
+          const message = kafkaMessage(input, payload());
+          message.headers.traceparent = [KF_DECOY_TP, carrier.traceparent];
+          result = await context.with(ROOT_CONTEXT.setValue(KF_SUPPRESS_KEY, true), () => producer.send({ topic: KF_TOPIC, acks: -1, messages: [message] }));
+        } else {
+          result = await inScopes(() => producer.send(request(KF_TOPIC, payload())));
+        }
+      } catch (err) {
+        endParent();
+        throw new AdapterError(`send: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`);
+      }
+      endParent();
+      const [meta] = result ?? [];
+      if (meta === undefined) throw new AdapterError('send: no record metadata');
+      await kafkaProcess(run, kafka, { topic: KF_TOPIC, partition: meta.partition, offset: String(meta.baseOffset) }, links);
+      return;
+    }
+    case 'send_fire_and_forget': {
+      const oversize = input.oversize === true;
+      const pending = inScopes(() => producer.send(request(oversize ? KF_SMALL : KF_TOPIC, oversize ? require('node:crypto').randomBytes(2048) : payload())));
+      endParent();
+      // Not awaited by the "application": wait here until the span ended (the promise settled).
+      await pending.catch(() => undefined);
+      return;
+    }
+    case 'broker_failure':
+      await inScopes(() => producer.send(request(KF_SMALL, require('node:crypto').randomBytes(2048)))).catch(() => undefined);
+      endParent();
+      return;
+    default:
+      endParent();
+      throw new AdapterError(`unsupported scenario ${JSON.stringify(input.scenario)}`);
+  }
+}
+
+/** The process step: the sent message, received by a group consumer, handed to withProcessSpan. */
+async function kafkaProcess(run, kafka, sent, links) {
+  const { input } = run;
+  const { context, propagation, ROOT_CONTEXT, trace } = api();
+  await kafkaReceive(run, sent, async (message, consumer) => {
+    run.headers = kafkaHeaderNames(message.headers);
+    let procCtx = ROOT_CONTEXT;
+    if (input.process_parent === 'consumer') {
+      run.consumerSpan = trace.getTracer('parity.app').startSpan('parity-consumer', {}, ROOT_CONTEXT);
+      procCtx = trace.setSpan(ROOT_CONTEXT, run.consumerSpan);
+    }
+    const options = { consumer, ...(input.link_only === true ? { linkOnly: true } : {}), ...(links.length > 0 ? { links } : {}) };
+    try {
+      await context.with(procCtx, () => kafka.withProcessSpan({ topic: sent.topic, partition: sent.partition, message }, async () => {
+        const value = propagation.getActiveBaggage()?.getEntry('parity')?.value;
+        if (value !== undefined) run.baggage = value;
+        if (input.scenario !== 'handler_failure') return;
+        if (input.handler_error === 'cancelled') throw Object.assign(new Error('parity cancelled'), { name: 'AbortError' });
+        throw Object.assign(new Error('parity handler failure'), { [Symbol.for('otel.error_type')]: input.error_type });
+      }, options));
+    } catch (err) {
+      if (input.scenario !== 'handler_failure') throw err;
+    } finally {
+      run.consumerSpan?.end();
+    }
+  });
+}
+
+async function kindKafkaMessage(c) {
+  const snap = {};
+  const input = c.input ?? {};
+  const addr = process.env.PARITY_KAFKA_BOOTSTRAP;
+  const address = kafkaAddress(addr);
+  let kafka;
+  let kafkajs;
+  let instrumentation;
+  try {
+    kafka = require('@staffops/otel-helper-kafka');
+    // The factory before kafkajs is required: setup() then patches the cached entry.
+    instrumentation = kafka.kafkaInstrumentation({
+      recordMessageKey: input.key_option === true,
+      ...(typeof input.template === 'string' ? { destinationTemplate: () => input.template } : {}),
+    });
+    kafkajs = require('kafkajs');
+  } catch (err) {
+    return { error: `kafka_message: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}` };
+  }
+  // (1) the broker objects, with the uninstrumented admin client.
+  try {
+    await kafkaSeed(kafkajs, addr);
+  } catch (err) {
+    throw new AdapterError(`kafka seed: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`);
+  }
+  // (2) the helper with the case's environment, then the package; stdout and stderr captured for records and `console`.
+  const recorder = kafkaSpanRecorder();
+  const out = [];
+  const errText = [];
+  const write = process.stdout.write.bind(process.stdout);
+  const writeErr = process.stderr.write.bind(process.stderr);
+  process.stdout.write = (chunk, ...rest) => {
+    out.push(String(chunk));
+    return write(chunk, ...rest);
+  };
+  process.stderr.write = (chunk, ...rest) => {
+    errText.push(String(chunk));
+    return writeErr(chunk, ...rest);
+  };
+  let producer;
+  try {
+    const resolved = setupCase(c, snap, { spanProcessors: [recorder], instrumentations: [instrumentation] });
+    if (resolved === undefined) return snap;
+    const collector = testingApi.getProviders?.()?.meterProvider?._sharedState?.metricCollectors?.[0];
+    if (collector === undefined) throw new AdapterError('meter reader: the installed MeterProvider has no metric collector (SDK internals changed?)');
+    const { Kafka } = kafkajs; // the patched class: its constructor records the brokers
+    producer = new Kafka({ brokers: [addr], clientId: KF_CLIENT_ID, logLevel: kafkajs.logLevel.NOTHING }).producer({ allowAutoTopicCreation: false });
+    await producer.connect();
+    const run = { input, addr, address, Kafka, quiet: kafkajs.logLevel.NOTHING };
+    // (3) the scenario.
+    await kafkaScenario(run, kafka, kafkajs, producer);
+    // (4) the snapshot.
+    const { resourceMetrics } = await collector.collect();
+    const lines = out.join('').split('\n').filter((l) => l.startsWith('{"time":')).map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return {};
+      }
+    });
+    Object.assign(snap, kafkaSnapshot(run, recorder.spans, lines, resourceMetrics, `${out.join('')}${errText.join('')}`));
+  } catch (err) {
+    if (err instanceof AdapterError) throw err;
+    throw new AdapterError(`kafka_message: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`);
+  } finally {
+    process.stdout.write = write;
+    process.stderr.write = writeErr;
+    await producer?.disconnect().catch(() => undefined);
+    await shutdown();
+  }
+  return snap;
+}
+
+// ── amqp_message (design MQ-D21 of specs/messaging-instrumentation; MX4 fixture, MX10 runner, 2026-12-12) ──
+// Order and readers of parity/README.md ("Messaging cases"). setup() runs first and amqplib is required after it,
+// so its files are patched on load (`lib/connect.js` holds the configured address); step 1, the broker objects,
+// then runs on its own connection in a context that suppresses tracing (`suppressTracing()`: the package records
+// nothing there), so none of its calls reaches the snapshot. The process step reads the message with the raw
+// `get` of a channel and hands it to withProcessSpan(). Spans through a start-order span processor passed to
+// setup(); records from the helper's stdout JSON channel (no logs exporter), selected by messaging.system.name;
+// metrics from the installed SDK MeterProvider's first metric collector; no exemplars in Node.js ("none").
+const AM_EXCHANGE = 'parity.exchange';
+const AM_QUEUE = 'parity.queue';
+const AM_KEY = 'parity.key';
+const AM_REJECT = 'parity.reject';
+const AM_DLQ = 'parity.dlq';
+const AM_MISSING = 'parity.missing';
+const AM_TEMPORARY = 'parity.temporary';
+const AM_SCOPE = 'StaffOps.OtelHelper.RabbitMQ';
+const AM_GAUGE = 'otelhelper.rabbitmq.queue.messages';
+const AM_STORED_TP = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
+const AM_STORED_SPAN = 'b7ad6b7169203331';
+const AM_DECOY_TP = '00-11111111111111111111111111111111-2222222222222222-01';
+const AM_EXTRA_TRACE = '0af7651916cd43dd8448eb211c8031a0';
+const AM_MALFORMED_TP = '00-parity-not-a-traceparent-01';
+const AM_SUPPRESS_KEY = Symbol.for('OpenTelemetry SDK Context Key SUPPRESS_TRACING');
+const AM_STDOUT_RESERVED = new Set(['time', 'level', 'msg', 'logger', 'trace_id', 'span_id']);
+const AM_TIMEOUT_MS = 10_000;
+
+/** The package's spans in start order (a SpanProcessor). */
+function amqpSpanRecorder() {
+  const spans = [];
+  return {
+    spans,
+    onStart(span) {
+      if (span.instrumentationScope?.name === AM_SCOPE) spans.push(span);
+    },
+    onEnd() {},
+    forceFlush: async () => {},
+    shutdown: async () => {},
+  };
+}
+
+/** The host and port of PARITY_RABBITMQ_URI ("configured"; amqplib's defaults: 5672, 5671 for amqps). */
+function amqpAddress(uri) {
+  let url;
+  try {
+    url = new URL(uri);
+  } catch {
+    throw new AdapterError('PARITY_RABBITMQ_URI must be an amqp:// URL (parity/README.md, messaging "Gate")');
+  }
+  return { host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port) || (url.protocol === 'amqps:' ? 5671 : 5672) };
+}
+
+/** The extra_links valid span contexts (extra:<i>), then one invalid one that must be dropped. */
+function amqpExtraLinks(input) {
+  const n = Number.isInteger(input.extra_links) ? input.extra_links : 0;
+  if (n === 0) return [];
+  const links = Array.from({ length: n }, (_, i) => ({ traceId: AM_EXTRA_TRACE, spanId: `e${(i + 1).toString(16).padStart(15, '0')}`, traceFlags: 1, isRemote: true }));
+  return [...links, { traceId: '00000000000000000000000000000000', spanId: INVALID_SPAN_ID, traceFlags: 0 }];
+}
+
+/** The stored map of `stored_context`. */
+function amqpStoredMap(input) {
+  const kind = input.stored_context ?? 'valid';
+  if (kind === 'missing_traceparent') return { baggage: 'parity=stored' };
+  return { traceparent: kind === 'malformed_traceparent' ? AM_MALFORMED_TP : AM_STORED_TP, baggage: 'parity=stored' };
+}
+
+/** The message's headers, body and properties (sentinels, preset traceparent). */
+function amqpMessage(input) {
+  const headers = { 'x-parity-app': '1' };
+  let body = Buffer.from('parity');
+  if (input.sentinels) {
+    headers['x-parity-secret'] = 'parity-secret-header';
+    body = Buffer.from('parity-secret-payload');
+  }
+  if (input.preset_traceparent) headers.traceparent = AM_DECOY_TP;
+  return { body, options: { headers, messageId: 'parity-message-id', correlationId: 'parity-correlation-id' } };
+}
+
+/**
+ * Step 1: the exchange and the three queues (durable, not exclusive, not auto-delete; a passive check first,
+ * declared only when missing), the binding, the purges, and the queue_depth seed, under suppressTracing().
+ */
+async function amqpBroker(amqplib, uri, scenario) {
+  const conn = await amqplib.connect(uri);
+  conn.on('error', () => undefined);
+  try {
+    let ch = await conn.createChannel();
+    ch.on('error', () => undefined);
+    const ensure = async (passive, declare) => {
+      try {
+        await passive(ch);
+      } catch {
+        // The 404 closed the channel.
+        ch = await conn.createChannel();
+        ch.on('error', () => undefined);
+        await declare(ch);
+      }
+    };
+    await ensure((c) => c.checkExchange(AM_EXCHANGE), (c) => c.assertExchange(AM_EXCHANGE, 'direct', { durable: true }));
+    for (const [name, args] of [[AM_QUEUE, undefined], [AM_REJECT, { 'x-max-length': 0, 'x-overflow': 'reject-publish' }], [AM_DLQ, undefined]]) {
+      await ensure((c) => c.checkQueue(name), (c) => c.assertQueue(name, { durable: true, exclusive: false, autoDelete: false, arguments: args }));
+    }
+    await ch.bindQueue(AM_QUEUE, AM_EXCHANGE, AM_KEY);
+    for (const name of [AM_QUEUE, AM_REJECT, AM_DLQ]) await ch.purgeQueue(name);
+    if (scenario === 'queue_depth') {
+      const confirm = await conn.createConfirmChannel();
+      for (let i = 0; i < 3; i += 1) confirm.sendToQueue(AM_DLQ, Buffer.from('parity'));
+      await confirm.waitForConfirms();
+    }
+  } finally {
+    await conn.close().catch(() => undefined);
+  }
+}
+
+/** Runs `fn` (the send) in the send's scopes, in Go's order: baggage parity=1, parity-parent, send links, template, outbox. */
+function amqpSendScopes(run, rabbitmq, fn) {
+  const { context, propagation, trace, ROOT_CONTEXT } = api();
+  let ctx = propagation.setBaggage(ROOT_CONTEXT, propagation.createBaggage({ parity: { value: '1' } }));
+  if ((run.input.parent ?? 'app') !== 'none') {
+    run.parent = trace.getTracer('parity.app').startSpan('parity-parent', {}, ROOT_CONTEXT);
+    ctx = trace.setSpan(ctx, run.parent);
+  }
+  let call = fn;
+  if (run.input.scenario === 'outbox_relay') {
+    const inner = call;
+    call = () => rabbitmq.withOutbox(amqpStoredMap(run.input), inner);
+  }
+  if (typeof run.input.template === 'string') {
+    const inner = call;
+    call = () => rabbitmq.withSendTemplate(run.input.template, inner);
+  }
+  if (run.extra.length > 0) {
+    const inner = call;
+    call = () => rabbitmq.withSendLinks(run.extra, inner);
+  }
+  try {
+    return context.with(ctx, call);
+  } finally {
+    run.parent?.end();
+  }
+}
+
+/** Polls `get` (the raw consumer: no span; the package records the queue and channel) until a message arrives. */
+async function amqpGet(ch, queue) {
+  const deadline = Date.now() + AM_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const msg = await ch.get(queue, { noAck: false });
+    if (msg) return msg;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return undefined;
+}
+
+class AmqpParityError extends Error {}
+
+/** Step 3: the calls of the case's scenario. Returns an adapter problem, or ''. */
+async function amqpScenario(run, rabbitmq, conn) {
+  const { input } = run;
+  const ch = await conn.createChannel();
+  ch.on('error', () => undefined);
+  let queue = AM_QUEUE;
+  if (input.queue === 'anonymous' || input.queue === 'temporary') {
+    const ok = await ch.assertQueue(input.queue === 'anonymous' ? '' : AM_TEMPORARY, { exclusive: true, autoDelete: true });
+    queue = ok.queue;
+    await ch.bindQueue(queue, AM_EXCHANGE, AM_KEY);
+  }
+  const [exchange, key] = input.exchange === 'default' ? ['', AM_QUEUE] : [AM_EXCHANGE, AM_KEY];
+  const { body, options } = amqpMessage(input);
+  if (input.scenario === 'broker_failure') {
+    const confirm = await conn.createConfirmChannel();
+    confirm.on('error', () => undefined);
+    const err = await amqpSendScopes(run, rabbitmq, () => new Promise((resolve) => {
+      confirm.sendToQueue(AM_REJECT, body, options, (e) => resolve(e));
+    }));
+    return err ? '' : 'broker_failure: the publish was not nacked';
+  }
+  amqpSendScopes(run, rabbitmq, () => ch.publish(exchange, key, body, options));
+  const msg = await amqpGet(ch, queue);
+  if (msg === undefined) return `no delivery within ${AM_TIMEOUT_MS / 1000} s`;
+  run.headers = Object.keys(msg.properties.headers ?? {}).sort();
+  const { context, propagation, trace, ROOT_CONTEXT } = api();
+  const settlement = input.settlement ?? (input.scenario === 'nack' ? 'nack' : undefined);
+  const handler = () => {
+    const entry = propagation.getBaggage(context.active())?.getEntry('parity');
+    if (entry !== undefined) run.baggage = entry.value;
+    if (settlement !== undefined) {
+      if (settlement === 'reject') ch.reject(msg, input.requeue === true);
+      else ch.nack(msg, false, input.requeue === true);
+      run.settled = true;
+    }
+    if (input.scenario === 'handler_failure') {
+      if ((input.handler_error ?? 'exception') === 'cancelled') {
+        const abort = new Error('parity cancelled');
+        abort.name = 'AbortError';
+        throw abort;
+      }
+      throw Object.assign(new AmqpParityError('parity handler failure'), { [Symbol.for('otel.error_type')]: input.error_type ?? '' });
+    }
+  };
+  const options2 = { links: run.extra };
+  if (input.link_only) options2.linkOnly = true;
+  if (typeof input.template === 'string') options2.template = input.template;
+  let failed;
+  let consumerCtx = ROOT_CONTEXT;
+  if (input.process_parent === 'consumer') {
+    run.consumerSpan = trace.getTracer('parity.app').startSpan('parity-consumer', {}, ROOT_CONTEXT);
+    consumerCtx = trace.setSpan(ROOT_CONTEXT, run.consumerSpan);
+  }
+  try {
+    await context.with(consumerCtx, () => rabbitmq.withProcessSpan(msg, handler, options2));
+  } catch (err) {
+    failed = err;
+  } finally {
+    run.consumerSpan?.end();
+  }
+  // Settled by the runner after the wrapper returned, outside every span.
+  if (!run.settled) {
+    if (failed !== undefined) ch.nack(msg, false, false);
+    else ch.ack(msg);
+  }
+  if (failed !== undefined && !(failed instanceof AmqpParityError) && failed?.name !== 'AbortError') return `handler: ${failed?.name ?? 'Error'}: ${failed?.message ?? String(failed)}`;
+  await ch.close().catch(() => undefined);
+  return '';
+}
+
+function amqpSnapshot(run, spans, lines, metricData, consoleText) {
+  const index = new Map(spans.map((s, i) => [s.spanContext().spanId, i]));
+  const extras = new Map(Array.from({ length: 16 }, (_, i) => [`e${(i + 1).toString(16).padStart(15, '0')}`, `extra:${i}`]));
+  const ref = (spanId, named) => {
+    if (!spanId || spanId === INVALID_SPAN_ID) return named;
+    if (run.parent !== undefined && spanId === run.parent.spanContext().spanId) return 'app';
+    if (run.consumerSpan !== undefined && spanId === run.consumerSpan.spanContext().spanId) return 'consumer';
+    if (spanId === AM_STORED_SPAN) return 'stored';
+    if (index.has(spanId)) return `span:${index.get(spanId)}`;
+    return extras.get(spanId) ?? 'other';
+  };
+  const serverField = (attrs) => {
+    if (attrs['server.address'] === undefined) return 'absent';
+    return attrs['server.address'] === run.address.host && attrs['server.port'] === run.address.port ? 'configured' : 'other';
+  };
+  const snap = { span_names: spans.map((s) => s.name), spans: {} };
+  const dumpSpans = [];
+  spans.forEach((s, i) => {
+    const attrs = { ...s.attributes };
+    snap.spans[String(i)] = {
+      name: s.name,
+      kind: MG_SPAN_KINDS[s.kind] ?? String(s.kind),
+      scope: s.instrumentationScope.name,
+      schema_url: s.instrumentationScope.schemaUrl ?? '',
+      status: STATUS_NAMES[s.status.code] ?? String(s.status.code),
+      status_description: s.status.message ?? '',
+      server_address: serverField(attrs),
+      attributes: attrs,
+      event_names: s.events.map((e) => e.name),
+      links: s.links.map((l) => ref(l.context.spanId, 'other')),
+      parent: ref(s.parentSpanContext?.spanId, 'root'),
+    };
+    dumpSpans.push({ name: s.name, attributes: attrs, status_description: s.status.message ?? '', events: s.events.map((e) => ({ name: e.name, attributes: e.attributes })) });
+  });
+  const records = {};
+  const dumpRecords = [];
+  for (const line of lines) {
+    if (line['messaging.system.name'] !== 'rabbitmq') continue;
+    const attributes = {};
+    for (const [k, v] of Object.entries(line)) if (!AM_STDOUT_RESERVED.has(k)) attributes[k] = v;
+    records[String(Object.keys(records).length)] = { severity: String(line.level ?? '').toUpperCase(), body: line.msg, attributes, context: ref(line.span_id, 'none') };
+    dumpRecords.push({ body: line.msg, attributes });
+  }
+  snap.records = records;
+  snap.record_count = Object.keys(records).length;
+  const metrics = {};
+  const dumpMetrics = [];
+  for (const sm of metricData?.scopeMetrics ?? []) {
+    if (sm.scope.name !== AM_SCOPE) continue;
+    for (const m of sm.metrics) {
+      const gauge = m.descriptor.name === AM_GAUGE;
+      const series = m.dataPoints.map((p) => {
+        const attrs = { ...p.attributes };
+        dumpMetrics.push(attrs);
+        const key = Object.entries(attrs).map(([k, v]) => `${k}=${v}`).sort().join('\x00');
+        const count = gauge ? 1 : typeof p.value === 'number' ? p.value : p.value.count;
+        const entry = { attributes: attrs, count, server_address: serverField(attrs), exemplar: p.exemplars?.[0]?.spanId ? ref(p.exemplars[0].spanId, 'none') : 'none' };
+        if (gauge) entry.value = p.value;
+        return [key, entry];
+      }).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      if (series.length === 0) continue;
+      metrics[m.descriptor.name] = {
+        scope: sm.scope.name,
+        schema_url: sm.scope.schemaUrl ?? '',
+        unit: m.descriptor.unit,
+        count: series.reduce((sum, [, v]) => sum + v.count, 0),
+        series: Object.fromEntries(series.map(([, v], i) => [String(i), v])),
+      };
+    }
+  }
+  snap.metrics = metrics;
+  if (run.headers !== undefined) snap.message_headers = run.headers;
+  if (run.baggage !== undefined) snap.handler_baggage = run.baggage;
+  snap.dump = JSON.stringify({ spans: dumpSpans, records: dumpRecords, metrics: dumpMetrics, diagnostics: captured.join('\n'), console: consoleText });
+  return snap;
+}
+
+async function kindAmqpMessage(c) {
+  const snap = {};
+  const input = c.input ?? {};
+  const uri = process.env.PARITY_RABBITMQ_URI;
+  const address = amqpAddress(uri);
+  let rabbitmq;
+  let instrumentation;
+  try {
+    rabbitmq = require('@staffops/otel-helper-rabbitmq');
+    instrumentation = rabbitmq.rabbitmqInstrumentation();
+  } catch (err) {
+    return { error: `amqp_message: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}` };
+  }
+  // (2) the helper with the case's environment and the package; stdout and stderr captured for records and `console`.
+  const recorder = amqpSpanRecorder();
+  const out = [];
+  const errText = [];
+  const write = process.stdout.write.bind(process.stdout);
+  const writeErr = process.stderr.write.bind(process.stderr);
+  process.stdout.write = (chunk, ...rest) => {
+    out.push(String(chunk));
+    return write(chunk, ...rest);
+  };
+  process.stderr.write = (chunk, ...rest) => {
+    errText.push(String(chunk));
+    return writeErr(chunk, ...rest);
+  };
+  let conn;
+  let gauge;
+  try {
+    const resolved = setupCase(c, snap, { spanProcessors: [recorder], instrumentations: [instrumentation] });
+    if (resolved === undefined) return snap;
+    const collector = testingApi.getProviders?.()?.meterProvider?._sharedState?.metricCollectors?.[0];
+    if (collector === undefined) throw new AdapterError('meter reader: the installed MeterProvider has no metric collector (SDK internals changed?)');
+    // amqplib after setup(): its files are patched on load.
+    const amqplib = require('amqplib');
+    const { context, ROOT_CONTEXT } = api();
+    // (1) the broker objects, on a connection whose calls the package does not record (suppressTracing()).
+    try {
+      await context.with(ROOT_CONTEXT.setValue(AM_SUPPRESS_KEY, true), () => amqpBroker(amqplib, uri, input.scenario));
+    } catch (err) {
+      throw new AdapterError(`rabbitmq broker objects: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`);
+    }
+    conn = await amqplib.connect(uri);
+    conn.on('error', () => undefined);
+    const run = { input, address, extra: amqpExtraLinks(input) };
+    // (3) the scenario.
+    let problem = '';
+    if (input.scenario === 'queue_depth') {
+      gauge = rabbitmq.registerQueueDepth(conn, input.missing_queue ? [AM_DLQ, AM_MISSING] : [AM_DLQ]);
+    } else {
+      try {
+        problem = await amqpScenario(run, rabbitmq, conn);
+      } catch (err) {
+        problem = `scenario ${input.scenario}: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`;
+      }
+    }
+    if (problem) throw new AdapterError(problem);
+    const deadline = Date.now() + AM_TIMEOUT_MS;
+    while (recorder.spans.some((s) => !s.ended) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+    // (4) the snapshot.
+    const { resourceMetrics } = await collector.collect();
+    const lines = out.join('').split('\n').filter((l) => l.startsWith('{"time":')).map((l) => {
+      try {
+        return JSON.parse(l);
+      } catch {
+        return {};
+      }
+    });
+    Object.assign(snap, amqpSnapshot(run, recorder.spans, lines, resourceMetrics, `${out.join('')}${errText.join('')}`));
+  } catch (err) {
+    if (err instanceof AdapterError) throw err;
+    throw new AdapterError(`amqp_message: ${err?.name ?? 'Error'}: ${err?.message ?? String(err)}`);
+  } finally {
+    process.stdout.write = write;
+    process.stderr.write = writeErr;
+    gauge?.unregister();
+    await conn?.close().catch(() => undefined);
+    await shutdown();
+  }
+  return snap;
 }
 
 const KINDS = {

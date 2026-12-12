@@ -262,6 +262,51 @@ record attribute changes in CHANGELOG.
 
 ## MQ-D3 — Package names, layout and entry points
 
+> **Corrected 2026-12-12 (MX9, review M4, L9).** The kafkajs range 2.0 to 2.2 is proved this way: the
+> package's unit, broker and parity tests run on 2.2.4; `nodejs/ci/api-range-install.sh` installs the packed
+> package next to kafkajs 2.2, then 2.0.0 and 2.1.0, and checks that the `Kafka` class and
+> `Kafka.prototype.producer` / `consumer` are wrapped on each (the send / run paths are not run there; their
+> source is identical in the three tarballs). `withProcessSpan()` throws a `TypeError` for a payload that is not
+> an object (R8), as for `fn` and the options.
+
+> **Corrected 2026-12-12 (MX10, review H2).** The Node.js RabbitMQ floor is **2.2.1**, not 2.0: the range is 2.2.1
+> to 2.4 (`FLOOR` / `CEILING` in `src/internal/version.ts`, a patch-level check). The package gives every
+> confirm-channel publish its own callback, and in amqplib 2.0.0 to 2.2.0 a channel close kept only the slots without a
+> callback (`unconfirmed.filter((cb) => cb === false)`, 2.0.1 / 2.2.0 `lib/channel.js`), so the application's
+> `waitForConfirms()` resolved as a success after a close; 2.2.1 remembers lost confirms (`closedWithUnconfirmed`,
+> CHANGELOG v2.2.1). Tested: unit, broker and parity tests on 2.4.4; `ci/api-range-install.sh` checks every patch point
+> is wrapped on 2.2.1 (the fakes' `Channel.prototype.acceptReply` exists only from 2.4). The "2.0 to 2.4" of the note
+> below is superseded.
+
+> **Corrected 2026-12-12 (MX10).** Node.js RabbitMQ, final names (`@staffops/otel-helper-rabbitmq`). amqplib 2.x
+> is right: its current line is 2.x (2.4.4, 2026-12-11; 1.x and 0.10.x are older lines, read at the npm registry
+> 2026-12-12). Supported range **2.0 to 2.4** (`SUPPORTED` in `src/internal/version.ts`): the patch points have the
+> same shape in 2.0.1 and 2.4.4 (read from the tarballs); outside it one diagnostics line and nothing patched. amqplib
+> is the application's dependency (the workspace root pins `amqplib ~2.4.4` for the tests). Entry points:
+> `rabbitmqInstrumentation({ linkOnly? })` for `setup({ instrumentations })`; `withProcessSpan(message, fn, { queue,
+> linkOnly, links, template, anonymous, temporary })`; `storeContext()`, `withOutbox(stored, fn)`,
+> `withSendLinks(links, fn)`, `withSendTemplate(template, fn)` (Python `send_template`, Go
+> `WithDestinationTemplate`); `registerQueueDepth(connection, queues, { timeoutMs, meterProvider })` →
+> `{ unregister() }`. Patch points: `lib/connect.js` `connect` (the address), `lib/connection.js`
+> `Connection.prototype.open` (the vhost, gauge only) / `toClosed`, `lib/channel.js` `Channel.prototype.accept` /
+> `toClosed` (the close reason of a lost confirm), and in `lib/channel_model.js` and `lib/callback_model.js` (both
+> APIs) `Channel.prototype` `publish` (`sendToQueue` calls it), `consume`, `get`, `nack`, `nackAll`, `reject`,
+> `assertQueue`, and `ConfirmChannel.prototype.publish`; the API entries `connect` of the main module and of
+> `callback_api.js` record the address for an amqplib loaded before `setup()` (it holds `lib/connect.js` unpatched).
+> A publish made under `suppressTracing()` gets no span, no header and no point (`@opentelemetry/core`'s key, read
+> without depending on it); the parity runner uses it for its step 1.
+
+> **Corrected 2026-12-12 (MX9).** Node.js Kafka, final names (`@staffops/otel-helper-kafka`):
+> `kafkaInstrumentation({ recordMessageKey?, linkOnly?, destinationTemplate? })` (`destinationTemplate` is a
+> function of the topic, as Go and Python; one shared instrumentation per process, the last call's options apply;
+> invalid values throw, R8), `withProcessSpan(payload, fn, { consumer?, linkOnly?, links? })` (`payload` is the
+> kafkajs `{ topic, partition, message }`; `fn` gets the span; without `consumer` the span has no group, client
+> id or `server.*`, as Python without a consumer), `storeContext()`, `withOutbox(stored, fn)`,
+> `withSendLinks(links, fn)` (an API `Link` or a bare `SpanContext` per item). The supported kafkajs range is
+> 2.0 to 2.2: the patch points have the same shape in the 2.0.0, 2.1.0 and 2.2.4 tarballs (read 2026-12-12); a
+> pre-release or another version gets one diagnostics line and no patch. No `serverAddress` option (Go's
+> `WithServerAddress` has no Node.js counterpart): a client built with a `brokers` function has no `server.*`.
+
 > **Corrected 2026-12-12 (MX8).** Python RabbitMQ, final names and range. The extra is
 > `rabbitmq = ["pika>=1.3,<1.6"]`, not `<2`: the cap is the newest tested minor, as `[mongo]`
 > (`SUPPORTED_PIKA = ((1, 3), (1, 5))`; aio-pika `SUPPORTED_AIO_PIKA = ((9, 4), (10, 2))`, checked when
@@ -421,6 +466,13 @@ languages in one release, with a CHANGELOG migration note.
 
 ## MQ-D5 — Span set: send and process only
 
+> **Corrected 2026-12-12 (MX9).** kafkajs, as implemented: a `send()` / `sendBatch()` of one message is the
+> span of that record (partition and offset after the ack, tombstone, key option); a call of several messages is
+> one span with `messaging.batch.message_count` and no partition, offset, tombstone or key; a `sendBatch()` over
+> several topics is named `send` with no `messaging.destination.name` (no single destination, MQ-D6), and its
+> metric points have no destination key. `messaging.client.sent.messages` adds the call's message count. The
+> sends of a `transaction()` are covered too.
+
 > *Corrected 2026-12-04 (r2, .NET ruling).* r1 had the .NET core sanitizer
 > clear the `Recorded` flag of the ConfluentKafka contrib's `poll` spans,
 > with a fallback. That is moot: the contrib is not used.
@@ -457,6 +509,25 @@ in the four languages.
   SC45/messaging-spans.md:305-307.
 
 ## MQ-D6 — Span names, destinations and server attributes
+
+> **Corrected 2026-12-12 (MX10).** Node.js RabbitMQ, where the address and the queue come from:
+> - `server.address` / `server.port`: the host and port of the URL string or object given to amqplib's `connect()`,
+>   read as `lib/connect.js` reads it (IPv6 brackets dropped; 5672, 5671 for `amqps`; `amqp://localhost` when none),
+>   recorded on the `Connection` the open callback receives. An amqplib loaded before `setup()` is covered through
+>   the API entries' `connect`; a recovering connection opened through such an amqplib has no `server.*` (recorded).
+> - the queue of a process span: `withProcessSpan(…, { queue })`, else the queue of the `consume` or `get` that
+>   delivered the message (kept per message object, not per consumer tag: tags are per channel, the MX6 reason);
+> - temporary: `exclusive` or `autoDelete` of an `assertQueue` seen by the patch (per connection, at most 1024
+>   queues), or `{ temporary: true }`; anonymous: a server-named result of `assertQueue('')`, an `amq.gen-*` name, or
+>   `{ anonymous: true }`.
+
+> **Corrected 2026-12-12 (MX9).** Node.js Kafka's configured address: the package replaces the `Kafka` class
+> of the kafkajs entry with a subclass whose constructor records the first entry of `brokers` (a list; a
+> `BrokersFunction` gives none) and `clientId`, kept per client in a `WeakMap` and copied to each producer and
+> consumer it builds (a consumer adds its `groupId`). A broker string is read as kafkajs takes it (`host:port`,
+> port 9092 when absent, `[v6]:port`); anything up to a last `@` is dropped. A `Kafka` class read from the module
+> before the package was enabled still gets spans, without `server.*` and `messaging.client.id` (README, load
+> order).
 
 > **Corrected 2026-12-12 (MX8).** Python RabbitMQ, where the queue and its flags come from:
 > - the queue of a process span is the `queue=` argument, else the queue of the consume that delivered it. Every
@@ -595,6 +666,14 @@ note. Add `kafka.cluster.id` from client metadata where available.
 
 ## MQ-D7 — Header propagation and carriers
 
+> **Corrected 2026-12-12 (MX9).** kafkajs carrier, as implemented: the getter reads the last element of an array
+> value (kafkajs decodes a repeated header key into an array in order, KJS/src/protocol/recordBatch/record/v0/decoder.js),
+> a Buffer as UTF-8. Injection writes into a copy of the request, of each message and of its headers (the
+> caller's objects are not changed): the keys the propagator owns (its `fields()` and what it wrote) are removed,
+> then the injected keys are added; headers that are not a plain object are passed to kafkajs unchanged. A
+> context that suppresses tracing (`suppressTracing` of `@opentelemetry/core`) makes the send and the process
+> paths pass through with no span, no header and no point.
+
 > *Corrected 2026-12-04 (r2).* r1 chose "first wins" for a repeated header
 > key. Review H2 / observability M1 showed that last-wins matches kotel and
 > the broker-append case. r2 uses last-wins in the four carriers and adds
@@ -643,6 +722,13 @@ with a CHANGELOG note.
 AMQP" draft encodings: rejected (draft; no upstream emits them).
 
 ## MQ-D8 — Process span: child of the creation context plus links (R4)
+
+> **Corrected 2026-12-12 (MX9, review M2).** Node.js Kafka: kafkajs calls an `eachMessage` handler from its
+> fetch loop, whose async context is the one `consumer.run()` was called in. The automatic process span therefore
+> starts from the root context: a span or baggage active at `run()` is not the "ambient span" of MQ7 (no link, not
+> the parent with link-only) and its baggage does not reach the handler. `withProcessSpan()` keeps the context of
+> its own call, as the other languages' process wrappers. Test: `test/contained.test.cjs` (run under an
+> application span, with and without link-only).
 
 > *Corrected 2026-12-04 (r2, observability H1, M2, M3).* r1 justified the
 > parent mode by saying that both Tempo and the Collector `servicegraph`
@@ -707,6 +793,11 @@ the default.
 - Parent only, no link: rejected by R4.
 
 ## MQ-D9 — Outbox: send span under the stored context (R5)
+
+> **Corrected 2026-12-12 (MX9).** Node.js writes the line on the helper's diagnostics sink at WARN (the
+> `diagnostics` of the parity runner), with the reason and the count as attributes: "(first occurrence)" on the
+> first line of a reason, "(occurrences since the last line)" on the later ones, at most one per reason every
+> five minutes. No line when the propagator's `fields()` has no `traceparent`.
 
 > **Corrected 2026-12-12 (MX8, review LOW-8).** Python's first line for a reason says "(first occurrence)" and
 > carries no count; each later line (at most one per reason every 5 minutes) says "(N since the last line)".
@@ -801,6 +892,39 @@ one `sendBatch` call.
 without wrapping every client method.
 
 ## MQ-D11 — Failures: status, `error.type`, records (ADR-014, ADR-016, D15)
+
+> **Corrected 2026-12-12 (MX9, review L6).** The MX9 note below says the retrier rejects with a wrapper whose
+> `cause` is the protocol error. For a non-retriable code such as 10 (`MESSAGE_TOO_LARGE`) that is wrong:
+> `sendMessages` calls `bail(e)` (KJS 2.2.4 `src/producer/sendMessages.js:165-166`), and `bail` rejects with the
+> error as it is (`src/retry/index.js:24-27`), so the send's error **is** the `KafkaJSProtocolError`. The wrapper
+> with a `cause` (`KafkaJSNonRetriableError`, `KafkaJSNumberOfRetriesExceeded`) comes from the retrier's own
+> paths (a retriable error out of retries, an error thrown outside `bail`). The helper's walk starts at the error
+> itself, so both shapes give the protocol name.
+
+> **Corrected 2026-12-12 (MX10).** amqplib, read at 2.4.4: a confirm channel calls the publish callback with
+> `Error('message nacked')` for a `Basic.Nack` and with `Error('channel closed')` for every pending confirm when the
+> channel closes (`lib/channel.js`). The package records, before amqplib fails them, how the channel closed: the
+> reply code of a broker `Channel.Close` frame (`Channel.prototype.accept`; 404 → `not-found`, a code outside the
+> table → `_OTHER`), else the connection's reason (`Connection.prototype.toClosed`: the AMQP name of the broker's
+> `Connection.Close` code, else the D15 type of a socket error), else `channel-error` (the application closed it, as
+> Go's `ErrClosed`). A failed confirm on a channel with a recorded close is that reason, else `broker-nack`. A
+> publish that throws (a closed channel's `IllegalOperationError`, a `RangeError` for an oversized table) is the
+> AMQP name of its numeric `code`, else the D15 type. The `Basic.Return` row (312 → `no-route`) is **not** mapped in
+> Node.js: amqplib emits `return` on the channel and then acks the confirm, and nothing ties the two to one publish
+> without tracking every in-flight message; a recorded difference with Python (Go does not map it either). Node.js has
+> no confirm timeout (Go's `confirm-timeout`): a confirm-channel send span stays open until the ack, the nack or the
+> close. Not run on the owner's machine: the
+> broker cases are the CI's.
+
+> **Corrected 2026-12-12 (MX9).** kafkajs, read at KJS 2.2.4 (`src/errors.js`, `src/retry/index.js`): the
+> retrier rejects with `KafkaJSNonRetriableError` / `KafkaJSNumberOfRetriesExceeded` whose `cause` is the
+> protocol error. The helper walks `.cause` (at most eight levels, cycles stopped) to the first error with an
+> integer `code` and a string `type` (`KafkaJSProtocolError` and its subclasses; a `KafkaJSConnectionError`'s
+> `code` is a string) and maps the **code** through the same `kerr` table as Go and Python, not kafkajs's `type`
+> (-1 → `UNKNOWN_SERVER_ERROR`, a code outside the table or 0 → `_OTHER`). No protocol error in the chain → the
+> D15 type (`errorTypeOf`: `KafkaJSConnectionError`, …). The process record goes through the core's
+> `emitScopedFailureRecord` under the logger and scope `StaffOps.OtelHelper.Kafka` (as `-mongo`), with
+> `exception.stacktrace` framed by `framedStack`. No Node.js row for `Basic.Return` applies (Kafka).
 
 > **Corrected 2026-12-12 (MX8, review LOW-2).** The send table has no row for a mandatory message the broker
 > returns (`Basic.Return`). Python maps it through the same reply-code table: 312 → `no-route` (313 →
@@ -921,6 +1045,12 @@ when semconv publishes one.
 
 ## MQ-D12 — RabbitMQ settlement rule (R8)
 
+> **Corrected 2026-12-12 (MX10).** Node.js interception points: `Channel.prototype.nack` / `reject` / `nackAll` of
+> both amqplib APIs, marked before the client call. The span of a delivery is found by the message object (so a
+> `get` result handed to `withProcessSpan()` is covered), and for `multiple` / `nackAll` by the channel (every active
+> span whose delivery tag is ≤ the tag, every one for tag 0). amqplib's defaults apply to the attribute: `requeue`
+> is true when the argument is omitted.
+
 > **Corrected 2026-12-12 (MX8).** Python interception points: `pika.channel.Channel.basic_nack` /
 > `basic_reject` (a `BlockingChannel` delegates to them, so one patch covers every adapter) and aio-pika
 > `IncomingMessage.nack` / `reject`, marked before the client call, as Go. `multiple=true` with delivery tag 0
@@ -988,6 +1118,30 @@ settle CLIENT spans (the MQ-D5 reversal).
 - Mark every nack ERROR: rejected by R8.
 
 ## MQ-D13 — Dead-letter queue depth gauge (R8)
+
+> **Corrected 2026-12-12 (MX10, review M1 / L6).** Recorded Node.js difference: the gauge's last value stays
+> exported. With cumulative temporality sdk-metrics 3.0.0 merges the previous accumulations into every collection and
+> never drops an attribute set that was not observed (`TemporalMetricProcessor.cjs` `buildMetrics` / `merge`), so a
+> queue read once and then failing keeps its last point, stale; Go's last-value aggregation drops an unobserved series.
+> Gap row for the final docs: "Node.js: `otelhelper.rabbitmq.queue.messages` keeps the last value of a queue that
+> stops being read (Go and Python: no point); use the diagnostics line." While an abandoned read is still in flight a
+> collection sends nothing, and each queue keeps its previous failure kind (`timeout` when it had none), so no new
+> line is written for it (chosen over reporting every queue as `timeout`).
+
+> **Corrected 2026-12-12 (MX10, task MX13 part for Node.js).** amqplib's passive declare is `checkQueue(queue)`
+> (`QueueDeclare` with `passive: true`; `{ queue, messageCount, consumerCount }`), read at 2.4.4. The gauge opens its
+> channel with `connection.createChannel()` of a **promise-API** connection (`ChannelModel` or a recovering one; a
+> callback-API connection is refused with a TypeError at registration) and listens to its `error` event, so a 404
+> close never reaches the process as unhandled. A 404 / 403 closes that channel: the next queue of the same
+> collection is read on a new one; failing queues are read last; a lost connection (`IllegalOperationError`,
+> `Channel ended`, a connection-level code) fails the remaining queues of the collection. At the deadline the read
+> is abandoned and its channel closed (amqplib rejects the pending `checkQueue`); while an abandoned read has not
+> settled, later collections send nothing and have no point. Lines: WARN `queue depth not read for a queue; no point
+> until it is read again` with `queue` and `kind` attributes, INFO `queue depth read again for a queue`; the vhost
+> attribute comes from `Connection.prototype.open` and is never in a line. Several registrations on one
+> MeterProvider share one instrument. With the SDK's cumulative temporality a queue that stops being read keeps its
+> last point in later exports (the SDK keeps cumulative last values). Abandon-on-timeout is tested with fakes only;
+> the broker 404 case is `amqp.queue_depth_gauge` and `broker.test.cjs` (CI is the first run).
 
 > **Corrected 2026-12-12 (MX8, task MX13 part for Python).** "Python's helper thread closes and reopens its
 > connection" while the read is pending cannot hold as written: pika objects are not thread-safe, and the owner
@@ -1132,6 +1286,10 @@ the utility in favor of the receiver.
 
 ## MQ-D14 — Metrics recorded by the helper
 
+> **Corrected 2026-12-12 (MX9).** Node.js records every point with the send or process span's context passed
+> explicitly (`record(value, attributes, ctx)`), so exemplars name it once the Node.js SDK records them; today
+> none are recorded (the parity runner writes `exemplar: none`).
+
 > **Corrected 2026-12-12 (MX6, coordinator ruling on review H1).** The table's fallback "else
 > `messaging.destination.name`" is wrong for RabbitMQ. When no template applies, that name is the
 > composite `{exchange}:{routing key}`, which brings the routing key's cardinality into the metrics,
@@ -1238,6 +1396,12 @@ reversible).
 
 ## MQ-D16 — Instrumentation scope names (R9, owner ruling 2026-12-04)
 
+> **Corrected 2026-12-12 (MX9).** Node.js: `InstrumentationBase` asks its tracer without a schema URL, so the
+> package binds it to a tracer provider wrapper that adds `https://opentelemetry.io/schemas/1.45.0` to every
+> `getTracer`; the meter gets it through the core registry's `meterSchemaUrl`, and the scope name through the
+> registry's re-scoping (the `-mongo` model). The scope constant is local to the package; the core is not
+> changed.
+
 > *Amended 2026-12-04 (owner ruling, after r1 was written):* the convention is
 > `StaffOps.OtelHelper.<Package>` for every opt-in package. r1 proposed
 > `otel-helper.kafka` / `otel-helper.rabbitmq`; that choice is withdrawn.
@@ -1278,6 +1442,21 @@ MQ16; CHANGELOG).
 - Per-language package paths: rejected by R9.
 
 ## MQ-D17 — Guard against double instrumentation
+
+> **Corrected 2026-12-12 (MX10).** Node.js RabbitMQ, as implemented: `setup()` rejects contrib
+> `@opentelemetry/instrumentation-amqplib` passed next to the package (`coveredInstrumentations`, the `-redis`
+> model). A patch target already wrapped by another instrumentation (shimmer `__wrapped`, not one of the package's
+> wrappers) leaves its whole file unpatched with one diagnostics line; a target the package wrapped itself is not
+> wrapped again. Not tested against the real contrib package (not a dependency): the tests use a stand-in wrapper.
+
+> **Corrected 2026-12-12 (MX9).** Node.js Kafka, as implemented: `setup()` rejects contrib
+> `@opentelemetry/instrumentation-kafkajs` through the result's `coveredInstrumentations`. A
+> `Kafka.prototype.producer` / `consumer` already wrapped by another instrumentation (shimmer `__wrapped`, not the
+> package's own marker) at patch time → nothing patched, one line. Added: another instrumentation that wraps the
+> method **after** the package is seen when a producer or consumer is built (the method found on the client is
+> not the package's wrapper): that object is left to it, one line. Not tested against the real contrib package
+> (not a dependency): the tests use a shimmer-shaped stand-in. `withProcessSpan()` inside the automatic
+> `eachMessage` span of the same message object reuses it.
 
 > **Corrected 2026-12-12 (MX8).** Python RabbitMQ row: the check is not only at `instrument_rabbitmq()`. Each
 > patched call reads contrib's instrumentor singleton (`PikaInstrumentor._instance` /
@@ -1506,6 +1685,27 @@ is after the fact. Have `AddOtelHelperRabbitMQ()` decorate an
 factories built by hand and depend on registration order.
 
 ## MQ-D21 — Parity fixture kinds and CI brokers
+
+> **Corrected 2026-12-12 (MX9, review L6).** In the MX9 note below, "the retrier rejects at once with the
+> protocol error as `cause`" is wrong: for code 10 the send rejects with the `KafkaJSProtocolError` itself
+> (`bail`, MQ-D11 correction of the same date).
+
+> **Corrected 2026-12-12 (MX10).** The Node.js RabbitMQ runner (`kindAmqpMessage` in
+> `nodejs/test/parity/driver.cjs`) calls `setup()` with the package first and requires amqplib after it, so
+> `lib/connect.js` is patched on load (the configured address); step 1 then runs on its own connection under
+> `suppressTracing()`, which the package honours on sends, so nothing of it reaches the snapshot. The process step
+> reads with the raw `get` of a channel and hands the delivery to `withProcessSpan()`; the cancelled handler throws an
+> `AbortError`. The 18 Node.js `amqp_message` statuses are `pass` (CI is the first run).
+
+> **Corrected 2026-12-12 (MX9).** The Node.js Kafka runner (`kindKafkaMessage` in `nodejs/test/parity/driver.cjs`)
+> receives with a group consumer of `parity-group` through `eachBatch` (no automatic span) and hands only the
+> message at the sent partition and offset to `withProcessSpan()` with the consumer, as Go does with `Process`.
+> The automatic `eachMessage` path cannot take per-call links or the case's ambient span, so it is covered by the
+> package's unit and broker tests, not by the parity cases. The raw send of `duplicate_traceparent` runs in a
+> context that suppresses tracing. The `MESSAGE_TOO_LARGE` route for kafkajs, read at KJS 2.2.4: no client-side
+> size check, code 10 is `retriable: false` (`src/protocol/error.js`), so the retrier rejects at once with the
+> protocol error as `cause`. The live proof is the CI run of `kafka.broker_error_message_too_large` and
+> `kafka.fire_and_forget_failure` (not run on the owner's machine).
 
 > **Corrected 2026-12-12 (MX7).** The Python Kafka runner (`kind_kafka_message`) reads the sent message with a
 > `kafka_consumer()` that has `group.id` = `parity-group` but is **assigned** the sent partition at the sent offset
@@ -1794,6 +1994,15 @@ it in CHANGELOG.
 - RabbitMQ.Client 6.x: end-of-life.
 
 ## MQ-D24 — Where a send span (and its duration) ends
+
+> **Corrected 2026-12-12 (MX10).** amqplib, as implemented: `ConfirmChannel.prototype.publish` always passes the
+> package's callback to amqplib (amqplib calls it exactly as it would the application's, `waitForConfirms()`
+> included), which ends the span and records the two points before it calls the application's callback, if any, with
+> the same arguments. The plain `Channel.prototype.publish` that a confirm channel calls inside makes no second span.
+
+> **Corrected 2026-12-12 (MX9).** kafkajs, as implemented: the span ends when the promise `send()` /
+> `sendBatch()` returned settles; a synchronous throw ends it at the throw (ERROR); a non-promise return ends it
+> at once. A fire-and-forget caller that never awaits still gets the span ended by the settlement.
 
 > **Corrected 2026-12-12 (MX7).** confluent-kafka, read at CKPY v2.16.2 and v2.11.0:
 > - with `delivery.report.only.error=True` the client calls no delivery callback for a success (Producer.c

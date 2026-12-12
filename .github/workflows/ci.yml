@@ -657,8 +657,8 @@ jobs:
     name: Node.js ${{ matrix.node }} (lint + build + test + coverage)
     runs-on: ubuntu-latest
     # Parity children time out after 120 s each; this bounds a hung leg. The mongodb driver minors run in
-    # node-mongo (one leg each, MT6 review M4).
-    timeout-minutes: 30
+    # node-mongo (one leg each, MT6 review M4). 35 since MX9 (the -kafka broker tests and 16 kafka parity cases).
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -802,8 +802,9 @@ jobs:
         # Node 22 it fails and kills a test file still running after 5 min; on
         # Node 24 and 26 it names a test that never settles, but the file's
         # process lives on while it holds open handles, and this step timeout
-        # bounds that case (nodejs/TESTS.md). 15 since MT6 (the -mongo server tests and 35 mongo parity cases).
-        timeout-minutes: 15
+        # bounds that case (nodejs/TESTS.md). 15 since MT6 (the -mongo server tests and 35 mongo parity cases);
+        # 20 since MX9 (the -kafka broker tests and 16 kafka parity cases, each joining a consumer group).
+        timeout-minutes: 20
         env:
           SQL_TEST_POSTGRES: postgres://otel:otel-test-only@localhost:5432/otel_test
           SQL_TEST_MYSQL: mysql://otel:otel-test-only@localhost:3306/otel_test
@@ -812,6 +813,10 @@ jobs:
           REDIS_TEST_REQUIRE: '1'
           # @staffops/otel-helper-mongo (MT6): its server tests use PARITY_MONGO_URI of the mongo step.
           MONGO_TEST_REQUIRE: '1'
+          # @staffops/otel-helper-kafka (MX9): its broker tests use PARITY_KAFKA_BOOTSTRAP of the job env and
+          # fail without it (PARITY_REQUIRE_KAFKA, job env).
+          # @staffops/otel-helper-rabbitmq (MX10): its broker tests (test/broker.test.cjs) use the job's
+          # PARITY_RABBITMQ_URI and fail without it under the job's PARITY_REQUIRE_RABBITMQ.
         run: npm test
       - name: Fake receiver logs
         if: failure()

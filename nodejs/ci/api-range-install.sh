@@ -7,7 +7,8 @@
 # must be shared have exactly one copy (`npm ls` exits 0 with duplicates, so
 # paths are counted), and that both `require` and `import` load the core.
 # -mongo (specs/mongodb-instrumentation MT6) is installed next to the newest mongodb of
-# its tested range and must patch it.
+# its tested range and must patch it; -kafka (specs/messaging-instrumentation MX9) next to
+# kafkajs 2.2 and must patch it; -rabbitmq (MX10) next to amqplib 2.4 and must patch it.
 # The -pino and -winston packages (B10d fix round, 2026-11-03) are installed
 # next to their peer floors, pino 10.0.0 and winston 3.10.0, and must write a
 # record through the library at that floor.
@@ -29,13 +30,13 @@ echo "api peer range: $range -> newest admitted: $newest"
 
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
-npm pack ./packages/otel-helper ./packages/otel-helper-sql ./packages/otel-helper-redis ./packages/otel-helper-aws ./packages/otel-helper-pino ./packages/otel-helper-winston ./packages/otel-helper-mongo \
+npm pack ./packages/otel-helper ./packages/otel-helper-sql ./packages/otel-helper-redis ./packages/otel-helper-aws ./packages/otel-helper-pino ./packages/otel-helper-winston ./packages/otel-helper-mongo ./packages/otel-helper-kafka ./packages/otel-helper-rabbitmq \
   --pack-destination "$dir" --loglevel=error >/dev/null
 cd "$dir"
 printf '{ "name": "api-range-consumer", "private": true }\n' > package.json
 npm install --ignore-scripts --no-audit --no-fund --loglevel=error ./staffops-otel-helper-[0-9]*.tgz ./staffops-otel-helper-sql-*.tgz \
-  ./staffops-otel-helper-redis-*.tgz ./staffops-otel-helper-aws-*.tgz ./staffops-otel-helper-pino-*.tgz ./staffops-otel-helper-winston-*.tgz ./staffops-otel-helper-mongo-*.tgz \
-  "@opentelemetry/api@$newest" "@grpc/grpc-js@^1.14.5" "pg@^8" "redis@^6" "ioredis@^6" "@aws-sdk/client-s3@^3" "@aws-sdk/client-sqs@^3" "pino@10.0.0" "winston@3.10.0" "mongodb@~7.10.0"
+  ./staffops-otel-helper-redis-*.tgz ./staffops-otel-helper-aws-*.tgz ./staffops-otel-helper-pino-*.tgz ./staffops-otel-helper-winston-*.tgz ./staffops-otel-helper-mongo-*.tgz ./staffops-otel-helper-kafka-*.tgz ./staffops-otel-helper-rabbitmq-*.tgz \
+  "@opentelemetry/api@$newest" "@grpc/grpc-js@^1.14.5" "pg@^8" "redis@^6" "ioredis@^6" "@aws-sdk/client-s3@^3" "@aws-sdk/client-sqs@^3" "pino@10.0.0" "winston@3.10.0" "mongodb@~7.10.0" "kafkajs@~2.2.4" "amqplib@~2.4.4"
 npm ls --all >/dev/null
 # The api package does not export ./package.json; read the installed file.
 installed="$(node -p "JSON.parse(require('fs').readFileSync('node_modules/@opentelemetry/api/package.json', 'utf8')).version")"
@@ -93,6 +94,32 @@ OTEL_HELPER_METRICS_PORT=0 node -e "
   shutdown().then(() => console.log('-mongo instruments mongodb: OK'));
 "
 node --input-type=module -e "import { mongoInstrumentation } from '@staffops/otel-helper-mongo'; if (typeof mongoInstrumentation !== 'function') process.exit(1)"
+# The installed -kafka really patches the installed kafkajs (MX9): the Kafka class (recording the
+# brokers) and Kafka.prototype.producer / consumer.
+OTEL_HELPER_METRICS_PORT=0 node -e "
+  const { setup, shutdown } = require('@staffops/otel-helper');
+  const i = require('@staffops/otel-helper-kafka').kafkaInstrumentation();
+  setup({ serviceName: 'api-range', instrumentations: [i] });
+  const { Kafka } = require('kafkajs');
+  if (Kafka.__wrapped !== true) { console.error('FAIL: kafkajs Kafka class not instrumented'); process.exit(1); }
+  if (Kafka.prototype.producer.__wrapped !== true || Kafka.prototype.consumer.__wrapped !== true) { console.error('FAIL: kafkajs producer/consumer not instrumented'); process.exit(1); }
+  shutdown().then(() => console.log('-kafka instruments kafkajs: OK'));
+"
+node --input-type=module -e "import { kafkaInstrumentation, withProcessSpan } from '@staffops/otel-helper-kafka'; if (typeof kafkaInstrumentation !== 'function' || typeof withProcessSpan !== 'function') process.exit(1)"
+# The installed -rabbitmq really patches the installed amqplib (MX10): the promise API's connect and the
+# channel classes of lib/channel_model.js (required by absolute path: amqplib's exports map hides lib/).
+OTEL_HELPER_METRICS_PORT=0 node -e "
+  const path = require('path');
+  const { setup, shutdown } = require('@staffops/otel-helper');
+  const i = require('@staffops/otel-helper-rabbitmq').rabbitmqInstrumentation();
+  setup({ serviceName: 'api-range', instrumentations: [i] });
+  const amqplib = require('amqplib');
+  const model = require(path.join(path.dirname(require.resolve('amqplib')), 'lib', 'channel_model.js'));
+  if (amqplib.connect.__wrapped !== true) { console.error('FAIL: amqplib connect not instrumented'); process.exit(1); }
+  if (model.Channel.prototype.publish.__wrapped !== true || model.ConfirmChannel.prototype.publish.__wrapped !== true) { console.error('FAIL: amqplib channels not instrumented'); process.exit(1); }
+  shutdown().then(() => console.log('-rabbitmq instruments amqplib: OK'));
+"
+node --input-type=module -e "import { rabbitmqInstrumentation, withProcessSpan } from '@staffops/otel-helper-rabbitmq'; if (typeof rabbitmqInstrumentation !== 'function' || typeof withProcessSpan !== 'function') process.exit(1)"
 # The installed -aws really instruments the newest AWS SDK v3 clients (B10c): one
 # SDK span per send() against a local endpoint (fake credentials), and no HTTP
 # span under it.
@@ -140,4 +167,51 @@ echo "$lines" | grep -q '"msg":"pino-floor","logger":"pino"' || { echo "FAIL: -p
 echo "$lines" | grep -q '"msg":"winston-floor","logger":"winston"' || { echo "FAIL: -winston at winston 3.10.0: $lines"; exit 1; }
 echo "-pino at pino 10.0.0, -winston at winston 3.10.0: OK"
 node --input-type=module -e "import { createPinoDestination } from '@staffops/otel-helper-pino'; import { OtelHelperTransport } from '@staffops/otel-helper-winston'; if (typeof createPinoDestination !== 'function' || typeof OtelHelperTransport !== 'function') process.exit(1)"
+# The older kafkajs minors of the claimed range (2.0 to 2.2, MX9 review M4): the installed -kafka patches the
+# same points on kafkajs 2.0.0 and 2.1.0 (installed last, without saving: nothing after this reads the tree).
+for kv in 2.0.0 2.1.0; do
+  npm install --ignore-scripts --no-audit --no-fund --loglevel=error --no-save "kafkajs@$kv"
+  got="$(node -p "JSON.parse(require('fs').readFileSync('node_modules/kafkajs/package.json', 'utf8')).version")"
+  [ "$got" = "$kv" ] || { echo "FAIL: installed kafkajs $got, expected $kv"; exit 1; }
+  OTEL_HELPER_METRICS_PORT=0 node -e "
+    const { setup, shutdown } = require('@staffops/otel-helper');
+    const i = require('@staffops/otel-helper-kafka').kafkaInstrumentation();
+    setup({ serviceName: 'api-range', instrumentations: [i] });
+    const { Kafka } = require('kafkajs');
+    if (Kafka.__wrapped !== true || Kafka.prototype.producer.__wrapped !== true || Kafka.prototype.consumer.__wrapped !== true) { console.error('FAIL: kafkajs $kv not instrumented'); process.exit(1); }
+    shutdown().then(() => console.log('-kafka instruments kafkajs $kv: OK'));
+  "
+done
+# The amqplib floor of the claimed range (2.2.1 to 2.4, MX10 review M2): the installed -rabbitmq patches every
+# point on amqplib 2.2.1 (installed last, without saving). The unit tests run on the workspace's 2.4.4 only
+# (their fakes answer RPCs through Channel.prototype.acceptReply, which 2.2.x does not have).
+npm install --ignore-scripts --no-audit --no-fund --loglevel=error --no-save "amqplib@2.2.1"
+got="$(node -p "const p = require('path'); JSON.parse(require('fs').readFileSync(p.join(p.dirname(require.resolve('amqplib')), 'package.json'), 'utf8')).version")"
+[ "$got" = 2.2.1 ] || { echo "FAIL: installed amqplib $got, expected 2.2.1"; exit 1; }
+OTEL_HELPER_METRICS_PORT=0 node -e "
+  const path = require('path');
+  const { setup, shutdown } = require('@staffops/otel-helper');
+  const i = require('@staffops/otel-helper-rabbitmq').rabbitmqInstrumentation();
+  setup({ serviceName: 'api-range', instrumentations: [i] });
+  const amqplib = require('amqplib');
+  const root = path.dirname(require.resolve('amqplib'));
+  const lib = (name) => require(path.join(root, 'lib', name + '.js'));
+  const checks = [
+    ['connect (API)', amqplib.connect],
+    ['callback_api connect', require(path.join(root, 'callback_api.js')).connect],
+    ['lib/connect connect', lib('connect').connect],
+    ['Connection open', lib('connection').Connection.prototype.open],
+    ['Connection toClosed', lib('connection').Connection.prototype.toClosed],
+    ['Channel accept', lib('channel').Channel.prototype.accept],
+    ['Channel toClosed', lib('channel').Channel.prototype.toClosed],
+  ];
+  for (const model of ['channel_model', 'callback_model']) {
+    const m = lib(model);
+    for (const name of ['publish', 'consume', 'get', 'nack', 'nackAll', 'reject', 'assertQueue']) checks.push([model + ' Channel ' + name, m.Channel.prototype[name]]);
+    checks.push([model + ' ConfirmChannel publish', m.ConfirmChannel.prototype.publish]);
+  }
+  const missing = checks.filter(([, fn]) => !fn || fn.__wrapped !== true).map(([name]) => name);
+  if (missing.length > 0) { console.error('FAIL: amqplib 2.2.1 not instrumented: ' + missing.join(', ')); process.exit(1); }
+  shutdown().then(() => console.log('-rabbitmq instruments amqplib 2.2.1: OK'));
+"
 echo "api-range install test: OK (workspace $ws)"

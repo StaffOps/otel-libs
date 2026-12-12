@@ -64,6 +64,10 @@ export const PACKAGES = [
   'otel-helper-winston',
   // specs/mongodb-instrumentation MT6 (ADR-017 / ADR-018: the set grows from six to seven, in lockstep).
   'otel-helper-mongo',
+  // specs/messaging-instrumentation MX9 (ADR-018: the messaging packages join the lockstep set).
+  'otel-helper-kafka',
+  // specs/messaging-instrumentation MX10.
+  'otel-helper-rabbitmq',
 ];
 
 /** Source files holding `export const VERSION = '<version>'`, per package directory. */
@@ -75,6 +79,8 @@ export const VERSION_CONSTANTS = {
   'otel-helper-pino': 'src/version.ts',
   'otel-helper-winston': 'src/version.ts',
   'otel-helper-mongo': 'src/internal/mongo-instrumentation.ts',
+  'otel-helper-kafka': 'src/internal/kafka-instrumentation.ts',
+  'otel-helper-rabbitmq': 'src/internal/rabbitmq-instrumentation.ts',
 };
 
 const USAGE = 'usage: node ci/version.mjs <check | set | examples | dist-tag | tarballs | verify-sums | registry-state> <version | nodejs/vX.Y.Z | tarball> [--root <dir>] [--tarballs <dir>] [--sums <file>] [--registry <url>] [--userconfig <file>]';
