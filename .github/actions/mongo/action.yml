@@ -1,0 +1,69 @@
+name: Start MongoDB replica set
+description: >
+  Runs a single-member MongoDB replica set with failpoints enabled on the runner
+  for the mongo_command parity cases (parity/README.md; specs/mongodb-instrumentation
+  MG-D8, MT3) and exports PARITY_MONGO_URI and PARITY_REQUIRE_MONGO. failCommand needs
+  enableTestCommands; retries, transactions and change streams need a replica set.
+  A step, not a services: container, which takes no command.
+runs:
+  using: composite
+  steps:
+    - name: Run MongoDB
+      shell: bash
+      run: |
+        # The member is 127.0.0.1:27017, the address the runner reaches through the
+        # published port, so the drivers' replica-set discovery stays on it (a bare
+        # rs.initiate() names the member after the container hostname, which the
+        # runner cannot resolve; 127.0.0.1 also keeps Node.js off ::1).
+        image=mongo:8.0.40
+        # Pulled first, with retries, so the readiness budget below counts only the start.
+        for attempt in 1 2 3; do
+          docker pull -q "$image" >/dev/null && break
+          [ "$attempt" = 3 ] && { echo "::error::could not pull $image"; exit 1; }
+          sleep 5
+        done
+        docker rm -f mongo >/dev/null 2>&1 || true
+        docker run -d --name mongo -p 27017:27017 "$image" \
+          mongod --replSet rs0 --bind_ip_all --setParameter enableTestCommands=1 >/dev/null
+        fail() {
+          echo "--- docker inspect mongo (state)"
+          docker inspect -f '{{json .State}}' mongo || true
+          echo "--- docker logs mongo"
+          docker logs mongo 2>&1 | tail -n 200 || true
+          echo "::error::$1"
+          exit 1
+        }
+        # mongosh runs with HOME=/tmp: the image sets HOME=/data/db (Dockerfile ENV HOME), and the
+        # entrypoint (set -Eeuo pipefail) chowns /data/db with find before it starts mongod. A mongosh
+        # exec during that walk writes /data/db/.mongodb/mongosh/*.lock, the file goes away under find,
+        # chown fails and the entrypoint exits: mongod never starts (CI run 48620734977).
+        sh_mongo() { docker exec -e HOME=/tmp mongo mongosh --quiet --eval "$1"; }
+        # No exec before mongod listens: wait for its "Waiting for connections" log line, then ping.
+        up=false
+        for _ in $(seq 120); do
+          [ "$(docker inspect -f '{{.State.Running}}' mongo 2>/dev/null)" = true ] || fail "MongoDB container is not running"
+          # Into variables first: with pipefail, `docker logs | grep -q` can fail on SIGPIPE after a match.
+          logs=$(docker logs mongo 2>&1 || true)
+          if grep -q '"Waiting for connections"' <<<"$logs"; then
+            ping=$(sh_mongo 'db.adminCommand({ping: 1}).ok' 2>/dev/null || true)
+            if grep -qx 1 <<<"$ping"; then
+              up=true
+              break
+            fi
+          fi
+          sleep 1
+        done
+        [ "$up" = true ] || fail "MongoDB did not answer ping within 120 s"
+        sh_mongo 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "127.0.0.1:27017"}]}).ok' \
+          || fail "rs.initiate failed"
+        primary=false
+        for _ in $(seq 120); do
+          primary=$(sh_mongo 'db.hello().isWritablePrimary' 2>/dev/null || echo false)
+          [ "$primary" = true ] && break
+          sleep 1
+        done
+        [ "$primary" = true ] || fail "MongoDB did not become primary within 120 s"
+        {
+          echo "PARITY_MONGO_URI=mongodb://127.0.0.1:27017/?replicaSet=rs0"
+          echo "PARITY_REQUIRE_MONGO=1"
+        } >> "$GITHUB_ENV"

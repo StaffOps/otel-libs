@@ -1,0 +1,2002 @@
+[
+{
+"q": "`bq`THEN /*AS ",
+"s": "mysql"
+},
+{
+"q": "\nATTACH #h\n ;= 'x\\y' ROLEDISTINCT UNION x$y THEN WHEREATTACH update\t )IN/* c */e'z'AS PRAGMA ONVIEW ",
+"s": "mysql"
+},
+{
+"q": "EXPLAINTABLE ",
+"s": "mysql"
+},
+{
+"q": "$OR$$body$$JOINDROP DROPFROM(JOIN\"a\"\"b\" 12$tag$ x $tag$ .ALL EXEC KEY ",
+"s": "sqlite"
+},
+{
+"q": ", $tag$ x $tag$ \"Q\"ONCREATE WHERE 😀EXECTHEN e'z' . 😀DISTINCTOR_u TRUNCATE  CONFLICTBEGIN MATERIALIZED\"Q\" ",
+"s": "mysql"
+},
+{
+"q": ",; /* /* n */ */ --c\nCONFLICT ﻿  IN DETACH   ",
+"s": "postgresql"
+},
+{
+"q": "WHERE orders$aMATERIALIZED $aFROM , DELETE /* /* n */ */EXPLAIN IFordersAND /*WHEREs.tIF1.5e3 PRAGMA ) FOR ",
+"s": "postgresql"
+},
+{
+"q": " MERGE --xorders EXEC BY LATERAL DO   [br] 's' 's'update $ação$ y $ação$'a\\'b'\t INTO t _u#h\n+ ",
+"s": "postgresql"
+},
+{
+"q": "THEN/* /* n */ */ tfn( ATTACH😀DO (delete ﻿ x$yupdate MERGE ((s.torders ROLLBACKBEGIN 12 /* c */\nROLLBACK EXPLAIN [a]]b]\t KEY 'x\\y'",
+"s": "postgresql"
+},
+{
+"q": "UPDATESET#h\n LATERAL e'z'CALL DISTINCT) --c\n \"a\"\"b\" TABLETHEN --x fn(SELECT $$body$$ )é#h\n BYROLE",
+"s": "microsoft.sql_server"
+},
+{
+"q": ", EXPLAIN MERGEx$yBYIGNORE\"a\"\"b\" + WITH IN12[a]]b]fn(",
+"s": "sqlite"
+},
+{
+"q": "CALLONDISTINCTANDPRAGMA \"Q\"IF CONFLICT'a\\'b' TRUNCATE   DETACHEXISTS START",
+"s": "mysql"
+},
+{
+"q": "$1VALUES's' WHERE \tEXECUTEKEYorders/* THEN12 'a\\'b'THENe'z', SETONPRAGMA ",
+"s": null
+},
+{
+"q": "#h\n;--x*/(delete1.5e3 ALL 😀 REPLACEWHERE MERGE--x t SET $a's' *DISTINCTfn(DO \\ $tag$ x $tag$\"Q\"'it''s'--c\n THEN ON`bq` [br]",
+"s": "sqlite"
+},
+{
+"q": "\"m\\\"q\" 名前E'x\\'y'x$ys.t = SET LATERAL (delete INSERT`bq` BEGIN SELECT --x INSERT,AND IF ",
+"s": "mysql"
+},
+{
+"q": "UNIONDELETE --xorders /* c */ SET * BEGIN ",
+"s": "other_sql"
+},
+{
+"q": "; .ONLY12 IF名前 ",
+"s": "postgresql"
+},
+{
+"q": "+ UPDATE   ON FROMWHERE 's' ; fn( WHERE",
+"s": "postgresql"
+},
+{
+"q": "DROP merge EXECUTE/* /* n */ */ ROLLBACK VIEW _u KEY x$y/* c *//* (delete ,(update ON . DELETE --c\n",
+"s": "postgresql"
+},
+{
+"q": "INDETACH /*\"m\\\"q\" E'x\\'y'JOIN \\ $ s.t E'x\\'y' USING ",
+"s": "sqlite"
+},
+{
+"q": "$$body$$/* /* n */ */  DELETE WHEREWITH [a]]b](delete #h\nBEGIN WITH IGNOREOR INSERT*/merge(delete 'x\\y'\n﻿#h\nIF EXEC EXISTSCONFLICTINUPDATEéJOIN=",
+"s": "microsoft.sql_server"
+},
+{
+"q": "DELETE ONLY ,AND VIEW _u -- cOR --c\nDO /*'a\\'b'$tag$ x $tag$ ROLLBACKDO--xe'z'VALUESLATERALASAS$a/* /* n */ */ #h\nmerge s.tTHEN START INSERTTABLE ",
+"s": "mariadb"
+},
+{
+"q": "$a MATERIALIZEDROLE \\\"Q\" 1.5e3MATERIALIZED \nALLTABLE*KEYTHEN E'x\\'y'  --x x$y--c\n FOR *   /* c */ s.tmergeé 'x\\y' FROM MERGE ",
+"s": "sqlite"
+},
+{
+"q": "VIEW\"a\"\"b\"FROM",
+"s": "mariadb"
+},
+{
+"q": "'x\\y'ALLDISTINCTKEY ONLY12updateASSETROLLBACK,--c\n CALL BEGIN\"Q\"'x\\y' ordersIGNORE 's'[a]]b] -- cWITH$ _u1.5e312 THEN.DISTINCTLATERAL",
+"s": "mariadb"
+},
+{
+"q": "\"Q\"USEREXISTSASSET--c\nCALLVIEW ROLE MATERIALIZEDDETACH ",
+"s": "mariadb"
+},
+{
+"q": "PRAGMA MERGEONLY(delete ;WITH ; CALLMERGEs.t +IF \\ SELECT 12 TRUNCATE IN1.5e3 e'z'",
+"s": "mariadb"
+},
+{
+"q": "EXECUTE [br] x$y ORIFAND 'x\\y'BY",
+"s": "microsoft.sql_server"
+},
+{
+"q": ". 'it''s' FORVIEW INSERT $1 ROLE #h\nE'x\\'y'ROLLBACK ALL(updateEXECUTEselect ",
+"s": "mysql"
+},
+{
+"q": "ROLLBACK 'x\\y' SELECT ",
+"s": null
+},
+{
+"q": "ROLE x$y 'it''s'WITH(LATERAL IN,",
+"s": "sqlite"
+},
+{
+"q": "INTO ,MERGE$1-- cSTART",
+"s": "other_sql"
+},
+{
+"q": "_uEXISTSREPLACE INSERTCONFLICT EXPLAIN  \"m\\\"q\"(updatefn(.CONFLICT﻿ (update_u VIEW /* /* n */ */ \"a\"\"b\"--x  #h\n REPLACE[a]]b] REPLACE = update ",
+"s": "sqlite"
+},
+{
+"q": ";名前 \"m\\\"q\" DROPJOIN USERSTARTCALL \\ DO #h\n--x [a]]b]$ação$ y $ação$update ROLESTARTROLLBACK$aselect CONFLICT ",
+"s": "other_sql"
+},
+{
+"q": "updateUSER e'z' VIEWBEGIN ",
+"s": "mariadb"
+},
+{
+"q": "AS  AND /* /* n */ */ TABLEMATERIALIZED;select\"a\"\"b\" \\CALL﻿'it''s'(delete) CREATE   \"m\\\"q\"",
+"s": "mariadb"
+},
+{
+"q": "select (updateWHERE */* /* n */ */PRAGMA﻿#h\n _u ",
+"s": "postgresql"
+},
+{
+"q": "MERGE/* c */ 'it''s' E'x\\'y' t $1INSERTALL--c\n#h\nBYROLEEXISTS LATERAL*/ WHEREFOR JOIN",
+"s": "postgresql"
+},
+{
+"q": "AS E'x\\'y'$ação$ y $ação$'x\\y' ",
+"s": "postgresql"
+},
+{
+"q": "'s' ATTACHEXEC e'z' IF",
+"s": "other_sql"
+},
+{
+"q": "$a WITHJOINREPLACE =KEY $1*/ \nDOCREATE DISTINCT=CALL orderstx$yONSTART EXEC TRUNCATE $$body$$$ ",
+"s": "mariadb"
+},
+{
+"q": "/*select ROLE $$body$$OR */SELECT   SET+ DROPREPLACE ALL 'x\\y' \"a\"\"b\" --c\n_u */ ATTACHOR_u ",
+"s": "mariadb"
+},
+{
+"q": "IF $VIEW =CALL\"m\\\"q\" VALUES$ ",
+"s": "mariadb"
+},
+{
+"q": "VALUES😀 DISTINCT's' 'x\\y' USINGKEYJOINUSERDISTINCT ONLY;12's' orders =(update TRUNCATE --c\nEXISTS REPLACE /* /* n */ */ 's'$$body$$ MATERIALIZED ",
+"s": "mysql"
+},
+{
+"q": "--c\n 名前$tag$ x $tag$ \"Q\" SELECT TABLEé-- c. ) WHERE `bq`'a\\'b'SELECTCALL   $tag$ x $tag$ 😀'x\\y' x$y,AS. DISTINCT s.tCONFLICT LATERALON ",
+"s": "sqlite"
+},
+{
+"q": "$(deleteEXPLAIN (updateFOREXISTS USING [a]]b] \"m\\\"q\" LATERALmergeorders BYIN update/* c */KEY JOIN ROLEWHERE REPLACEIGNORE",
+"s": "microsoft.sql_server"
+},
+{
+"q": "[a]]b]s.t $1 ALLWITH ",
+"s": "mariadb"
+},
+{
+"q": "KEY  FROMOR) DETACH,'it''s' 1.5e3CONFLICT1.5e3 éTABLE 名前CONFLICT IGNORE s.t OR 'x\\y'$1IF --x  TRUNCATEROLLBACKEXEC ",
+"s": "mariadb"
+},
+{
+"q": "USINGWHERE JOIN x$y\t's' orders\n [a]]b]\n é #h\n ON #h\n$tag$ x $tag$WHEREDROPLATERAL 1.5e3SELECT",
+"s": "mariadb"
+},
+{
+"q": "x$y DELETE INTO1.5e3 FROM DELETE t /* /* n */ */  ",
+"s": "sqlite"
+},
+{
+"q": "( MATERIALIZED TRUNCATE [br] \n merge *\t ALL\\ VIEW 'x\\y'* /* USER * PRAGMABEGINSET$tag$ x $tag$ AS CREATEUNION#h\n'x\\y'IGNORE MATERIALIZED , ",
+"s": "mariadb"
+},
+{
+"q": "--c\n (delete,UPDATE \t* -- cUSER  THEN UNION $1.USER tEXECselect",
+"s": "mariadb"
+},
+{
+"q": "TABLEDOATTACH  ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "KEY WHERE PRAGMAALL --c\nUSING KEY --c\nMERGE IGNORETRUNCATE$$body$$IGNORE'a\\'b'REPLACE CALL 'x\\y' USER DROP --xSELECT)MERGE",
+"s": "other_sql"
+},
+{
+"q": "ONfn( ",
+"s": "sqlite"
+},
+{
+"q": "fn(WITH😀\\ ",
+"s": "postgresql"
+},
+{
+"q": "-- cINSERT CONFLICT*//* /* n */ */ KEY (updateCONFLICT$tag$ x $tag$STARTDISTINCT FOR DROPTABLE + WITH$tag$ x $tag$BY😀 ( ",
+"s": null
+},
+{
+"q": "﻿  ATTACH ASx$y .JOIN DETACH",
+"s": "mysql"
+},
+{
+"q": "DELETE*/ \n REPLACE KEY --x TABLEDO *\"m\\\"q\"'s'_u /* KEY 12 .",
+"s": null
+},
+{
+"q": "DETACHINSERT ); ALL  IN 😀 (delete  ",
+"s": "sqlite"
+},
+{
+"q": "IGNOREOR\"m\\\"q\" LATERAL;START/* /* n */ */ DELETE x$yTRUNCATE REPLACE/*TABLE */selectorders WHERE;IFON/* c */",
+"s": "mariadb"
+},
+{
+"q": "mergeTRUNCATEONselect OR 's' ) (updateDELETE EXISTSupdate [a]]b] ATTACH $ação$ y $ação$ \n JOIN$$body$$ 'x\\y'. EXECUTE $tag$ x $tag$ CONFLICT x$y e'z'$$body$$ [br]名前  BEGIN (update",
+"s": "mysql"
+},
+{
+"q": "DETACHUSING MATERIALIZEDEXECUTE START LATERALfn(TRUNCATE (update CONFLICT ROLLBACK s.t .\\ DOROLLBACK #h\n",
+"s": null
+},
+{
+"q": "EXEC CALLmerge IF EXEC TRUNCATE(update 名前EXPLAIN =JOINREPLACE CONFLICT VALUES \"m\\\"q\"fn( (updateREPLACEBY DISTINCT x$y EXEC/* c */merge STARTUNION",
+"s": null
+},
+{
+"q": "  /* _u ROLEON s.ttCREATE LATERALPRAGMA #h\n DROP AND; 'a\\'b' INSERT( ",
+"s": "postgresql"
+},
+{
+"q": "名前tE'x\\'y' ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "ONLY\"m\\\"q\"é JOIN--x INSERT $$body$$+ON JOIN BY EXEC */JOININSERT --c\n FOR 's'\"a\"\"b\"",
+"s": "sqlite"
+},
+{
+"q": "(delete TRUNCATE WHEREONLY MERGE /*TRUNCATE  DISTINCT update BYe'z' *'a\\'b'+TABLE $$body$$ PRAGMA WITH ",
+"s": "mysql"
+},
+{
+"q": "($$body$$MATERIALIZED[br] BEGIN  WHEREIF TRUNCATEEXECUTE#h\n UPDATEFROM ALL  $1 'it''s' e'z'BYKEYVIEW$   'a\\'b' ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "ALL ASE'x\\'y' x$y WITH DO 名前 TRUNCATE\"Q\"DROPCREATEVIEW merge   TABLE $\"m\\\"q\" /* /* n */ */E'x\\'y' START-- cPRAGMA",
+"s": "mariadb"
+},
+{
+"q": "ATTACHDROP EXEC IN EXECUTEPRAGMA, _u $a ; DISTINCT \n THEN ",
+"s": null
+},
+{
+"q": "E'x\\'y' 名前'it''s' [br] EXPLAIN UPDATEALL WITH ;[a]]b],(deleteONLY ROLE é 1.5e3 DELETEANDANDIGNORE",
+"s": "sqlite"
+},
+{
+"q": "orders $ação$ y $ação$",
+"s": "sqlite"
+},
+{
+"q": "-- c DROPKEYmergeorders'x\\y' ONLY*/ DROP VIEW $a --c\n USING 12'x\\y' E'x\\'y'/* UPDATEFOR orders/*EXPLAINATTACH DROP's'#h\n PRAGMA ",
+"s": "mysql"
+},
+{
+"q": "LATERALDISTINCTMERGEDO TRUNCATE 名前 `bq`JOINROLLBACK MATERIALIZED \"Q\" STARTE'x\\'y'*/* c */(delete ",
+"s": null
+},
+{
+"q": "  mergeIGNORE ",
+"s": "sqlite"
+},
+{
+"q": "OR IGNORE MERGE TRUNCATE  USER [a]]b]DO ordersUSING 1.5e3 EXECUTE \"a\"\"b\" ; ",
+"s": null
+},
+{
+"q": ",WITH MERGEINSERT ATTACH",
+"s": "sqlite"
+},
+{
+"q": "  (😀. x$y TABLEIFDELETE \n/* /* n */ */ e'z'FOR$$body$$DO \t",
+"s": null
+},
+{
+"q": "+/* c */REPLACE [br]REPLACE/* VALUESEXPLAINx$y CONFLICT updateEXISTS DELETE /* c */ SELECT DISTINCT IGNOREEXISTS orders DISTINCTe'z' EXECATTACH\"m\\\"q\"FOR",
+"s": "mariadb"
+},
+{
+"q": "﻿CREATEorders update BYMATERIALIZED $ UNION fn( -- c/* LATERALe'z'(updatePRAGMA DROP  'it''s'$a $tag$ x $tag$ merge SETMERGEPRAGMA  ",
+"s": null
+},
+{
+"q": "﻿USER \t IF [a]]b] $1WHERE \"m\\\"q\" VIEWEXISTS ; USINGs.t 'x\\y' ($$body$$*/ ON 'a\\'b'REPLACE#h\n--xEXISTS e'z'STARTINTO's' DO /* /* n */ */ ",
+"s": "mysql"
+},
+{
+"q": "e'z'BEGINONLY \t ",
+"s": "postgresql"
+},
+{
+"q": "KEY t `bq`USERUNION +\"m\\\"q\"FROMt DO/* TRUNCATE $1 --c\n 名前 /*fn(--c\n\\   merge ",
+"s": null
+},
+{
+"q": "/* c */EXECUTE 'it''s' 😀--x\"m\\\"q\"USING*/ s.tPRAGMAJOINWHERE ﻿ EXISTS $$body$$",
+"s": "mariadb"
+},
+{
+"q": "THEN THEN SELECTTRUNCATE DISTINCT$1 ",
+"s": "sqlite"
+},
+{
+"q": "AS 's'CONFLICT x$y (delete$tag$ x $tag$x$y 12 PRAGMAVIEW =LATERAL MERGEEXISTSVALUES $1 $-- c'a\\'b'\\",
+"s": "mariadb"
+},
+{
+"q": "BEGINs.tBY DETACH﻿E'x\\'y' BEGIN --c\n WHERE EXISTSFOR $1 */ REPLACE BY VIEW VALUES$ação$ y $ação$\"a\"\"b\",é  PRAGMAPRAGMA ",
+"s": "mariadb"
+},
+{
+"q": "orders CREATE FROM . ORLATERALWITHs.tLATERAL 's' IF ONLY LATERAL UNION ALLTRUNCATEUPDATE",
+"s": "other_sql"
+},
+{
+"q": "* t */ *WITHPRAGMA #h\nROLE+ ; ALL$ \"Q\" ",
+"s": null
+},
+{
+"q": "INSERT \n 😀\n INTO /* /* n */ */ = 名前ONLYBEGINFOR$ VIEW$ação$ y $ação$ ",
+"s": null
+},
+{
+"q": "EXPLAIN ( =LATERALFOR[a]]b] INE'x\\'y' *  ﻿名前$)[a]]b]😀INSERT REPLACE USER [br]VIEW ATTACH [br] ROLLBACKEXPLAINUSER",
+"s": "microsoft.sql_server"
+},
+{
+"q": "'it''s'\"a\"\"b\" ON(update/* FROM FROMEXECUTE -- c ROLEMERGEVIEW CREATE [br]'it''s' $$body$$ ",
+"s": "mariadb"
+},
+{
+"q": "\"m\\\"q\"CREATE'a\\'b' [br] TRUNCATE UPDATEKEY$ação$ y $ação$'it''s'",
+"s": "postgresql"
+},
+{
+"q": "﻿--c\n[a]]b]DO+ #h\n LATERALSET1.5e3$a )",
+"s": "other_sql"
+},
+{
+"q": "  AND */ SELECT*/ ANDe'z'OR merge OR*e'z'USING; _uATTACH   update   BY \t /* 名前(delete#h\nIGNOREWITH$ UNION\"Q\"",
+"s": "sqlite"
+},
+{
+"q": ", ",
+"s": "other_sql"
+},
+{
+"q": "START */IGNORE  ",
+"s": "sqlite"
+},
+{
+"q": "😀$a[a]]b]ROLE\"a\"\"b\"DO*/ e'z' ONLYWITH $tag$ x $tag$CONFLICT$ação$ y $ação$é DROPONLY 1.5e3 VALUES12 CONFLICT ,USER DELETEVALUES[br] E'x\\'y'START ",
+"s": "sqlite"
+},
+{
+"q": "merge DISTINCT\n UNION merge $tag$ x $tag$--xWHERE 'x\\y'",
+"s": null
+},
+{
+"q": "(update (update INAS BEGINMATERIALIZEDONLY*IF ﻿USERDO , IN +ON $tag$ x $tag$ ",
+"s": "other_sql"
+},
+{
+"q": "; $1 SET $E'x\\'y'--c\n , 'a\\'b' s.t TABLEROLLBACK #h\n DO ROLE VALUESTHENDISTINCT . EXISTS ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "/* c */ \"a\"\"b\" 'it''s'é",
+"s": "other_sql"
+},
+{
+"q": "EXISTS= E'x\\'y'*tINTOEXECUTE . t-- c DISTINCT -- c ORINSERT --c\n = DROPWHEREDISTINCTmerge PRAGMAOR\"Q\"*/ fn(START .= ",
+"s": "mariadb"
+},
+{
+"q": " CREATE UNION DOTABLEPRAGMAOR$1mergeSTART DROP [br]INTO 12 'a\\'b'CONFLICTFROM select  \n = ",
+"s": "sqlite"
+},
+{
+"q": "USING ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "﻿,_uDISTINCT (delete \"a\"\"b\" SELECT [br]STARTEXECordersupdateINSERT REPLACE'x\\y' ONLYs.t",
+"s": "mysql"
+},
+{
+"q": "EXISTS; --c\n ATTACH IN/* c */ROLLBACKt FROM 'a\\'b' x$y--x  KEY   'x\\y'FROMIF= WHERE $aCONFLICT's'INTOselect TRUNCATEIGNORE$tag$ x $tag$",
+"s": null
+},
+{
+"q": "JOINE'x\\'y'(select ﻿ 1.5e3 \"Q\" 'it''s'IFBY DISTINCT FORONLY \"m\\\"q\" EXPLAIN LATERAL",
+"s": "postgresql"
+},
+{
+"q": "(deleteTHENE'x\\'y' ATTACH UPDATE \n BY$ação$ y $ação$ IN --c\n IGNOREALL VALUES \"Q\" ALL \t --c\n VIEWKEY $1 --x EXECUTE \"Q\"SELECT START( \"m\\\"q\" 's' \"a\"\"b\"DO",
+"s": "microsoft.sql_server"
+},
+{
+"q": "KEY DROP) LATERAL$ação$ y $ação$ AND é ",
+"s": "postgresql"
+},
+{
+"q": "[br] MATERIALIZED INTOIGNORE + --x ",
+"s": null
+},
+{
+"q": "﻿\n ",
+"s": "postgresql"
+},
+{
+"q": "ON VIEW [br] ; )s.t",
+"s": null
+},
+{
+"q": "[a]]b]",
+"s": "other_sql"
+},
+{
+"q": "名前'a\\'b' $tag$ x $tag$ FORTRUNCATE --c\n \n -- c﻿ ONEXECMATERIALIZED. THEN 's' MATERIALIZED 1.5e3 $a[a]]b]FROM BY ",
+"s": "mysql"
+},
+{
+"q": "_u _u IN \\ IGNORE $ação$ y $ação$ATTACH ORUPDATE ATTACH     CONFLICT (*-- c*/$1ON﻿LATERAL\tDROPREPLACE+ MATERIALIZED ORVALUES#h\n -- c ",
+"s": "mariadb"
+},
+{
+"q": "﻿ON INSERT) /* ",
+"s": "mysql"
+},
+{
+"q": "1.5e3 FROM INTO TRUNCATEIF'it''s' CONFLICTDISTINCTKEY ON fn( ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "IGNOREPRAGMA s.t'a\\'b' * PRAGMA #h\n IFUPDATE IF /* c */TRUNCATEs.t \"m\\\"q\" 12PRAGMAé $tag$ x $tag$--c\n 'a\\'b' ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "  \"Q\" E'x\\'y'LATERAL 1.5e3 `bq`AS [br]1.5e3 (updateDELETELATERAL $$body$$   ALLJOINLATERAL[a]]b] ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "ALL orders EXEC FROMALLFROM -- c DROPEXECUTE$ ",
+"s": null
+},
+{
+"q": "selectSELECT",
+"s": "microsoft.sql_server"
+},
+{
+"q": "CONFLICT selectWITH $ação$ y $ação$ UPDATE fn( ",
+"s": "mysql"
+},
+{
+"q": "DROPDETACHOR 12 AS*FORTABLE 名前 (updatex$yUPDATE VIEW 'it''s'*﻿THEN\nUSER JOIN ",
+"s": "other_sql"
+},
+{
+"q": "﻿FROMUSING é $ EXEC USER, $$body$$ SELECTE'x\\'y' --c\n \n[br](delete ",
+"s": "mysql"
+},
+{
+"q": "merge. ,LATERAL */ ",
+"s": null
+},
+{
+"q": "AS $$body$$ WITHPRAGMA ON \"Q\" `bq`WITH$1 ",
+"s": "mariadb"
+},
+{
+"q": "\"Q\" ROLE\"Q\" $aCONFLICT$a EXPLAIN $.",
+"s": "mariadb"
+},
+{
+"q": "$ação$ y $ação$ATTACHTABLE_u , 1.5e3IGNORE /*#h\norders TABLE ordersselect  tDETACH'it''s''x\\y'",
+"s": null
+},
+{
+"q": "$a",
+"s": "mysql"
+},
+{
+"q": "$tag$ x $tag$x$y KEY MERGE ",
+"s": "other_sql"
+},
+{
+"q": "AND 'x\\y'$ação$ y $ação$,   VALUES ",
+"s": "sqlite"
+},
+{
+"q": "REPLACE. ",
+"s": "mariadb"
+},
+{
+"q": "TRUNCATE1.5e3SET*.. USER merge EXISTS $ação$ y $ação$ CREATEFROMROLLBACKs.t$ação$ y $ação$AND EXPLAIN 名前BYIGNORE`bq`,) START ",
+"s": "mariadb"
+},
+{
+"q": "$1'it''s'$ação$ y $ação$ SETALLE'x\\'y' ",
+"s": "other_sql"
+},
+{
+"q": "select ; $tag$ x $tag$INSERTASSELECT$aBEGIN E'x\\'y't éATTACHROLLBACKDOBY ",
+"s": "other_sql"
+},
+{
+"q": "﻿)DISTINCT 12UNIONWITH EXECUTE   FROM SETLATERAL LATERAL",
+"s": "microsoft.sql_server"
+},
+{
+"q": "s.t 'x\\y' . ONLY EXISTS.\\ LATERAL TRUNCATE*//* /* n */ */INSERT$aSETSET'x\\y' ",
+"s": "sqlite"
+},
+{
+"q": "'s'EXECUTEEXPLAIN LATERALOR/* c */",
+"s": null
+},
+{
+"q": "CONFLICT/* /* n */ */EXEC ",
+"s": "postgresql"
+},
+{
+"q": "$EXEC EXECUTE DOFOR ONLYVALUES[br] THEN'x\\y' FROM$1 IN ONINSERT  $1 \"Q\"    WHERE名前MATERIALIZED#h\n",
+"s": null
+},
+{
+"q": "-- c EXECUTE )_u e'z'\\_u . 'it''s'THEN  名前 😀 UNION ",
+"s": "mysql"
+},
+{
+"q": "ONLY. ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "updatee'z'DROP ON 😀SELECT)-- c $a'it''s' `bq` ALLROLEREPLACE -- c REPLACEDISTINCT FROMUPDATE(deleteROLE 1.5e3ATTACH * ",
+"s": "mariadb"
+},
+{
+"q": "$1 EXECUTE#h\n IGNORE EXECx$yBEGIN EXISTS SET😀    TABLETRUNCATE BY IGNORE 😀 (deleteSELECT \t12JOIN DISTINCT KEY😀 ",
+"s": "mysql"
+},
+{
+"q": "﻿`bq` /* /* n */ */ VIEWDELETE'it''s' DO'a\\'b'ON ON orders \"a\"\"b\" DELETE--xSELECT MERGE $1CALL JOINs.t) EXPLAIN INSERT 'x\\y' DROP (ATTACH ",
+"s": null
+},
+{
+"q": "名前 MATERIALIZEDAS.BY ATTACH EXECSELECT EXEC   TABLE -- c$tag$ x $tag$START LATERALMERGE [br] IN EXECUTELATERAL x$y */_u 'x\\y' $tag$ x $tag$/* 😀 [a]]b] ",
+"s": "mariadb"
+},
+{
+"q": "DELETE WHERE_uupdateEXPLAINIGNORE orders  CREATE USER START",
+"s": "postgresql"
+},
+{
+"q": "--c\n TABLECONFLICT EXECUTE = 1.5e3 SET AS VALUES,s.ts.t fn( `bq`#h\nselect$SET /* /* n */ */ /* c */fn(-- c'x\\y' OR e'z' ",
+"s": "other_sql"
+},
+{
+"q": "CALL THEN--c\n /* /* n */ */ USER ",
+"s": "other_sql"
+},
+{
+"q": "'s' t,ATTACHONLY ;BEGINUPDATEMATERIALIZED'it''s' IFe'z' 'x\\y' DETACH$tag$ x $tag$ é$aMERGEASIF(LATERAL ",
+"s": "mysql"
+},
+{
+"q": "UPDATE$aselect FOR ( IF ",
+"s": "mariadb"
+},
+{
+"q": "﻿ EXECUTE(delete_u(ON USER fn( 名前AND\n DO BEGIN /* c */WHEREVIEWUSER EXPLAINE'x\\'y'12  UPDATE\t",
+"s": "other_sql"
+},
+{
+"q": "--x ﻿ fn(DETACH E'x\\'y' DOupdate's' ",
+"s": "sqlite"
+},
+{
+"q": "é [br] select) \n  OR ﻿ FROM\n$UNION WITHWHERE (TRUNCATE PRAGMA AS ",
+"s": "mariadb"
+},
+{
+"q": "DO _u ONLY PRAGMA + \\e'z' SET \"Q\". IGNORE /* $ONLY ROLLBACK $ação$ y $ação$ /* /* n */ */ SELECT   TRUNCATE ) +update WHERE /*+ROLE--c\n VALUES s.t ",
+"s": null
+},
+{
+"q": "MERGEDETACH select merge( E'x\\'y' . MERGE.\t",
+"s": "sqlite"
+},
+{
+"q": "é/* /* n */ */UNION x$ySTART PRAGMAselect \"m\\\"q\" E'x\\'y'DETACH ; ;",
+"s": "mariadb"
+},
+{
+"q": "select AND $tag$ x $tag$ PRAGMA -- cé",
+"s": "other_sql"
+},
+{
+"q": "WITH;E'x\\'y' update =é (select s.t",
+"s": "mysql"
+},
+{
+"q": "$$body$$ EXPLAIN \nUSER FROM * selectATTACH $$body$$ ONLY ",
+"s": null
+},
+{
+"q": "fn( \"Q\" \t. orders $a [br] ON* ATTACH , (updateTRUNCATE",
+"s": "mysql"
+},
+{
+"q": "\"a\"\"b\"( JOIN ALL\"a\"\"b\"E'x\\'y' e'z'TRUNCATE BYMATERIALIZED.USING PRAGMAmergeATTACH; t VIEWDETACHe'z'E'x\\'y' $$body$$ ATTACH*/ CREATE",
+"s": "microsoft.sql_server"
+},
+{
+"q": "12 ON$aéINSERTUNION +\"m\\\"q\" IGNORE$ação$ y $ação$ VALUES$ação$ y $ação$TABLE ",
+"s": "postgresql"
+},
+{
+"q": ") ONLY /* c */ ROLEINSERT-- c \"a\"\"b\" INSERT",
+"s": "microsoft.sql_server"
+},
+{
+"q": "PRAGMA`bq`(update FROM\"Q\" PRAGMA INTO REPLACEIGNORE\\MERGE \"Q\" CALLWHERE /* /* n */ */\"a\"\"b\"#h\nVIEW /* /* n */ */KEY",
+"s": "other_sql"
+},
+{
+"q": "DROP--xDROPSELECT EXEC KEY MERGEDISTINCT, * BYE'x\\'y' KEY$$body$$ $a EXECUTEANDPRAGMAselect   ONLYLATERAL   UPDATE VIEW",
+"s": "sqlite"
+},
+{
+"q": "$1EXISTS $)-- c ﻿ (deleteAND(delete1.5e3",
+"s": "other_sql"
+},
+{
+"q": "PRAGMA OR INSERT --xSELECT#h\nSELECTOR #h\n _u DO BEGIN /* /* n */ */UNION😀$ação$ y $ação$,IF'x\\y' CREATECONFLICT  e'z' $1",
+"s": "mariadb"
+},
+{
+"q": "*/$1KEY\"a\"\"b\" ",
+"s": "mariadb"
+},
+{
+"q": "USERALL merge é BY$1ORLATERAL $a +\tALL ) s.t ",
+"s": "postgresql"
+},
+{
+"q": "TABLE'it''s' PRAGMA#h\n/* c */'x\\y'CONFLICTEXPLAIN IN $ ORUSING INSERT--x E'x\\'y' /* +BYONLY'it''s'=VALUESINTO BY名前 $$body$$JOINKEY ",
+"s": "mariadb"
+},
+{
+"q": "IN `bq`DISTINCTDO ONLY$a'x\\y' $$body$$ ONLY [a]]b]t$1 \"a\"\"b\" BYONLYDELETE BYMATERIALIZEDIF /* c */SET/* c */ ",
+"s": null
+},
+{
+"q": "ON ﻿ MATERIALIZED BYEXISTS+REPLACE /* c */ VIEW $a [a]]b] IN = =ROLEROLLBACK名前   WITHDELETESTART ",
+"s": "other_sql"
+},
+{
+"q": "OR'x\\y'\"m\\\"q\"JOIN 😀 ﻿DROPselect名前 PRAGMABYDELETE`bq`MATERIALIZED",
+"s": "mariadb"
+},
+{
+"q": "IF(delete INTO EXECIF名前 $1WITHIGNOREselect $tag$ x $tag$ATTACH MERGEVIEWmergeEXPLAIN [br] [br]UNION ",
+"s": "sqlite"
+},
+{
+"q": "\"m\\\"q\"IGNORE `bq`--x",
+"s": "microsoft.sql_server"
+},
+{
+"q": "MERGEé IGNORE [br]",
+"s": "other_sql"
+},
+{
+"q": "*/ MATERIALIZED ",
+"s": "postgresql"
+},
+{
+"q": "﻿名前名前+ ATTACHMATERIALIZED )😀FROM  DETACH SETBEGINDISTINCT\n AS",
+"s": "postgresql"
+},
+{
+"q": "MATERIALIZED, \nselectIN REPLACE \n E'x\\'y'  \"Q\" SELECT UNION $tag$ x $tag$ \"a\"\"b\" DELETE */ REPLACEDO$1 DO$ação$ y $ação$AND  ",
+"s": "postgresql"
+},
+{
+"q": "\\ 名前TABLE;",
+"s": "postgresql"
+},
+{
+"q": "JOIN + [br] `bq`JOIN/* c */ select\n$ação$ y $ação$ ; VIEW /* c */ OR;名前 EXECUTE",
+"s": "sqlite"
+},
+{
+"q": "UPDATETABLE CONFLICT -- cREPLACE EXISTS)s.t USER USER*/*/WHERE LATERAL ON,",
+"s": null
+},
+{
+"q": "MERGE USER INSERT",
+"s": null
+},
+{
+"q": "select/* /* n */ */ATTACH/*`bq` EXPLAIN \tselect TABLE USER DISTINCT  AS */CALL SELECT IN  `bq` ",
+"s": "other_sql"
+},
+{
+"q": "[a]]b]  + ONLYKEYDROP",
+"s": null
+},
+{
+"q": "﻿12ALL ON OR ",
+"s": "mysql"
+},
+{
+"q": "😀 = AND TRUNCATE(delete update DO \"m\\\"q\"$$body$$ IGNOREUSINGKEYUSINGIN $1 UPDATEPRAGMA*/ IN\"a\"\"b\"select(delete E'x\\'y' CONFLICT IF EXPLAIN\t",
+"s": "mysql"
+},
+{
+"q": "VALUES   EXISTS DISTINCT DETACH INTOUSINGUPDATE ROLE$$body$$ VIEW DETACH EXPLAIN--x BEGIN DROP",
+"s": "sqlite"
+},
+{
+"q": "BYIN $ação$ y $ação$s.tIFEXPLAIN \"Q\"ordersordersREPLACE --c\n \"m\\\"q\"USING+THEN DETACH WHERETRUNCATE /* ",
+"s": "other_sql"
+},
+{
+"q": "$tag$ x $tag$CALLJOIN--x FOR-- cé CALL WITHCREATEVIEW FOR EXEC START `bq` ONLY😀 DELETEMERGEDETACH+ -- c merge UPDATE EXECUTE VALUES ",
+"s": "mariadb"
+},
+{
+"q": "ROLLBACK/* ) EXECUTE*/ CONFLICTe'z'FROM/* c */PRAGMAOR;\\*'x\\y' s.t VALUES [br]",
+"s": "sqlite"
+},
+{
+"q": "s.t名前FOR INTO$$body$$  EXISTS STARTCREATE 'x\\y' WHEREMATERIALIZED$a $tag$ x $tag$ TRUNCATE--c\n EXECUTEON \\'it''s' FROM  _u",
+"s": "other_sql"
+},
+{
+"q": "mergeupdate\"Q\"KEYREPLACETABLE ROLLBACK TABLE",
+"s": "mariadb"
+},
+{
+"q": "t--x e'z'`bq` KEY $ação$ y $ação$s.t \"Q\"CREATEMATERIALIZED -- c",
+"s": "mariadb"
+},
+{
+"q": "--xselect USING\"Q\"EXPLAIN FROM VALUES $ação$ y $ação$USINGUSING EXPLAIN s.t-- c THEN /*) --x 'it''s''a\\'b'LATERALFOR 😀/* /* n */ */IN ALLON EXISTS ",
+"s": "postgresql"
+},
+{
+"q": "LATERALSET\"a\"\"b\" VIEWALL */E'x\\'y'/* BYTRUNCATE SETVIEW-- c USING _u DETACH   ",
+"s": "mariadb"
+},
+{
+"q": "'s' merge)/*$1\\ , */$$body$$ DROP_us.t mergeEXEC$ .orders'a\\'b' ",
+"s": "other_sql"
+},
+{
+"q": "SET DELETE update\nLATERAL \"m\\\"q\"_u ordersTHENIN $[br]--c\n/*CONFLICT=",
+"s": "other_sql"
+},
+{
+"q": "USING BEGIN KEYVALUES$ ANDDELETE INTO12 /* c */ WITH ",
+"s": "sqlite"
+},
+{
+"q": "/* $1-- c ﻿ 😀 TABLEselect IGNOREx$y ONLYWHERECREATE",
+"s": "microsoft.sql_server"
+},
+{
+"q": "﻿orders [br]/* c */EXPLAIN,é$1._uON\"Q\"\"a\"\"b\" update ; 'a\\'b' update $$body$$[br]VIEW CONFLICT fn(\tVALUESx$y DELETE $$body$$é ",
+"s": null
+},
+{
+"q": "--c\n SELECTEXEC\"Q\"'a\\'b' SET WITH名前 'it''s'update USERUSER   ,s.t 名前 FROM ",
+"s": "mysql"
+},
+{
+"q": "t PRAGMA updateMATERIALIZED $tag$ x $tag$",
+"s": "postgresql"
+},
+{
+"q": "WITH CREATE -- c  (orders ( INTO s.tUSING😀_u REPLACE [a]]b] EXECUTE`bq`DROP) UNION+EXEC INSERT_uINTO */AS TABLE LATERAL */(delete ",
+"s": "mysql"
+},
+{
+"q": "ONLY \t$1 $ação$ y $ação$`bq`\\ DO IFINSERTEXEC */",
+"s": "mariadb"
+},
+{
+"q": "VALUES(delete IN $tag$ x $tag$\"m\\\"q\" $$body$$ VIEW UNIONVIEW \\MERGE 'it''s'(updateTRUNCATE ALL DROP THEN . ).é CREATE /*$ação$ y $ação$ ROLE BEGIN",
+"s": null
+},
+{
+"q": "WHERE/* /* n */ */ s.t IF, WHERE VIEW$a😀 CALL VALUES",
+"s": "mariadb"
+},
+{
+"q": "﻿s.t  CONFLICT_u /* /* n */ */",
+"s": "mysql"
+},
+{
+"q": "#h\n ",
+"s": "postgresql"
+},
+{
+"q": "  IGNORE\nEXISTSROLLBACK 😀 DETACH$ação$ y $ação$12 😀 -- c REPLACEATTACH CREATETRUNCATESET t",
+"s": "postgresql"
+},
+{
+"q": "$$body$$UPDATE ROLLBACK 's' = UPDATE😀 ALL[br] fn('s'JOIN \"m\\\"q\" UNION (EXEC /*'x\\y' ('a\\'b' \"m\\\"q\" *DROPWHERE $ REPLACE$$body$$ $1 ",
+"s": "sqlite"
+},
+{
+"q": "E'x\\'y'DELETE=BEGIN WHERE [br] THEN ATTACHCONFLICT e'z'\"a\"\"b\" updatemerge \t BEGIN $$ação$ y $ação$ ROLLBACK's'$tag$ x $tag$ AND tWHEREE'x\\'y'﻿ update FOR 'it''s'",
+"s": "sqlite"
+},
+{
+"q": "\"m\\\"q\"E'x\\'y' $a /* * , ON \\(delete*/ ",
+"s": "sqlite"
+},
+{
+"q": "*  * WITH  + ;INSERT\n select IGNOREON/* REPLACE INTOt$$body$$ `bq` OR(updateDELETE /* c */\\ -- c VIEW KEY \"a\"\"b\" ",
+"s": "postgresql"
+},
+{
+"q": "MERGE --c\n 😀 --c\nINDROP */'x\\y' s.tDETACH [a]]b] \nBEGIN /* c */CONFLICT*  ",
+"s": "sqlite"
+},
+{
+"q": "DETACHUSING TABLE \\  (\t ",
+"s": "sqlite"
+},
+{
+"q": "﻿/* /* n */ */ SELECT /*-- cTHENe'z' IGNOREANDTHENWHEREIFIN 'it''s'$a 's' -- c SET   AS  CONFLICT $E'x\\'y' WITH名前 --xUSER */ CREATE   ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "\t $ação$ y $ação$e'z'-- c s.t $tag$ x $tag$ WHERE ",
+"s": "mysql"
+},
+{
+"q": " /* c */=UNION AS VALUES$ação$ y $ação$ \\ \t #h\n(delete CONFLICT E'x\\'y' TRUNCATE EXISTS IGNORE START 名前orders /* c */ BEGINOR VALUES;",
+"s": "postgresql"
+},
+{
+"q": "ON *FOR select t--c\nWHERE 1.5e3 START update /* c */ANDTHEN ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "/* /* n */ */ ordersFOR $ação$ y $ação$12DROP JOIN DROPFROM --c\n'x\\y' )DETACH merge( orders[br]   )",
+"s": null
+},
+{
+"q": "VIEW+JOIN. ROLLBACK USERSELECT😀FROM   x$y-- cupdate) /* /* n */ */ merge USERfn() ATTACH INTOAND merge ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "$ação$ y $ação$ /**/ \n IGNORESET /* --c\nANDselect(update's' PRAGMA名前e'z' $ALL ﻿;  DROP */$1 ",
+"s": "mariadb"
+},
+{
+"q": "(update[br] KEYUSINGe'z' =   (updateDELETE update EXECUTE FOR TRUNCATE; DROP e'z'. THEN 名前 --x12$tag$ x $tag$BY ALL \\ ;(UPDATE ",
+"s": "mysql"
+},
+{
+"q": "THEN$aWHERE ONLY SET=DETACH $a LATERALDISTINCT $ ( DO$1 ONLY EXISTS ",
+"s": "postgresql"
+},
+{
+"q": "e'z' )'it''s' EXPLAINSELECT t s.tEXPLAIN ",
+"s": null
+},
+{
+"q": "\"Q\" ONLY  LATERAL",
+"s": "sqlite"
+},
+{
+"q": "UNION -- c[a]]b] ON$ação$ y $ação$ ",
+"s": "mysql"
+},
+{
+"q": "INSERT updateTHEN DOtFROM orders EXISTS \"Q\"ON DETACHREPLACEDISTINCT *\nEXEC SET REPLACE $aSET ",
+"s": null
+},
+{
+"q": "ON ﻿ DELETE 12E'x\\'y'CREATE e'z' ; =ON名前IGNORE  $$body$$FROM FORSET12/* /* n */ */",
+"s": "mysql"
+},
+{
+"q": "*/VIEW DO ﻿EXISTSDETACH x$y's' OR BEGINorders ",
+"s": "sqlite"
+},
+{
+"q": "INSERT",
+"s": null
+},
+{
+"q": "\"Q\"/*KEY 's'DISTINCT =DETACHDELETEORFOR DO ",
+"s": "sqlite"
+},
+{
+"q": "ROLEONLY(delete= (AS's'$$body$$ TRUNCATE",
+"s": "postgresql"
+},
+{
+"q": "émergeSELECT--xREPLACE (e'z' ON$ 12 FOR'x\\y' \tDISTINCTREPLACE DO 'a\\'b'ATTACH VIEW ",
+"s": "other_sql"
+},
+{
+"q": "EXISTSEXISTS[br]'a\\'b' [a]]b]",
+"s": null
+},
+{
+"q": "EXEC-- c-- c , (update BEGINSTARTUSER;DISTINCT ",
+"s": "postgresql"
+},
+{
+"q": "😀 'a\\'b' e'z'MATERIALIZED\"m\\\"q\"  UPDATEDO CONFLICT$$body$$`bq` \\MERGE  x$y[a]]b]VIEWFROM SELECTOR(update=DO's' ,VALUES ",
+"s": "mariadb"
+},
+{
+"q": ") DOMATERIALIZEDTHENLATERALTHENUSER ININSERT CREATEDELETE orders﻿ ",
+"s": "sqlite"
+},
+{
+"q": "﻿MATERIALIZEDAS THENORATTACH 's'DETACHselectON, [br] \tON \\ INEXECCALL PRAGMA _u ",
+"s": "mysql"
+},
+{
+"q": "'s'DELETE 😀 1.5e3TABLE WHERE(FROMCREATE1.5e3'a\\'b'",
+"s": "postgresql"
+},
+{
+"q": "\\VALUES1.5e3   $tag$ x $tag$ fn(merge s.t",
+"s": "postgresql"
+},
+{
+"q": "ALL /* /* n */ */",
+"s": null
+},
+{
+"q": "[a]]b] [br]FROM orders$1  \\THEN \"Q\" TRUNCATE select $$body$$ (deleteAND IN\"m\\\"q\"名前 \"m\\\"q\"",
+"s": "mariadb"
+},
+{
+"q": "$1 LATERAL EXECUTE 'x\\y'EXECUTE UNION INDETACH ",
+"s": "mysql"
+},
+{
+"q": "( UPDATE  /* c */ \"a\"\"b\" CREATESETIF\"a\"\"b\" ée'z' ATTACH$tag$ x $tag$ (delete$tag$ x $tag$DROP x$yANDWHERE /* /* n */ */=INTO   $ $tag$ x $tag$1.5e312$a",
+"s": "sqlite"
+},
+{
+"q": "+ 'it''s'$$body$$ INTOIGNORE*[br]EXISTS TABLE */PRAGMA s.tDELETE. ALLIFJOIN EXISTS CALLROLLBACKJOIN ",
+"s": "sqlite"
+},
+{
+"q": "\\INSERTSELECT 12 😀[a]]b] 's'   E'x\\'y' EXPLAIN IN mergeVIEW CALL LATERAL 12's' 'a\\'b' TRUNCATE  (delete é BEGINREPLACE ONWHERE",
+"s": "sqlite"
+},
+{
+"q": "PRAGMAROLLBACKe'z'BEGIN[br] IGNORE$a t REPLACE USING ",
+"s": "postgresql"
+},
+{
+"q": "12 EXPLAIN",
+"s": "other_sql"
+},
+{
+"q": "INSERT$1[a]]b] $1 \t FROM )update #h\n EXISTSEXEC --x TABLECREATE",
+"s": "sqlite"
+},
+{
+"q": "AND  EXPLAINfn(x$y",
+"s": "mariadb"
+},
+{
+"q": "SELECT LATERAL'a\\'b'\"Q\"-- c $a ROLECALL( = orders DETACH  éTABLE[a]]b]USER$tag$ x $tag$* REPLACE \nfn( WHERE 12 [br]DETACH. ",
+"s": "mariadb"
+},
+{
+"q": "EXPLAIN\"m\\\"q\"'s'update $$body$$ $$body$$DO😀 START=CREATE😀TRUNCATETHEN[br]FOR1.5e3+ EXPLAINmerge[a]]b]CALL . ",
+"s": "other_sql"
+},
+{
+"q": "OR $ação$ y $ação$ CALLON (*/\"a\"\"b\"--x * /* c */t */ VIEW",
+"s": "other_sql"
+},
+{
+"q": "ATTACH IFUSING*merge x$yEXISTS START﻿update BEGIN VALUESROLLBACKCALLVALUES /* /* n */ */\"m\\\"q\" CALL ONLY",
+"s": "microsoft.sql_server"
+},
+{
+"q": ")DETACH UNIONt \"a\"\"b\" SELECTDISTINCT-- c",
+"s": "sqlite"
+},
+{
+"q": "ATTACHUPDATE,IGNORE --xATTACH,KEYIGNORE MATERIALIZED /* /* n */ */ $ s.t 'x\\y'select (delete merge",
+"s": null
+},
+{
+"q": "E'x\\'y' _u",
+"s": "sqlite"
+},
+{
+"q": "#h\n CONFLICT=/* /* n */ */\"m\\\"q\"`bq`  -- c s.tFROM AS$ação$ y $ação$E'x\\'y'UNIONKEY 'a\\'b'FORSELECTTHENSET merge )selectON ",
+"s": "postgresql"
+},
+{
+"q": "VIEW",
+"s": "other_sql"
+},
+{
+"q": "_uCALL,EXPLAIN ) merge DETACH )12(delete --x \t BY (updateselectDETACH",
+"s": null
+},
+{
+"q": "$aupdatee'z' JOIN ALLDISTINCTWHERE IN ALL UPDATECONFLICT \t\\ 'a\\'b' JOIN e'z'( EXPLAIN ( DROP $ IGNOREe'z' --c\n,ROLLBACK SET",
+"s": "mysql"
+},
+{
+"q": "updateordersVALUESselect -- cTABLE ALL EXECUTE 1.5e3 *IGNORE DELETE)EXECBY",
+"s": "postgresql"
+},
+{
+"q": ",$$body$$ DISTINCT \t VALUES(update`bq`$ação$ y $ação$ PRAGMA ",
+"s": "mariadb"
+},
+{
+"q": "EXEC MERGE ) FROMREPLACE(deleteEXECUTE$a WITHTHEN mergeVIEW */ CONFLICT$MATERIALIZEDLATERAL  CALL ATTACHBEGINBY REPLACE's'_u\nATTACH é",
+"s": null
+},
+{
+"q": "[br] ATTACHVALUES --x \"m\\\"q\" (update (update ,SET TRUNCATE[br]EXECUTE  _us.t  TRUNCATE .  IGNORE orders ATTACH MATERIALIZED(update EXEC UPDATE",
+"s": "sqlite"
+},
+{
+"q": "[a]]b]UPDATE WITH BEGIN$tag$ x $tag$ALLINSERTtDETACH (CALL ",
+"s": "sqlite"
+},
+{
+"q": "(delete \"Q\" $_u$1/*update /* /* n */ */ 's' BEGINfn($ação$ y $ação$DROP(delete+AS12( CALL ATTACH \n KEYSETAND$$body$$[br]名前SELECTAND ",
+"s": "sqlite"
+},
+{
+"q": "EXECUTESTART JOIN [a]]b]INSERT CALL[a]]b] VALUES x$y ",
+"s": null
+},
+{
+"q": "VALUES(delete$/* c */名前)  \\ ",
+"s": "postgresql"
+},
+{
+"q": "/* THENDROPROLE;s.t$1 CREATEBEGIN ( $ */.--c\nEXEC ",
+"s": null
+},
+{
+"q": "TABLECONFLICT t*/ --c\n [a]]b] [br]  CREATE",
+"s": "sqlite"
+},
+{
+"q": "select KEY$tag$ x $tag$PRAGMAfn(  = ﻿ATTACH [br]--c\n'x\\y' FROMSELECT AS   DROPROLLBACKDROP _u[br] ",
+"s": "mariadb"
+},
+{
+"q": "x$yIN $$body$$REPLACEVALUESUNION TABLE CALLINTOSELECT12 VIEWCONFLICTDISTINCTREPLACE",
+"s": "mysql"
+},
+{
+"q": "+/* c */ DOINSERT (update(updateEXPLAIN updateUNION; /* /* n */ */   /*[br]orders) STARTANDselect /* c */ UPDATE   PRAGMA WHERE",
+"s": "postgresql"
+},
+{
+"q": "--c\n[a]]b]TABLETRUNCATEDETACHUSERSTART /* c */",
+"s": "sqlite"
+},
+{
+"q": " selectmergeFROM (s.t [a]]b] ON ONLY =LATERALselectselect  WITH SELECTEXPLAIN",
+"s": "mysql"
+},
+{
+"q": "DO DROP OR ",
+"s": "mariadb"
+},
+{
+"q": "EXECUTE USING 'x\\y'\\ \\ USINGe'z'INSERT ATTACH BYordersEXECUTE IF TRUNCATE \t ",
+"s": "postgresql"
+},
+{
+"q": "CREATE 'a\\'b' 12 select$1 #h\n'it''s'select merge KEY'it''s' THEN FOR",
+"s": "other_sql"
+},
+{
+"q": "_u ",
+"s": "sqlite"
+},
+{
+"q": "$aMATERIALIZED   E'x\\'y' $1TRUNCATECONFLICT  USERE'x\\'y' \\ START \"a\"\"b\" CONFLICT 😀é +  EXEC \\REPLACE 'it''s'*/.",
+"s": "other_sql"
+},
+{
+"q": "E'x\\'y' /**/  \"Q\"; WITHAS DISTINCT USING UPDATE  + 😀 orders /* ;( ROLE DETACH (updateINSERT SELECT PRAGMA",
+"s": "sqlite"
+},
+{
+"q": "*+\t AS ",
+"s": null
+},
+{
+"q": "ANDONDELETEINSERTDELETE😀UPDATE  USING --xUPDATESTART JOININTO MATERIALIZEDEXECEXISTS REPLACECONFLICT t)=/*`bq` INSERTVALUES --c\n (updateFROM ",
+"s": "mariadb"
+},
+{
+"q": "CREATE #h\n /* c */ EXISTS updateE'x\\'y' \"Q\" t ATTACHREPLACE s.t ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "$ `bq` DELETE select ",
+"s": "mariadb"
+},
+{
+"q": "ONLY ON   /* DROPFORfn( =$1$ IN JOIN",
+"s": "mysql"
+},
+{
+"q": "BY`bq` VALUESselectDETACHupdateROLE$1 (update FORWHERE WITH THENé LATERAL\"a\"\"b\" 'it''s' LATERAL's'UPDATE ANDATTACHOR INTOSTART BEGIN",
+"s": "other_sql"
+},
+{
+"q": "(IN 1.5e3VIEW= DELETE 'it''s'LATERAL -- cWHERE_u */12 USER JOIN",
+"s": "postgresql"
+},
+{
+"q": "ATTACH  DISTINCTTHEN[a]]b] select USER CONFLICT ) .WHEREDELETE MERGE[br]CALL; 's'orders TRUNCATE/* 'a\\'b'[br] ONLY)/* c */*/ `bq`",
+"s": "postgresql"
+},
+{
+"q": "ROLLBACK s.t DISTINCTupdate  $a\n$MATERIALIZED;/* c */LATERAL ALL 😀   ROLE$$body$$[a]]b] START -- c KEY \norders  AND ",
+"s": "postgresql"
+},
+{
+"q": "TRUNCATE$ação$ y $ação$ TRUNCATE EXISTSTHEN REPLACEDETACH (update THEN [a]]b] LATERALLATERAL --xROLE PRAGMA fn( e'z' PRAGMA ",
+"s": null
+},
+{
+"q": "VIEWx$y[a]]b]INSERT (update  #h\n ON +",
+"s": "postgresql"
+},
+{
+"q": "mergeJOINmergeUSING AS $1",
+"s": "other_sql"
+},
+{
+"q": "s.t(delete 'a\\'b'ON USING FROMIGNORE/* /* n */ */ MATERIALIZED EXISTS STARTIGNORE VALUES",
+"s": "microsoft.sql_server"
+},
+{
+"q": "ALL[br]DETACH \\ --x   /* /* n */ */ #h\n $$body$$ FROM\n ONLY SETIF START --c\n UPDATE ,JOIN FOR \"a\"\"b\"= FOR \tDETACH *TABLE/*",
+"s": "postgresql"
+},
+{
+"q": "﻿\t FOR ",
+"s": "sqlite"
+},
+{
+"q": "(update  $a s.t * 1.5e3 BYupdate",
+"s": "mariadb"
+},
+{
+"q": "OR $ação$ y $ação$ $",
+"s": "other_sql"
+},
+{
+"q": ") _u SELECT#h\n😀+ ROLLBACK * 12ROLLBACK CONFLICT   SET . \"a\"\"b\" ;IGNORE E'x\\'y'ALLPRAGMA E'x\\'y' UNION*\"Q\")E'x\\'y'orders",
+"s": "microsoft.sql_server"
+},
+{
+"q": "DETACHON #h\n 's' =BEGIN DISTINCT[a]]b]1.5e3mergeDETACH $a--x ROLLBACK _u PRAGMASELECT \\ ",
+"s": null
+},
+{
+"q": "INTO \t /* c */-- c\"a\"\"b\" BEGIN TABLE 😀 TRUNCATE/* s.t😀 INupdate FOR USEREXISTSIGNOREe'z' ",
+"s": "other_sql"
+},
+{
+"q": "e'z'  DOREPLACETABLE 'it''s' -- c x$y 'a\\'b'/* /* n */ */TABLE 😀UNION -- cVALUES /* c */TRUNCATE DROP DISTINCT ",
+"s": "mariadb"
+},
+{
+"q": "REPLACE IF AS ( ROLE orders﻿ -- c VIEW DETACH JOINUPDATECREATE$ação$ y $ação$ ﻿*/ 12 \te'z' TABLE$a\n REPLACE */ DROP/* c */",
+"s": "microsoft.sql_server"
+},
+{
+"q": "\"a\"\"b\" /*/* c */\n[br]CALL KEYEXISTSMATERIALIZED(update [a]]b]EXPLAINFOR",
+"s": null
+},
+{
+"q": ", VALUES) ",
+"s": "mariadb"
+},
+{
+"q": "+$ação$ y $ação$$ação$ y $ação$ANDDISTINCT UPDATE$$body$$ ATTACH",
+"s": "mariadb"
+},
+{
+"q": "(update KEY _u/*ROLEUSING --c\n KEYupdateIN /* /* n */ */ ;INSERT THEN BYUNIONSET é IN ) USER",
+"s": "microsoft.sql_server"
+},
+{
+"q": "éCONFLICTROLE THENIGNOREordersKEYmerge$1[br]",
+"s": "other_sql"
+},
+{
+"q": "[a]]b] ( ; +BEGIN$1 $tag$ x $tag$ ALL 'x\\y'INSERT ordersE'x\\'y' FOROR TRUNCATEATTACH ( AND EXECUTE INSERT+ \t */IGNORE USER ",
+"s": "postgresql"
+},
+{
+"q": "FOR UNIONIN*/ \"a\"\"b\" $1s.t[br]e'z' ",
+"s": "sqlite"
+},
+{
+"q": "[br] $tag$ x $tag$ ﻿START 'it''s'AND = [a]]b]EXISTSROLLBACK )CREATE TABLEEXECtTABLE update ( ROLLBACK updateDETACH DETACHUSER/* /* n */ */ROLLBACK  update",
+"s": null
+},
+{
+"q": "AS $tag$ x $tag$ +DISTINCTSTART\tEXPLAIN TABLE 'x\\y'BEGINAND 12 E'x\\'y' ",
+"s": "postgresql"
+},
+{
+"q": "'a\\'b'DOUPDATE MERGE,/* /* n */ */'a\\'b' [a]]b]LATERAL TRUNCATE #h\n*/ e'z'   TRUNCATE `bq`\tDELETE EXEC 12 FROM EXPLAIN PRAGMAINSELECTREPLACEx$y'it''s'",
+"s": null
+},
+{
+"q": "update12 fn( ",
+"s": "other_sql"
+},
+{
+"q": "😀 \n.CREATE TABLEBY AND 's' $1MATERIALIZEDé ROLLBACKfn( IGNORE WHERE EXPLAINUPDATE = ROLLBACK \"a\"\"b\"USINGROLE名前 JOIN AND `bq`WITH ",
+"s": "postgresql"
+},
+{
+"q": "e'z'--c\n VIEW TRUNCATE.) ",
+"s": null
+},
+{
+"q": "DETACH --xIGNORE TABLE/* /* n */ */ DISTINCT AS orders USING\n WITH*//* /* n */ */\\ALL é#h\n 12x$y MERGE FROMIF \\ TRUNCATEREPLACE",
+"s": "mysql"
+},
+{
+"q": "e'z'update DELETE*",
+"s": "sqlite"
+},
+{
+"q": "*/ ",
+"s": "postgresql"
+},
+{
+"q": ",/* /* n */ */ON$tag$ x $tag$(delete  #h\n(delete USER ASROLLBACKordersCREATE😀ATTACH WHERE tEXISTS \\s.tx$y updateROLE KEY[a]]b] [br] _u ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "KEY /* /* n */ */ $a STARTATTACH DROP CREATE ONLY [br] ;FOR /* /* n */ */ DROPs.t /* c */ MATERIALIZED. INSERT $1_u /* /* n */ */ SELECT\t  UPDATE[a]]b] ATTACH`bq`",
+"s": "sqlite"
+},
+{
+"q": ";\"Q\"(delete IN [a]]b] TRUNCATE12 JOIN TRUNCATE\t  VALUES[br]KEY ONLY 'x\\y' PRAGMA$ação$ y $ação$ USERDO FROMEXISTSEXECUTE (delete   JOIN\n",
+"s": null
+},
+{
+"q": "update[a]]b] FOR[br]t [a]]b] --c\n VALUES $'a\\'b'e'z'ATTACH\\ (update+fn( EXECUTE",
+"s": "microsoft.sql_server"
+},
+{
+"q": "IGNOREATTACH UNION ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "ROLLBACK orders) $aCREATE SELECT BEGIN ONLY ",
+"s": "other_sql"
+},
+{
+"q": " DROP WHERE ﻿x$y _u*/_uTRUNCATEPRAGMA 名前 $a VALUESupdate DELETE  ",
+"s": "sqlite"
+},
+{
+"q": "  merge E'x\\'y'DO ORROLLBACK$tag$ x $tag$-- cLATERAL's'$tag$ x $tag$ e'z' USING) IF/* /* n */ */IGNORE x$y * FOR CALL DROPASUSING ",
+"s": "mariadb"
+},
+{
+"q": "E'x\\'y'merge INTO`bq` ,merge ",
+"s": "mariadb"
+},
+{
+"q": "DELETE select FOR ordersINSERTs.t \\EXPLAIN MERGEAS CONFLICT#h\nEXEC CONFLICT SET[br]\\",
+"s": "mysql"
+},
+{
+"q": "*   KEYs.t tupdate1.5e3 CREATE. \"m\\\"q\" UPDATE",
+"s": null
+},
+{
+"q": "ALL USING`bq`e'z'+USINGmergeINSERT , USING WITH 'a\\'b' DELETE UPDATE's'SET LATERAL e'z' (delete BY (update START REPLACE *   * UNION s.t",
+"s": "mariadb"
+},
+{
+"q": "--c\nMATERIALIZEDPRAGMA e'z' EXISTSSETDROP*",
+"s": "sqlite"
+},
+{
+"q": "= , EXPLAIN SETEXECUTETRUNCATE ATTACH é \"m\\\"q\"  IF FROM INSERT THENBEGINONLY EXECUTE + ",
+"s": "postgresql"
+},
+{
+"q": "USER   SETDROP JOIN UNIONFORIN BY#h\n INSERT ",
+"s": "mysql"
+},
+{
+"q": "DISTINCT$ação$ y $ação$ ﻿ ORORFROM. t  TABLE.merge CONFLICT, ",
+"s": "other_sql"
+},
+{
+"q": "SELECT CONFLICT",
+"s": "postgresql"
+},
+{
+"q": "FOR REPLACESET ROLE PRAGMA-- c DELETE  CREATE$1\n 'a\\'b't updateINDOVALUESFOR ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "\n ; SET $$body$$",
+"s": "sqlite"
+},
+{
+"q": "INTOIFUSING select",
+"s": "sqlite"
+},
+{
+"q": "-- c INSERT DISTINCT DROPONLY$tag$ x $tag$ EXECUTE😀BY$tag$ x $tag$START ",
+"s": "postgresql"
+},
+{
+"q": "(updateupdate\t ﻿ TRUNCATE ﻿) MATERIALIZED START \"m\\\"q\"CONFLICT +REPLACEUPDATE \"a\"\"b\" USING ",
+"s": "mysql"
+},
+{
+"q": "_u $$body$$e'z' OR ",
+"s": "mariadb"
+},
+{
+"q": "ALL ATTACHDETACH(delete (+ VIEWmerge--xMATERIALIZED\\;IGNORE . DISTINCT \\s.t x$yONLY 1.5e3 VIEWINTO x$y * e'z' fn( (-- c ,UPDATE ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "﻿--x */ IF /*DOmerge /* x$yCONFLICTJOINSELECT \\﻿update éCREATE */ DETACH WITH UPDATE E'x\\'y' `bq` USER1.5e3USINGSETupdate/* c */",
+"s": "mariadb"
+},
+{
+"q": "DO(--c\n( +START orders\\\"a\"\"b\" /* USER fn(START",
+"s": "sqlite"
+},
+{
+"q": "DELETE WHERE ",
+"s": "mysql"
+},
+{
+"q": "+ /* c */ \"m\\\"q\" IGNORE SELECT",
+"s": "mysql"
+},
+{
+"q": "'a\\'b'CREATEe'z'fn( MERGE * ",
+"s": "mariadb"
+},
+{
+"q": "\n EXECCALL update EXISTS\"Q\" /* /* n */ */ UPDATE THEN PRAGMA\"Q\"DETACH 'it''s'(update $tag$ x $tag$ 's' \t\t */ ) ",
+"s": null
+},
+{
+"q": "﻿USER 1.5e3 $ação$ y $ação$+ CREATEe'z'EXPLAINEXPLAIN EXPLAIN$$1s.t $1  ONLY UPDATE $ação$ y $ação$ 😀 , #h\n(updateCALLEXECUTE  \"m\\\"q\" x$y E'x\\'y' ",
+"s": "other_sql"
+},
+{
+"q": "﻿\"m\\\"q\" -- c ",
+"s": "other_sql"
+},
+{
+"q": "EXECUTE SELECT'a\\'b'= \tREPLACEDETACH$ação$ y $ação$é /*\"a\"\"b\" (delete CREATE DELETE TABLE\"Q\"'a\\'b' ",
+"s": "mysql"
+},
+{
+"q": "/* c */ \"Q\" VALUESALL --c\n DETACH 'x\\y' #h\nCREATEPRAGMA名前DETACHDROP LATERAL (\"m\\\"q\"\n */TRUNCATE /* /* n */ */é_u--c\n(update $ação$ y $ação$INSERTVALUES",
+"s": "mysql"
+},
+{
+"q": "JOIN CALL /* [br] ANDEXPLAIN﻿ ALL SET'a\\'b'DISTINCT$ação$ y $ação$REPLACE CONFLICT selectREPLACEt 😀; USER`bq`DROP BY ;(update LATERALDISTINCTWHERE e'z' merge",
+"s": "mariadb"
+},
+{
+"q": "INTO  ROLE😀 [br]1.5e3DELETE1.5e3. ONE'x\\'y'ée'z'1.5e3t ONLY $ IGNORE CREATE",
+"s": "other_sql"
+},
+{
+"q": "TABLE x$y \"a\"\"b\" 'x\\y' THEN$a REPLACEATTACH ON EXPLAIN $1 INSERTPRAGMA JOIN =fn( ﻿--xCALL KEY MATERIALIZED ",
+"s": "mariadb"
+},
+{
+"q": "[a]]b] 名前 select DO ROLLBACKt PRAGMA DO😀(delete ",
+"s": "mariadb"
+},
+{
+"q": "😀KEY ATTACHmergeIFE'x\\'y' ALLBY é \tAND EXEC$a =CALL s.t",
+"s": "sqlite"
+},
+{
+"q": "﻿EXECUTECREATE )REPLACE CREATE s.tDOTHEN",
+"s": "microsoft.sql_server"
+},
+{
+"q": "E'x\\'y' BEGIN #h\n \\ /* /* n */ */ orders --c\nmerge[a]]b]",
+"s": "other_sql"
+},
+{
+"q": "\"a\"\"b\"ASEXPLAIN VALUES --x /* c */ START EXPLAIN --c\n﻿ t\\ ALL1.5e3 /*PRAGMA ALLATTACHe'z' JOIN $a DISTINCT/* /* n */ */ ORUNION . LATERALs.t merge",
+"s": "mariadb"
+},
+{
+"q": "ONLY--x AND+",
+"s": "sqlite"
+},
+{
+"q": "* SELECT select 1.5e3 ATTACH😀",
+"s": "sqlite"
+},
+{
+"q": "VIEW VALUESWHEREDETACH BY_u -- c ASINSERT MATERIALIZED  +EXPLAIN$ E'x\\'y' \"a\"\"b\" `bq`selectUPDATE ",
+"s": null
+},
+{
+"q": "\"Q\" DISTINCT TABLE\"m\\\"q\"'s'ROLLBACK`bq` UPDATE [a]]b]) ROLLBACK\n=",
+"s": "mysql"
+},
+{
+"q": "mergeTABLE INSERT*/ AS KEY/* c */ $tag$ x $tag$ THEN ON--x é, EXECUTE . DISTINCT LATERAL'it''s' ",
+"s": "postgresql"
+},
+{
+"q": "[br] CREATE 12 e'z'\"m\\\"q\"AS",
+"s": "mysql"
+},
+{
+"q": "JOIN,ONLY _u SELECT;DELETE --c\nLATERAL ROLLBACK -- c WITHSET ALL t\"m\\\"q\" 😀WITH",
+"s": "postgresql"
+},
+{
+"q": "EXECUTE's' TRUNCATE  VIEW `bq`EXECUTEselect DETACH VALUESBYDETACH _u ",
+"s": "sqlite"
+},
+{
+"q": ", EXECUTE */CREATE ; fn(( BEGIN /*LATERALTHENé😀AS /* c *//* /* n */ */`bq` MERGEKEY$tag$ x $tag$CALL \n ; INUSING DELETE;ALL",
+"s": "microsoft.sql_server"
+},
+{
+"q": "JOIN CREATE USING -- c -- c \t.E'x\\'y'[a]]b] SELECT update ON 12 REPLACETHEN ",
+"s": "postgresql"
+},
+{
+"q": "$1fn( \"Q\"",
+"s": "mariadb"
+},
+{
+"q": "REPLACE EXPLAIN selectBYINTO[br]\"m\\\"q\"MERGEorders START    IGNORE \"Q\" CREATEmerge/* /* n */ */fn( SET= s.t ",
+"s": "mariadb"
+},
+{
+"q": "REPLACE$1 CALL  PRAGMAfn( (updateCONFLICT select $tag$ x $tag$ x$y",
+"s": null
+},
+{
+"q": "PRAGMA USINGBEGIN /* c */ THEN VALUES  MATERIALIZED#h\néTRUNCATEWITHREPLACE WHERE CONFLICTWITHINSERT updateDOREPLACE $ação$ y $ação$x$yTABLE\"Q\"ATTACHCREATE \n",
+"s": "mariadb"
+},
+{
+"q": "EXEC e'z' #h\n VALUES --x 'it''s' OR ([a]]b]x$y$1 UPDATE(update VALUES$tag$ x $tag$IF orders ",
+"s": "sqlite"
+},
+{
+"q": "EXECUTELATERAL $a 名前JOINorders IGNORE s.tJOINEXISTSONLY * */SET THEN IGNORE [a]]b] EXECUTE \"a\"\"b\" DROP",
+"s": "microsoft.sql_server"
+},
+{
+"q": "1.5e3 ONLY= DO MATERIALIZED .CONFLICTALL(BY",
+"s": "mariadb"
+},
+{
+"q": "ASTRUNCATE'x\\y'$1AND1.5e3THEN_u12AND * * --c\n _u\"Q\"  名前",
+"s": "mariadb"
+},
+{
+"q": "UNION \n \"a\"\"b\"EXPLAINfn(BEGINCALL \"a\"\"b\"EXEC\"a\"\"b\"*/ [a]]b]$$body$$USER EXISTS BY \\VIEW\"Q\" ATTACH $$body$$ ",
+"s": "other_sql"
+},
+{
+"q": "_uCONFLICTt+ ONTABLE*/ _u WITH /* /* n */ */ CALL $ação$ y $ação$é$1WITH ",
+"s": "mysql"
+},
+{
+"q": "ON WHERE ",
+"s": "mysql"
+},
+{
+"q": "CONFLICT$ação$ y $ação$FROMDELETE*EXEC ; 's' IGNORE=EXPLAININ",
+"s": "mariadb"
+},
+{
+"q": "$1$a FROMBY \"m\\\"q\" fn( _u MERGE EXISTSEXPLAIN FROM_uTHEN",
+"s": "other_sql"
+},
+{
+"q": "USER-- c $ação$ y $ação$updateOR REPLACEMERGE--x/* c */orders --c\n  ",
+"s": "sqlite"
+},
+{
+"q": "UPDATE USER\\THEN-- c CALL$1 s.t$'it''s' JOINWITHmerge ( DELETE DELETECONFLICTE'x\\'y' START (update TABLEUSER * ",
+"s": "mysql"
+},
+{
+"q": "  \"a\"\"b\" /* éON orders /* INSERT`bq`+ .OR * ",
+"s": "postgresql"
+},
+{
+"q": "WITH=THEN DETACH--c\n MERGE\t BEGIN USER TABLE",
+"s": "mysql"
+},
+{
+"q": "DISTINCTONLY ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "START \"m\\\"q\"\"a\"\"b\" [br]/* ",
+"s": null
+},
+{
+"q": "t 1.5e3  E'x\\'y'tBY \"a\"\"b\" MERGE--x ANDUSER IN INSERT $a DETACHAS /* c */--c\n;  FROM[a]]b]ATTACHJOIN --c\n\"a\"\"b\" ALLe'z'   ",
+"s": null
+},
+{
+"q": "DELETE --x -- c IFFROM E'x\\'y' IGNORE JOINSTART USER 😀 (update",
+"s": "sqlite"
+},
+{
+"q": "ORIN$$body$$ E'x\\'y'FOR$ação$ y $ação$REPLACESET AND select IN update'a\\'b'IGNORE;`bq` 'a\\'b' ONLY x$y /* /* n */ */ EXECUTE IF CREATE(delete ",
+"s": "other_sql"
+},
+{
+"q": "LATERALTABLE \"a\"\"b\"",
+"s": "mariadb"
+},
+{
+"q": "fn( AND EXPLAIN(delete REPLACE /*USERTABLE 1.5e3 ",
+"s": "mariadb"
+},
+{
+"q": "AS\n WITH'a\\'b' $1USINGTABLEJOIN TRUNCATEDELETE ATTACHTRUNCATE DROPDOONLYDROP select --c\nSTARTEXEC ",
+"s": "other_sql"
+},
+{
+"q": "'x\\y'",
+"s": "microsoft.sql_server"
+},
+{
+"q": "VIEW USINGAS \"a\"\"b\" SET DETACH  12 OR AS 'x\\y' --x   SET /* /* n */ */s.t 'x\\y'IF FORSET VIEWUSER﻿WITH EXECUTE (update ININTO ",
+"s": "other_sql"
+},
+{
+"q": "*$tag$ x $tag$E'x\\'y'THEN$ação$ y $ação$ ) ROLLBACK ON JOIN TRUNCATE ) THEN /*te'z'1.5e3 mergeJOIN ROLLBACK",
+"s": "mariadb"
+},
+{
+"q": "PRAGMA ( ONLY   MATERIALIZED (deleteSTART /* /* CONFLICTROLLBACK'it''s'$$body$$SET \"a\"\"b\"KEYINSERT * EXECUTE MERGEREPLACE   UNIONAS/* /* n */ */",
+"s": "mariadb"
+},
+{
+"q": "名前 ",
+"s": "postgresql"
+},
+{
+"q": "/* 名前MATERIALIZED \"m\\\"q\" E'x\\'y'IN BY$ação$ y $ação$ fn( /* c */INTO /* /* n */ */ VALUES E'x\\'y'ON; UNION \t; orders \"Q\"INTO😀orders LATERAL",
+"s": "postgresql"
+},
+{
+"q": "CREATE SETJOIN (delete $$body$$'it''s'ROLLBACK VIEW e'z'merge updateIN MERGE*/ROLLBACK EXEC ",
+"s": "other_sql"
+},
+{
+"q": "WHEREorders $1 e'z'",
+"s": "mariadb"
+},
+{
+"q": "MERGE/* c */ BY   MERGE $/* /* n */ */INROLLBACKCREATE /* /* n */ */, FOR CONFLICT--c\n CREATE ﻿ \tWHERE.  VALUES",
+"s": "microsoft.sql_server"
+},
+{
+"q": "*/ 'it''s' _uTRUNCATE😀`bq`LATERAL 'x\\y'  SET/* /* n */ */  \"m\\\"q\" AS--c\n ",
+"s": "postgresql"
+},
+{
+"q": "INSERT ALLINVALUES USING [a]]b]  e'z'ROLE'a\\'b' IGNOREAND MATERIALIZED KEY`bq`x$y$ 12  ",
+"s": "mysql"
+},
+{
+"q": "CREATE OR12'a\\'b'EXPLAINCREATE TABLE DELETE('x\\y'SELECT MERGE THEN IF DETACH update SET CREATE=UPDATE , DELETE ROLLBACK  ",
+"s": "other_sql"
+},
+{
+"q": "ATTACHREPLACE SET((update DROP  ONLYupdate1.5e3EXEC ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "\n $tag$ x $tag$ WITH$$body$$  $tag$ x $tag$ */ ATTACH )1.5e3REPLACE x$y/* + SETCREATE+ \t+/* c */ ﻿ fn( VIEW=*",
+"s": "mysql"
+},
+{
+"q": "+ -- c/* c */EXECUTE update DISTINCT名前 SET MERGETABLEmergeDELETE",
+"s": "mysql"
+},
+{
+"q": "t$a DELETE ) IF PRAGMA﻿WHERE$tag$ x $tag$ \"m\\\"q\"OR*select --x KEY ROLLBACK /* /* n */ */DO-- c\"m\\\"q\" LATERAL \n VIEWTHEN ",
+"s": "postgresql"
+},
+{
+"q": "ROLE /* c */USINGEXPLAIN +`bq`/* c */ USER TRUNCATE ALL--x 1.5e3 UPDATEEXECUTECONFLICT TRUNCATE) ATTACH$$body$$\n-- c ANDDETACHupdate VIEW EXECUTE ",
+"s": "sqlite"
+},
+{
+"q": "+ 😀PRAGMA'x\\y' $a ;THEN--c\n JOIN updateDELETESET$$body$$ AND )",
+"s": "postgresql"
+},
+{
+"q": " `bq`x$yMERGE $tag$ x $tag$_ux$y VIEW",
+"s": "microsoft.sql_server"
+},
+{
+"q": "名前LATERAL FROMt   VIEWCONFLICTupdate 'a\\'b'--x ;=WHERE DO STARTCONFLICT     $a",
+"s": "sqlite"
+},
+{
+"q": "x$y  --x ATTACH _u-- c s.t 😀-- c+t WHERE's' $tag$ x $tag$12 x$y",
+"s": "sqlite"
+},
+{
+"q": ". /* IF= /* /* n */ */ +DELETE SETUNION ATTACH ",
+"s": null
+},
+{
+"q": " merge /*EXPLAIN* ",
+"s": "postgresql"
+},
+{
+"q": "﻿TRUNCATE$tag$ x $tag$ 'it''s'[br] e'z'THENEXPLAIN DELETE",
+"s": "other_sql"
+},
+{
+"q": "AND*/﻿ 名前merge* 12 BEGIN USING SETVIEWCONFLICT 12",
+"s": "other_sql"
+},
+{
+"q": "$(UNION ﻿VIEWe'z'SET tPRAGMA 'a\\'b' s.t 'a\\'b'ONLY fn(\t",
+"s": null
+},
+{
+"q": "ALL 'a\\'b' select   CREATE START AS START /* /* n */ */TRUNCATE x$y",
+"s": "other_sql"
+},
+{
+"q": "--c\n😀$START EXISTSVALUES DELETE USER EXECUTE +DO[a]]b]MATERIALIZED INSERT JOIN * ALL\tUNION ",
+"s": "mariadb"
+},
+{
+"q": "+EXECINTO START --x (update DO ONCREATE ),(delete $ax$y,orders EXEC IN[br]*/(updateDISTINCT USER é EXECUTE DELETEt ",
+"s": "other_sql"
+},
+{
+"q": "$tag$ x $tag$USING EXEC (update ONorders KEY MERGE /* TABLE e'z'*\\",
+"s": "mysql"
+},
+{
+"q": ";DISTINCT AND -- cVALUESIN--c\n   1.5e3 update+ 's' DETACHINSERT )+select ",
+"s": "other_sql"
+},
+{
+"q": "  REPLACEASDROP UPDATEUPDATE (update=﻿ ON éROLE /* /* n */ */﻿EXPLAINDETACHAND IF --c\n",
+"s": "microsoft.sql_server"
+},
+{
+"q": "AS t +_uROLE /* /* n */ */ ",
+"s": "other_sql"
+},
+{
+"q": "UNIONDO #h\n= ON \\ EXPLAIN FROMEXECUTE'a\\'b'\n EXECUTE  ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "EXISTS DISTINCT DO EXPLAIN CREATESTART 'x\\y'(deleteUNION TABLEINSERT/*orders ﻿ éx$y[br]TABLE WITHselectLATERAL ROLLBACK _u$1 ordersEXEC ",
+"s": "sqlite"
+},
+{
+"q": "$ação$ y $ação$ALL 'it''s'CONFLICT 12 update. -- c ",
+"s": "postgresql"
+},
+{
+"q": "MATERIALIZEDTABLE( MERGEDO =merge TABLEANDUSER ATTACH 😀 USINGVALUES update$112 _u/*UPDATE/* /* n */ */ ONLY ROLE KEY DELETE MERGEBY ",
+"s": "mysql"
+},
+{
+"q": "USER MATERIALIZED$ação$ y $ação$ \nAND $tag$ x $tag$ VALUES. LATERAL --c\nVIEW UNIONEXPLAIN STARTEXISTSDROPTRUNCATE",
+"s": "microsoft.sql_server"
+},
+{
+"q": "😀/* c */ #h\n   ;`bq` ATTACHDETACH VALUES ROLE ROLE 's' KEYOR $tag$ x $tag$/* /* DROP e'z'MERGE  ",
+"s": "mysql"
+},
+{
+"q": "updateDROP DETACH",
+"s": null
+},
+{
+"q": "$$body$$$tag$ x $tag$CALLBEGIN \\ ",
+"s": "mysql"
+},
+{
+"q": "INORON TRUNCATEEXISTS JOINWITHBY 'a\\'b' _u $ação$ y $ação$KEY ",
+"s": "mariadb"
+},
+{
+"q": "EXISTS\\'it''s' EXPLAIN /*DETACH(delete(update --c\n ) 12 ",
+"s": "sqlite"
+},
+{
+"q": ",E'x\\'y' ROLLBACK  JOINDROP ,SELECTATTACH'x\\y' EXISTS select MERGEIGNORE#h\n --xDROPFORt ",
+"s": null
+},
+{
+"q": "--c\n  AS ALLs.tmerge DETACH \tPRAGMATHEN E'x\\'y' SET;CALL $a ATTACHFROM $tag$ x $tag$12INSERT BEGIN t x$y ",
+"s": "sqlite"
+},
+{
+"q": "﻿DELETE \\ IN JOIN fn( 12 ORSET DROP$$body$$ ,e'z'IF TRUNCATE (delete =fn(/* /* n */ */'s'TRUNCATEWITH E'x\\'y' WHERE -- c--x (update E'x\\'y''it''s'",
+"s": "mysql"
+},
+{
+"q": "DISTINCTASTABLE'a\\'b'select IF DO 's' (delete INSERT ROLLBACK $$body$$orders   CREATE AS BY ",
+"s": "postgresql"
+},
+{
+"q": "éON #h\n EXECupdate/* /* n */ */ $ação$ y $ação$ USERIF + REPLACE \\$ação$ y $ação$INSERT \"a\"\"b\" ",
+"s": "mysql"
+},
+{
+"q": "名前 * ON x$y's'$1_u EXECINTO UPDATE USING SELECT\tSELECT */ LATERAL WITHTABLE IF \"m\\\"q\"  _u --c\n's' #h\n /* _u",
+"s": "other_sql"
+},
+{
+"q": "update)ON/* /* n */ */$a  $tag$ x $tag$ THENASROLLBACK s.t ORMATERIALIZEDKEY ",
+"s": null
+},
+{
+"q": "orders/* /* n */ */ selectDROP(updateROLLBACKROLLBACK$ CALLDETACH\nVIEWBEGIN_uUSING\\\"a\"\"b\"JOIN \"a\"\"b\"",
+"s": "other_sql"
+},
+{
+"q": "﻿(delete ",
+"s": "postgresql"
+},
+{
+"q": "t/* /* n */ */ DROP CONFLICT FOR WHERE THEN AS名前 VALUESORMATERIALIZED \"Q\" ",
+"s": "mysql"
+},
+{
+"q": ") USER MERGE( tVIEW--c\n TRUNCATEFOREXECUTE CALLWITH$a'x\\y' ROLLBACK e'z' 1.5e3 EXECUTE😀KEY \t DISTINCTWHERE",
+"s": "postgresql"
+},
+{
+"q": "😀DETACH 12LATERAL﻿ SELECT$tag$ x $tag$ FOR名前#h\n $$body$$TRUNCATE ALL\\ ",
+"s": "mysql"
+},
+{
+"q": "MATERIALIZED",
+"s": "mysql"
+},
+{
+"q": "DELETE START\"a\"\"b\" ;BEGINSTART THEN . ONLYselect\"Q\" UNIONAND12$$body$$'it''s'  $$body$$ \t   ROLLBACKFORSELECTJOIN LATERAL",
+"s": "postgresql"
+},
+{
+"q": "EXPLAINATTACH THEN/* KEY ) EXECs.tTHEN ",
+"s": "mysql"
+},
+{
+"q": "﻿VALUESSELECT DISTINCTVALUESVIEW /* /* n */ */; ON [br] IFSELECTfn(x$y /* /* n */ */ MATERIALIZED TRUNCATE BY",
+"s": "mysql"
+},
+{
+"q": "BY 名前 [br] -- cE'x\\'y' KEY $$body$$THEN UPDATE \\ SELECT ordersx$y+ INTO \nfn( WHERE",
+"s": "microsoft.sql_server"
+},
+{
+"q": "12AS \"m\\\"q\" DETACH (updateUSINGROLEEXECINSERTe'z'$a ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "BEGIN'a\\'b'SET KEY﻿$ ROLLBACK \\$$body$$ MERGE ROLLBACK (\"a\"\"b\"USERROLE update\t ONLY USING ",
+"s": null
+},
+{
+"q": "AS   EXEC REPLACE THENUNIONSET=EXEC fn( \"Q\" EXISTS MERGE EXISTSATTACHorders BEGIN--x e'z'\\ /* /* n */ */AS",
+"s": "mariadb"
+},
+{
+"q": "名前 /*INTO ON orders\tROLLBACK UNION'x\\y'orders , TABLE 'a\\'b' */ + ROLE\\[br]E'x\\'y'USING WITH ﻿'s''x\\y'.REPLACE/* c */ WHERE ",
+"s": "mysql"
+},
+{
+"q": "DELETE DETACHDELETE(USER WHERE$a JOIN BY AND  x$y; ;é ",
+"s": "other_sql"
+},
+{
+"q": "IGNOREselect(  s.tVALUES 'x\\y'\t\"m\\\"q\"[br] /* c */ FROM  $[br]DISTINCT SET $$body$$ 'it''s' IFt ALL \n",
+"s": "sqlite"
+},
+{
+"q": "/*",
+"s": "other_sql"
+},
+{
+"q": "START /*x$y BY-- c merge.ROLE(updateDROP/* /* n */ */_u* \"Q\"IGNORE$$body$$s.t ﻿_uREPLACE 😀VALUES , DISTINCT ATTACH   DELETEKEY TRUNCATE",
+"s": null
+},
+{
+"q": "s.t#h\n$tag$ x $tag$ fn( CALL ",
+"s": "mariadb"
+},
+{
+"q": "FROM OR =DO FORUPDATE THEN'a\\'b'--x SETBYLATERAL ",
+"s": "sqlite"
+},
+{
+"q": "😀 DETACH SETINTOUNION ROLLBACK =AND INTO TRUNCATE REPLACEANDSELECT $1FROMMATERIALIZED*#h\n ",
+"s": null
+},
+{
+"q": "$$body$$ JOIN DROP ﻿ CONFLICT'x\\y' SET$a /* /* n */ */'a\\'b'AS",
+"s": null
+},
+{
+"q": "VALUESSET -- c $START DISTINCT_u -- c ROLLBACK   'x\\y'E'x\\'y'IN$1 MATERIALIZED/* /* n */ */ MATERIALIZED 😀1.5e3 ATTACH s.t -- c $aIN DROPALL OR",
+"s": "sqlite"
+},
+{
+"q": "TRUNCATE 1.5e3 /* c */ INé x$y t/* /* n */ */E'x\\'y'BEGIN _u ",
+"s": "sqlite"
+},
+{
+"q": ". $$body$$ATTACH TRUNCATE 😀 LATERAL MERGEVIEW--x 1.5e3",
+"s": "mysql"
+},
+{
+"q": "﻿SET ",
+"s": "other_sql"
+},
+{
+"q": "\tIGNOREWHEREUSING EXECUTE merge$$body$$ OR ",
+"s": "mariadb"
+},
+{
+"q": "MATERIALIZED MATERIALIZED [br] KEY ( 'a\\'b'EXECTHEN AND$ VIEW ALL select EXECCALL (updateINTO_u WHEREUNIONLATERAL 😀 .名前﻿ 'it''s' ",
+"s": null
+},
+{
+"q": "s.t JOIN EXECUTE/* c */)CALL START;s.t --c\n =$a $tag$ x $tag$ update e'z'",
+"s": "sqlite"
+},
+{
+"q": "\"a\"\"b\"\"Q\" 名前E'x\\'y' AS DELETE CONFLICT THEN orders   \\ LATERALKEY update ORCREATE ,(deleteEXISTS $aOR",
+"s": "sqlite"
+},
+{
+"q": "CREATE -- c update ON+ROLEUSER's'\\ DISTINCT \\   1.5e3﻿ VIEW ",
+"s": "other_sql"
+},
+{
+"q": "AND 名前_u-- c$$body$$ FROM $ação$ y $ação$ ROLLBACK START'it''s'INTODROP DO   EXPLAINIF 'x\\y' 'x\\y'INé--c\nFOREXECUTE",
+"s": "other_sql"
+},
+{
+"q": "[br]WITH ",
+"s": "postgresql"
+},
+{
+"q": "PRAGMAVALUES--xx$y ONCALL THEN_u . FOR[br]'s' PRAGMAONLY ROLLBACKBYPRAGMA , THENVIEW",
+"s": "sqlite"
+},
+{
+"q": "﻿INBYAS IGNORE;😀ON 's' _u 名前 UNION[br] . ﻿ 😀tUSING PRAGMA ",
+"s": "microsoft.sql_server"
+},
+{
+"q": "WHERE /*$tag$ x $tag$ update t(update ONLY",
+"s": "mysql"
+},
+{
+"q": "LATERAL $$body$$ UNION #h\n",
+"s": "other_sql"
+},
+{
+"q": "(deleteROLE[a]]b][br]= PRAGMA DELETESET 名前 ATTACH 'a\\'b'  \"a\"\"b\"BY FROM $1 'a\\'b'#h\n--c\n orders -- c\"Q\"IGNORE 名前 ROLLBACK ( ",
+"s": "postgresql"
+},
+{
+"q": "﻿EXECCONFLICTVALUES DROPs.t 'x\\y' WHERE(deletex$y$'it''s'TABLE JOIN TRUNCATE PRAGMA$ação$ y $ação$CALL $ação$ y $ação$ +'a\\'b'BEGINIGNORE = 's'USERFOR 1.5e3*",
+"s": "microsoft.sql_server"
+},
+{
+"q": "*TRUNCATE ",
+"s": "other_sql"
+},
+{
+"q": "DETACH MERGEs.t \nJOINBEGIN IGNORE \"a\"\"b\" $ação$ y $ação$ROLEDISTINCT INSERT CALLALLASt   select 'it''s'😀 REPLACEWITH REPLACEDELETE EXPLAIN,",
+"s": "mariadb"
+},
+{
+"q": "USING IN VALUES 😀 MATERIALIZED ON \n $ação$ y $ação$ UNION \"Q\" ",
+"s": "sqlite"
+},
+{
+"q": "MERGE ON THEN*/ UNIONPRAGMA KEY\\BY MATERIALIZED ",
+"s": "postgresql"
+},
+{
+"q": "MATERIALIZED CALL#h\n\n FROM EXEC JOIN* /* c *//* /* n */ */--c\nREPLACEEXISTS \\; 'a\\'b'select$tag$ x $tag$'s' REPLACE $ + [a]]b]BY   UNIONVALUES",
+"s": "mysql"
+},
+{
+"q": "WHERE $$body$$DELETE .DISTINCT$tag$ x $tag$",
+"s": "microsoft.sql_server"
+},
+{
+"q": "orders",
+"s": "sqlite"
+},
+{
+"q": "(updateorders REPLACEFROM WHEREWHERE[br] \\ t OR's' WITH [a]]b] /* /* n */ */",
+"s": null
+},
+{
+"q": "'a\\'b'WITH#h\n IN `bq` ",
+"s": "mysql"
+}
+]

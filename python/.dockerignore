@@ -1,7 +1,7 @@
 # =============================================================================
 # .dockerignore — python/
-# CI Python roda `cd python && docker build -f example/python-{api,backend,process}/Dockerfile.demo .`
-# Esse context é o subdir python/ — esse arquivo controla o que vai pra dentro.
+# Context python/ of example/python-custom-signals/Dockerfile and Dockerfile.demo
+# (CI example-images: `docker build -f example/python-custom-signals/Dockerfile.demo python`).
 # =============================================================================
 
 # Git
@@ -26,8 +26,6 @@ README.md
 HOW-TO.md
 TESTS.md
 example/README.md
-example/python-api/ISTIO-ROUTING-TESTS.md
-example/python-api/istio-routing.yaml
 
 # Tests da lib — Dockerfile.demo não precisa
 tests/
@@ -50,7 +48,7 @@ tests/
 **/.venv/
 **/venv/
 
-# Exception: prebuilt otel-helper wheel consumed by Dockerfile.demo (CI artifact)
+# Exception: prebuilt staffops-otel-helper wheel consumed by Dockerfile.demo (CI artifact)
 !packages/
 !packages/*.whl
 

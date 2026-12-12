@@ -1,0 +1,16 @@
+# The newest patch of every mongodb driver minor @staffops/otel-helper-mongo supports (specs/mongodb-instrumentation
+# MT6, design MG-D3: "CI runs the newest patch of each supported major/minor"). The node-mongo job runs one leg
+# per line (Node.js 24): the package's tests and the mongo_command parity cases. Checked 2026-12-10 against
+# the npm registry (`npm view mongodb@~7.<minor>.0 version`); a new patch or minor is added here, and a new minor
+# also raises SUPPORTED in packages/otel-helper-mongo/src/internal/version.ts after its patch points are read.
+7.0.0
+7.1.1
+7.2.0
+7.3.0
+7.4.0
+7.5.0
+7.6.0
+7.7.0
+7.8.0
+7.9.1
+7.10.0

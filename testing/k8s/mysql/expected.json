@@ -1,0 +1,86 @@
+{
+  "_comment": [
+    "Expected cells of `verify.py mysql` (specs/semconv-v1.45 SM11, design SV-D9; mysqlprobe.py): one entry per probe variant x cell, in the DE-D11 format of testing/k8s/demo/expected.json.",
+    "Values: pass | xfail:<task> (an open task in an active tasks.md) | n/a:<reason>; xfail and n/a are strict (XPASS and UNEXPECTED fail the run). An xfail cell needs 'reason' (problem substrings).",
+    "Predictions of 2026-12-10, before the first k8s01 run: every cell passes except the Node.js exemplar (no SDK exemplars). The SM11 run replaces each with the measured cell, gaps only by owner ruling.",
+    "requires_series: the n/a cell is NA only while the histogram series of the run exist."
+  ],
+  "cells": [
+    "span",
+    "per_call",
+    "failure",
+    "record",
+    "histogram",
+    "exemplar",
+    "edge"
+  ],
+  "expected": {
+    "go": {
+      "span": "pass",
+      "per_call": "pass",
+      "failure": "pass",
+      "record": "pass",
+      "histogram": "pass",
+      "exemplar": "pass",
+      "edge": "pass"
+    },
+    "python-pymysql": {
+      "span": "pass",
+      "per_call": "pass",
+      "failure": "pass",
+      "record": "pass",
+      "histogram": "pass",
+      "exemplar": "pass",
+      "edge": "pass"
+    },
+    "python-mysqlclient": {
+      "span": "pass",
+      "per_call": "pass",
+      "failure": "pass",
+      "record": "pass",
+      "histogram": "pass",
+      "exemplar": "pass",
+      "edge": "pass"
+    },
+    "python-sqlalchemy": {
+      "span": "pass",
+      "per_call": "pass",
+      "failure": "pass",
+      "record": "pass",
+      "histogram": "pass",
+      "exemplar": "pass",
+      "edge": "pass"
+    },
+    "node": {
+      "span": "pass",
+      "per_call": "pass",
+      "failure": "pass",
+      "record": "pass",
+      "histogram": "pass",
+      "exemplar": {
+        "expect": "n/a:upstream-no-sdk-exemplars",
+        "requires_series": true,
+        "ref": "design SV-D9 (Node.js n/a:upstream-no-sdk-exemplars); SV-D10 r11 item 3: @opentelemetry/sdk-metrics 3.0 exports no exemplars"
+      },
+      "edge": "pass"
+    },
+    "dotnet-mc26": {
+      "span": "pass",
+      "per_call": "pass",
+      "failure": "pass",
+      "record": "pass",
+      "histogram": "pass",
+      "exemplar": "pass",
+      "edge": "pass"
+    },
+    "dotnet-mc30": {
+      "span": "pass",
+      "per_call": "pass",
+      "failure": "pass",
+      "record": "pass",
+      "histogram": "pass",
+      "exemplar": "pass",
+      "edge": "pass"
+    }
+  }
+}

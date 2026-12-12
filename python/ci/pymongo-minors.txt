@@ -1,0 +1,9 @@
+# The newest patch of every pymongo minor the [mongo] extra supports (specs/mongodb-instrumentation MT5,
+# design MG-D3: "CI runs the newest patch of every supported minor"). The python-test job installs each in
+# turn and runs the MongoDB tests and the mongo_command parity cases (a marker limits a version to the
+# Pythons it supports: 4.19 needs 3.11). Checked 2026-12-10 against PyPI; a new pymongo patch or minor is
+# added here, and a new minor also raises the cap in pyproject.toml and ext/mongo.py SUPPORTED.
+pymongo==4.17.0
+pymongo==4.18.3
+pymongo==4.19.0; python_version >= "3.11"
+pymongo==4.20.2; python_version >= "3.11"
