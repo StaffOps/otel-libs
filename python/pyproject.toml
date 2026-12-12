@@ -48,6 +48,15 @@ sql = [
 # "all" (owner ruling, MG1). The range is the tested minors: instrument_mongo() also checks the installed
 # version at run time (outside it: one diagnostics line, nothing patched). Apache-2.0.
 mongo = ["pymongo>=4.17,<4.21"]
+# Kafka (specs/messaging-instrumentation MX7): confluent-kafka itself, no contrib (design MQ-D2). Not in "all"
+# (MQ-D3). Floor 2.11: the first whose bundled librdkafka runs a group consumer without JoinGroup v0, which
+# Apache Kafka 4.0 removed; ext/kafka.py SUPPORTED holds the same range. Apache-2.0.
+kafka = ["confluent-kafka>=2.11,<3"]
+# RabbitMQ (specs/messaging-instrumentation MX8): pika itself, no contrib (design MQ-D2); aio-pika is the
+# application's own dependency (owner Q7), its range checked by instrument_rabbitmq(). Not in "all" (MQ-D3).
+# The range is the tested minors (1.3.0 on the lower legs, the newest on the latest legs), as ext/rabbitmq.py
+# SUPPORTED_PIKA: 1.3 is the oldest minor whose patch points were read for MX8. BSD-3-Clause.
+rabbitmq = ["pika>=1.3,<1.6"]
 all = ["staffops-otel-helper[aws,redis,sql]"]
 dev = [
     "pytest>=7.0",

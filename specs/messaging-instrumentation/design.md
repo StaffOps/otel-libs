@@ -262,6 +262,37 @@ record attribute changes in CHANGELOG.
 
 ## MQ-D3 — Package names, layout and entry points
 
+> **Corrected 2026-12-12 (MX8).** Python RabbitMQ, final names and range. The extra is
+> `rabbitmq = ["pika>=1.3,<1.6"]`, not `<2`: the cap is the newest tested minor, as `[mongo]`
+> (`SUPPORTED_PIKA = ((1, 3), (1, 5))`; aio-pika `SUPPORTED_AIO_PIKA = ((9, 4), (10, 2))`, checked when
+> `instrument_rabbitmq()` runs; aio-pika 10.x needs Python 3.11, so 3.10 resolves 9.6). The floors are the oldest
+> minors whose patch points were read for MX8 (pika 1.3.0 = 1.3.2 at those points; aio-pika 9.4.0, aiormq 6.8)
+> and that the lower CI legs install. Entry points of `staffops_otel_helper.ext.rabbitmq`:
+> `instrument_rabbitmq(*, link_only=False, tracer_provider=None, meter_provider=None) -> bool` (True when at
+> least one client is patched); `process(*delivery, queue=None, link_only=None, links=(), template=None,
+> anonymous=False, temporary=False)`, a `with` / `async with` scope for an aio-pika `IncomingMessage` or a pika
+> `channel, method, properties[, body]`; `@processor(...)`; `nack(target, delivery_tag=None, *, multiple,
+> requeue)` / `reject(...)` (a pika channel and tag, or an aio-pika message: then a coroutine);
+> `store_context()`, `outbox(stored)`, `send_links(*links)` and `send_template(template)` (the per-scope send
+> template that Go gives per call with `WithDestinationTemplate`); `register_queue_depth(parameters, queues, *,
+> timeout=2.0, meter_provider=None) -> QueueDepth` (`.unregister()`), `parameters` being pika connection
+> parameters or an `amqp://` URL.
+
+> **Corrected 2026-12-12 (MX7).** Python Kafka, final names (`staffops_otel_helper.ext.kafka`):
+> `kafka_producer(conf, *, record_message_key=False, destination_template=None, tracer_provider=None,
+> meter_provider=None)` and `instrument_producer(producer, conf, ...)` return a `KafkaProducer` proxy (every other
+> attribute is the producer's; `.wrapped` is the producer); `kafka_consumer(conf, *, ..., link_only=False)` and
+> `instrument_consumer(consumer, conf, ...)` return a `KafkaConsumer` proxy. The process span is
+> `with consumer.process(msg, *, link_only=None, links=()):` (the consumer gives the group, client id, address,
+> key option and template), or `process(msg, consumer=None, ...)` and the decorator `processor(consumer=None, ...)`
+> (sync or `async`); without a consumer the span has no group, client id or `server.*`. `destination_template` is
+> a function of the topic (as Go), not a string. Outbox and links: `store_context()`, `with outbox(stored):`,
+> `with send_links(*links):` (`Link` or `SpanContext` items). The installed confluent-kafka must be `>= 2.11, < 3`,
+> else nothing is wrapped and one diagnostics line says why. Floor **2.11**: the first release whose bundled
+> librdkafka (2.11.0) runs a group consumer without JoinGroup v0, which Apache Kafka 4.0 removed (librdkafka
+> CHANGELOG 2.11.0, #5131); the CI broker is Kafka 4.4.0, and 2.11.0 has cp310-cp313 wheels. The lower CI legs pin
+> 2.11.0 (`python/ci/lower.txt`), the latest legs take the newest release below 3.
+
 > **Corrected 2026-12-12 (MX6).** Go RabbitMQ, final names: `otelrabbitmq.Dial(url, opts...)` and
 > `DialConfig(url, cfg, opts...)` return `(*amqp.Connection, *Instrumentation, error)`, and
 > `New(opts...) (*Instrumentation, error)` serves a connection made otherwise (`WithServerAddress(host,
@@ -426,6 +457,29 @@ in the four languages.
   SC45/messaging-spans.md:305-307.
 
 ## MQ-D6 — Span names, destinations and server attributes
+
+> **Corrected 2026-12-12 (MX8).** Python RabbitMQ, where the queue and its flags come from:
+> - the queue of a process span is the `queue=` argument, else the queue of the consume that delivered it. Every
+>   consume seen by a patch (`basic_consume`, the `consume()` generator, which goes through
+>   `pika.channel.Channel.basic_consume`, `Queue.consume`, `queue.iterator()`) records consumer tag -> queue **per
+>   channel** (a weak map keyed by the pika impl channel or the aiormq channel, at most 1024 tags each), not
+>   process-wide, for the reason of the MX6 note above;
+> - temporary: pika from a non-passive `queue_declare` with `exclusive` or `auto_delete` seen by the patch of
+>   `pika.channel.Channel.queue_declare` (per connection, at most 1024 queues); aio-pika from the `Queue` object's
+>   `exclusive` / `auto_delete`;
+> - anonymous: an `amq.gen-*` name, or a consume of the empty queue name (pika: "the last server-named queue of
+>   the channel");
+> - an automatic process span knows its queue from the consume call; a delivery from `basic_get` / `Queue.get`
+>   has no consumer tag and needs `queue=`.
+> `server.address` / `server.port`: pika from the connection's `params.host` / `params.port` (the parameters the
+> connection is using); aio-pika from the `yarl` URL host and port (default 5672, 5671 for `amqps`), never the
+> URL string.
+
+> **Corrected 2026-12-12 (MX7).** Python Kafka's configured address is the first entry of `bootstrap.servers`
+> (else `metadata.broker.list`) of the configuration given to the entry point, as librdkafka reads it:
+> `[proto://]host[:port]`, an IPv6 host in brackets, port 9092 when absent; anything up to a last `@` is dropped.
+> `server.port` is always set with the address. `messaging.client.id` is the configuration's `client.id`, never
+> librdkafka's default `rdkafka`.
 
 > **Corrected 2026-12-12 (MX6).** Go RabbitMQ: `Consume` keeps no consumer tag → queue map. Consumer
 > tags are unique per channel only, so a process-wide map would mix two channels that use the same tag.
@@ -654,6 +708,9 @@ the default.
 
 ## MQ-D9 — Outbox: send span under the stored context (R5)
 
+> **Corrected 2026-12-12 (MX8, review LOW-8).** Python's first line for a reason says "(first occurrence)" and
+> carries no count; each later line (at most one per reason every 5 minutes) says "(N since the last line)".
+
 > **Corrected 2026-12-12 (MX5).** Item 4 (and MQ8) ask for one line "per process per reason" and for a
 > count "since the last line", which together allow only a count of 1. Go writes the first occurrence of
 > a reason at once (count 1), then at most one line per reason per five minutes, carrying the count since
@@ -744,6 +801,20 @@ one `sendBatch` call.
 without wrapping every client method.
 
 ## MQ-D11 — Failures: status, `error.type`, records (ADR-014, ADR-016, D15)
+
+> **Corrected 2026-12-12 (MX8, review LOW-2).** The send table has no row for a mandatory message the broker
+> returns (`Basic.Return`). Python maps it through the same reply-code table: 312 → `no-route` (313 →
+> `no-consumers`), read from pika `UnroutableError.messages[0].method.reply_code` (a blocking channel in confirm
+> mode) and aiormq `PublishError.message.delivery.reply_code` (aio-pika with `on_return_raises=True`). It is
+> checked before `broker-nack`. The other languages should use the same row; only Python has it today.
+
+> **Corrected 2026-12-12 (MX7).** Python, read at CKPY v2.16.2 and v2.11.0: librdkafka's code -1
+> (`RD_KAFKA_RESP_ERR_UNKNOWN`) is the protocol's `UNKNOWN_SERVER_ERROR`; local errors are the codes below -1
+> (librdkafka's -200..-100 range), named with `KafkaError.name()` (`_MSG_TIMED_OUT`). A broker code outside the
+> table, or code 0, is `_OTHER`. `produce()` raises `BufferError` exactly for `_QUEUE_FULL` (Producer.c), so that
+> exception gets `_QUEUE_FULL`; a raised `KafkaException` is mapped through its `KafkaError`. The table of names by
+> code is franz-go's `kerr` at FRANZ v1.22.4 (codes 1-136, `NOT_LEADER_FOR_PARTITION` for 6), so Go and Python give
+> the same value.
 
 > *Corrected 2026-12-04 (r2).*
 > 1. *AMQP names are now the lower-hyphen AMQP 0-9-1 constant names that
@@ -850,6 +921,15 @@ when semconv publishes one.
 
 ## MQ-D12 — RabbitMQ settlement rule (R8)
 
+> **Corrected 2026-12-12 (MX8).** Python interception points: `pika.channel.Channel.basic_nack` /
+> `basic_reject` (a `BlockingChannel` delegates to them, so one patch covers every adapter) and aio-pika
+> `IncomingMessage.nack` / `reject`, marked before the client call, as Go. `multiple=true` with delivery tag 0
+> marks **every** active span of the channel: in AMQP 0-9-1 that pair means "all outstanding deliveries", and
+> RabbitMQ applies it so (`rabbit_channel.erl`, `collect_acks(UAMQ, 0, true)`). Coordinator ruling 2026-12-12:
+> this is the rule for every language; Go and Python both follow it. pika's own internal rejects (pending
+> deliveries of a cancelled consumer) also pass through the patch; they reach a process span only when it is
+> still active for that tag.
+
 > *Corrected 2026-12-04 (r2, review LOW).* r1 said Go `Delivery.Nack` cannot
 > be intercepted. That is wrong: `amqp.Delivery.Acknowledger` is an
 > interface (AMQPGO/delivery.go:29), so `otelrabbitmq.Consume` can wrap it.
@@ -908,6 +988,27 @@ settle CLIENT spans (the MQ-D5 reversal).
 - Mark every nack ERROR: rejected by R8.
 
 ## MQ-D13 — Dead-letter queue depth gauge (R8)
+
+> **Corrected 2026-12-12 (MX8, task MX13 part for Python).** "Python's helper thread closes and reopens its
+> connection" while the read is pending cannot hold as written: pika objects are not thread-safe, and the owner
+> thread is itself blocked inside `queue_declare` (pika has no per-call timeout). Python therefore:
+> - the metric callback posts a request to the owner thread and waits at most `timeout` (2 s); queues not read
+>   by then have no point (`timeout` line);
+> - while that read is still running, later collections post nothing and have no point (no pile-up of requests);
+> - when the abandoned read returns, the owner thread closes its connection, so a late reply never feeds the next
+>   collection, and the next collection opens a new connection;
+> - a 404 / 403 closes only the channel: the next queue of the same collection is read on a new channel; queues
+>   that failed last time are read last; a lost connection fails the remaining queues of that collection;
+> - pika's own log records written on the gauge thread are dropped by a filter on the `pika.*` loggers: its
+>   WARNING `Received remote Channel.Close (404): ... in vhost '...'` would quote the virtual host (MQ18) and add
+>   a second line per missing queue;
+> - a read blocked forever (a broker that stops answering without closing the socket) keeps the gauge without
+>   points until pika's heartbeat closes the connection; the application is not blocked. **(not verified)**: no
+>   test reproduces a silent broker.
+>
+> `QueueDepth` unit tests cover the abandon-and-reconnect sequence with a fake client;
+> `test_queue_depth_gauge_against_the_broker` and `amqp.queue_depth_gauge` cover a real 404. Neither has run yet
+> (CI is the first run).
 
 > **Corrected 2026-12-12 (MX6).** Go, read at AMQPGO v1.17.0:
 > 1. `Channel.QueueDeclarePassive(name, durable, autoDelete, exclusive, noWait, args)` exists
@@ -1178,6 +1279,21 @@ MQ16; CHANGELOG).
 
 ## MQ-D17 — Guard against double instrumentation
 
+> **Corrected 2026-12-12 (MX8).** Python RabbitMQ row: the check is not only at `instrument_rabbitmq()`. Each
+> patched call reads contrib's instrumentor singleton (`PikaInstrumentor._instance` /
+> `AioPikaInstrumentor._instance`, `_is_instrumented_by_opentelemetry`), only when its module is already
+> imported, so contrib enabled before or after the helper turns the helper's paths for that client off (no send
+> span, no injection, no process span), with one line per client. `instrument_rabbitmq()` itself returns True
+> when it patched a client. Not tested against the real contrib packages (not dependencies): the tests use
+> stand-ins.
+
+> **Corrected 2026-12-12 (MX7).** Python Kafka, as implemented: a client whose type comes from the module
+> `opentelemetry.instrumentation.confluent_kafka` (contrib's proxies), or contrib's
+> `ConfluentKafkaInstrumentor().is_instrumented_by_opentelemetry` true when that module is already imported, makes
+> `instrument_*` / `kafka_*` return the client unwrapped with one line per process. Not tested against the real
+> contrib package (it is not a dependency); the tests use stand-ins. A client already wrapped by the helper is
+> returned as it is, and a `process()` inside a running process span for the same message object reuses it.
+
 > **Corrected 2026-12-12 (MX5).** The Go Kafka row's **(not verified)** item is verified at FRANZ
 > v1.22.4: `client.OptValue(kgo.WithHooks)` returns `[]any{[]kgo.Hook(cfg.hooks)}`
 > (`pkg/kgo/client.go:319-320`), and `HookNewClient` runs before any client goroutine
@@ -1390,6 +1506,14 @@ is after the fact. Have `AddOtelHelperRabbitMQ()` decorate an
 factories built by hand and depend on registration order.
 
 ## MQ-D21 — Parity fixture kinds and CI brokers
+
+> **Corrected 2026-12-12 (MX7).** The Python Kafka runner (`kind_kafka_message`) reads the sent message with a
+> `kafka_consumer()` that has `group.id` = `parity-group` but is **assigned** the sent partition at the sent offset
+> (no group join, no commit), where Go's runner joins the group; the snapshot is the same. The send of every
+> scenario serves its delivery report with `flush()`. The `MESSAGE_TOO_LARGE` route for librdkafka, read at
+> librdkafka v2.11.0 `rd_kafka_handle_Produce_error`: code 10 is not in its retry table, so the record fails with
+> code 10, and the client's own limit (`message.max.bytes`, 1 000 000 by default) passes a 2 KiB record. The live
+> proof is the CI run of `kafka.broker_error_message_too_large` and `kafka.fire_and_forget_failure`.
 
 > *Corrected 2026-12-04 (r2).*
 > 1. *Release gates: r1 said the release gates fail on `xfail:*` and
@@ -1670,6 +1794,22 @@ it in CHANGELOG.
 - RabbitMQ.Client 6.x: end-of-life.
 
 ## MQ-D24 — Where a send span (and its duration) ends
+
+> **Corrected 2026-12-12 (MX7).** confluent-kafka, read at CKPY v2.16.2 and v2.11.0:
+> - with `delivery.report.only.error=True` the client calls no delivery callback for a success (Producer.c
+>   `dr_msg_cb`). `kafka_producer(conf)` builds the client, so it drops the key from the client's configuration and
+>   emulates it: every report ends its span, and the application's (or the configured) callback runs for failures
+>   only. `instrument_producer(producer, conf)` cannot change an existing client: the span ends when `produce()`
+>   returns (Unset, no partition or offset), and a later failed report reaches the application's callback but
+>   neither marks the span nor counts as a failure, so `messaging.client.sent.messages` records it as a success
+>   (documented limit; code-review M3);
+> - not instrumented: `confluent_kafka.aio` clients (their `produce()` refuses `headers`; returned unwrapped with
+>   one line) and `Producer.produce_batch()` (forwarded untraced with one line); headers the client would reject
+>   make the call go through untraced;
+> - `callback` wins over its alias `on_delivery` per message (Producer.c `Producer_produce`), and the helper passes
+>   its own callback as `on_delivery`, which `SerializingProducer.produce` also accepts;
+> - the helper's callback ends the span and records the two send metrics before it calls the application's
+>   callback, whose exception still propagates out of `poll()` / `flush()`.
 
 > **Corrected 2026-12-12 (MX6).** Order checked at AMQPGO v1.17.0:
 > - a channel shutdown sends the error to the `NotifyClose` listeners (channel.go:283-302) before

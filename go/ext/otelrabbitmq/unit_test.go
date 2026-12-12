@@ -1108,3 +1108,35 @@ func TestProcessMetricsWithoutTemplateUseTheExchange(t *testing.T) {
 		}
 	}
 }
+
+// MQ-D12: multiple with delivery tag 0 settles every outstanding delivery
+// (AMQP 0-9-1); without multiple, tag 0 matches nothing.
+func TestSettlementTagZeroMultiple(t *testing.T) {
+	p := newTestProviders(t, sdktrace.AlwaysSample())
+	tr := p.tp.Tracer("test")
+	st := &settlements{active: map[uint64]*processState{}}
+	var states []*processState
+	for tag := uint64(1); tag <= 2; tag++ {
+		_, span := tr.Start(context.Background(), "process q")
+		ps := &processState{span: span, tag: tag, active: true}
+		st.active[tag] = ps
+		states = append(states, ps)
+	}
+	st.mark(0, false, "nack", true)
+	st.mark(0, true, "reject", false)
+	for _, ps := range states {
+		ps.end()
+		ps.span.End()
+	}
+	got := 0
+	for _, s := range p.exp.GetSpans() {
+		a := attrsOf(s.Attributes)
+		if a["otelhelper.messaging.settlement"] != "reject" || a["otelhelper.messaging.requeue"] != false {
+			t.Errorf("span %v: %v", s.Name, a)
+		}
+		got++
+	}
+	if got != 2 {
+		t.Fatalf("spans = %d, want 2", got)
+	}
+}

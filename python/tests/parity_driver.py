@@ -1238,14 +1238,924 @@ def kind_mongo_command(case: dict) -> dict:  # noqa: PLR0915
 # scenario runner and readers of parity/README.md. Until then a setup error naming the task, so every case is a
 # behavior mismatch (strict xfail:MX7 / xfail:MX8) and never an adapter error. The runner only spawns them with
 # PARITY_KAFKA_BOOTSTRAP / PARITY_RABBITMQ_URI set.
-def kind_kafka_message(case: dict) -> dict:  # noqa: ARG001 - the scenario is not run yet
-    return {"error": "kafka_message: staffops_otel_helper has no Kafka instrumentation yet "
-                     "(task MX7 of specs/messaging-instrumentation)"}
+#
+# kafka_message runner (task MX7, 2026-12-12): the order and readers of parity/README.md "Messaging cases". Broker
+# objects through an uninstrumented AdminClient; the helper's producer and consumer from the [kafka] extra; spans
+# through a start-order processor on the installed TracerProvider (the mongo_command seam), records through the
+# helper's own HelperLogHandler on the package's record logger, metrics through an InMemoryMetricReader appended
+# to the helper's MeterProvider; stdout and stderr teed for the dump. The consumer is assigned the sent partition
+# at the sent offset (group.id set, no group join, no commit) and hands only that message to the process span.
+_KF_TOPIC, _KF_SMALL, _KF_GROUP, _KF_CLIENT = "parity.messages", "parity.small", "parity-group", "parity-client"
+_KF_SCOPE = "StaffOps.OtelHelper.Kafka"
+_KF_STORED_TP = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+_KF_STORED_SPAN = 0xB7AD6B7169203331
+_KF_DECOY_TP = "00-11111111111111111111111111111111-2222222222222222-01"
+_KF_MALFORMED_TP = "00-parity-not-a-traceparent-01"
+_KF_EXTRA_TRACE = 0x0AF7651916CD43DD8448EB211C8031A0
+_KF_TIMEOUT_S = 30.0
 
 
-def kind_amqp_message(case: dict) -> dict:  # noqa: ARG001 - the scenario is not run yet
-    return {"error": "amqp_message: staffops_otel_helper has no RabbitMQ instrumentation yet "
-                     "(task MX8 of specs/messaging-instrumentation)"}
+class _KfTee:
+    """A text stream that writes through to ``stream`` and keeps a copy (the dump's ``console``)."""
+
+    def __init__(self, stream) -> None:  # noqa: ANN001
+        self._stream = stream
+        self.parts: list[str] = []
+
+    def write(self, text: str) -> int:
+        self.parts.append(text)
+        return self._stream.write(text)
+
+    def flush(self) -> None:
+        self._stream.flush()
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(self._stream, name)
+
+
+class _KfParityError(Exception):
+    """The handler failure of the handler_failure scenario: its D15 override type is the case's error_type."""
+
+    def __init__(self, type_value: str) -> None:
+        super().__init__("parity handler failure")
+        self.__otel_error_type__ = type_value
+
+
+def _kf_span_recorder():  # noqa: ANN202
+    """The Kafka package's recording spans in start order, as a real SDK SpanProcessor (see the Mongo one)."""
+    from opentelemetry.sdk.trace import SpanProcessor
+
+    class _Recorder(SpanProcessor):
+        def __init__(self) -> None:
+            self.spans: list = []
+
+        def on_start(self, span, parent_context=None) -> None:  # noqa: ANN001
+            if span.instrumentation_scope is not None and span.instrumentation_scope.name == _KF_SCOPE:
+                self.spans.append(span)
+
+        def on_end(self, span) -> None:  # noqa: ANN001
+            pass
+
+        def shutdown(self) -> None:
+            pass
+
+        def force_flush(self, timeout_millis: int = 30000) -> bool:  # noqa: ARG002
+            return True
+
+    return _Recorder()
+
+
+def _kf_topics(bootstrap: str) -> None:
+    """Create parity.messages and parity.small (max.message.bytes=1024), one partition each; idempotent."""
+    from confluent_kafka import KafkaError
+    from confluent_kafka.admin import AdminClient, NewTopic
+
+    admin = AdminClient({"bootstrap.servers": bootstrap})
+    futures = admin.create_topics([NewTopic(_KF_TOPIC, 1, 1),
+                                   NewTopic(_KF_SMALL, 1, 1, config={"max.message.bytes": "1024"})],
+                                  operation_timeout=_KF_TIMEOUT_S, request_timeout=_KF_TIMEOUT_S)
+    for future in futures.values():
+        try:
+            future.result(_KF_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 - a KafkaException carrying the KafkaError
+            error = exc.args[0] if exc.args else None
+            if getattr(error, "code", lambda: None)() != KafkaError.TOPIC_ALREADY_EXISTS:
+                raise
+
+
+def _kf_extra_links(inp: dict) -> list:
+    """``extra_links`` sampled span contexts of the fixed trace, then one invalid one (dropped by the helper)."""
+    from opentelemetry.trace import INVALID_SPAN_CONTEXT, SpanContext, TraceFlags
+
+    count = inp.get("extra_links", 0)
+    if not count:
+        return []
+    links = [SpanContext(_KF_EXTRA_TRACE, int(f"e{i + 1:015x}", 16), is_remote=True,
+                         trace_flags=TraceFlags(TraceFlags.SAMPLED)) for i in range(count)]
+    return links + [INVALID_SPAN_CONTEXT]
+
+
+def _kf_headers(inp: dict) -> list:
+    headers = [("x-parity-app", b"1")]
+    if inp.get("sentinels"):
+        headers.append(("x-parity-secret", b"parity-secret-header"))
+    if inp.get("preset_traceparent"):
+        headers.append(("traceparent", _KF_DECOY_TP.encode()))
+    return headers
+
+
+def _kf_stored(inp: dict) -> dict:
+    mode = inp.get("stored_context", "valid")
+    if mode == "missing_traceparent":
+        return {"baggage": "parity=stored"}
+    if mode == "malformed_traceparent":
+        return {"traceparent": _KF_MALFORMED_TP}
+    return {"traceparent": _KF_STORED_TP, "baggage": "parity=stored"}
+
+
+def _kf_send(state: dict, inp: dict, producer, raw_producer) -> str | None:  # noqa: ANN001,PLR0911
+    """Step 3, send side, under parity-parent and the baggage parity=1; returns an adapter problem or None."""
+    import contextlib
+
+    from opentelemetry import baggage as otel_baggage
+    from opentelemetry import context as otel_context
+    from opentelemetry import trace
+    from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+    from staffops_otel_helper.ext import kafka as helper_kafka
+
+    scenario = inp["scenario"]
+    token = otel_context.attach(otel_baggage.set_baggage("parity", "1"))
+    parent = None
+    try:
+        if inp.get("parent", "app") != "none":
+            parent = trace.get_tracer("parity.app").start_span("parity-parent")
+            state["parent"] = parent
+        with contextlib.ExitStack() as scopes:
+            if parent is not None:
+                scopes.enter_context(trace.use_span(parent, end_on_exit=False))
+            links = _kf_extra_links(inp)
+            if links:
+                scopes.enter_context(helper_kafka.send_links(*links))
+            if scenario == "outbox_relay":
+                scopes.enter_context(helper_kafka.outbox(_kf_stored(inp)))
+            result: dict = {}
+
+            def delivered(error, message) -> None:  # noqa: ANN001
+                result["error"], result["message"] = error, message
+
+            payload = b"parity-secret-payload" if inp.get("sentinels") else b"parity-message"
+            key = inp.get("message_key")
+            if scenario in ("send_then_process", "handler_failure", "outbox_relay"):
+                if inp.get("duplicate_traceparent"):
+                    carrier: dict = {}
+                    TraceContextTextMapPropagator().inject(carrier)
+                    headers = _kf_headers(inp) + [("traceparent", _KF_DECOY_TP.encode()),
+                                                  ("traceparent", carrier["traceparent"].encode())]
+                    raw_producer.produce(_KF_TOPIC, value=payload, key=key, headers=headers, on_delivery=delivered)
+                    raw_producer.flush(_KF_TIMEOUT_S)
+                else:
+                    producer.produce(_KF_TOPIC, value=payload, key=key, headers=_kf_headers(inp),
+                                     on_delivery=delivered)
+                    producer.flush(_KF_TIMEOUT_S)
+                if "message" not in result:
+                    return "send: no delivery report"
+                if result["error"] is not None:
+                    return f"send: {result['error']}"
+                state["sent"] = result["message"]
+            elif scenario == "send_fire_and_forget":
+                topic, value = (_KF_SMALL, os.urandom(2048)) if inp.get("oversize") else (_KF_TOPIC, payload)
+                producer.produce(topic, value=value, key=key, headers=_kf_headers(inp))
+                if producer.flush(_KF_TIMEOUT_S):
+                    return "fire-and-forget: the delivery report was not served"
+            elif scenario == "broker_failure":
+                producer.produce(_KF_SMALL, value=os.urandom(2048), key=key, headers=_kf_headers(inp),
+                                 on_delivery=delivered)
+                producer.flush(_KF_TIMEOUT_S)
+                if "message" not in result:
+                    return "broker failure: no delivery report"
+            else:
+                return f"unsupported scenario {scenario!r}"
+    finally:
+        if parent is not None:
+            parent.end()
+        otel_context.detach(token)
+    return None
+
+
+def _kf_process(state: dict, inp: dict, bootstrap: str, settings: dict) -> str | None:  # noqa: ANN001
+    """Step 3, process side: the sent message, read by an assigned consumer, given to the process span."""
+    import contextlib
+
+    from confluent_kafka import TopicPartition
+    from opentelemetry import baggage as otel_baggage
+    from opentelemetry import trace
+
+    from staffops_otel_helper.ext import kafka as helper_kafka
+
+    sent = state["sent"]
+    consumer = helper_kafka.kafka_consumer({"bootstrap.servers": bootstrap, "client.id": _KF_CLIENT,
+                                            "group.id": _KF_GROUP, "enable.auto.commit": False,
+                                            "auto.offset.reset": "earliest"}, **settings)
+    if not isinstance(consumer, helper_kafka.KafkaConsumer):
+        return "kafka_consumer() did not return a KafkaConsumer (see the diagnostics)"
+    try:
+        consumer.assign([TopicPartition(sent.topic(), sent.partition(), sent.offset())])
+        deadline = time.monotonic() + _KF_TIMEOUT_S
+        message = None
+        while message is None and time.monotonic() < deadline:
+            got = consumer.poll(1.0)
+            if got is not None and got.error() is None and got.partition() == sent.partition() \
+                    and got.offset() == sent.offset():
+                message = got
+        if message is None:
+            return "consume: the sent message was not received"
+        state["headers"] = sorted(name for name, _ in (message.headers() or []))
+        consumer_span = None
+        if inp.get("process_parent") == "consumer":
+            consumer_span = trace.get_tracer("parity.app").start_span("parity-consumer")
+            state["consumer"] = consumer_span
+        with contextlib.ExitStack() as scopes:
+            if consumer_span is not None:
+                scopes.enter_context(trace.use_span(consumer_span, end_on_exit=False))
+            try:
+                with consumer.process(message, link_only=inp.get("link_only", False), links=_kf_extra_links(inp)):
+                    state["baggage"] = otel_baggage.get_baggage("parity")
+                    if inp["scenario"] == "handler_failure":
+                        if inp.get("handler_error") == "cancelled":
+                            raise asyncio.CancelledError()
+                        raise _KfParityError(inp.get("error_type", "parity.handler_error"))
+            except (_KfParityError, asyncio.CancelledError):
+                pass
+        if consumer_span is not None:
+            consumer_span.end()
+    finally:
+        consumer.close()
+    return None
+
+
+def _kf_snapshot(state: dict, address: tuple, records: list, reader, console: str) -> dict:  # noqa: ANN001
+    spans = list(state["recorder"].spans)
+    index = {s.context.span_id: i for i, s in enumerate(spans)}
+    named = {}
+    for key, span in (("app", state.get("parent")), ("consumer", state.get("consumer"))):
+        if span is not None:
+            named[span.get_span_context().span_id] = key
+    extras = {int(f"e{i + 1:015x}", 16): f"extra:{i}" for i in range(16)}
+
+    def ref(span_id, default: str) -> str:  # noqa: ANN001
+        if not span_id:
+            return default
+        if span_id in named:
+            return named[span_id]
+        if span_id == _KF_STORED_SPAN:
+            return "stored"
+        if span_id in index:
+            return f"span:{index[span_id]}"
+        return extras.get(span_id, "other")
+
+    def attr_map(attributes) -> dict:  # noqa: ANN001
+        return {k: list(v) if isinstance(v, tuple) else v for k, v in (attributes or {}).items()}
+
+    def server_field(attrs: dict) -> str:
+        if "server.address" not in attrs:
+            return "absent"
+        return "configured" if (attrs["server.address"], attrs.get("server.port")) == address else "other"
+
+    snap: dict = {"span_names": [s.name for s in spans], "spans": {}}
+    dump_spans = []
+    for i, s in enumerate(spans):
+        attrs = attr_map(s.attributes)
+        snap["spans"][str(i)] = {
+            "name": s.name, "kind": s.kind.name, "scope": s.instrumentation_scope.name,
+            "schema_url": s.instrumentation_scope.schema_url or "", "status": s.status.status_code.name,
+            "status_description": s.status.description or "", "server_address": server_field(attrs),
+            "attributes": attrs, "event_names": [e.name for e in s.events],
+            "links": [ref(link.context.span_id, "other") for link in s.links],
+            "parent": ref(s.parent.span_id if s.parent is not None else 0, "root"),
+        }
+        dump_spans.append({"name": s.name, "attributes": attrs, "status_description": s.status.description or "",
+                           "events": [{"name": e.name, "attributes": attr_map(e.attributes)} for e in s.events]})
+    out_records, dump_records = {}, []
+    for data in records:
+        record = getattr(data, "log_record", data)
+        attrs = attr_map(record.attributes)
+        if attrs.get("messaging.system.name") != "kafka":
+            continue
+        out_records[str(len(out_records))] = {"severity": record.severity_text, "body": record.body,
+                                              "attributes": attrs,
+                                              "context": ref(getattr(record, "span_id", 0) or 0, "none")}
+        dump_records.append({"body": record.body, "attributes": attrs})
+    snap["records"] = out_records
+    snap["record_count"] = len(out_records)
+    out_metrics, dump_metrics = {}, []
+    data = reader.get_metrics_data()
+    for rm in (data.resource_metrics if data else ()):
+        for sm in rm.scope_metrics:
+            if sm.scope.name != _KF_SCOPE:
+                continue
+            for m in sm.metrics:
+                series = []
+                for point in m.data.data_points:
+                    attrs = attr_map(point.attributes)
+                    count = point.count if hasattr(point, "bucket_counts") else point.value
+                    exemplar = "none"
+                    if getattr(point, "exemplars", None) and point.exemplars[0].span_id:
+                        exemplar = ref(point.exemplars[0].span_id, "none")
+                    key = "\x00".join(sorted(f"{k}={v}" for k, v in attrs.items()))
+                    series.append((key, {"attributes": attrs, "count": count, "server_address": server_field(attrs),
+                                         "exemplar": exemplar}))
+                    dump_metrics.append(attrs)
+                if not series:
+                    continue
+                series.sort(key=lambda item: item[0])
+                out_metrics[m.name] = {"scope": sm.scope.name, "schema_url": sm.scope.schema_url or "",
+                                       "unit": m.unit, "count": sum(v["count"] for _, v in series),
+                                       "series": {str(i): v for i, (_, v) in enumerate(series)}}
+    snap["metrics"] = out_metrics
+    if "headers" in state:
+        snap["message_headers"] = state["headers"]
+    if state.get("baggage") is not None:
+        snap["handler_baggage"] = state["baggage"]
+    snap["dump"] = json.dumps({"spans": dump_spans, "records": dump_records, "metrics": dump_metrics,
+                               "diagnostics": "\n".join(_captured), "console": console}, default=str)
+    return snap
+
+
+def kind_kafka_message(case: dict) -> dict:
+    from opentelemetry import trace
+
+    try:
+        import confluent_kafka
+        from staffops_otel_helper.ext import kafka as helper_kafka
+    except ImportError as exc:
+        return {"error": f"kafka_message: {type(exc).__name__}: {exc}"}
+    bootstrap = os.environ["PARITY_KAFKA_BOOTSTRAP"]
+    address = helper_kafka.parse_bootstrap(bootstrap)
+    inp = case.get("input") or {}
+    # (1) broker objects, with clients the helper does not instrument.
+    try:
+        _kf_topics(bootstrap)
+        raw_producer = confluent_kafka.Producer({"bootstrap.servers": bootstrap, "compression.type": "none"})
+    except Exception as exc:  # noqa: BLE001
+        return {"adapter_error": f"kafka topics: {type(exc).__name__}: {exc}"}
+
+    # (2) the helper with the case's environment, then the package.
+    out_tee, err_tee = _KfTee(sys.stdout), _KfTee(sys.stderr)
+    sys.stdout, sys.stderr = out_tee, err_tee
+    reader = _add_metric_reader()
+    _, snap = _setup(case)
+    if "error" in snap:
+        _flush_and_shutdown()
+        return snap
+    if not reader.parity_attached:
+        return {"adapter_error": "meter reader: the helper built no SDK MeterProvider (the wrapped __init__ never ran)"}
+    recorder = _kf_span_recorder()
+    provider = trace.get_tracer_provider()
+    if not hasattr(provider, "add_span_processor"):
+        return {"adapter_error": "span reader: the installed TracerProvider takes no span processor"}
+    provider.add_span_processor(recorder)
+    from staffops_otel_helper._otel_logs import import_logs_module
+    from staffops_otel_helper.logging_setup import HelperLogHandler
+
+    sdk_logs = import_logs_module("opentelemetry.sdk.logs")
+    log_export = import_logs_module("opentelemetry.sdk.logs.export")
+    memory = (getattr(log_export, "InMemoryLogRecordExporter", None) or log_export.InMemoryLogExporter)()
+    logger_provider = sdk_logs.LoggerProvider()
+    logger_provider.add_log_record_processor(log_export.SimpleLogRecordProcessor(memory))
+    logging.getLogger("staffops_otel_helper.failure.kafka").addHandler(
+        HelperLogHandler(logging.NOTSET, logger_provider, False))
+    settings: dict = {"record_message_key": bool(inp.get("key_option", False))}
+    if inp.get("template"):
+        template = inp["template"]
+        settings["destination_template"] = lambda _topic: template
+    producer = helper_kafka.kafka_producer({"bootstrap.servers": bootstrap, "client.id": _KF_CLIENT,
+                                            "compression.type": "none"}, **settings)
+    if not isinstance(producer, helper_kafka.KafkaProducer):
+        return {"error": "kafka_message: kafka_producer() did not return a KafkaProducer (see the diagnostics)"}
+
+    # (3) the scenario.
+    state: dict = {"recorder": recorder}
+    try:
+        problem = _kf_send(state, inp, producer, raw_producer)
+        if problem is None and "sent" in state:
+            problem = _kf_process(state, inp, bootstrap, settings)
+    except Exception as exc:  # noqa: BLE001 - a call the scenario does not expect to fail
+        problem = f"scenario {inp.get('scenario')}: {type(exc).__name__}: {exc}"
+    if problem:
+        return {"adapter_error": problem}
+
+    # (4) the snapshot.
+    snap.update(_kf_snapshot(state, address, memory.get_finished_logs(), reader,
+                             "".join(out_tee.parts) + "".join(err_tee.parts)))
+    _flush_and_shutdown()
+    return snap
+
+
+# amqp_message runner (task MX8, 2026-12-12): the order and readers of parity/README.md "Messaging cases". Broker
+# objects and the queue_depth seed through an uninstrumented pika BlockingConnection closed before
+# instrument_rabbitmq() (the patches are per class); the client is pika's BlockingConnection (MQ-D24: the confirm
+# nack is mapped on a blocking channel), or aio-pika with PARITY_AMQP_CLIENT=aio-pika (CI runs both). The process
+# step receives with the client's raw consumer (BlockingChannel.consume() / queue.iterator()) and hands the
+# delivery to process(). Readers as kafka_message: spans through a start-order processor, records through the
+# helper's HelperLogHandler on the package's record logger, metrics through an InMemoryMetricReader on the helper's
+# MeterProvider, stdout and stderr teed for the dump. pika, aio_pika and aiormq log at ERROR here: their INFO lines
+# quote the connection parameters, the virtual host included (the application's logging, not the helper's).
+_MQ_SCOPE = "StaffOps.OtelHelper.RabbitMQ"
+_MQ_EXCHANGE, _MQ_QUEUE, _MQ_KEY = "parity.exchange", "parity.queue", "parity.key"
+_MQ_REJECT, _MQ_DLQ, _MQ_MISSING, _MQ_TEMPORARY = "parity.reject", "parity.dlq", "parity.missing", "parity.temporary"
+_MQ_STORED_TP = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+_MQ_STORED_SPAN = 0xB7AD6B7169203331
+_MQ_DECOY_TP = "00-11111111111111111111111111111111-2222222222222222-01"
+_MQ_MALFORMED_TP = "00-parity-not-a-traceparent-01"
+_MQ_EXTRA_TRACE = 0x0AF7651916CD43DD8448EB211C8031A0
+_MQ_TIMEOUT_S = 10.0
+
+
+class _MqTee:
+    """A text stream that writes through to ``stream`` and keeps a copy (the dump's ``console``)."""
+
+    def __init__(self, stream) -> None:  # noqa: ANN001
+        self._stream = stream
+        self.parts: list[str] = []
+
+    def write(self, text: str) -> int:
+        self.parts.append(text)
+        return self._stream.write(text)
+
+    def flush(self) -> None:
+        self._stream.flush()
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(self._stream, name)
+
+
+class _MqParityError(Exception):
+    """The handler failure of the handler_failure scenario: its D15 override type is the case's error_type."""
+
+    def __init__(self, type_value: str) -> None:
+        super().__init__("parity handler failure")
+        if type_value:
+            self.__otel_error_type__ = type_value
+
+
+def _mq_span_recorder():  # noqa: ANN202
+    """The RabbitMQ package's recording spans in start order, as a real SDK SpanProcessor (see the Mongo one)."""
+    from opentelemetry.sdk.trace import SpanProcessor
+
+    class _Recorder(SpanProcessor):
+        def __init__(self) -> None:
+            self.spans: list = []
+            self.ended: set = set()
+
+        def on_start(self, span, parent_context=None) -> None:  # noqa: ANN001
+            if span.instrumentation_scope is not None and span.instrumentation_scope.name == _MQ_SCOPE:
+                self.spans.append(span)
+
+        def on_end(self, span) -> None:  # noqa: ANN001
+            self.ended.add(span.context.span_id)
+
+        def shutdown(self) -> None:
+            pass
+
+        def force_flush(self, timeout_millis: int = 30000) -> bool:  # noqa: ARG002
+            return True
+
+    return _Recorder()
+
+
+def _mq_address(uri: str) -> tuple:
+    """The host and port of PARITY_RABBITMQ_URI ("configured", parity/README.md)."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(uri)
+    return parts.hostname, parts.port or (5671 if parts.scheme == "amqps" else 5672)
+
+
+def _mq_broker(uri: str, scenario: str) -> None:
+    """Step 1: the exchange and the three queues (durable, not exclusive, not auto-delete; created when missing,
+    a passive check first), the binding, the purges, and the queue_depth seed, on a connection closed before the
+    package is installed."""
+    import pika
+    from pika.exceptions import ChannelClosedByBroker
+
+    connection = pika.BlockingConnection(pika.URLParameters(uri))
+    try:
+        channel = connection.channel()
+
+        def ensure(passive, declare) -> None:  # noqa: ANN001
+            nonlocal channel
+            try:
+                passive(channel)
+            except ChannelClosedByBroker:  # the 404 closed the channel
+                channel = connection.channel()
+                declare(channel)
+
+        ensure(lambda c: c.exchange_declare(_MQ_EXCHANGE, exchange_type="direct", passive=True),
+               lambda c: c.exchange_declare(_MQ_EXCHANGE, exchange_type="direct", durable=True))
+        for name, arguments in ((_MQ_QUEUE, None), (_MQ_REJECT, {"x-max-length": 0, "x-overflow": "reject-publish"}),
+                                (_MQ_DLQ, None)):
+            ensure(lambda c, n=name: c.queue_declare(n, passive=True),
+                   lambda c, n=name, a=arguments: c.queue_declare(n, durable=True, arguments=a))
+        channel.queue_bind(_MQ_QUEUE, _MQ_EXCHANGE, routing_key=_MQ_KEY)
+        for name in (_MQ_QUEUE, _MQ_REJECT, _MQ_DLQ):
+            channel.queue_purge(name)
+        if scenario == "queue_depth":
+            channel.confirm_delivery()
+            for _ in range(3):
+                channel.basic_publish("", _MQ_DLQ, b"parity")
+    finally:
+        connection.close()
+
+
+def _mq_extra_links(inp: dict) -> list:
+    """``extra_links`` sampled span contexts of the fixed trace, then one invalid one (dropped by the helper)."""
+    from opentelemetry.trace import INVALID_SPAN_CONTEXT, SpanContext, TraceFlags
+
+    count = inp.get("extra_links", 0)
+    if not count:
+        return []
+    links = [SpanContext(_MQ_EXTRA_TRACE, int(f"e{i + 1:015x}", 16), is_remote=True,
+                         trace_flags=TraceFlags(TraceFlags.SAMPLED)) for i in range(count)]
+    return links + [INVALID_SPAN_CONTEXT]
+
+
+def _mq_message(inp: dict) -> tuple[dict, bytes]:
+    headers = {"x-parity-app": "1"}
+    body = b"parity"
+    if inp.get("sentinels"):
+        headers["x-parity-secret"] = "parity-secret-header"
+        body = b"parity-secret-payload"
+    if inp.get("preset_traceparent"):
+        headers["traceparent"] = _MQ_DECOY_TP
+    return headers, body
+
+
+def _mq_stored(inp: dict) -> dict:
+    stored = {"traceparent": _MQ_STORED_TP, "baggage": "parity=stored"}
+    kind = inp.get("stored_context", "valid")
+    if kind == "missing_traceparent":
+        del stored["traceparent"]
+    elif kind == "malformed_traceparent":
+        stored["traceparent"] = _MQ_MALFORMED_TP
+    return stored
+
+
+def _mq_send_scopes(stack, state: dict, inp: dict, helper) -> None:  # noqa: ANN001
+    """The send's scopes, in Go's order: parity-parent (with baggage parity=1), send links, template, outbox."""
+    from opentelemetry import baggage, context, trace
+
+    token = context.attach(baggage.set_baggage("parity", "1"))
+    stack.callback(context.detach, token)
+    if inp.get("parent", "app") != "none":
+        parent = trace.get_tracer("parity.app").start_span("parity-parent")
+        state["parent"] = parent
+        stack.callback(parent.end)
+        stack.enter_context(trace.use_span(parent, end_on_exit=False))
+    if state["extra"]:
+        stack.enter_context(helper.send_links(*state["extra"]))
+    if inp.get("template"):
+        stack.enter_context(helper.send_template(inp["template"]))
+    if inp.get("scenario") == "outbox_relay":
+        stack.enter_context(helper.outbox(_mq_stored(inp)))
+
+
+def _mq_handler(state: dict, inp: dict, settle) -> None:  # noqa: ANN001
+    """The handler inside the process span: baggage read, settlement, failure."""
+    from opentelemetry import baggage
+
+    value = baggage.get_baggage("parity")
+    if value is not None:
+        state["baggage"] = str(value)
+    scenario = inp.get("scenario")
+    settlement = inp.get("settlement") or ("nack" if scenario == "nack" else None)
+    if settlement:
+        settle(settlement, bool(inp.get("requeue", False)))
+        state["settled"] = True
+    if scenario == "handler_failure":
+        if inp.get("handler_error", "exception") == "cancelled":
+            raise asyncio.CancelledError()
+        raise _MqParityError(inp.get("error_type", ""))
+
+
+def _mq_process_options(state: dict, inp: dict) -> dict:
+    options: dict = {"links": state["extra"]}
+    if inp.get("link_only"):
+        options["link_only"] = True
+    if inp.get("template"):
+        options["template"] = inp["template"]
+    return options
+
+
+def _mq_targets(inp: dict) -> tuple[str, str]:
+    if inp.get("exchange") == "default":
+        return "", _MQ_QUEUE
+    return _MQ_EXCHANGE, _MQ_KEY
+
+
+def _mq_run_pika(state: dict, inp: dict, uri: str, helper) -> str | None:  # noqa: ANN001, PLR0915
+    import contextlib
+
+    import pika
+    from opentelemetry import trace
+
+    connection = pika.BlockingConnection(pika.URLParameters(uri))
+    try:
+        channel = connection.channel()
+        queue = _MQ_QUEUE
+        if inp.get("queue") in ("anonymous", "temporary"):
+            name = "" if inp["queue"] == "anonymous" else _MQ_TEMPORARY
+            queue = channel.queue_declare(name, exclusive=True, auto_delete=True).method.queue
+            channel.queue_bind(queue, _MQ_EXCHANGE, routing_key=_MQ_KEY)
+        exchange, key = _mq_targets(inp)
+        headers, body = _mq_message(inp)
+        properties = pika.BasicProperties(headers=headers, message_id="parity-message-id",
+                                          correlation_id="parity-correlation-id")
+        scenario = inp.get("scenario")
+        with contextlib.ExitStack() as stack:
+            _mq_send_scopes(stack, state, inp, helper)
+            if scenario == "broker_failure":
+                channel.confirm_delivery()
+                try:
+                    channel.basic_publish("", _MQ_REJECT, body, properties)
+                except pika.exceptions.NackError:
+                    return None
+                return "broker_failure: the publish was not nacked"
+            channel.basic_publish(exchange, key, body, properties)
+        deliveries = channel.consume(queue, inactivity_timeout=_MQ_TIMEOUT_S)
+        method, received, _ = next(deliveries)
+        if method is None:
+            return f"no delivery within {_MQ_TIMEOUT_S:.0f} s"
+        state["headers"] = sorted((received.headers or {}).keys())
+
+        def settle(settlement: str, requeue: bool) -> None:
+            if settlement == "reject":
+                channel.basic_reject(method.delivery_tag, requeue=requeue)
+            else:
+                channel.basic_nack(method.delivery_tag, requeue=requeue)
+
+        failed = None
+        consumer = None
+        try:
+            with contextlib.ExitStack() as stack:
+                if inp.get("process_parent") == "consumer":
+                    consumer = trace.get_tracer("parity.app").start_span("parity-consumer")
+                    state["consumer"] = consumer
+                    stack.enter_context(trace.use_span(consumer, end_on_exit=False))
+                stack.enter_context(helper.process(channel, method, received, **_mq_process_options(state, inp)))
+                _mq_handler(state, inp, settle)
+        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - the handler's failure, observed
+            failed = exc
+        finally:
+            if consumer is not None:
+                consumer.end()
+        if not state.get("settled"):
+            if failed is not None:
+                channel.basic_nack(method.delivery_tag, requeue=False)
+            else:
+                channel.basic_ack(method.delivery_tag)
+        if failed is not None and not isinstance(failed, (_MqParityError, asyncio.CancelledError)):
+            return f"handler: {type(failed).__name__}: {failed}"
+        channel.cancel()
+        return None
+    finally:
+        try:
+            connection.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _mq_run_aio(state: dict, inp: dict, uri: str, helper) -> str | None:  # noqa: ANN001, PLR0915
+    import contextlib
+
+    import aio_pika
+    from opentelemetry import trace
+
+    connection = await aio_pika.connect(uri)
+    try:
+        channel = await connection.channel()  # publisher confirms: the channel default
+        queue = await channel.get_queue(_MQ_QUEUE, ensure=False)
+        if inp.get("queue") in ("anonymous", "temporary"):
+            name = None if inp["queue"] == "anonymous" else _MQ_TEMPORARY
+            queue = await channel.declare_queue(name, exclusive=True, auto_delete=True)
+            await queue.bind(_MQ_EXCHANGE, routing_key=_MQ_KEY)
+        exchange_name, key = _mq_targets(inp)
+        exchange = channel.default_exchange if not exchange_name else await channel.get_exchange(
+            exchange_name, ensure=False)
+        headers, body = _mq_message(inp)
+        message = aio_pika.Message(body, headers=headers, message_id="parity-message-id",
+                                   correlation_id="parity-correlation-id")
+        scenario = inp.get("scenario")
+        with contextlib.ExitStack() as stack:
+            _mq_send_scopes(stack, state, inp, helper)
+            if scenario == "broker_failure":
+                try:
+                    await channel.default_exchange.publish(message, routing_key=_MQ_REJECT)
+                except aio_pika.exceptions.DeliveryError:
+                    return None
+                return "broker_failure: the publish was not nacked"
+            await exchange.publish(message, routing_key=key)
+        iterator = queue.iterator()
+        try:
+            received = await asyncio.wait_for(iterator.__anext__(), _MQ_TIMEOUT_S)
+        except (asyncio.TimeoutError, StopAsyncIteration):
+            return f"no delivery within {_MQ_TIMEOUT_S:.0f} s"
+        state["headers"] = sorted((received.headers or {}).keys())
+        settlements: list = []
+
+        def settle(settlement: str, requeue: bool) -> None:
+            settlements.append((settlement, requeue))
+
+        failed = None
+        consumer = None
+        try:
+            async with contextlib.AsyncExitStack() as stack:
+                if inp.get("process_parent") == "consumer":
+                    consumer = trace.get_tracer("parity.app").start_span("parity-consumer")
+                    state["consumer"] = consumer
+                    stack.enter_context(trace.use_span(consumer, end_on_exit=False))
+                await stack.enter_async_context(helper.process(received, **_mq_process_options(state, inp)))
+                try:
+                    _mq_handler(state, inp, settle)
+                finally:
+                    for settlement, requeue in settlements:  # awaited inside the span, as the handler's own
+                        if settlement == "reject":
+                            await received.reject(requeue=requeue)
+                        else:
+                            await received.nack(requeue=requeue)
+        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - the handler's failure, observed
+            failed = exc
+        finally:
+            if consumer is not None:
+                consumer.end()
+        if not state.get("settled"):
+            if failed is not None:
+                await received.nack(requeue=False)
+            else:
+                await received.ack()
+        await iterator.close()
+        if failed is not None and not isinstance(failed, (_MqParityError, asyncio.CancelledError)):
+            return f"handler: {type(failed).__name__}: {failed}"
+        return None
+    finally:
+        await connection.close()
+
+
+def _mq_snapshot(state: dict, address: tuple, records: list, reader, console: str) -> dict:  # noqa: ANN001
+    spans = list(state["recorder"].spans)
+    index = {s.context.span_id: i for i, s in enumerate(spans)}
+    named = {}
+    for key, span in (("app", state.get("parent")), ("consumer", state.get("consumer"))):
+        if span is not None:
+            named[span.get_span_context().span_id] = key
+    extras = {link.span_id: f"extra:{i}" for i, link in enumerate(state["extra"]) if link.is_valid}
+
+    def ref(span_id, default: str) -> str:  # noqa: ANN001
+        if not span_id:
+            return default
+        if span_id in named:
+            return named[span_id]
+        if span_id == _MQ_STORED_SPAN:
+            return "stored"
+        if span_id in index:
+            return f"span:{index[span_id]}"
+        return extras.get(span_id, "other")
+
+    def attr_map(attributes) -> dict:  # noqa: ANN001
+        return {k: list(v) if isinstance(v, tuple) else v for k, v in (attributes or {}).items()}
+
+    def server_field(attrs: dict) -> str:
+        if "server.address" not in attrs:
+            return "absent"
+        return "configured" if (attrs["server.address"], attrs.get("server.port")) == address else "other"
+
+    snap: dict = {"span_names": [s.name for s in spans], "spans": {}}
+    dump_spans = []
+    for i, s in enumerate(spans):
+        attrs = attr_map(s.attributes)
+        snap["spans"][str(i)] = {
+            "name": s.name, "kind": s.kind.name, "scope": s.instrumentation_scope.name,
+            "schema_url": s.instrumentation_scope.schema_url or "", "status": s.status.status_code.name,
+            "status_description": s.status.description or "", "server_address": server_field(attrs),
+            "attributes": attrs, "event_names": [e.name for e in s.events],
+            "links": [ref(link.context.span_id, "other") for link in s.links],
+            "parent": ref(s.parent.span_id if s.parent is not None else 0, "root"),
+        }
+        dump_spans.append({"name": s.name, "attributes": attrs, "status_description": s.status.description or "",
+                           "events": [{"name": e.name, "attributes": attr_map(e.attributes)} for e in s.events]})
+    out_records, dump_records = {}, []
+    for data in records:
+        record = getattr(data, "log_record", data)
+        attrs = attr_map(record.attributes)
+        if attrs.get("messaging.system.name") != "rabbitmq":
+            continue
+        out_records[str(len(out_records))] = {"severity": record.severity_text, "body": record.body,
+                                              "attributes": attrs,
+                                              "context": ref(getattr(record, "span_id", 0) or 0, "none")}
+        dump_records.append({"body": record.body, "attributes": attrs})
+    snap["records"] = out_records
+    snap["record_count"] = len(out_records)
+    out_metrics, dump_metrics = {}, []
+    data = reader.get_metrics_data()
+    for rm in (data.resource_metrics if data else ()):
+        for sm in rm.scope_metrics:
+            if sm.scope.name != _MQ_SCOPE:
+                continue
+            for m in sm.metrics:
+                series = []
+                gauge = m.name == "otelhelper.rabbitmq.queue.messages"
+                for point in m.data.data_points:
+                    attrs = attr_map(point.attributes)
+                    if gauge:
+                        count = 1
+                    else:
+                        count = point.count if hasattr(point, "bucket_counts") else point.value
+                    entry = {"attributes": attrs, "count": count, "server_address": server_field(attrs),
+                             "exemplar": "none"}
+                    if getattr(point, "exemplars", None) and point.exemplars[0].span_id:
+                        entry["exemplar"] = ref(point.exemplars[0].span_id, "none")
+                    if gauge:
+                        entry["value"] = point.value
+                    key = "\x00".join(sorted(f"{k}={v}" for k, v in attrs.items()))
+                    series.append((key, entry))
+                    dump_metrics.append(attrs)
+                if not series:
+                    continue
+                series.sort(key=lambda item: item[0])
+                out_metrics[m.name] = {"scope": sm.scope.name, "schema_url": sm.scope.schema_url or "",
+                                       "unit": m.unit, "count": sum(v["count"] for _, v in series),
+                                       "series": {str(i): v for i, (_, v) in enumerate(series)}}
+    snap["metrics"] = out_metrics
+    if "headers" in state:
+        snap["message_headers"] = state["headers"]
+    if state.get("baggage") is not None:
+        snap["handler_baggage"] = state["baggage"]
+    snap["dump"] = json.dumps({"spans": dump_spans, "records": dump_records, "metrics": dump_metrics,
+                               "diagnostics": "\n".join(_captured), "console": console}, default=str)
+    return snap
+
+
+def kind_amqp_message(case: dict) -> dict:  # noqa: PLR0911, PLR0915
+    from opentelemetry import trace
+
+    for name in ("pika", "aio_pika", "aiormq"):
+        logging.getLogger(name).setLevel(logging.ERROR)
+    client = os.environ.get("PARITY_AMQP_CLIENT", "pika")
+    if client not in ("pika", "aio-pika"):
+        return {"adapter_error": f"PARITY_AMQP_CLIENT={client!r}: pika or aio-pika"}
+    try:
+        import pika  # noqa: F401
+        from staffops_otel_helper.ext import rabbitmq as helper
+        if client == "aio-pika":
+            import aio_pika  # noqa: F401
+    except ImportError as exc:
+        return {"error": f"amqp_message: {type(exc).__name__}: {exc}"}
+    uri = os.environ["PARITY_RABBITMQ_URI"]
+    address = _mq_address(uri)
+    inp = case.get("input") or {}
+    scenario = inp.get("scenario", "")
+    # (1) broker objects, with a connection the helper does not instrument.
+    try:
+        _mq_broker(uri, scenario)
+    except Exception as exc:  # noqa: BLE001
+        return {"adapter_error": f"rabbitmq broker objects: {type(exc).__name__}: {exc}"}
+
+    # (2) the helper with the case's environment, then the package.
+    out_tee, err_tee = _MqTee(sys.stdout), _MqTee(sys.stderr)
+    sys.stdout, sys.stderr = out_tee, err_tee
+    reader = _add_metric_reader()
+    _, snap = _setup(case)
+    if "error" in snap:
+        _flush_and_shutdown()
+        return snap
+    if not reader.parity_attached:
+        return {"adapter_error": "meter reader: the helper built no SDK MeterProvider (the wrapped __init__ never ran)"}
+    recorder = _mq_span_recorder()
+    provider = trace.get_tracer_provider()
+    if not hasattr(provider, "add_span_processor"):
+        return {"adapter_error": "span reader: the installed TracerProvider takes no span processor"}
+    provider.add_span_processor(recorder)
+    from staffops_otel_helper._otel_logs import import_logs_module
+    from staffops_otel_helper.logging_setup import HelperLogHandler
+
+    sdk_logs = import_logs_module("opentelemetry.sdk.logs")
+    log_export = import_logs_module("opentelemetry.sdk.logs.export")
+    memory = (getattr(log_export, "InMemoryLogRecordExporter", None) or log_export.InMemoryLogExporter)()
+    logger_provider = sdk_logs.LoggerProvider()
+    logger_provider.add_log_record_processor(log_export.SimpleLogRecordProcessor(memory))
+    logging.getLogger("staffops_otel_helper.failure.rabbitmq").addHandler(
+        HelperLogHandler(logging.NOTSET, logger_provider, False))
+    if not helper.instrument_rabbitmq():
+        return {"error": "amqp_message: instrument_rabbitmq() returned False (see the diagnostics)"}
+
+    # (3) the scenario.
+    state: dict = {"recorder": recorder, "extra": _mq_extra_links(inp)}
+    gauge = None
+    try:
+        if scenario == "queue_depth":
+            queues = [_MQ_DLQ] + ([_MQ_MISSING] if inp.get("missing_queue") else [])
+            gauge = helper.register_queue_depth(uri, queues)
+            problem = None
+        elif client == "aio-pika":
+            problem = asyncio.run(_mq_run_aio(state, inp, uri, helper))
+        else:
+            problem = _mq_run_pika(state, inp, uri, helper)
+    except Exception as exc:  # noqa: BLE001 - a call the scenario does not expect to fail
+        problem = f"scenario {scenario}: {type(exc).__name__}: {exc}"
+    if problem:
+        return {"adapter_error": problem}
+    deadline = time.monotonic() + _MQ_TIMEOUT_S
+    while any(s.context.span_id not in recorder.ended for s in recorder.spans) and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+    # (4) the snapshot.
+    snap.update(_mq_snapshot(state, address, memory.get_finished_logs(), reader,
+                             "".join(out_tee.parts) + "".join(err_tee.parts)))
+    if gauge is not None:
+        gauge.unregister()
+    helper._uninstrument()
+    _flush_and_shutdown()
+    return snap
 
 
 KINDS = {

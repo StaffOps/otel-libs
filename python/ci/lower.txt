@@ -27,6 +27,11 @@ idna==3.7
 sqlalchemy==2.0.31
 # [mongo] extra floor (specs/mongodb-instrumentation MT5): installed on every leg through ci/test-drivers.txt.
 pymongo==4.17.0
+# [kafka] extra floor (specs/messaging-instrumentation MX7): installed on every leg (ci.yml ".[dev,all,kafka]").
+confluent-kafka==2.11.0
+# [rabbitmq] extra floor (specs/messaging-instrumentation MX8), and aio-pika's (ci/test-drivers.txt; aiormq 6.8).
+pika==1.3.0
+aio-pika==9.4.0
 # Test-only (A26, 2026-11-03): redis-py floor of the [dev] range.
 redis==5.0.0
 # Test-only (A27, 2026-11-03): botocore floor of the [dev] range.

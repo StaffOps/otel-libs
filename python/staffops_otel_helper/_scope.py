@@ -27,9 +27,15 @@ REDIS = "StaffOps.OtelHelper.Redis"
 AWS = "StaffOps.OtelHelper.AWS"
 #: The MongoDB opt-in (specs/mongodb-instrumentation MG-D9): its spans, metric and records (owner Q14).
 MONGO = "StaffOps.OtelHelper.Mongo"
+#: The Kafka opt-in (specs/messaging-instrumentation MQ16, MQ-D16): its spans, metrics and records.
+KAFKA = "StaffOps.OtelHelper.Kafka"
+#: The RabbitMQ opt-in (specs/messaging-instrumentation MQ16, MQ-D16): its spans, metrics and records.
+RABBITMQ = "StaffOps.OtelHelper.RabbitMQ"
 #: Child loggers of the failure channel whose records are exported under a package scope with the
 #: helper's version (MG-D9, owner Q14, 2026-12-07): logging_setup.HelperLogHandler and the stdout fallback.
 RECORD_LOGGERS = {"staffops_otel_helper.failure.mongo": MONGO}
+RECORD_LOGGERS["staffops_otel_helper.failure.kafka"] = KAFKA  # MQ16 (MX7)
+RECORD_LOGGERS["staffops_otel_helper.failure.rabbitmq"] = RABBITMQ  # MQ16 (MX8)
 #: The semantic-conventions version of every instrument the helper owns or rewrites (M3).
 SCHEMA_URL = "https://opentelemetry.io/schemas/1.45.0"
 #: The distribution whose version is the scope version.

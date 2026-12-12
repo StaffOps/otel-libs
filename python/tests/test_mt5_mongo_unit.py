@@ -426,7 +426,7 @@ def test_scope_is_protected_and_records_use_the_package_scope_on_stdout():
     from staffops_otel_helper._scope_filter import PROTECTED_PREFIX
 
     assert SCOPE.startswith(PROTECTED_PREFIX) and _scope.MONGO == SCOPE
-    assert _scope.RECORD_LOGGERS == {"staffops_otel_helper.failure.mongo": SCOPE}
+    assert _scope.RECORD_LOGGERS["staffops_otel_helper.failure.mongo"] == SCOPE  # MX7/MX8 add their own
     assert _console.is_failure_record("staffops_otel_helper.failure.mongo")
     record = logging.LogRecord("staffops_otel_helper.failure.mongo", logging.ERROR, __file__, 1, "boom", None, None)
     import json

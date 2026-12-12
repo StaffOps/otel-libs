@@ -586,8 +586,13 @@ jobs:
             echo "apt attempt $i failed; retrying"; sleep 30
           done
           exit 1
-      - run: pip install -q -c ci/${{ matrix.deps }}.txt -e ".[dev,all]" -r ci/test-drivers.txt
+      # The [kafka] extra on every leg (specs/messaging-instrumentation MX7): the lower legs pin its floor
+      # (ci/lower.txt), the latest legs take the newest confluent-kafka below 3; ext/kafka.py counts in the gate.
+      # [rabbitmq] (specs/messaging-instrumentation MX8): pika on every leg (lower: the 1.3.0 floor); aio-pika
+      # comes from ci/test-drivers.txt (lower: 9.4.0; latest: 9.6 on 3.10, 10.x on 3.11+).
+      - run: pip install -q -c ci/${{ matrix.deps }}.txt -e ".[dev,all,kafka,rabbitmq]" -r ci/test-drivers.txt
       - run: pip list | grep -E '^opentelemetry-(sdk|instrumentation) '
+      - run: pip list | grep -iE '^(pika|aio-pika|aiormq|pamqp) '
       # Includes tests/test_parity.py (parity/cases.json, strict xfail).
       - run: >
           pytest tests/ -v
@@ -596,6 +601,23 @@ jobs:
           --cov-report=term-missing
           --cov-report=xml:coverage.xml
           --cov-fail-under=90
+      # MQ19 (specs/messaging-instrumentation): each messaging module >= 90 % on its own, not only in the total.
+      - name: Messaging modules coverage gate (>= 90 % each; MX7, MX8)
+        run: |
+          rc=0
+          for m in kafka rabbitmq; do
+            coverage report --include="*/staffops_otel_helper/ext/$m.py" --fail-under=90 || rc=1
+          done
+          exit $rc
+      # specs/messaging-instrumentation MX8: the amqp_message parity cases again with the aio-pika client (the
+      # run above drives them with pika's BlockingConnection; parity/README.md "Messaging cases"), every leg,
+      # without coverage.
+      - name: RabbitMQ parity cases with aio-pika
+        timeout-minutes: 10
+        env:
+          PARITY_AMQP_CLIENT: aio-pika
+          PARITY_COVERAGE_DATA: ''
+        run: pytest tests/test_parity.py -k amqp -q --no-cov -p no:cacheprovider
       # specs/mongodb-instrumentation MT5 (design MG-D3): the [mongo] extra on the newest patch of every
       # supported pymongo minor (python/ci/pymongo-minors.txt), MongoDB tests and mongo_command parity cases.
       # The step above ran the leg's own pymongo (lower: the floor; latest: the newest for this Python) with

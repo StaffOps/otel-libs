@@ -156,7 +156,7 @@ services:
         apt-get update -qq
         apt-get install -y -qq --no-install-recommends gcc libc6-dev pkg-config default-libmysqlclient-dev >/dev/null
         cp -r /src/python /work && cd /work
-        pip install -q -c ci/$${PY_DEPS}.txt -e '.[dev,all]' -r ci/test-drivers.txt
+        pip install -q -c ci/$${PY_DEPS}.txt -e '.[dev,all,kafka,rabbitmq]' -r ci/test-drivers.txt
         pip list 2>/dev/null | grep -Ei '^(opentelemetry-(sdk|instrumentation)|pymysql|mysqlclient|psycopg|psycopg2-binary|sqlalchemy) '
         python -m pytest tests/ -p no:cacheprovider -q --cov=staffops_otel_helper --cov=otel_helper --cov-report=term --cov-fail-under=90
 

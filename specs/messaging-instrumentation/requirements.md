@@ -419,6 +419,11 @@ Terms:
 
 ### MQ14 — Dead-letter queue depth gauge (R8)
 
+> **Corrected 2026-12-12 (MX8).** Python: a pika call cannot be interrupted, so "abandoned, and its
+> connection closed" happens in two steps. The collection stops waiting at the timeout (no point for the queues
+> not read); the dedicated thread closes its connection when the abandoned call returns, and collections made
+> in between have no point (design MQ-D13, MX8 note).
+
 > **Corrected 2026-12-12 (MX6).** "Abandoned, and its channel or connection closed" does not hold for
 > Go with amqp091-go `Config.Recovery`. A `Close()` on a channel while its connection is down makes
 > every connection-recovery attempt fail, so the application's connection would never recover (design

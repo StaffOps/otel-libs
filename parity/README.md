@@ -428,6 +428,21 @@ Python, Node.js and .NET jobs of `.github/workflows/ci.yml`.
   (MX5) and `go/ext/otelrabbitmq` (MX6) read `../../../parity/cases.json` and call
   `paritytest.RunBrokerCases` (`go/internal/paritytest/broker.go`: the gate, the shared `go`
   status, strict xfail, serial order) with their scenario runner.
+- **Python, Kafka** (*added 2026-12-12, MX7*). `kind_kafka_message` of `tests/parity_driver.py` creates the
+  topics with an uninstrumented `AdminClient`, sends with `kafka_producer()` and serves the delivery report
+  with `flush()`, and reads the sent message with a `kafka_consumer()` that has `group.id` set but is
+  **assigned** the sent partition at the sent offset (no group join, no commit; Go joins `parity-group`).
+  The `dump`'s `console` is the driver's own `sys.stdout` / `sys.stderr` text.
+- **Python, RabbitMQ** (*added 2026-12-12, MX8*). `kind_amqp_message` of `tests/parity_driver.py` creates
+  the broker objects (and seeds `parity.dlq` for `queue_depth`) on a pika connection closed before
+  `instrument_rabbitmq()`, whose patches are per class. The client is pika's `BlockingConnection` (the confirm
+  nack is mapped on a blocking channel, MQ-D24), or aio-pika with `PARITY_AMQP_CLIENT=aio-pika`, which CI runs
+  as a second pass of the `amqp` cases. The process step reads with the raw consumer
+  (`BlockingChannel.consume()` / `queue.iterator()`) and hands the delivery to `process()`. The driver sets
+  the `pika`, `aio_pika` and `aiormq` loggers to ERROR: their INFO lines quote the connection parameters,
+  the virtual host included, and would reach the `console` of `amqp.no_secrets` through the helper's stdout
+  log handler (the application's library logging, not the helper's telemetry). The `dump`'s `console` is the
+  driver's own `sys.stdout` / `sys.stderr` text.
 - **Broker objects** (created by step 1 when missing, idempotently; a 'missing' error is
   ignored). Kafka: topics `parity.messages` and `parity.small`
   (`max.message.bytes=1024`), one partition each; consumer group `parity-group`; client id
@@ -528,8 +543,8 @@ and its strict status holds:
 
 | Kind | Go | Python | Node.js | .NET |
 |---|---|---|---|---|
-| `kafka_message` | `pass` (MX5, 2026-12-12: `go/ext/otelkafka/parity_test.go`) | `xfail:MX7` | `xfail:MX9` | `xfail:MX11` |
-| `amqp_message` | `pass` (MX6, 2026-12-12: `go/ext/otelrabbitmq/parity_test.go`) | `xfail:MX8` | `xfail:MX10` | `xfail:MX12` |
+| `kafka_message` | `pass` (MX5, 2026-12-12: `go/ext/otelkafka/parity_test.go`) | `pass` (MX7, 2026-12-12: `kind_kafka_message` in `python/tests/parity_driver.py`) | `xfail:MX9` | `xfail:MX11` |
+| `amqp_message` | `pass` (MX6, 2026-12-12: `go/ext/otelrabbitmq/parity_test.go`) | `pass` (MX8, 2026-12-12: `kind_amqp_message` in `python/tests/parity_driver.py`) | `xfail:MX10` | `xfail:MX12` |
 
 A placeholder never answers `adapter_pending` or an adapter error, which would fail the run.
 The release gates still fail a language's release while one of its statuses is an `xfail`. Each

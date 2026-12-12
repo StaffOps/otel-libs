@@ -76,12 +76,13 @@ func (st *settlements) remove(tag uint64, ps *processState) {
 }
 
 // mark records the settlement on the active span of tag, or with multiple on
-// every active span whose tag is <= tag.
+// every active span whose tag is <= tag; tag 0 with multiple is "all
+// outstanding" (AMQP 0-9-1 basic.ack/nack, RabbitMQ collect_acks; MQ-D12).
 func (st *settlements) mark(tag uint64, multiple bool, settlement string, requeue bool) {
 	st.mu.Lock()
 	var spans []*processState
 	for t, ps := range st.active {
-		if t == tag || (multiple && t <= tag) {
+		if t == tag || (multiple && (tag == 0 || t <= tag)) {
 			spans = append(spans, ps)
 		}
 	}

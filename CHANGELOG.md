@@ -4328,6 +4328,130 @@ Behavior changes, with migration notes:
 
 ### Python — detailed changes
 
+- **Added (Python): `[kafka]` extra (confluent-kafka `>= 2.11, < 3`; task MX7,
+  2026-12-12; specs/messaging-instrumentation).**
+  `staffops_otel_helper.ext.kafka` instruments confluent-kafka without
+  contrib (contrib's `opentelemetry-instrumentation-confluent-kafka` is not
+  used).
+  - `kafka_producer(conf, ...)` / `instrument_producer(producer, conf, ...)`
+    return a `KafkaProducer` proxy (every other attribute is the producer's,
+    `.wrapped` is the producer; the proxy is not an `isinstance` of
+    `confluent_kafka.Producer`). Each `produce()` gives one PRODUCER span
+    `send {topic}` that ends when the delivery report is served by `poll()` /
+    `flush()`, so a span stays open until the application polls; after an
+    acknowledgement it carries `messaging.destination.partition.id` and
+    `kafka.offset`. The helper passes its own per-message callback, which
+    calls the application's per-message callback, else the configuration's
+    `on_delivery`. `delivery.report.only.error=True`: `kafka_producer()`
+    emulates it (the application's callback runs for failures only, spans and
+    metrics stay complete); on a producer given to `instrument_producer()` the
+    span ends when `produce()` returns and a later failed report counts as a
+    success in `messaging.client.sent.messages`. A raw confluent-kafka
+    producer gets no span and no propagation; `produce_batch()` is forwarded
+    untraced (one diagnostics line); a call the helper cannot read (bad
+    argument names, malformed headers) goes through untraced, while a readable
+    call the client rejects (`TypeError`, `ValueError`, `KafkaException`,
+    `BufferError`) is a failed send.
+  - `kafka_consumer(conf, ...)` / `instrument_consumer(consumer, conf, ...)`
+    return a `KafkaConsumer` (not an `isinstance` of `confluent_kafka.Consumer`); `with consumer.process(msg):` (or
+    `process(msg, consumer)`, or the `processor(consumer)` decorator, sync or
+    `async`) runs the handler as the CONSUMER span `process {topic}`, a child
+    of the creation context of the headers with a link to it (and to a
+    different current span); `link_only=True` gives the semconv link-only
+    shape; `links=` adds links. The handler runs with the extracted baggage.
+  - Semconv v1.45.0 keys only (`OTEL_SEMCONV_STABILITY_OPT_IN` is ignored by
+    this package); scope `StaffOps.OtelHelper.Kafka` with the schema URL
+    1.45.0. `server.address` / `server.port` are the first `bootstrap.servers`
+    entry (user information and a `proto://` prefix dropped, port 9092 when
+    absent); `messaging.client.id` and `messaging.consumer.group.name` from
+    `client.id` / `group.id`. `kafka.message.key` only with
+    `record_message_key=True` (first 256 code points of a UTF-8 key, spans
+    only). `destination_template=` (a function of the topic) replaces the
+    topic in span names and on metrics.
+  - Propagation: the global propagator writes into a copy of the headers
+    (the caller's list or dict is never changed; existing `traceparent`,
+    `tracestate`, `baggage` are replaced); a repeated header's last value
+    wins.
+  - Outbox: `store_context()` and `with outbox(stored):` (send span under the
+    stored context, linked to the relay span; an invalid map writes one line
+    at once, then at most one per reason every five minutes with the count
+    since the last line, never the map's values). Send links:
+    `with send_links(*links):`.
+  - Failures: a failed delivery report or a raising `produce()` is ERROR with
+    the Kafka protocol name (`MESSAGE_TOO_LARGE`, the names Go uses), the
+    librdkafka name of a local error (`_MSG_TIMED_OUT`, `_QUEUE_FULL` for
+    `BufferError`) or the D15 type, and writes no record. A handler exception
+    is ERROR with its D15 type and one ERROR record in the process span's
+    context on `staffops_otel_helper.failure.kafka`, exported as
+    `StaffOps.OtelHelper.Kafka`. A cancellation (`asyncio.CancelledError`,
+    `KeyboardInterrupt`) is not a failure.
+  - Metrics, sampled or not, with the span current:
+    `messaging.client.operation.duration` and `messaging.client.sent.messages`
+    per send, `messaging.client.consumed.messages` and
+    `messaging.process.duration` per process span; never the partition,
+    offset, key or client id.
+  - Not part of `[all]`. confluent-kafka outside `>= 2.11, < 3`, a
+    `confluent_kafka.aio` client (`AIOProducer` refuses headers), or contrib's
+    confluent-kafka instrumentation already active, leaves the client
+    unwrapped with one diagnostics line. `outbox()` / `send_links()` scope
+    objects cannot be entered twice at once (`RuntimeError`). Floor 2.11: the first release whose
+    librdkafka runs a group consumer on Apache Kafka 4.x (no JoinGroup v0).
+- **Added (Python): `[rabbitmq]` extra (task MX8, 2026-12-12;
+  specs/messaging-instrumentation).**
+  `staffops_otel_helper.ext.rabbitmq.instrument_rabbitmq(*, link_only=False,
+  tracer_provider=None, meter_provider=None)` traces pika 1.3-1.5
+  (`BlockingConnection`, `SelectConnection` and the other adapters) and
+  aio-pika 9.4-10.2, without contrib. The extra installs pika only; aio-pika is
+  the application's own dependency, its version checked at instrument time.
+  - Send: one PRODUCER span `publish {exchange}` (`amq.default` for the default
+    exchange) per `basic_publish` / `Exchange.publish`, under scope
+    `StaffOps.OtelHelper.RabbitMQ`, schema 1.45.0. `traceparent`, `tracestate`
+    and `baggage` are injected into a copy of the headers (the application's
+    map and message are untouched). The span ends when the call returns: on a
+    pika blocking channel in confirm mode, and on an aio-pika channel with
+    publisher confirms, that includes the confirm, and a broker nack ends it
+    ERROR with `error.type=broker-nack`. A pika `SelectConnection` confirm is
+    not mapped. A returned mandatory message (`Basic.Return`, pika `UnroutableError`, aiormq `PublishError`)
+    is `error.type=no-route`. A failed send marks the span only (no record).
+  - Process: an automatic CONSUMER span `process {queue}` around every
+    `basic_consume` / `Queue.consume` callback; `process(...)` (`with` /
+    `async with`) and `@processor` (functions and methods: a leading `self` is skipped) for the `consume()` generator, `basic_get`
+    and `queue.iterator()`. Child of the producer's context and linked to it
+    (`link_only=True`: linked only). A handler exception ends it ERROR with the
+    D15 type and writes one ERROR record (`staffops_otel_helper.failure.rabbitmq`,
+    exported as `StaffOps.OtelHelper.RabbitMQ`); a cancellation does not.
+  - Settlement: pika `basic_nack` / `basic_reject` and aio-pika `nack()` /
+    `reject()` set `otelhelper.messaging.settlement` and
+    `otelhelper.messaging.requeue` on the delivery's active process span; the
+    status is unchanged. The helper never settles a delivery.
+  - Server-named (`amq.gen-*`), exclusive and auto-delete queues (seen by the
+    patched declare, or given) set `messaging.destination.anonymous` /
+    `temporary` and leave the queue out of the span name and destination.
+  - `messaging.message.id` and `messaging.message.conversation_id` are on the
+    spans by default: an application that puts business identifiers in
+    `message_id` / `correlation_id` exports them.
+  - Outbox: `store_context()`, `with outbox(stored):` (send span child of the
+    stored context, a link to the relay's span; an invalid map writes one line
+    per reason at once ("first occurrence"), then at most one per 5 minutes
+    with the count since the last line), `with
+    send_links(...)`, `with send_template(...)`.
+  - Metrics: `messaging.client.operation.duration`,
+    `messaging.client.sent.messages`, `messaging.client.consumed.messages`,
+    `messaging.process.duration`, sampled or not, with the span as exemplar,
+    destination `messaging.destination.template` (never the routing key).
+  - `register_queue_depth(parameters, queues, *, timeout=2.0)`: the observable
+    gauge `otelhelper.rabbitmq.queue.messages` (ready count, passive declare)
+    on a pika connection of its own, owned by a dedicated thread; one line per
+    queue and failure-kind change. pika's own log records of that thread are
+    dropped (they quote the virtual host).
+  - Not part of `[all]`. A client outside its tested minors is not patched (one
+    diagnostics line). The helper's spans are off while contrib's
+    `PikaInstrumentor` / `AioPikaInstrumentor` is active (one diagnostics line).
+    `OTEL_SEMCONV_STABILITY_OPT_IN` changes nothing here.
+  - Core: `_scope.RABBITMQ` and the record logger
+    `staffops_otel_helper.failure.rabbitmq` in `_scope.RECORD_LOGGERS`.
+  - Parity: the 18 `amqp_message` cases pass in Python with pika's
+    `BlockingConnection`, and again with aio-pika (`PARITY_AMQP_CLIENT`).
 - **Added (Python): `[mongo]` extra (task MT5, 2026-12-10;
   specs/mongodb-instrumentation).**
   `staffops_otel_helper.ext.mongo.instrument_mongo(*, metric_target=True,
@@ -5935,6 +6059,19 @@ Unsupported instrumentation versions, task A10 (P18):
   Node.js and .NET jobs, and a host-side reachability step in the Go job.
   `tools/trace_matrix.py` checks the `MQ` prefix. MX3: the .NET
   OpenTelemetry 1.21.0 line (semconv SM2) is on the branch.
+- **Python Kafka tests (task MX7, 2026-12-12).** CI installs the `[kafka]`
+  extra on every Python leg (lower legs pin confluent-kafka 2.11.0); the 16
+  `kafka_message` parity cases run against the job's Kafka service and their
+  `python` statuses are `pass`; new `tests/test_mx7_kafka_unit.py` and
+  `tests/test_mx7_kafka_broker.py`.
+- **Python RabbitMQ tests and messaging coverage gates (tasks MX8, MX7,
+  2026-12-12).** CI installs `[kafka,rabbitmq]` on every Python leg (lower
+  legs pin pika 1.3.0 and aio-pika 9.4.0), runs the 18 `amqp_message` parity
+  cases a second time with aio-pika (`PARITY_AMQP_CLIENT=aio-pika`), and
+  gates `ext/kafka.py` and `ext/rabbitmq.py` at 90 % each (MQ19). The local
+  `python-tests` compose service installs both extras. Go `otelrabbitmq`:
+  `multiple` with delivery tag 0 now settles every outstanding delivery, as
+  AMQP 0-9-1 and RabbitMQ define it (design MQ-D12).
 - Parity: new fixture kind `scope_filter` and code key `disabled_tracers`
   (specs/scope-filter SF-D8, tasks SFT0/SFT3): 31 cases, 404 -> 435. Every
   case with the key is `xfail:SFT4`/`SFT5`/`SFT6`/`SFT7` until each language

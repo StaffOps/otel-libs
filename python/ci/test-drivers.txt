@@ -17,3 +17,7 @@ sqlalchemy[asyncio]
 # mongo_command parity cases run everywhere and ext/mongo.py counts in the coverage gate. Same range as
 # pyproject.toml's mongo extra (tests/test_mt5_mongo_unit.py compares them). Apache-2.0.
 pymongo>=4.17,<4.21
+# aio-pika, the RabbitMQ asyncio client the [rabbitmq] extra supports but does not install (owner Q7): the MX8 tests
+# and the amqp_message parity cases run it on every leg. Same range as ext/rabbitmq.py SUPPORTED_AIO_PIKA (10.x
+# needs Python 3.11: 3.10 resolves 9.6). Apache-2.0 (aiormq Apache-2.0, pamqp BSD-3-Clause).
+aio-pika>=9.4,<10.3
