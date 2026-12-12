@@ -184,8 +184,9 @@ public sealed class RabbitMQPackageTests : IDisposable
         string? messageId = "m-1", string? correlationId = "c-1")
         => new(tag, exchange, routingKey, new BasicProperties { Headers = headers, MessageId = messageId, CorrelationId = correlationId });
 
+    // .NET 10 sets the W3C level-2 random flag (0x02) on new trace ids, so the flags are the context's own.
     private static string Traceparent(ActivityContext context)
-        => $"00-{context.TraceId.ToHexString()}-{context.SpanId.ToHexString()}-01";
+        => $"00-{context.TraceId.ToHexString()}-{context.SpanId.ToHexString()}-{(byte)context.TraceFlags:x2}";
 
     private sealed class ManualClock : TimeProvider
     {
@@ -379,7 +380,8 @@ public sealed class RabbitMQPackageTests : IDisposable
         Assert.DoesNotContain(PackageSpans(), s => s.Recorded);
         var traceparent = Header(Assert.Single(fake.Published).Headers, "traceparent");
         Assert.NotNull(traceparent);
-        Assert.EndsWith("-00", traceparent, StringComparison.Ordinal);
+        // Not sampled: the sampled bit (0x01) is clear; .NET 10 may set the random bit (0x02).
+        Assert.Equal(0, Convert.ToByte(traceparent![^2..], 16) & 0x01);
         var points = Points();
         Assert.Contains(points, p => p.Name == "messaging.client.operation.duration");
         Assert.Contains(points, p => p.Name == "messaging.client.sent.messages");

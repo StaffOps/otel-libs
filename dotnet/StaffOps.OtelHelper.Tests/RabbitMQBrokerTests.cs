@@ -131,7 +131,7 @@ public sealed class RabbitMQBrokerTests : IDisposable
         Assert.Equal(uri.Host, spans[0].GetTagItem("server.address"));
         Assert.Equal(uri.Port, spans[0].GetTagItem("server.port"));
         Assert.Equal(spans[0].SpanId, spans[1].ParentSpanId);
-        Assert.Equal($"00-{spans[0].TraceId.ToHexString()}-{spans[0].SpanId.ToHexString()}-01", Header(got.BasicProperties.Headers, "traceparent"));
+        Assert.Equal($"00-{spans[0].TraceId.ToHexString()}-{spans[0].SpanId.ToHexString()}-{(byte)spans[0].ActivityTraceFlags:x2}", Header(got.BasicProperties.Headers, "traceparent"));
         Assert.True(spans[1].GetTagItem("messaging.destination.anonymous") is true);
         Assert.Equal("nack", spans[1].GetTagItem("otelhelper.messaging.settlement"));
         Assert.Equal(ActivityStatusCode.Unset, spans[1].Status);
@@ -169,7 +169,7 @@ public sealed class RabbitMQBrokerTests : IDisposable
 
         var spans = PackageSpans();
         Assert.Equal(2, spans.Count);
-        Assert.Equal($"00-{spans[0].TraceId.ToHexString()}-{spans[0].SpanId.ToHexString()}-01", Header(helperMessage.BasicProperties.Headers, "traceparent"));
+        Assert.Equal($"00-{spans[0].TraceId.ToHexString()}-{spans[0].SpanId.ToHexString()}-{(byte)spans[0].ActivityTraceFlags:x2}", Header(helperMessage.BasicProperties.Headers, "traceparent"));
 
         // Without the no-output propagator the native injector writes its own span over the helper's.
         var plainTraceparent = Header(plainMessage.BasicProperties.Headers, "traceparent");

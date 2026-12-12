@@ -395,7 +395,7 @@ public sealed class KafkaPackageTests : IDisposable
         Assert.Equal(4, headers.Count);
         Assert.Equal("stale=1", Header(headers, "tracestate"));
         Assert.Equal(new[] { "x-app", "x-other", "baggage", "traceparent" }, sent.Headers.Select(h => h.Key));
-        Assert.Equal($"00-{span.TraceId.ToHexString()}-{span.SpanId.ToHexString()}-01", Header(sent.Headers, "traceparent"));
+        Assert.Equal($"00-{span.TraceId.ToHexString()}-{span.SpanId.ToHexString()}-{(byte)span.ActivityTraceFlags:x2}", Header(sent.Headers, "traceparent"));
         Assert.Equal("tenant=a", Header(sent.Headers, "baggage"));
         Assert.Equal(message.Key, sent.Key);
         Assert.Same(message.Value, sent.Value);
@@ -850,7 +850,7 @@ public sealed class KafkaPackageTests : IDisposable
         Baggage.Current = Baggage.Create(new Dictionary<string, string> { ["tenant"] = "a" });
         using var app = p.App.StartActivity("business");
         var stored = KafkaMessaging.StoreContext();
-        Assert.Equal($"00-{app!.TraceId.ToHexString()}-{app.SpanId.ToHexString()}-01", stored["traceparent"]);
+        Assert.Equal($"00-{app!.TraceId.ToHexString()}-{app.SpanId.ToHexString()}-{(byte)app.ActivityTraceFlags:x2}", stored["traceparent"]);
         Assert.Equal("tenant=a", stored["baggage"]);
     }
 
