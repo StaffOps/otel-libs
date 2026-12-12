@@ -102,7 +102,15 @@ test('SV12 node-redis: spans per call for connect, success, failure, a killed co
     assert.deepEqual([r.names, r.failed, r.records], [['GET'], 1, 1]);
     const id = await client.clientId();
     r = await measure('node redis|server closes the connection, then GET', async () => {
+      // Wait for the client to notice the close and reconnect before the GET: sent at once, the GET could
+      // race the close on the dying socket (SocketClosedUnexpectedlyError, flaky on CI). The case is "after a
+      // killed connection", not "during it".
+      const ready = new Promise((resolve) => {
+        const timer = setTimeout(resolve, 5000);
+        client.once('ready', () => { clearTimeout(timer); resolve(); });
+      });
       await admin.sendCommand(['CLIENT', 'KILL', 'ID', String(id)]);
+      await ready;
       await client.get('sm15-node-str');
     });
     // Spans of this client only (the admin's CLIENT KILL is another client's call).
