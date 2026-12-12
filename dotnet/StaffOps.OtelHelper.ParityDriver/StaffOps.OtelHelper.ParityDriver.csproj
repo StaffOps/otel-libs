@@ -13,6 +13,7 @@
     <LangVersion>latest</LangVersion>
     <IsPackable>false</IsPackable>
     <MongoDriverVersion Condition="'$(MongoDriverVersion)' == ''">3.9.0</MongoDriverVersion>
+    <ConfluentKafkaVersion Condition="'$(ConfluentKafkaVersion)' == ''">2.11.0</ConfluentKafkaVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,11 +22,17 @@
     <PackageReference Include="Grpc.Net.Client" Version="2.62.0" />
     <!-- The test project's MongoDB.Driver version (MT9d): both run from the same output folder. -->
     <PackageReference Include="MongoDB.Driver" Version="$(MongoDriverVersion)" />
+    <!-- The test project's Confluent.Kafka version (MX11): both run from the same output folder. -->
+    <PackageReference Include="Confluent.Kafka" Version="$(ConfluentKafkaVersion)" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\StaffOps.OtelHelper\StaffOps.OtelHelper.csproj" />
     <!-- Kind mongo_command (specs/mongodb-instrumentation MG-D8, task MT9c); brings MongoDB.Driver. -->
     <ProjectReference Include="..\StaffOps.OtelHelper.Mongo\StaffOps.OtelHelper.Mongo.csproj" />
+    <!-- Kind amqp_message (specs/messaging-instrumentation MQ-D21, task MX12); brings RabbitMQ.Client. -->
+    <ProjectReference Include="..\StaffOps.OtelHelper.RabbitMQ\StaffOps.OtelHelper.RabbitMQ.csproj" />
+    <!-- Kind kafka_message (specs/messaging-instrumentation MQ-D21, task MX11); brings Confluent.Kafka. -->
+    <ProjectReference Include="..\StaffOps.OtelHelper.Kafka\StaffOps.OtelHelper.Kafka.csproj" />
   </ItemGroup>
 </Project>

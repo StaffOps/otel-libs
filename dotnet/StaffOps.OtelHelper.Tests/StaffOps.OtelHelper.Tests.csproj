@@ -6,6 +6,7 @@
     <IsPackable>false</IsPackable>
     <MySqlConnectorVersion Condition="'$(MySqlConnectorVersion)' == ''">2.6.2</MySqlConnectorVersion>
     <MongoDriverVersion Condition="'$(MongoDriverVersion)' == ''">3.9.0</MongoDriverVersion>
+    <ConfluentKafkaVersion Condition="'$(ConfluentKafkaVersion)' == ''">2.11.0</ConfluentKafkaVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -32,6 +33,10 @@
     <!-- MongoDB.Driver: 3.9.0 is the package floor (owner ruling 2026-12-11); the second leg sets
          MongoDriverVersion to the newest 3.x (task MT9d). Same property in the parity driver. -->
     <PackageReference Include="MongoDB.Driver" Version="$(MongoDriverVersion)" />
+    <!-- Confluent.Kafka: 2.11.0 is the package floor (MX11: the first client whose librdkafka needs no
+         JoinGroup v0, removed in Kafka 4.0); the second leg sets ConfluentKafkaVersion to the newest 2.x.
+         Same property in the parity driver. -->
+    <PackageReference Include="Confluent.Kafka" Version="$(ConfluentKafkaVersion)" />
     <!-- AWS SDK clients of the StaffOps.OtelHelper.AWS tests (task C14c), test-only (Apache-2.0),
          against a local fake endpoint. Versions whose AWSSDK.Core range starts at 4.0.3.3, the
          floor of OpenTelemetry.Instrumentation.AWS 1.21.0, so the resolved core is unchanged;
@@ -49,6 +54,9 @@
     <ProjectReference Include="..\StaffOps.OtelHelper.Sql\StaffOps.OtelHelper.Sql.csproj" />
     <ProjectReference Include="..\StaffOps.OtelHelper.Profiling\StaffOps.OtelHelper.Profiling.csproj" />
     <ProjectReference Include="..\StaffOps.OtelHelper.Mongo\StaffOps.OtelHelper.Mongo.csproj" />
+    <!-- specs/messaging-instrumentation MX12: unit tests and the broker tests gated on PARITY_RABBITMQ_URI. -->
+    <ProjectReference Include="..\StaffOps.OtelHelper.RabbitMQ\StaffOps.OtelHelper.RabbitMQ.csproj" />
+    <ProjectReference Include="..\StaffOps.OtelHelper.Kafka\StaffOps.OtelHelper.Kafka.csproj" />
     <!-- Spawned per parity case from this output folder (ParityTests, design D-NET12). -->
     <ProjectReference Include="..\StaffOps.OtelHelper.ParityDriver\StaffOps.OtelHelper.ParityDriver.csproj" />
   </ItemGroup>

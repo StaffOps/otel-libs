@@ -18,6 +18,10 @@
     <InternalsVisibleTo Include="StaffOps.OtelHelper.Profiling" />
     <!-- The MongoDB rules' subscriber bridge and client registry (specs/mongodb-instrumentation MT9a/MT9b). -->
     <InternalsVisibleTo Include="StaffOps.OtelHelper.Mongo" />
+    <!-- The failure record, the D15 type, the diagnostics sink and the package version (specs/messaging-instrumentation MX12). -->
+    <InternalsVisibleTo Include="StaffOps.OtelHelper.RabbitMQ" />
+    <!-- The failure record, the D15 type, the diagnostics sink and the package version (specs/messaging-instrumentation MX11). -->
+    <InternalsVisibleTo Include="StaffOps.OtelHelper.Kafka" />
   </ItemGroup>
 
   <ItemGroup>

@@ -57,18 +57,12 @@ internal static partial class CaseKinds
                 // mongo_command (design MG-D8; runner MT9c, MongoCommand.cs). The harness spawns it only with
                 // PARITY_MONGO_URI set.
                 "mongo_command" => await MongoCommandAsync(c),
-                // kafka_message / amqp_message (design MQ-D21, task MX4): placeholders until MX11 and MX12 add the
-                // packages, the scenario runners and the readers of parity/README.md. A setup error naming the task,
-                // so every case is a behavior mismatch (strict xfail:MX11 / xfail:MX12), never an adapter error. The
-                // harness spawns them only with PARITY_KAFKA_BOOTSTRAP / PARITY_RABBITMQ_URI set.
-                "kafka_message" => new JsonObject
-                {
-                    ["error"] = "kafka_message: there is no StaffOps.OtelHelper.Kafka package yet (task MX11 of specs/messaging-instrumentation)",
-                },
-                "amqp_message" => new JsonObject
-                {
-                    ["error"] = "amqp_message: there is no StaffOps.OtelHelper.RabbitMQ package yet (task MX12 of specs/messaging-instrumentation)",
-                },
+                // kafka_message / amqp_message (design MQ-D21; parity/README.md "Messaging cases"). The harness spawns
+                // them only with PARITY_KAFKA_BOOTSTRAP / PARITY_RABBITMQ_URI set.
+                // kafka_message: runner MX11 (KafkaMessage.cs).
+                "kafka_message" => await KafkaMessageAsync(c),
+                // amqp_message: runner MX12 (AmqpMessage.cs).
+                "amqp_message" => await AmqpMessageAsync(c),
                 _ => new JsonObject { ["adapter_error"] = $"unknown kind \"{kind}\"" },
             };
         }

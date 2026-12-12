@@ -1853,6 +1853,97 @@ Phase C work on this branch (no .NET release yet; the first will be
 `dotnet/v0.3.0-rc.1`, spec
 [`specs/dotnet-otel-helper/`](https://github.com/StaffOps/otel-libs/tree/main/specs/dotnet-otel-helper)):
 
+- **.NET: `StaffOps.OtelHelper.Kafka` (new opt-in package, task MX11,
+  2026-12-12; specs/messaging-instrumentation, MQ-D2/MQ-D3/MQ-D24).**
+  Helper-owned Kafka spans for `Confluent.Kafka` 2.11 to 2.x (range
+  `[2.11.0,3.0.0)`: 2.11.0 is the first client whose bundled librdkafka needs
+  no JoinGroup v0, which Apache Kafka 4.0 removed). The ConfluentKafka contrib
+  package is not used.
+  - Enable with `AddOtelHelperKafka()` (with `AddOtelHelper()`); build clients
+    with `new OtelHelperProducerBuilder<K,V>(config, KafkaOptions?)` and
+    `new OtelHelperConsumerBuilder<K,V>(config, KafkaOptions?)`. A producer
+    built with a plain `ProducerBuilder` gives no span and propagates nothing.
+  - Send: one PRODUCER span `send {topic}` per `ProduceAsync` /
+    `Produce(…, handler)`, with partition and offset after the acknowledgement,
+    `server.address` / `server.port` from the first `bootstrap.servers` entry
+    (never its userinfo) and `messaging.client.id` when configured. A failed
+    send or delivery report ends ERROR with the Apache Kafka error name
+    (`MESSAGE_TOO_LARGE`, not the .NET enum name) or librdkafka's local name
+    (`_MSG_TIMED_OUT`), and writes no record (the error goes to the caller).
+    `traceparent`, `tracestate` and `baggage` (OpenTelemetry `Baggage.Current`)
+    are injected into a copy of the message, so `DeliveryResult.Message` is the
+    helper's copy. `Activity.Current` is restored on the caller after
+    `Produce`, and on the client's delivery thread around the span's end.
+    With `dotnet.producer.enable.delivery.reports=false` the span ends when
+    the call returns, without partition or offset; with
+    `dotnet.producer.enable.background.poll=false` it stays open until the
+    application polls.
+  - Process: `consumer.ProcessAsync(result, handler)` (or `Process`, or
+    `KafkaMessaging.ProcessAsync` without a helper consumer) gives a CONSUMER
+    span `process {topic}`, a child of the producer's context with a link to
+    it (link-only option: `KafkaOptions.LinkOnly` / `KafkaProcessOptions`),
+    the handler running with the extracted baggage. A handler exception ends
+    ERROR with its D15 `error.type` and writes one record in category
+    `StaffOps.OtelHelper.Failure`; the caller's cancellation stays Unset.
+  - Outbox and links: `KafkaMessaging.StoreContext()`,
+    `using (KafkaMessaging.BeginOutbox(stored))` (the send span is a child of
+    the stored context and links to the relay span; an invalid map writes one
+    diagnostics line per reason, then at most one every five minutes with a
+    count) and `using (KafkaMessaging.BeginSendLinks(links))`.
+  - Metrics on the meter `StaffOps.OtelHelper.Kafka`, sampled or not, with
+    the span current (exemplars): `messaging.client.operation.duration`,
+    `messaging.client.sent.messages`, `messaging.client.consumed.messages`,
+    `messaging.process.duration`. Scope `StaffOps.OtelHelper.Kafka`, schema
+    URL 1.45.0. `kafka.message.key` only with `KafkaOptions.RecordMessageKey`.
+  - Limits: a send still pending when the producer is disposed never ends
+    its span (Confluent.Kafka drops its delivery reports): call `Flush`
+    first. A producer from `DependentProducerBuilder(handle)` gives no spans
+    (only `OtelHelperProducerBuilder` builds the decorator).
+  - The handler's `Baggage.Current` is its own: the message's baggage never
+    reaches the caller or a concurrent flow (if OpenTelemetry's baggage slot
+    is missing, the handler runs without it and one line says so).
+  - `KafkaMessaging` and `RabbitMQMessaging` share one scope API:
+    `StoreContext()` returns `IReadOnlyDictionary<string,string>`,
+    `BeginOutbox(stored)` accepts null, `BeginSendLinks` takes an
+    `IEnumerable<ActivityLink>?` or `params ActivityLink[]`.
+  - One diagnostics line when the contrib's
+    `OpenTelemetry.Instrumentation.ConfluentKafka` source emits spans in the
+    process.
+  - Parity: the 16 `kafka_message` cases run on .NET (`pass`).
+- **.NET: `StaffOps.OtelHelper.RabbitMQ`** (specs/messaging-instrumentation task MX12, A63): RabbitMQ instrumentation for
+  RabbitMQ.Client `[7.3.0, 8.0.0)`, helper-owned spans (scope `StaffOps.OtelHelper.RabbitMQ`, schema 1.45.0, semantic
+  conventions v1.45 keys only). RabbitMQ.Client's native `ActivitySource`s are not subscribed.
+  - `services.AddOtelHelperRabbitMQ(o => o.LinkOnly = …)`: subscribes the package's source and meter through
+    `AddOtelHelper`'s additional lists and warns once when another component enables RabbitMQ.Client's native spans. It
+    configures no `ConnectionFactory`.
+  - `factory.UseOtelHelper()` (before the factory's first connection): a no-output propagator in
+    `ConnectionTracingOptions`, so native spans never overwrite the helper's `traceparent`.
+  - `connection.CreateOtelHelperChannelAsync()` (or `channel.WithServerAddress(host, port)`): records the configured
+    broker address for `server.address` / `server.port`.
+  - `channel.PublishAsync(...)`: PRODUCER span `publish {exchange}` (`amq.default`), context and baggage injected into a
+    copy of the properties and headers; with publisher confirmation tracking the span includes the confirm.
+    `error.type`: `broker-nack`, `no-route` (a returned mandatory message), the AMQP name of a channel/connection close
+    (`channel-error` for a normal close). No record for a send failure.
+  - `channel.ProcessAsync(RabbitMQDelivery, handler, options)` and the consumer decorator
+    `OtelHelperAsyncConsumer(inner, queue)`: CONSUMER span `process {queue}`, child of the creation context with links
+    (link-only option), extracted baggage for the handler, ERROR + one `StaffOps.OtelHelper.Failure` record for a
+    handler exception, Unset for the caller's cancellation. The handler gets a `Baggage.Current` of its own; if the
+    OpenTelemetry baggage slot is missing (a future OpenTelemetry .NET), it runs without the message's baggage and one
+    diagnostics line says so, never leaking it to other flows.
+  - `channel.NackAsync` / `RejectAsync`: `otelhelper.messaging.settlement` / `otelhelper.messaging.requeue` on the
+    active process span (`multiple`, tag 0 = all outstanding), set before the client call as in Go; the status is
+    unchanged.
+  - `RabbitMQMessaging.StoreContext()`, `BeginOutbox(stored)`, `BeginSendLinks(links)`, `BeginSendTemplate(template)`.
+  - The four messaging metrics (`messaging.client.operation.duration`, `messaging.client.sent.messages`,
+    `messaging.client.consumed.messages`, `messaging.process.duration`), sampled or not, with the template (else the
+    exchange), never the routing key.
+  - `RabbitMQQueueDepth.Register(connection, virtualHost, queues)`: gauge `otelhelper.rabbitmq.queue.messages`
+    (passive declare, 2 s bound per collection). Unregister or dispose it before closing the connection; registrations
+    are collected one after the other, so N hanging reads can hold a collection for N × the timeout.
+  - Parity: the 18 `amqp_message` cases pass for .NET.
+  - `AddOtelHelperRabbitMQ()` warns once when another component enables RabbitMQ.Client's native spans; its guard
+    listener costs RabbitMQ.Client a per-message trace-header parse (no span, no header write).
+  - CI packs eight `StaffOps.OtelHelper*` packages with `StaffOps.OtelHelper.Kafka`.
 - **.NET: `StaffOps.OtelHelper.Mongo` (new opt-in package, tasks MT9a/MT9b,
   2026-12-11; specs/mongodb-instrumentation, MG-D7).** `AddOtelHelperMongo()`
   plus `MongoClientSettings.WithOtelHelper()` for `MongoDB.Driver` 3.9 to 3.x

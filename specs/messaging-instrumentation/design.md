@@ -262,6 +262,55 @@ record attribute changes in CHANGELOG.
 
 ## MQ-D3 — Package names, layout and entry points
 
+> **Corrected 2026-12-12 (MX11 review M3).** The messaging scopes of the two .NET packages have one shape, so an
+> application moves between them without surprises: `KafkaMessaging` and `RabbitMQMessaging` both have
+> `IReadOnlyDictionary<string, string> StoreContext()`, `IDisposable BeginOutbox(IReadOnlyDictionary<string, string>?
+> stored)` (null is a map without a trace context: the same fallback and diagnostics line as an empty map; RabbitMQ threw
+> `ArgumentNullException` before) and `BeginSendLinks(IEnumerable<ActivityLink>? links)` plus a
+> `BeginSendLinks(params ActivityLink[]? links)` overload (null adds no link; RabbitMQ had only the `params` form, which
+> threw on null, and returned `Dictionary` from `StoreContext`). The MX12 note above lists the earlier RabbitMQ shapes.
+
+> **Corrected 2026-12-12 (MX12).** .NET RabbitMQ, final names (`StaffOps.OtelHelper.RabbitMQ`, namespace of the same
+> name). Range `RabbitMQ.Client [7.3.0,8.0.0)`: 7.3.0 is the only 7.3 release on nuget.org (index read 2026-12-12),
+> the first with `ConnectionTracingOptions.Propagator` and `PublishReturnException.ReplyCode`; no advisory on 7.x or
+> on its net8.0 dependencies; the cap is the next major (it can change `IChannel`). Entry points (extension methods of
+> `OtelRabbitMQExtensions` unless named): `AddOtelHelperRabbitMQ(Action<RabbitMQOptions>?)` (`LinkOnly`,
+> process-wide, the last call wins); `ConnectionFactory.UseOtelHelper()`; `IConnection.CreateOtelHelperChannelAsync(options?,
+> ct)`; `IChannel.WithServerAddress(host, port)`; `IChannel.PublishAsync(exchange, routingKey, mandatory, properties?,
+> body, ct)` and `PublishAsync(exchange, routingKey, body, ct)`; `IChannel.ProcessAsync(RabbitMQDelivery, Func<CancellationToken,
+> Task>, RabbitMQProcessOptions?, ct)` (`RabbitMQDelivery.FromGet` / `FromDeliver`; options `Queue`, `LinkOnly`, `Links`,
+> `Template`, `Anonymous`, `Temporary`); `OtelHelperAsyncConsumer(inner, queue, options?)`; `IChannel.NackAsync` /
+> `RejectAsync`; `RabbitMQMessaging.StoreContext()`, `BeginOutbox(stored)`, `BeginSendLinks(params ActivityLink[])`,
+> `BeginSendTemplate(template)` (disposable scopes on `AsyncLocal`); `RabbitMQQueueDepth.Register(connection,
+> virtualHost, queues, timeout?)` → `Unregister()` / `Dispose()`. The table's `MessagingContext` / `Outbox` /
+> `SendLinks` and `AddOtelHelperRabbitMQQueueDepth` names are not used: the scope types carry the system so an
+> application that also uses the Kafka package has no ambiguous type (CS0104; the same choice as MX11's
+> `KafkaMessaging.*`, `KafkaOptions.LinkOnly` and `KafkaProcessOptions.LinkOnly`: here `RabbitMQMessaging.*`,
+> `RabbitMQOptions.LinkOnly` and `RabbitMQProcessOptions.LinkOnly`, the casing of the package name), and the gauge needs the application's
+> `IConnection` and virtual host, which a service-collection method does not have (an `IConnection` exposes no virtual
+> host, so the application passes its factory's `VirtualHost`).
+
+> **Corrected 2026-12-12 (MX11).** .NET Kafka, final names (`StaffOps.OtelHelper.Kafka`): `AddOtelHelperKafka()`
+> (adds the scope to `TelemetryOptions.AdditionalActivitySources` / `AdditionalMeters` and starts the MQ-D17 guard;
+> configures no client), `new OtelHelperProducerBuilder<K,V>(config, KafkaOptions?)` and
+> `new OtelHelperConsumerBuilder<K,V>(config, KafkaOptions?)` (their `Build()` returns the decorator),
+> `consumer.ProcessAsync(result, (result, ct) => …, KafkaProcessOptions?, ct)` and the synchronous
+> `consumer.Process(result, result => …, KafkaProcessOptions?)` (extensions on `IConsumer<K,V>`; a consumer the helper
+> did not build gives no group, client id or `server.*`, as Python without a consumer), `KafkaMessaging.ProcessAsync` /
+> `Process` (no consumer), `KafkaMessaging.StoreContext()`, `using (KafkaMessaging.BeginOutbox(stored))` and
+> `using (KafkaMessaging.BeginSendLinks(links))` (`ActivityLink` items). The table's `MessagingContext.Store()`,
+> `Outbox.Begin`, `SendLinks.Begin` are not used: the Kafka and RabbitMQ packages would then both define those simple
+> names, ambiguous in an application that imports both namespaces. `KafkaOptions { RecordMessageKey, LinkOnly,
+> DestinationTemplate }` (`DestinationTemplate` is a function of the topic, as Go, Python and Node.js; MQ-D8's
+> `MessagingOptions.LinkOnly` is `KafkaOptions.LinkOnly`, overridden per call by `KafkaProcessOptions.LinkOnly`, which
+> also carries the extra links). Range `Confluent.Kafka [2.11.0,3.0.0)`: floor 2.11.0, the first client whose bundled
+> librdkafka (2.11.0) runs a group consumer without JoinGroup v0, which Apache Kafka 4.0 removed (librdkafka CHANGELOG
+> 2.11.0, #5131; the same reason as Python's floor); no NuGet advisory on any `Confluent.Kafka` or `librdkafka.redist`
+> version (registration API, 2026-12-12); cap below 3 because `4.4.0-*` pre-releases exist and the decorators
+> implement `IProducer` / `IConsumer`, whose members a major can change (`IProducer.cs` is identical at v2.11.0 and
+> v2.16.0, `IConsumer.cs` and `IClient.cs` differ in comments only). Tests and the parity driver run on the floor;
+> the second .NET leg sets `ConfluentKafkaVersion=2.16.0`.
+
 > **Corrected 2026-12-12 (MX9, review M4, L9).** The kafkajs range 2.0 to 2.2 is proved this way: the
 > package's unit, broker and parity tests run on 2.2.4; `nodejs/ci/api-range-install.sh` installs the packed
 > package next to kafkajs 2.2, then 2.0.0 and 2.1.0, and checks that the `Kafka` class and
@@ -510,6 +559,21 @@ in the four languages.
 
 ## MQ-D6 — Span names, destinations and server attributes
 
+> **Corrected 2026-12-12 (MX12).** .NET RabbitMQ, as implemented: the registry is a `ConditionalWeakTable<IChannel,
+> ChannelState>` (address and active process spans); `CreateOtelHelperChannelAsync` reads `IConnection.Endpoint` after
+> `CreateChannelAsync` returns (`HostName` with IPv6 brackets dropped, `Port` resolved by RabbitMQ.Client: 5672, 5671
+> with TLS); RabbitMQ.Client keeps the same `IChannel` object across an automatic recovery, so the entry survives it.
+> The queue of a process span is `RabbitMQProcessOptions.Queue`, which `OtelHelperAsyncConsumer` sets from its
+> constructor; anonymous from `Anonymous` or an `amq.gen-` name, temporary from `Temporary` (no declare is
+> intercepted: `IChannel` is not wrapped, MQ-D12). A raw `BasicGetAsync` delivery needs `Queue`.
+
+> **Corrected 2026-12-12 (MX11).** .NET Kafka's configured address, as implemented: the first entry of
+> `bootstrap.servers` (else `metadata.broker.list`) of the configuration held by the builder subclass, read as
+> librdkafka reads it (`[proto://]host[:port]`, an IPv6 host in brackets, port 9092 when absent, anything up to a last
+> `@` dropped, so userinfo never becomes `server.address`); `server.port` is always set with it. `messaging.client.id`
+> is the configuration's `client.id` (never librdkafka's default `rdkafka`), `messaging.consumer.group.name` its
+> `group.id`; the last value of a repeated key wins, as the client reads a dictionary.
+
 > **Corrected 2026-12-12 (MX10).** Node.js RabbitMQ, where the address and the queue come from:
 > - `server.address` / `server.port`: the host and port of the URL string or object given to amqplib's `connect()`,
 >   read as `lib/connect.js` reads it (IPv6 brackets dropped; 5672, 5671 for `amqps`; `amqp://localhost` when none),
@@ -666,6 +730,40 @@ note. Add `kafka.cluster.id` from client metadata where available.
 
 ## MQ-D7 — Header propagation and carriers
 
+> **Corrected 2026-12-12 (MX11 review).** The `otel.baggage` isolation of the MX12 note below now lives in the core
+> (`StaffOps.OtelHelper.Tracing.BaggageIsolation`, internal, probed once with a `Lazy<bool>`, test seam
+> `AvailableOverride`) and both .NET packages use it: .NET Kafka's process span no longer writes the message's baggage
+> into the holder the caller shares (the "Note for MX11" below is resolved). `TryEnter` clears the slot in the
+> handler's flow and sets the baggage; `Exit` puts the previous holder object back (Kafka's synchronous `Process` runs
+> in the caller's flow, so the holder is restored explicitly there). When the slot is missing or cannot be cleared,
+> nothing is set and each package writes one line per sink (`Kafka: …` / `RabbitMQ: …`); the handler runs without the
+> message's baggage. Tests: `KafkaPackageTests.The_Message_Baggage_Never_Reaches_A_Sibling_Flow` and
+> `Without_The_Baggage_Slot_The_Handler_Runs_Without_The_Message_Baggage`, and the RabbitMQ pair.
+
+> **Corrected 2026-12-12 (MX12).** RabbitMQ.Client (.NET), as implemented: the getter reads a `string`, a `byte[]`
+> (how RabbitMQ.Client delivers an AMQP long string) or a `ReadOnlyMemory<byte>` as UTF-8; the setter writes a
+> `string`. `PublishAsync` publishes a `new BasicProperties(caller)` whose `Headers` is a new dictionary: RabbitMQ.Client
+> writes into the headers of a writable `BasicProperties` (`PopulateBasicPropertiesHeaders`, `Channel.BasicPublish.cs`
+> at v7.3.0), so the caller's never changes. With publisher confirmation tracking it adds `x-dotnet-pub-seq-no` to that
+> copy. OpenTelemetry .NET keeps `Baggage.Current` in a holder object that every flow inheriting it shares
+> (`Baggage.cs`, `EnsureBaggageHolder`, core-1.21.0): before it sets the extracted baggage, `ProcessAsync` clears the
+> `otel.baggage` runtime-context slot in its own async flow, so the handler gets a holder of its own and the baggage
+> never reaches the caller or a concurrent handler (test `The_Extracted_Baggage_Does_Not_Reach_The_Caller_Holder`,
+> which reads the baggage from a sibling flow while the handler runs). The slot name is an OpenTelemetry .NET
+> internal: **re-check it at every OpenTelemetry .NET bump**. The package probes it once (`RuntimeContext.GetValue`);
+> when it is missing the handler runs **without** the message's baggage and one diagnostics line says so, never with
+> the baggage written into the shared holder (review M1). Note for MX11: .NET Kafka's `ProcessAsync` sets
+> `Baggage.Current` without this isolation (see the MX12 report).
+
+> **Corrected 2026-12-12 (MX11).** Confluent.Kafka carrier (.NET), as implemented: the getter reads the last header of
+> a key, decoded as UTF-8 (a null value reads as absent); extraction passes `default` as the starting context (the
+> W3C propagator returns a valid starting context unchanged). Injection builds a new `Headers`: the caller's headers in
+> order minus every key the propagator owns (its `Fields` and what it wrote, so a stale `tracestate` goes too, as Go),
+> then the injected keys in ordinal order, on a `Message` copy (key, value, timestamp, headers); when the propagator
+> writes nothing the caller's message is sent as it is. The injected context is the send activity's; with no activity
+> (unsampled under a non-sampled local parent, or no listener) it is the outbox's stored context, else the current
+> activity's.
+
 > **Corrected 2026-12-12 (MX9).** kafkajs carrier, as implemented: the getter reads the last element of an array
 > value (kafkajs decodes a repeated header key into an array in order, KJS/src/protocol/recordBatch/record/v0/decoder.js),
 > a Buffer as UTF-8. Injection writes into a copy of the request, of each message and of its headers (the
@@ -794,6 +892,17 @@ the default.
 
 ## MQ-D9 — Outbox: send span under the stored context (R5)
 
+> **Corrected 2026-12-12 (MX12).** .NET RabbitMQ writes the line as .NET Kafka does (the diagnostics sink of the
+> process's failure channel, WARN, `reason` and `count` attributes, "(first occurrence)" then "(N since the last line)",
+> at most one per reason every five minutes); the reason is `missing traceparent` when the map has no non-empty
+> `traceparent`, else `malformed traceparent`.
+
+> **Corrected 2026-12-12 (MX11).** .NET writes the line on the diagnostics sink of the process's failure channel (the
+> container's `IOtelHelperDiagnostics`, else the fallback sink) at WARN, with `reason` and `count` attributes (`count=1`
+> on the first line of a reason), at most one per reason every five minutes (process-wide counters, as Go and Python).
+> No line when the global propagator's `Fields` has no `traceparent`. The relay link is `Activity.Current` when the
+> scope is entered.
+
 > **Corrected 2026-12-12 (MX9).** Node.js writes the line on the helper's diagnostics sink at WARN (the
 > `diagnostics` of the parity runner), with the reason and the count as attributes: "(first occurrence)" on the
 > first line of a reason, "(occurrences since the last line)" on the later ones, at most one per reason every
@@ -892,6 +1001,31 @@ one `sendBatch` call.
 without wrapping every client method.
 
 ## MQ-D11 — Failures: status, `error.type`, records (ADR-014, ADR-016, D15)
+
+> **Corrected 2026-12-12 (MX12).** RabbitMQ.Client (.NET), read at v7.3.0 (`Channel.PublisherConfirms.cs`,
+> `Exceptions/PublishException.cs`): with publisher confirmation tracking, `BasicPublishAsync` completes with the confirm
+> and throws `PublishException` (`IsReturn == false`) for a `basic.nack` → `broker-nack`; a mandatory message the
+> broker returns throws `PublishReturnException`, which carries the `basic.return` reply code → its AMQP name, so 312 →
+> `no-route` **is mapped in .NET**, as in Python (a code outside the table → `_OTHER`); every pending confirm of a channel
+> that shuts down fails with `AlreadyClosedException(reason)` (`MaybeSetExceptionOnConfirmsTcs`), and a publish on a
+> closed channel throws it too → the AMQP name of the reason's reply code, `channel-error` for a normal close (200,
+> the application closed the channel or connection, as Go's `ErrClosed`), the D15 type for a code outside the table;
+> never `broker-nack` for a close. No confirm timeout in .NET: the span ends when RabbitMQ.Client completes the
+> publish (MQ-D24). A process failure writes its record through the core's `Failures.WriteRecord` (category
+> `StaffOps.OtelHelper.Failure`) with the MQ12 attributes; cancellation = an `OperationCanceledException` tree
+> (`Failures.IsCancellation`) while the caller's token is cancelled; RabbitMQ.Client's `ContinuationTimeout`
+> (an `OperationCanceledException` with the caller's token not cancelled) is a failure (unit test with a fake channel).
+
+> **Corrected 2026-12-12 (MX11).** .NET Kafka, as implemented: a `KafkaException` (its `ProduceException<K,V>` and a
+> delivery report's `Error` included) maps `Error.Code` through the same `kerr` table as Go and Python (codes 1-136), -1
+> to `UNKNOWN_SERVER_ERROR`, a local code (-199 to -137) to librdkafka's name, read in `src/rdkafka.h` of librdkafka
+> v2.11.0 and v2.16.0 (identical; `RD_KAFKA_RESP_ERR__NOENT` is `_NOENT`, which a conversion of the .NET enum name
+> `Local_NoEnt` would get wrong), and anything else to `_OTHER`; another exception has its D15 type. A send cancelled
+> by the caller (its token cancelled and a cancellation by the D15 rule) stays Unset. Process: the D15 rule, and, when
+> the caller passed a token that can be cancelled, that token cancelled (a handler's own `OperationCanceledException`
+> is then a failure); the synchronous `Process` takes no token, so the D15 rule alone. The record goes through the
+> core's failure channel (category `StaffOps.OtelHelper.Failure`) with the MQ12 attributes, written inside the wrapper
+> with the process span current.
 
 > **Corrected 2026-12-12 (MX9, review L6).** The MX9 note below says the retrier rejects with a wrapper whose
 > `cause` is the protocol error. For a non-retriable code such as 10 (`MESSAGE_TOO_LARGE`) that is wrong:
@@ -1045,6 +1179,13 @@ when semconv publishes one.
 
 ## MQ-D12 — RabbitMQ settlement rule (R8)
 
+> **Corrected 2026-12-12 (MX12).** .NET, as implemented: `NackAsync` / `RejectAsync` mark the active spans of the
+> channel's registry entry before calling `BasicNackAsync` / `BasicRejectAsync` (tag 0 with `multiple` = every active
+> span, the coordinator ruling); a span started without a channel (a consumer whose `Channel` is null) is found through
+> the current flow. A raw `BasicNackAsync` / `BasicRejectAsync` is not seen. The attribute is set before the client
+> call, as Go's wrapped `Acknowledger` (`go/ext/otelrabbitmq/consume.go`, `mark` before `inner.Nack`), Python and
+> Node.js do, so a nack whose client call then fails still carries it (review L5, kept for parity).
+
 > **Corrected 2026-12-12 (MX10).** Node.js interception points: `Channel.prototype.nack` / `reject` / `nackAll` of
 > both amqplib APIs, marked before the client call. The span of a delivery is found by the message object (so a
 > `get` result handed to `withProcessSpan()` is covered), and for `multiple` / `nackAll` by the channel (every active
@@ -1118,6 +1259,25 @@ settle CLIENT spans (the MQ-D5 reversal).
 - Mark every nack ERROR: rejected by R8.
 
 ## MQ-D13 — Dead-letter queue depth gauge (R8)
+
+> **Corrected 2026-12-12 (MX12, task MX13 part for .NET).** RabbitMQ.Client's passive declare is
+> `IChannel.QueueDeclarePassiveAsync(queue, ct)` → `QueueDeclareOk.MessageCount` (read at v7.3.0). The gauge opens its
+> channel with `IConnection.CreateChannelAsync` on the application's connection; a 404 / 403 surfaces as an
+> `OperationInterruptedException` whose `ShutdownReason.ReplyCode` is the code, with the channel closed: the next queue
+> of the same collection is read on a new channel and failing queues are read last; a connection that is not open
+> fails the remaining queues (`connection lost`). Abandon on timeout: the collection waits at most the timeout (default
+> 2 s) for the reads (a task on the thread pool, so the SDK's collect thread is never inside RabbitMQ.Client), then
+> cancels their token, closes the channel in the background (`CloseAsync(200, …, abort: true)`) and never reuses it;
+> while the abandoned read has not returned, later collections send nothing for this registration (the Python / Node.js
+> rule). RabbitMQ.Client's automatic recovery does not reopen a channel the application closed, so closing it cannot
+> block the connection's recovery (the Go `Config.Recovery` problem does not apply). Several registrations share one
+> instrument. Recorded .NET behaviour of the gauge's last value: OpenTelemetry .NET 1.21 exports, for an asynchronous
+> instrument with cumulative temporality, only the points observed in the collection (`AggregatorStore.SnapshotCumulative`,
+> `src/OpenTelemetry/Metrics/AggregatorStore.cs:407-413` at core-1.21.0), so a queue that stops being read has no
+> point, as Go and Python (not the Node.js stale value). Abandon-on-timeout is tested with fakes; the 404 against the
+> CI broker in `RabbitMQBrokerTests` and `amqp.queue_depth_gauge` (CI is the first run). A registration holds the
+> application's connection and a channel until `Unregister()` / `Dispose()`, and registrations are collected one after
+> the other, so N registrations whose reads hang can hold one collection for N times the timeout (documented, review L4).
 
 > **Corrected 2026-12-12 (MX10, review M1 / L6).** Recorded Node.js difference: the gauge's last value stays
 > exported. With cumulative temporality sdk-metrics 3.0.0 merges the previous accumulations into every collection and
@@ -1286,6 +1446,18 @@ the utility in favor of the receiver.
 
 ## MQ-D14 — Metrics recorded by the helper
 
+> **Corrected 2026-12-12 (MX12).** .NET RabbitMQ records the two send points after `BasicPublishAsync` completes and
+> the two process points after the handler, each with `Activity.Current` set to its span (exemplars name it, unit tests
+> check the span id), with fresh `TagList`s that are never changed after the record; the destination is the template,
+> else the exchange (`amq.default`), never the routing key or the composite name (MQ-D14 MX6 correction).
+
+> **Corrected 2026-12-12 (MX11).** .NET records the points with the span current: the send points on the awaiting
+> continuation of `ProduceAsync` (the flow where the send activity is current) or on the delivery thread with the send
+> activity made current (MQ-D24), the process points inside the wrapper (an activity the handler left current is
+> swapped out for the record and the duration). Each point gets its own `TagList`. Histogram buckets come as
+> `InstrumentAdvice` on the instruments. Tests: `KafkaPackageTests` reads `Activity.Current` in a `MeterListener` at each
+> measurement.
+
 > **Corrected 2026-12-12 (MX9).** Node.js records every point with the send or process span's context passed
 > explicitly (`record(value, attributes, ctx)`), so exemplars name it once the Node.js SDK records them; today
 > none are recorded (the parity runner writes `exemplar: none`).
@@ -1396,6 +1568,13 @@ reversible).
 
 ## MQ-D16 — Instrumentation scope names (R9, owner ruling 2026-12-04)
 
+> **Corrected 2026-12-12 (MX11).** The .NET **(not verified)** item is verified at OpenTelemetry .NET core-1.21.0: the
+> OTLP exporter writes `ScopeSpans.schema_url` from `ActivitySource.TelemetrySchemaUrl`
+> (`ProtobufOtlpTraceSerializer.cs:248-251`) and `ScopeMetrics.schema_url` from `Metric.MeterSchemaUrl`
+> (`ProtobufOtlpMetricSerializer.cs:183,216`). The package creates its `ActivitySource` and `Meter` with
+> `ActivitySourceOptions` / `MeterOptions` (`Version` = the package version without build metadata, the core's
+> `HelperVersion.Of`; `TelemetrySchemaUrl` = 1.45.0). The parity case `kafka.scope_and_schema` asserts both.
+
 > **Corrected 2026-12-12 (MX9).** Node.js: `InstrumentationBase` asks its tracer without a schema URL, so the
 > package binds it to a tracer provider wrapper that adds `https://opentelemetry.io/schemas/1.45.0` to every
 > `getTracer`; the meter gets it through the core registry's `meterSchemaUrl`, and the scope name through the
@@ -1442,6 +1621,25 @@ MQ16; CHANGELOG).
 - Per-language package paths: rejected by R9.
 
 ## MQ-D17 — Guard against double instrumentation
+
+> **Corrected 2026-12-12 (MX12).** .NET RabbitMQ, as implemented: `AddOtelHelperRabbitMQ()` starts, when the tracer
+> provider is built, one listener per process on `RabbitMQ.Client.Publisher` and `.Subscriber` whose `Sample` returns
+> `None` (the MX11 technique); an activity another listener created writes one line per sink naming the source; the
+> helper's spans stay. Tested with a stand-in listener (unit) and with a real second subscriber against the CI broker:
+> on a `UseOtelHelper()` factory the received `traceparent` is the helper's send span; on a connection made before
+> `UseOtelHelper()` the native injector writes its own span over it. Cost (review L3): the guard's listener makes
+> RabbitMQ.Client's `PublisherHasListeners` / subscriber check true, so with `None` from every listener there is no span
+> and no header write, but RabbitMQ.Client still resolves its tracing options per publish and parses the trace headers of
+> each delivery.
+
+> **Corrected 2026-12-12 (MX11).** .NET Kafka, as implemented. The listener technique is verified at runtime v11.0.0:
+> `ActivitySource.NotifyActivityStart` calls `ActivityStarted` of every listener of the source
+> (`ActivitySource.cs:518-529`), so a listener whose `Sample` returns `None` sees the contrib's activities only when
+> another listener creates them, and creates none itself; `AddOtelHelperKafka()` starts one such listener per process
+> on `OpenTelemetry.Instrumentation.ConfluentKafka` and writes one line per sink. "Not wrapped" has no .NET case: no
+> helper API takes an existing producer or consumer. A consumer whose type is in the contrib's namespace, passed to
+> `ProcessAsync`, writes one line and still gets the span (as Go's `Process`). Not tested against the real contrib
+> package (not a dependency): the tests use stand-ins.
 
 > **Corrected 2026-12-12 (MX10).** Node.js RabbitMQ, as implemented: `setup()` rejects contrib
 > `@opentelemetry/instrumentation-amqplib` passed next to the package (`coveredInstrumentations`, the `-redis`
@@ -1619,6 +1817,12 @@ lands. The bump itself stays with SM2.
 
 ## MQ-D20 — .NET: upstream tracing off, helper-owned spans
 
+> **Corrected 2026-12-12 (MX12).** As implemented: `UseOtelHelper()` assigns a new `ConnectionTracingOptions` whose
+> public read/write members other than `Propagator` are copied from the existing one (reflection, so a member a later
+> 7.x adds is kept), with `Propagator` = one process-wide `DistributedContextPropagator.CreateNoOutputPropagator()`
+> (it writes nothing even for a recorded activity: unit test); a different propagator the application had set writes
+> one line naming its type. A connection made before the call keeps its own copy (broker test).
+
 > *Replaced 2026-12-04 (r2, .NET ruling).* r1's MQ-D20 was ".NET outbox:
 > helper-owned send span". Inside an outbox scope, the helper started its own
 > PRODUCER activity and called the contrib/native send within
@@ -1685,6 +1889,19 @@ is after the fact. Have `AddOtelHelperRabbitMQ()` decorate an
 factories built by hand and depend on registration order.
 
 ## MQ-D21 — Parity fixture kinds and CI brokers
+
+> **Corrected 2026-12-12 (MX12).** The .NET RabbitMQ runner (`AmqpMessageAsync` in
+> `dotnet/StaffOps.OtelHelper.ParityDriver/AmqpMessage.cs`) creates the broker objects on a factory the helper did not
+> configure, before the helper exists, then publishes with `PublishAsync` on a channel of `CreateOtelHelperChannelAsync`
+> (`broker_failure`: confirmation tracking on, so the `reject-publish` nack is a `PublishException`), reads with a raw
+> `BasicGetAsync` and hands the delivery to `ProcessAsync`. The 18 .NET `amqp_message` statuses are `pass` (CI is the
+> first build and run).
+
+> **Corrected 2026-12-12 (MX11).** The .NET Kafka runner (`KafkaMessage.cs` of the parity driver) reads the sent
+> message as Python does (a consumer with `group.id` = `parity-group`, assigned the sent partition at the sent offset)
+> and hands it to `ProcessAsync`; the fire-and-forget scenario is `Produce(…, handler)`, the runner waiting for the
+> handler. The `MESSAGE_TOO_LARGE` route is librdkafka's (Confluent.Kafka 2.11.0 bundles librdkafka 2.11.0, the version
+> Python's correction read). The 16 .NET `kafka_message` statuses are `pass`; CI is the first build and run.
 
 > **Corrected 2026-12-12 (MX9, review L6).** In the MX9 note below, "the retrier rejects at once with the
 > protocol error as `cause`" is wrong: for code 10 the send rejects with the `KafkaJSProtocolError` itself
@@ -1994,6 +2211,23 @@ it in CHANGELOG.
 - RabbitMQ.Client 6.x: end-of-life.
 
 ## MQ-D24 — Where a send span (and its duration) ends
+
+> **Corrected 2026-12-12 (MX12).** RabbitMQ.Client (.NET), as implemented: the span and the duration end when the
+> `BasicPublishAsync` task completes, which with publisher confirmation tracking includes the confirm (or the return of
+> a mandatory message); without tracking, at the frame write. No confirm timeout (Go's `confirm-timeout`): a channel
+> shutdown fails every pending confirm, so a tracked publish always completes.
+
+> **Corrected 2026-12-12 (MX11).** Confluent.Kafka (.NET), as implemented: with delivery reports on, `Produce`
+> always passes the helper's handler, also when the application gives none (otherwise a fire-and-forget span would
+> never end); it ends the span and records the two points, restores the thread's activity by the restore rule, and
+> only then calls the application's handler, if any, with the same report (whose `Message` is the helper's copy). The
+> delivery thread's activity during the end is the send activity, or none when there is no send activity. With reports
+> off a null handler is passed through and a non-null one makes the client throw `InvalidOperationException`, a
+> synchronous failure (`error.type` = that type). Tests: `KafkaPackageTests`
+> `Produce_Restores_The_Callers_Activity_And_Ends_The_Span_On_The_Delivery_Thread` and
+> `A_Delivery_Thread_Holding_A_Stopped_Activity_Is_Left_With_None` (a captured execution context whose activity
+> stopped), `KafkaBrokerTests.Fire_And_Forget_On_The_Clients_Delivery_Thread` (the client's real poll loop, the producer
+> built inside an activity that then stops) and `Background_Poll_Off_Ends_The_Span_In_Poll`.
 
 > **Corrected 2026-12-12 (MX10).** amqplib, as implemented: `ConfirmChannel.prototype.publish` always passes the
 > package's callback to amqplib (amqplib calls it exactly as it would the application's, `waitForConfirms()`

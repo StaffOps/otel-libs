@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <LangVersion>latest</LangVersion>
+
+    <PackageId>StaffOps.OtelHelper.RabbitMQ</PackageId>
+    <Version>0.3.0-rc.5</Version>
+    <Description>RabbitMQ (RabbitMQ.Client 7.3+) instrumentation opt-in subpackage for StaffOps.OtelHelper: helper-owned publish and process spans, header propagation, outbox, links, settlement attributes, messaging metrics and a queue-depth gauge</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StaffOps.OtelHelper.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StaffOps.OtelHelper\StaffOps.OtelHelper.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- A range, not a pin (AGENTS.md "Packaging"). Floor 7.3.0 (design MQ-D23): the async IChannel API the
+         extensions target, ConnectionTracingOptions.Propagator (MQ-D20) and PublishReturnException.ReplyCode
+         (MQ-D11) exist from 7.3.0; 7.2 and earlier are end of life, and 7.3.0 is the only 7.3 release on
+         nuget.org (read 2026-12-12). No NuGet advisory on RabbitMQ.Client 7.x or on its net8.0 dependencies
+         (System.IO.Pipelines 8.0.0, System.Threading.RateLimiting 8.0.0; checked 2026-12-12). Cap below 8: a
+         major can change IChannel, which this package calls and the consumer decorator implements against. -->
+    <PackageReference Include="RabbitMQ.Client" Version="[7.3.0,8.0.0)" />
+  </ItemGroup>
+</Project>

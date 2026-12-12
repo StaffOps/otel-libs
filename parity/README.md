@@ -443,6 +443,15 @@ Python, Node.js and .NET jobs of `.github/workflows/ci.yml`.
   fire-and-forget send is not awaited by the scenario; the runner waits for its promise before the snapshot. The
   `dump`'s `console` is the child's own stdout and stderr text; every kafkajs client logs nothing
   (`logLevel.NOTHING`). Metrics have no exemplars (`exemplar: none`, MQ-D14).
+- **.NET, Kafka** (*added 2026-12-12, MX11*). `KafkaMessageAsync` (`dotnet/StaffOps.OtelHelper.ParityDriver/KafkaMessage.cs`)
+  creates the topics with an uninstrumented `AdminClient`, sets the helper up with `AddOtelHelperKafka()`, sends with a
+  producer of `OtelHelperProducerBuilder` (`acks=all`, `compression.type=none`; `ProduceAsync`, or `Produce(…, handler)`
+  for the fire-and-forget scenario, waiting for the handler), and reads the sent message with a consumer of
+  `OtelHelperConsumerBuilder` that has `group.id` = `parity-group` but is **assigned** the sent partition at the sent
+  offset (as Python), handing it to `ProcessAsync`. The raw send of `duplicate_traceparent` uses a plain
+  `ProducerBuilder`. Records come from an `ILoggerProvider` on the host (category `StaffOps.OtelHelper.Failure`, selected
+  by `messaging.system.name`); the `dump`'s `console` is the driver's standard error during the case, captured by a tee
+  (the driver writes its standard output there too).
 - **Python, RabbitMQ** (*added 2026-12-12, MX8*). `kind_amqp_message` of `tests/parity_driver.py` creates
   the broker objects (and seeds `parity.dlq` for `queue_depth`) on a pika connection closed before
   `instrument_rabbitmq()`, whose patches are per class. The client is pika's `BlockingConnection` (the confirm
@@ -461,6 +470,16 @@ Python, Node.js and .NET jobs of `.github/workflows/ci.yml`.
   `get` of a channel and hands the delivery to `withProcessSpan()`; the cancelled handler throws an `AbortError`.
   The `dump`'s `console` is the child's own stdout and stderr text. Metrics have no exemplars (`exemplar: none`,
   MQ-D14).
+- **.NET, RabbitMQ** (*added 2026-12-12, MX12*). `AmqpMessageAsync` (`dotnet/StaffOps.OtelHelper.ParityDriver/AmqpMessage.cs`)
+  creates the broker objects on a connection of a `ConnectionFactory` the helper did not configure, before the helper
+  exists, sets the helper up with `AddOtelHelperRabbitMQ()`, then publishes with the package's `PublishAsync` on a channel
+  of `CreateOtelHelperChannelAsync` from a `UseOtelHelper()` factory (`broker_failure`: a channel with publisher
+  confirmation tracking, so the nack is a `PublishException`). The process step reads with the raw `BasicGetAsync` and
+  hands the delivery to `ProcessAsync` (`RabbitMQDelivery.FromGet`); the cancelled handler throws an
+  `OperationCanceledException` on the caller's cancelled token. The gauge is `RabbitMQQueueDepth.Register` with the
+  factory's virtual host. Records come from an `ILoggerProvider` on the host (category `StaffOps.OtelHelper.Failure`,
+  selected by `messaging.system.name`); the `dump`'s `console` is the driver's standard error during the case, captured
+  by a tee.
 - **Broker objects** (created by step 1 when missing, idempotently; a 'missing' error is
   ignored). Kafka: topics `parity.messages` and `parity.small`
   (`max.message.bytes=1024`), one partition each; consumer group `parity-group`; client id
@@ -561,8 +580,8 @@ and its strict status holds:
 
 | Kind | Go | Python | Node.js | .NET |
 |---|---|---|---|---|
-| `kafka_message` | `pass` (MX5, 2026-12-12: `go/ext/otelkafka/parity_test.go`) | `pass` (MX7, 2026-12-12: `kind_kafka_message` in `python/tests/parity_driver.py`) | `pass` (MX9, 2026-12-12: `kindKafkaMessage` in `nodejs/test/parity/driver.cjs`) | `xfail:MX11` |
-| `amqp_message` | `pass` (MX6, 2026-12-12: `go/ext/otelrabbitmq/parity_test.go`) | `pass` (MX8, 2026-12-12: `kind_amqp_message` in `python/tests/parity_driver.py`) | `pass` (MX10, 2026-12-12: `kindAmqpMessage` in `nodejs/test/parity/driver.cjs`) | `xfail:MX12` |
+| `kafka_message` | `pass` (MX5, 2026-12-12: `go/ext/otelkafka/parity_test.go`) | `pass` (MX7, 2026-12-12: `kind_kafka_message` in `python/tests/parity_driver.py`) | `pass` (MX9, 2026-12-12: `kindKafkaMessage` in `nodejs/test/parity/driver.cjs`) | `pass` (MX11, 2026-12-12: `KafkaMessage.cs` in `dotnet/StaffOps.OtelHelper.ParityDriver`; CI is the first run) |
+| `amqp_message` | `pass` (MX6, 2026-12-12: `go/ext/otelrabbitmq/parity_test.go`) | `pass` (MX8, 2026-12-12: `kind_amqp_message` in `python/tests/parity_driver.py`) | `pass` (MX10, 2026-12-12: `kindAmqpMessage` in `nodejs/test/parity/driver.cjs`) | `pass` (MX12, 2026-12-12: `AmqpMessage.cs` in `dotnet/StaffOps.OtelHelper.ParityDriver`; CI is the first run) |
 
 A placeholder never answers `adapter_pending` or an adapter error, which would fail the run.
 The release gates still fail a language's release while one of its statuses is an `xfail`. Each
