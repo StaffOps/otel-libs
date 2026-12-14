@@ -571,13 +571,23 @@ def rabbit_producer_role(cfg: Config, tracer: Any) -> int:
             return None if replies == [True] else "unexpected reply"
 
         def broker_error() -> str | None:
-            bad = confirm_channel(connection)
+            # A connection of its own: pika's BlockingConnection can re-raise the broker's channel close on a later
+            # call on the shared connection (mx15a: the next step failed with ChannelClosedByBroker).
+            own = pika.BlockingConnection(rabbit_parameters(cfg))
             try:
-                rabbit_publish(bad, main, "ok", exchange=f"{cfg.prefix}.no-such-exchange")
-            except pika.exceptions.ChannelClosedByBroker as exc:
-                log.info("broker_error: expected failure %s (%s)", type(exc).__name__, exc.reply_code)
-                return None if exc.reply_code == 404 else f"reply code {exc.reply_code}"
-            return "the publish to a missing exchange succeeded"
+                bad = confirm_channel(own)
+                try:
+                    rabbit_publish(bad, main, "ok", exchange=f"{cfg.prefix}.no-such-exchange")
+                except pika.exceptions.ChannelClosedByBroker as exc:
+                    log.info("broker_error: expected failure %s (%s)", type(exc).__name__, exc.reply_code)
+                    return None if exc.reply_code == 404 else f"reply code {exc.reply_code}"
+                return "the publish to a missing exchange succeeded"
+            finally:
+                try:
+                    if own.is_open:
+                        own.close()
+                except pika.exceptions.AMQPError:
+                    pass
 
         def closed_channel() -> str | None:
             closed = confirm_channel(connection)
