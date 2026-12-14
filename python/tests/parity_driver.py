@@ -1385,6 +1385,8 @@ def _kf_send(state: dict, inp: dict, producer, raw_producer) -> str | None:  # n
                 result["error"], result["message"] = error, message
 
             payload = b"parity-secret-payload" if inp.get("sentinels") else b"parity-message"
+            if inp.get("tombstone"):
+                payload = None  # a null value (MX14: kafka.message.tombstone)
             key = inp.get("message_key")
             if scenario in ("send_then_process", "handler_failure", "outbox_relay"):
                 if inp.get("duplicate_traceparent"):
@@ -1609,8 +1611,11 @@ def kind_kafka_message(case: dict) -> dict:
     if inp.get("template"):
         template = inp["template"]
         settings["destination_template"] = lambda _topic: template
-    producer = helper_kafka.kafka_producer({"bootstrap.servers": bootstrap, "client.id": _KF_CLIENT,
-                                            "compression.type": "none"}, **settings)
+    producer_conf = {"bootstrap.servers": bootstrap, "client.id": _KF_CLIENT, "compression.type": "none"}
+    if inp.get("no_ack"):
+        # acks=0 (MX14): no broker answer, so librdkafka reports an invalid offset; idempotence needs acks=all.
+        producer_conf.update({"acks": 0, "enable.idempotence": False})
+    producer = helper_kafka.kafka_producer(producer_conf, **settings)
     if not isinstance(producer, helper_kafka.KafkaProducer):
         return {"error": "kafka_message: kafka_producer() did not return a KafkaProducer (see the diagnostics)"}
 
@@ -1827,9 +1832,10 @@ def _mq_process_options(state: dict, inp: dict) -> dict:
     return options
 
 
-def _mq_targets(inp: dict) -> tuple[str, str]:
+def _mq_targets(inp: dict, queue: str) -> tuple[str, str]:
+    """The default exchange routes on the queue name (MX14: an anonymous queue is the RPC-reply pattern)."""
     if inp.get("exchange") == "default":
-        return "", _MQ_QUEUE
+        return "", queue
     return _MQ_EXCHANGE, _MQ_KEY
 
 
@@ -1847,13 +1853,22 @@ def _mq_run_pika(state: dict, inp: dict, uri: str, helper) -> str | None:  # noq
             name = "" if inp["queue"] == "anonymous" else _MQ_TEMPORARY
             queue = channel.queue_declare(name, exclusive=True, auto_delete=True).method.queue
             channel.queue_bind(queue, _MQ_EXCHANGE, routing_key=_MQ_KEY)
-        exchange, key = _mq_targets(inp)
+        exchange, key = _mq_targets(inp, queue)
         headers, body = _mq_message(inp)
         properties = pika.BasicProperties(headers=headers, message_id="parity-message-id",
                                           correlation_id="parity-correlation-id")
         scenario = inp.get("scenario")
         with contextlib.ExitStack() as stack:
             _mq_send_scopes(stack, state, inp, helper)
+            if scenario == "closed_channel":
+                # A publish on a channel the application closed (MX14): pika's ChannelWrongStateError.
+                closed = connection.channel()
+                closed.close()
+                try:
+                    closed.basic_publish(exchange, key, body, properties)
+                except pika.exceptions.ChannelWrongStateError:
+                    return None
+                return "closed_channel: the publish on a closed channel succeeded"
             if scenario == "broker_failure":
                 channel.confirm_delivery()
                 try:
@@ -1919,15 +1934,27 @@ async def _mq_run_aio(state: dict, inp: dict, uri: str, helper) -> str | None:  
             name = None if inp["queue"] == "anonymous" else _MQ_TEMPORARY
             queue = await channel.declare_queue(name, exclusive=True, auto_delete=True)
             await queue.bind(_MQ_EXCHANGE, routing_key=_MQ_KEY)
-        exchange_name, key = _mq_targets(inp)
+        exchange_name, key = _mq_targets(inp, queue.name)
         exchange = channel.default_exchange if not exchange_name else await channel.get_exchange(
             exchange_name, ensure=False)
         headers, body = _mq_message(inp)
         message = aio_pika.Message(body, headers=headers, message_id="parity-message-id",
                                    correlation_id="parity-correlation-id")
         scenario = inp.get("scenario")
+        closed_exchange = None
+        if scenario == "closed_channel":
+            closed = await connection.channel()
+            closed_exchange = await closed.get_exchange(exchange_name, ensure=False)
+            await closed.close()
         with contextlib.ExitStack() as stack:
             _mq_send_scopes(stack, state, inp, helper)
+            if closed_exchange is not None:
+                # A publish on a channel the application closed (MX14): aiormq's ChannelInvalidStateError.
+                try:
+                    await closed_exchange.publish(message, routing_key=key)
+                except Exception:  # noqa: BLE001 - the failure is the telemetry under test
+                    return None
+                return "closed_channel: the publish on a closed channel succeeded"
             if scenario == "broker_failure":
                 try:
                     await channel.default_exchange.publish(message, routing_key=_MQ_REJECT)

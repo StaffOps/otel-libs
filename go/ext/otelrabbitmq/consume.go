@@ -14,16 +14,26 @@ import (
 // (MQ13, design MQ-D12). Ack is passed through. Read the returned channel until
 // it is closed, as with Channel.Consume: it closes after the library's.
 // A delivery from a raw ch.Consume has no queue for Process (use WithQueue)
-// and its settlement is seen only through the Nack and Reject functions.
+// and its settlement is seen only through the Nack and Reject functions. An
+// empty queue (the queue last declared on the channel, server-named) is
+// anonymous. An invalid option is an error, ch.Consume is not called.
 func Consume(ch *amqp.Channel, queue, consumer string, autoAck, exclusive, noLocal, noWait bool, args amqp.Table, opts ...CallOption) (<-chan amqp.Delivery, error) {
 	if ch == nil {
 		return nil, errNilChannel
+	}
+	cc := newCallConfig(false, opts)
+	if cc.err != nil {
+		return nil, cc.err
 	}
 	src, err := ch.Consume(queue, consumer, autoAck, exclusive, noLocal, noWait, args)
 	if err != nil {
 		return nil, err
 	}
-	cc := newCallConfig(false, opts)
+	if queue == "" {
+		// AMQP 0-9-1: an empty name consumes the queue last declared on the
+		// channel, which the server named (MX14 review L4, as Python and Node.js).
+		cc.flags.Anonymous = true
+	}
 	return wrapDeliveries(src, ch, queue, cc.flags), nil
 }
 

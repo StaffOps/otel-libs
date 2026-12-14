@@ -54,7 +54,7 @@ namespace StaffOps.OtelHelper.RabbitMQ
             var temporary = options?.Temporary ?? false;
             var queuePart = anonymous || temporary ? string.Empty : queue;
             var template = options?.Template ?? (queuePart.Length > 0 ? queuePart : null);
-            var destination = RabbitMQTelemetry.ProcessDestination(delivery.Exchange, delivery.RoutingKey, queue, queuePart);
+            var destination = RabbitMQTelemetry.ProcessDestination(delivery.Exchange, delivery.RoutingKey, queuePart);
             var linkOnly = options?.LinkOnly ?? RabbitMQTelemetry.LinkOnly;
             var state = channel is null ? null : ChannelRegistry.For(channel);
             var server = state?.Address;
@@ -84,7 +84,8 @@ namespace StaffOps.OtelHelper.RabbitMQ
                 if (!linkOnly)
                 {
                     parent = creation;
-                    if (RabbitMQTelemetry.IsValid(ambient) && ambient.SpanId != creation.SpanId)
+                    // Another span than the creation context: trace id and span id both compared (MX14 review L6).
+                    if (RabbitMQTelemetry.IsValid(ambient) && (ambient.TraceId != creation.TraceId || ambient.SpanId != creation.SpanId))
                     {
                         links.Add(new ActivityLink(ambient));
                     }

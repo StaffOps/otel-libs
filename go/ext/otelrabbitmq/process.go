@@ -77,15 +77,19 @@ func (ps *processState) sameDelivery(d amqp.Delivery) (same bool) {
 // the delivery. messaging.client.consumed.messages and
 // messaging.process.duration (equal to the span's duration) are recorded in
 // the span's context. Inside a Process call for the same delivery, Process runs
-// fn in the existing span (no second span). It returns fn's error.
+// fn in the existing span (no second span). It returns fn's error. An invalid
+// option (WithDestinationTemplate("")) is an error, fn is not called.
 func (i *Instrumentation) Process(ctx context.Context, d amqp.Delivery, fn func(context.Context) error, opts ...CallOption) (err error) {
 	if fn == nil {
 		return errNilHandler
 	}
+	cc := newCallConfig(i.linkOnly, opts)
+	if cc.err != nil {
+		return cc.err
+	}
 	if outer, ok := ctx.Value(keyProcessState).(*processState); ok && outer.sameDelivery(d) {
 		return fn(ctx)
 	}
-	cc := newCallConfig(i.linkOnly, opts)
 
 	queue, flags := cc.queue, cc.flags
 	var st *settlements
@@ -106,7 +110,7 @@ func (i *Instrumentation) Process(ctx context.Context, d amqp.Delivery, fn func(
 	if template == "" {
 		template = queuePart
 	}
-	destName := processDestination(d.Exchange, d.RoutingKey, queue, queuePart)
+	destName := processDestination(d.Exchange, d.RoutingKey, queuePart)
 
 	// The creation context and baggage of the message (MQ6).
 	extracted := otel.GetTextMapPropagator().Extract(context.Background(), tableCarrier(headerCopy(d.Headers)))

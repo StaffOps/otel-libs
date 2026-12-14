@@ -68,7 +68,9 @@ export function serverAttributes(binding: Binding): Attributes {
 export function recordAttributes(binding: Binding, message: unknown): Attributes {
   const out: Attributes = serverAttributes(binding);
   if (binding.clientId !== undefined) out[CLIENT_ID] = binding.clientId;
-  if (read(message, 'value') === null) out[KAFKA_TOMBSTONE] = true;
+  // kafkajs writes a missing value as a null one (its encoder tests `value == null`): both are tombstones (MX14 L1).
+  const value = read(message, 'value');
+  if (typeof message === 'object' && message !== null && (value === null || value === undefined)) out[KAFKA_TOMBSTONE] = true;
   if (settings.recordMessageKey) {
     const key = messageKey(read(message, 'key'));
     if (key !== undefined) out[KAFKA_KEY] = key;

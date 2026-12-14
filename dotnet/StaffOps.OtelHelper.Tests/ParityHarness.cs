@@ -97,7 +97,7 @@ internal static class ParityHarness
         ["logging"] = new[] { "attributes", "in_span" },
         ["scope_filter"] = new[] { "scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter" },
         ["mongo_command"] = new[] { "scenario", "failpoint", "client_timeout_ms", "retry_reads", "metric_target", "parent" },
-        ["kafka_message"] = MqInput.Concat(new[] { "duplicate_traceparent", "message_key", "key_option", "oversize" }).ToArray(),
+        ["kafka_message"] = MqInput.Concat(new[] { "duplicate_traceparent", "message_key", "key_option", "oversize", "no_ack", "tombstone" }).ToArray(),
         ["amqp_message"] = MqInput.Concat(new[] { "queue", "exchange", "settlement", "requeue", "missing_queue" }).ToArray(),
     };
 
@@ -163,7 +163,7 @@ internal static class ParityHarness
     private static readonly Dictionary<string, string[]> MqScenarios = new(StringComparer.Ordinal)
     {
         ["kafka_message"] = new[] { "send_then_process", "send_fire_and_forget", "outbox_relay", "handler_failure", "broker_failure" },
-        ["amqp_message"] = new[] { "send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth" },
+        ["amqp_message"] = new[] { "send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth", "closed_channel" },
     };
 
     private static readonly Dictionary<string, string[]> MqInputEnums = new(StringComparer.Ordinal)
@@ -180,6 +180,7 @@ internal static class ParityHarness
     private static readonly string[] MqInputBools =
     {
         "link_only", "preset_traceparent", "sentinels", "duplicate_traceparent", "key_option", "oversize", "requeue", "missing_queue",
+        "no_ack", "tombstone",
     };
 
     private static readonly string[] MqInputStrings = { "template", "error_type", "message_key" }; // non-empty
@@ -192,6 +193,8 @@ internal static class ParityHarness
         ["stored_context"] = new[] { "outbox_relay" },
         ["duplicate_traceparent"] = new[] { "send_then_process" },
         ["oversize"] = new[] { "send_fire_and_forget" },
+        ["no_ack"] = new[] { "send_fire_and_forget" },
+        ["tombstone"] = new[] { "send_then_process" },
         ["missing_queue"] = new[] { "queue_depth" },
         ["settlement"] = new[] { "nack", "handler_failure" },
     };

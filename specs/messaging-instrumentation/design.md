@@ -515,6 +515,9 @@ languages in one release, with a CHANGELOG migration note.
 
 ## MQ-D5 — Span set: send and process only
 
+> **Corrected 2026-12-14 (MX14, owner ruling).** The send span's name for the default exchange changes: see the MQ-D6
+> note of the same date (`publish {routing key}`, except `amq.gen-`, `amq.rabbitmq.reply-to` and an empty key).
+
 > **Corrected 2026-12-12 (MX9).** kafkajs, as implemented: a `send()` / `sendBatch()` of one message is the
 > span of that record (partition and offset after the ack, tombstone, key option); a call of several messages is
 > one span with `messaging.batch.message_count` and no partition, offset, tombstone or key; a `sendBatch()` over
@@ -558,6 +561,25 @@ in the four languages.
   SC45/messaging-spans.md:305-307.
 
 ## MQ-D6 — Span names, destinations and server attributes
+
+> **Corrected 2026-12-14 (MX14, owner ruling).** A RabbitMQ publish to the default exchange uses the routing key, which
+> is the target queue, as its destination template: span name `publish {routing key}`, `messaging.destination.template`
+> and the metric destination. Exceptions keep `amq.default`: a routing key starting with `amq.gen-` (a server-named
+> queue), one starting with `amq.rabbitmq.reply-to` (direct reply-to), and an empty routing key. An application template
+> still wins. This amends Q3 (default template "the exchange for send"). Go `sendTemplate`
+> (`go/ext/otelrabbitmq/telemetry.go`), .NET `RabbitMQTelemetry.SendTemplate`; parity cases
+> `amqp.default_exchange_queue_template`, `amqp.anonymous_queue_default_exchange`, and the corrected
+> `amqp.destination_template_default` and `amqp.confirm_nack_broker_nack`.
+
+> **Corrected 2026-12-14 (MX14, review H1).** The process destination drops the routing key only when it equals the
+> queue part actually emitted, not the queue: for an anonymous or temporary queue the queue part is dropped, so the
+> routing key stays. The RPC-reply pattern (default exchange, routing key = a server-named reply queue) now gives
+> `messaging.destination.name = amq.gen-…` instead of no name (required by SC45/rabbitmq.md:324); the span name stays
+> `process` and the points carry `amq.default`. Go `processDestination(exchange, key, queuePart)`, .NET
+> `ProcessDestination(exchange, routingKey, queuePart)`. *Go review L4:* `Consume(ch, "")` (the queue last declared on
+> the channel, server-named) marks its deliveries anonymous, as Python and Node.js do. *Go review L5:*
+> `WithDestinationTemplate("")` is an invalid value: the call given it returns an error and does nothing (R8), as the
+> other languages reject an empty template.
 
 > **Corrected 2026-12-12 (MX12).** .NET RabbitMQ, as implemented: the registry is a `ConditionalWeakTable<IChannel,
 > ChannelState>` (address and active process spans); `CreateOtelHelperChannelAsync` reads `IConnection.Endpoint` after
@@ -821,6 +843,12 @@ AMQP" draft encodings: rejected (draft; no upstream emits them).
 
 ## MQ-D8 — Process span: child of the creation context plus links (R4)
 
+> **Corrected 2026-12-14 (MX14, Python review L4).** Python Kafka: `process(msg)` (and `@processor()`) without the
+> consumer has no `messaging.consumer.group.name`, no `server.*`, no key option and no destination template: its span
+> and points use the topic. When any entry point was given a `destination_template`, the first such call writes one
+> diagnostics line per process naming the gap and the fix (pass the `KafkaConsumer`). The docstring of `process()`
+> says the same.
+
 > **Corrected 2026-12-12 (MX9, review M2).** Node.js Kafka: kafkajs calls an `eachMessage` handler from its
 > fetch loop, whose async context is the one `consumer.run()` was called in. The automatic process span therefore
 > starts from the root context: a span or baggage active at `run()` is not the "ambient span" of MQ7 (no link, not
@@ -1002,6 +1030,34 @@ without wrapping every client method.
 
 ## MQ-D11 — Failures: status, `error.type`, records (ADR-014, ADR-016, D15)
 
+> **Corrected 2026-12-14 (MX14, Go and .NET reviews).**
+> - *Item 1, Go (review M2):* `otelkafka` and `otelmongo` classified a cancellation with `errors.Is(err,
+>   context.Canceled)`, so `errors.Join(ctx.Err(), realErr)` was not a failure. They now use the core's D15 rule (every
+>   leaf is `context.Canceled` or a gRPC Canceled status, `go/failure.go` `isCancellation`), exposed to the ext modules
+>   as `exclog.IsCancellation` (`go/internal/exclog`, additive), as `exclog.TypeOf` is; `otelrabbitmq` delegates to it
+>   too (its own walk remains the fallback).
+> - *Item 2, franz-go (review M3):* the client errors a promise gets have stable names, matched with `errors.Is` before
+>   a broker error they may wrap (`ErrRecordTimeout` wraps the last one): `ErrRecordTimeout` → `RECORD_TIMEOUT`,
+>   `ErrRecordRetries` → `RECORD_RETRIES`, `ErrMaxBuffered` → `MAX_BUFFERED`, `ErrClientClosed` → `CLIENT_CLOSED`
+>   (names read at FRANZ v1.22.4 `pkg/kgo/errors.go`). *Review L3:* franz-go maps a broker code it does not know to
+>   `kerr.UnknownServerError` (`UNKNOWN_SERVER_ERROR`), so a new protocol code is reported with that name until
+>   franz-go learns it; librdkafka and kafkajs keep their own unknown-code behaviour.
+> - *Item 2, Kafka offsets (review M1):* a successful send records `kafka.offset` only when it is known: Go leaves it
+>   out under `acks=0` (`kgo.NoAck`, read with `cl.OptValue(kgo.RequiredAcks)`: franz-go then counts offsets from 0
+>   without a broker answer) and for a negative offset; .NET keeps the partition when the delivery report's offset is
+>   unknown (`Offset.Unset` under `acks=0`). The partition stays. Parity case `kafka.acks0_no_offset`.
+> - *Item 2, closed channel:* parity case `amqp.publish_on_closed_channel` asserts `channel-error` on the span and the
+>   two send points (Go `ErrClosed`, code 504; .NET `AlreadyClosedException`, reply code 200).
+> - *Item 4, record scopes (review L5):* the list below is out of date for Go: since MX5/MX6 the Go Kafka and RabbitMQ
+>   records are written with `exclog.WithScope`, under the package scope (`StaffOps.OtelHelper.Kafka` /
+>   `.RabbitMQ`), as Python and Node.js write theirs. .NET is the one language whose messaging failure records carry
+>   the helper's category `StaffOps.OtelHelper.Failure`: both .NET packages write through the core's
+>   `Failures.WriteRecord` → `FailureLog.Write` (`dotnet/StaffOps.OtelHelper/Logging/FailureLog.cs:19`, one `ILogger`
+>   category, which the OTel .NET log bridge exports as the record's scope), the channel D-NET17 gives every .NET
+>   failure record. A per-package category would be a new core API, which MX14 does not add; this is a recorded
+>   language difference. The code stays as it is; queries keep selecting the records by `messaging.system.name` +
+>   `error.type`, never by scope (as item 4 says).
+
 > **Corrected 2026-12-12 (MX12).** RabbitMQ.Client (.NET), read at v7.3.0 (`Channel.PublisherConfirms.cs`,
 > `Exceptions/PublishException.cs`): with publisher confirmation tracking, `BasicPublishAsync` completes with the confirm
 > and throws `PublishException` (`IsReturn == false`) for a `basic.nack` → `broker-nack`; a mandatory message the
@@ -1177,6 +1233,19 @@ when semconv publishes one.
 - Upstream values as they are: rejected for parity.
 - A record per send failure: rejected by the owner (Q2, 2026-12-07).
 
+> **Corrected 2026-12-14 (MX14, Python and Node.js reviews).**
+> - *Item 2, closed channel (review M1):* Python maps pika `ChannelClosedByClient` (reply code 200, a normal close),
+>   pika `ChannelWrongStateError` (what a blocking channel raises after `close()`) and aiormq `ChannelInvalidStateError`
+>   (raised through aio-pika too), subclasses and the exception chain included, to `channel-error`. Node.js maps
+>   amqplib's `IllegalOperationError` (thrown by `publish()` on a closed channel) to the channel's recorded close reason
+>   (the one a confirm lost to that close carries: `not-found`, `connection-forced`, …), else `channel-error`. A reply
+>   code in the error still wins in both. Parity case `amqp.publish_on_closed_channel`.
+> - *Item 2, Kafka offsets, Python:* librdkafka reports an invalid offset (`-1001`) under `acks=0`, and a negative
+>   offset was already left out, so Python passes `kafka.acks0_no_offset` with no code change. *Node.js:* kafkajs
+>   returns no `RecordMetadata` under `acks: 0` (its `sendMessages` skips the response), so the send span has neither
+>   `kafka.offset` nor `messaging.destination.partition.id`: the case stays `xfail:MX14` for Node.js, because the
+>   partition its partitioner chose is not visible to the helper.
+
 ## MQ-D12 — RabbitMQ settlement rule (R8)
 
 > **Corrected 2026-12-12 (MX12).** .NET, as implemented: `NackAsync` / `RejectAsync` mark the active spans of the
@@ -1259,6 +1328,13 @@ settle CLIENT spans (the MQ-D5 reversal).
 - Mark every nack ERROR: rejected by R8.
 
 ## MQ-D13 — Dead-letter queue depth gauge (R8)
+
+> **Corrected 2026-12-14 (MX14, Node.js review L3).** The Node.js gauge reads the virtual host the package saw on
+> `Connection.prototype.open`. An amqplib loaded before `setup()` opens its connections unpatched, so no vhost is seen
+> and the points used to lack `otelhelper.rabbitmq.vhost.name` silently. `registerQueueDepth(connection, queues,
+> { vhost })` now takes it (a non-empty string; it wins over the seen value). Without either, the points still carry the
+> queue, and one diagnostics line per gauge says the vhost is unknown (never its value). The gauge is an integer
+> instrument (`ValueType.INT`).
 
 > **Corrected 2026-12-12 (MX12, task MX13 part for .NET).** RabbitMQ.Client's passive declare is
 > `IChannel.QueueDeclarePassiveAsync(queue, ct)` → `QueueDeclareOk.MessageCount` (read at v7.3.0). The gauge opens its
@@ -1446,6 +1522,20 @@ the utility in favor of the receiver.
 
 ## MQ-D14 — Metrics recorded by the helper
 
+> **Corrected 2026-12-14 (MX14, owner ruling).** The send points of a publish to the default exchange carry the routing
+> key as `messaging.destination.template` (the MQ-D6 note of the same date), except `amq.gen-`,
+> `amq.rabbitmq.reply-to` and an empty key, which keep `amq.default`. The process points are unchanged (the queue, else
+> the exchange). *Go review L1:* the Go RabbitMQ instruments now carry the semconv v1.45 briefs as descriptions, as
+> .NET and every Kafka package do. Bucket bounds are not asserted by the parity harness (no field for them); the unit
+> tests of each package check them.
+
+> **Corrected 2026-12-14 (MX14, Python and Node.js reviews L1, L2).** The Python and Node.js RabbitMQ instruments carry
+> the semconv v1.45 briefs as descriptions too. In Node.js the `messaging.client.sent.messages` and
+> `messaging.client.consumed.messages` counters of both packages are integer instruments (`ValueType.INT`), as the
+> semconv instrument types say; Python's counters take the value type of what is added (always `1` or the batch size).
+> Python passes `kafka.exemplars` (the points are recorded with their span current); Node.js keeps
+> `skip:no-upstream-node-exemplars`.
+
 > **Corrected 2026-12-12 (MX12).** .NET RabbitMQ records the two send points after `BasicPublishAsync` completes and
 > the two process points after the handler, each with `Activity.Current` set to its span (exemplars name it, unit tests
 > check the span id), with fresh `TagList`s that are never changed after the record; the destination is the template,
@@ -1530,6 +1620,12 @@ option, or stop recording a metric, with a CHANGELOG note.
 **Alternatives.** Span metrics only: rejected (sampling bias).
 
 ## MQ-D15 — Kafka message key off by default (R7)
+
+> **Corrected 2026-12-14 (MX14, Node.js review L1, L2).** Node.js decodes a byte key with `TextDecoder('utf-8',
+> { fatal: true, ignoreBOM: true })`: a leading U+FEFF is part of the key, as Go, Python and .NET keep it (it was
+> stripped). Tombstone (MQ4): kafkajs writes a message whose `value` is `undefined` as a null value (its encoder tests
+> `value == null`), so the Node.js send span sets `kafka.message.tombstone=true` for `undefined` as for `null`; an
+> empty value is not a tombstone. Parity case `kafka.tombstone`.
 
 > *Corrected 2026-12-04 (r2, review LOW).* r1's "256 characters" was
 > ambiguous: UTF-16 units in .NET, code points in Python. r2 defines it as
@@ -2652,7 +2748,10 @@ decided by the owner; the others are the recommendation, adopted by the owner.
   log record (MQ-D11).
 - **Q3 RabbitMQ names and metric destination** — *adopted*: the default template
   is the exchange for send and the queue for process, used in span names and
-  metrics. The full composite stays only in the span attribute
+  metrics. *Corrected 2026-12-14 (MX14, owner ruling):* for the default exchange
+  the send template is the routing key (the target queue), except a key starting
+  with `amq.gen-` or `amq.rabbitmq.reply-to` and an empty key, which keep
+  `amq.default`; an application template still wins (MQ-D6, MQ-D14). The full composite stays only in the span attribute
   `messaging.destination.name`. Anonymous and temporary queues are flagged, with
   no destination in the name (MQ-D6; observability H5).
 - **Q4 Gauge metric name** — *adopted*: `otelhelper.rabbitmq.queue.messages`

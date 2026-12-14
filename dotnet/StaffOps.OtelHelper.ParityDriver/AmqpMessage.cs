@@ -557,7 +557,8 @@ internal static partial class CaseKinds
             await channel.QueueBindAsync(queue, AmqpExchange, AmqpKey);
         }
 
-        var (exchange, key) = (string?)input["exchange"] == "default" ? ("", AmqpQueue) : (AmqpExchange, AmqpKey);
+        // The default exchange routes on the queue name (MX14: with an anonymous queue, the RPC-reply pattern).
+        var (exchange, key) = (string?)input["exchange"] == "default" ? ("", queue) : (AmqpExchange, AmqpKey);
         var headers = new Dictionary<string, object?> { ["x-parity-app"] = "1" };
         var body = Encoding.UTF8.GetBytes("parity");
         if (input["sentinels"] is JsonValue sentinels && sentinels.GetValue<bool>())
@@ -586,6 +587,23 @@ internal static partial class CaseKinds
             using var links = s.Extra.Count > 0 ? RabbitMQMessaging.BeginSendLinks(s.Extra.ToArray()) : null;
             using var template = (string?)input["template"] is { Length: > 0 } t ? RabbitMQMessaging.BeginSendTemplate(t) : null;
             using var outbox = scenario == "outbox_relay" ? RabbitMQMessaging.BeginOutbox(AmqpStoredMap(input)) : null;
+            if (scenario == "closed_channel")
+            {
+                // A publish on a channel the application closed (MX14): AlreadyClosedException, reply code 200.
+                await using var closed = await s.Connection.CreateOtelHelperChannelAsync();
+                await closed.CloseAsync();
+                try
+                {
+                    await closed.PublishAsync(exchange, key, false, properties, body);
+                }
+                catch (OperationInterruptedException)
+                {
+                    return "";
+                }
+
+                return "closed_channel: the publish on a closed channel succeeded";
+            }
+
             if (failure)
             {
                 try

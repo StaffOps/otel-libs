@@ -1626,8 +1626,10 @@ async function kafkaScenario(run, kafka, kafkajs, producer) {
     const outboxed = input.scenario === 'outbox_relay' ? () => kafka.withOutbox(kafkaStoredMap(input), send) : send;
     return context.with(appCtx, outboxed);
   };
-  const payload = () => (input.sentinels === true ? 'parity-secret-payload' : 'parity-message');
-  const request = (topic, value) => ({ topic, acks: -1, compression: kafkajs.CompressionTypes.None, messages: [kafkaMessage(input, value)] });
+  // A null value with `tombstone` (MX14: kafka.message.tombstone).
+  const payload = () => (input.tombstone === true ? null : input.sentinels === true ? 'parity-secret-payload' : 'parity-message');
+  // acks=0 with `no_ack` (MX14): the broker sends no answer, so kafkajs returns no record metadata.
+  const request = (topic, value) => ({ topic, acks: input.no_ack === true ? 0 : -1, compression: kafkajs.CompressionTypes.None, messages: [kafkaMessage(input, value)] });
   const endParent = () => run.parent?.end();
   switch (input.scenario) {
     case 'send_then_process':
@@ -1939,8 +1941,22 @@ async function amqpScenario(run, rabbitmq, conn) {
     queue = ok.queue;
     await ch.bindQueue(queue, AM_EXCHANGE, AM_KEY);
   }
-  const [exchange, key] = input.exchange === 'default' ? ['', AM_QUEUE] : [AM_EXCHANGE, AM_KEY];
+  // The default exchange routes on the queue name (MX14: an anonymous queue is the RPC-reply pattern).
+  const [exchange, key] = input.exchange === 'default' ? ['', queue] : [AM_EXCHANGE, AM_KEY];
   const { body, options } = amqpMessage(input);
+  if (input.scenario === 'closed_channel') {
+    // A publish on a channel the application closed (MX14): amqplib's IllegalOperationError, thrown by publish().
+    const closed = await conn.createChannel();
+    closed.on('error', () => undefined);
+    await closed.close();
+    try {
+      amqpSendScopes(run, rabbitmq, () => closed.publish(exchange, key, body, options));
+    } catch {
+      await ch.close().catch(() => undefined);
+      return '';
+    }
+    return 'closed_channel: the publish on a closed channel succeeded';
+  }
   if (input.scenario === 'broker_failure') {
     const confirm = await conn.createConfirmChannel();
     confirm.on('error', () => undefined);

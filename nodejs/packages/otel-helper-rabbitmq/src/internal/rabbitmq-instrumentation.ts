@@ -19,7 +19,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import type { MeterProvider, TracerOptions, TracerProvider } from '@opentelemetry/api';
+import { ValueType, type MeterProvider, type TracerOptions, type TracerProvider } from '@opentelemetry/api';
 import { InstrumentationBase, InstrumentationNodeModuleDefinition, InstrumentationNodeModuleFile, isWrapped } from '@opentelemetry/instrumentation';
 import { appDirectories, contribRegistry, reportContained, reportOnce } from '@staffops/otel-helper/internal/contrib';
 import { VERSION_REF } from './gauge';
@@ -219,18 +219,27 @@ export class RabbitMQClientInstrumentation extends InstrumentationBase {
 
   protected override _updateMetricInstruments(): void {
     this.instrumentsValue = {
+      // The semconv v1.45 briefs; the counters are int instruments (MX14 L1, L2).
       operationDuration: this.meter.createHistogram(M_OPERATION_DURATION, {
         unit: 's',
-        description: 'Duration of the publish operations.',
+        description: 'Duration of messaging operation initiated by a producer or consumer client.',
         advice: { explicitBucketBoundaries: [...BUCKETS] },
       }),
       processDuration: this.meter.createHistogram(M_PROCESS_DURATION, {
         unit: 's',
-        description: 'Duration of the processing of a message.',
+        description: 'Duration of processing operation.',
         advice: { explicitBucketBoundaries: [...BUCKETS] },
       }),
-      sent: this.meter.createCounter(M_SENT, { unit: '{message}', description: 'Number of messages the producer attempted to publish.' }),
-      consumed: this.meter.createCounter(M_CONSUMED, { unit: '{message}', description: 'Number of messages given to a process span.' }),
+      sent: this.meter.createCounter(M_SENT, {
+        unit: '{message}',
+        description: 'Number of messages producer attempted to send to the broker.',
+        valueType: ValueType.INT,
+      }),
+      consumed: this.meter.createCounter(M_CONSUMED, {
+        unit: '{message}',
+        description: 'Number of messages that were delivered to the application.',
+        valueType: ValueType.INT,
+      }),
     };
   }
 }

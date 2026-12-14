@@ -148,11 +148,35 @@ namespace StaffOps.OtelHelper.RabbitMQ
         }
 
         /// <summary>
-        /// <c>messaging.destination.name</c> of a process span (MQ5): "{exchange}:{routing key}:{queue}", empty
-        /// parts left out, the routing key left out when it equals the queue, the queue left out when it is
-        /// unknown, anonymous or temporary (<paramref name="queuePart"/> empty).
+        /// The default template of a publish (design MQ-D6, owner ruling 2026-12-14, MX14): the exchange; for the
+        /// default exchange the routing key, which is the target queue, except a server-named queue
+        /// (<c>amq.gen-</c>), the direct reply-to pseudo-queue (<c>amq.rabbitmq.reply-to</c>) and an empty key,
+        /// which keep <c>amq.default</c>.
         /// </summary>
-        internal static string ProcessDestination(string exchange, string routingKey, string queue, string queuePart)
+        internal static string SendTemplate(string exchange, string routingKey)
+        {
+            if (exchange.Length > 0)
+            {
+                return exchange;
+            }
+
+            if (routingKey.Length == 0 || IsServerNamed(routingKey)
+                || routingKey.StartsWith("amq.rabbitmq.reply-to", StringComparison.Ordinal))
+            {
+                return DefaultExchange;
+            }
+
+            return routingKey;
+        }
+
+        /// <summary>
+        /// <c>messaging.destination.name</c> of a process span (MQ5): "{exchange}:{routing key}:{queue}", empty
+        /// parts left out, the queue left out when it is unknown, anonymous or temporary
+        /// (<paramref name="queuePart"/> empty), the routing key left out only when it equals the queue part
+        /// actually emitted. So the reply of an RPC on the default exchange (routing key = an anonymous queue) keeps
+        /// its routing key as the name (SC45/rabbitmq.md:324; MX14 review H1).
+        /// </summary>
+        internal static string ProcessDestination(string exchange, string routingKey, string queuePart)
         {
             var parts = new List<string>(3);
             if (exchange.Length > 0)
@@ -160,7 +184,7 @@ namespace StaffOps.OtelHelper.RabbitMQ
                 parts.Add(exchange);
             }
 
-            if (routingKey.Length > 0 && routingKey != queue)
+            if (routingKey.Length > 0 && routingKey != queuePart)
             {
                 parts.Add(routingKey);
             }

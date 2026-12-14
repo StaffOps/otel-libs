@@ -230,15 +230,27 @@ const (
 
 // classify applies MG4: no error, or mongo.ErrNoDocuments (an empty result),
 // is a success; the caller's cancellation is not a failure; anything else
-// (a timeout included) is.
+// (a timeout included) is. Cancellation is the core's D15 rule
+// (specs/messaging-instrumentation MX14 review M2): every leaf of err's tree is
+// context.Canceled or a gRPC Canceled status, so errors.Join(ctx.Err(),
+// realErr) is a failure.
 func classify(err error) outcome {
 	switch {
 	case err == nil, errors.Is(err, mongo.ErrNoDocuments):
 		return outcomeSuccess
-	case errors.Is(err, context.Canceled):
+	case isCancellation(err):
 		return outcomeCancelled
 	}
 	return outcomeFailure
+}
+
+// isCancellation is the core's rule through internal/exclog; while the core
+// is not linked (never in practice: this package imports it), errors.Is.
+func isCancellation(err error) bool {
+	if exclog.IsCancellation != nil {
+		return exclog.IsCancellation(err)
+	}
+	return errors.Is(err, context.Canceled)
 }
 
 // finish ends span at end with the outcome of err, writes the failure record

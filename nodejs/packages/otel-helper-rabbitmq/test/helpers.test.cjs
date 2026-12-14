@@ -49,9 +49,21 @@ test('destination names, the metric template and server attributes (MQ5, MQ-D14)
   assert.equal(spans.sendDestination('orders', ''), 'orders');
   assert.equal(spans.sendDestination('', 'jobs'), 'jobs');
   assert.equal(spans.sendDestination('', ''), 'amq.default');
-  assert.equal(spans.processDestination('orders', 'created', 'billing', 'billing'), 'orders:created:billing');
-  assert.equal(spans.processDestination('', 'billing', 'billing', 'billing'), 'billing', 'the routing key equal to the queue is left out');
-  assert.equal(spans.processDestination('orders', 'created', 'amq.gen-x', ''), 'orders:created', 'an anonymous queue is left out');
+  assert.equal(spans.processDestination('orders', 'created', 'billing'), 'orders:created:billing');
+  assert.equal(spans.processDestination('', 'billing', 'billing'), 'billing', 'the routing key equal to the queue is left out');
+  assert.equal(spans.processDestination('orders', 'created', ''), 'orders:created', 'an anonymous queue is left out');
+  // MX14 H1: the RPC-reply pattern (default exchange, routing key = an anonymous or temporary queue) keeps the key.
+  assert.equal(spans.processDestination('', 'amq.gen-JzTY20BRgKO', ''), 'amq.gen-JzTY20BRgKO');
+  assert.equal(spans.processDestination('ex', 'amq.gen-x', ''), 'ex:amq.gen-x');
+  assert.equal(spans.processDestination('', '', ''), '');
+  // Owner ruling 2026-12-14: the default exchange's routing key is the send template, except unbounded names.
+  assert.equal(spans.defaultSendTemplate('orders', 'orders.created'), 'orders');
+  assert.equal(spans.defaultSendTemplate('', 'jobs'), 'jobs');
+  assert.equal(spans.defaultSendTemplate('', ''), 'amq.default');
+  assert.equal(spans.defaultSendTemplate('', 'amq.gen-JzTY20BRgKO'), 'amq.default');
+  assert.equal(spans.defaultSendTemplate('', 'amq.rabbitmq.reply-to'), 'amq.default');
+  assert.equal(spans.defaultSendTemplate('', 'amq.rabbitmq.reply-to.g1h2AA.v1'), 'amq.default');
+  assert.equal(spans.defaultSendTemplate('', 'amq.genuine'), 'amq.genuine');
   assert.equal(spans.metricDestination('tmpl', 'orders'), 'tmpl');
   assert.equal(spans.metricDestination(undefined, 'orders'), 'orders');
   assert.equal(spans.metricDestination('', ''), 'amq.default');
@@ -104,9 +116,16 @@ test('AMQP reply names, send and confirm failure types (MQ-D11)', () => {
   assert.equal(keys.amqpName(999), undefined);
   assert.equal(keys.amqpName('404'), undefined);
   assert.equal(sendErrorType(Object.assign(new Error('x'), { code: 406 })), 'precondition-failed');
+  // MX14 M1: amqplib's IllegalOperationError (a closed channel) is the recorded close reason, else channel-error.
   class IllegalOperationError extends Error {}
-  assert.equal(sendErrorType(new IllegalOperationError('Channel closed')), 'IllegalOperationError');
-  assert.equal(sendErrorType(new RangeError('too big')), 'RangeError');
+  assert.equal(sendErrorType(new IllegalOperationError('Channel closed')), 'channel-error');
+  const named = Object.assign(new Error('Channel closed'), { name: 'IllegalOperationError' });
+  assert.equal(sendErrorType(named, {}), 'channel-error');
+  const closed = {};
+  state.closeReasons.set(closed, 'not-found');
+  assert.equal(sendErrorType(named, closed), 'not-found');
+  assert.equal(sendErrorType(Object.assign(named, { code: 406 }), closed), 'precondition-failed', 'a reply code wins');
+  assert.equal(sendErrorType(new RangeError('too big'), closed), 'RangeError');
   const ch = {};
   assert.equal(confirmFailure(ch), 'broker-nack');
   state.closeReasons.set(ch, 'connection-forced');

@@ -37,6 +37,7 @@ type config struct {
 }
 
 type callConfig struct {
+	err      error
 	template string
 	linkOnly bool
 	links    []trace.Link
@@ -122,14 +123,22 @@ func LinkOnly() CallOption {
 	return callOptionFunc(func(c *callConfig) { c.linkOnly = true })
 }
 
+// errEmptyTemplate is returned by the call given WithDestinationTemplate("").
+var errEmptyTemplate = errors.New("otelrabbitmq: WithDestinationTemplate: the template is empty")
+
 // WithDestinationTemplate sets messaging.destination.template, which replaces
 // the default template (the exchange for a publish, the queue for a process)
-// in the span name and on the metrics (MQ3, MQ5). Empty is ignored.
+// in the span name and on the metrics (MQ3, MQ5). An empty template is an
+// invalid value (R8: fail fast in code): the call given it (Publish,
+// PublishWithDeferredConfirm, Process, Consume) returns an error and does
+// nothing else.
 func WithDestinationTemplate(template string) CallOption {
 	return callOptionFunc(func(c *callConfig) {
-		if template != "" {
-			c.template = template
+		if template == "" {
+			c.err = errEmptyTemplate
+			return
 		}
+		c.template = template
 	})
 }
 

@@ -16,6 +16,7 @@ var (
 	_ func(...attribute.KeyValue) Option                                        = WithRecordAttributes
 	_ func(func(error) []attribute.KeyValue) Option                             = WithErrorAttributes
 	_ func(error) string                                                        = TypeOf
+	_ func(error) bool                                                          = IsCancellation
 	_ func(func(error) string) Option                                           = WithMessage
 	_ func(func(context.Context, error) bool) Option                            = WithRecordFilter
 	_ func(context.Context, error, ...Option)                                   = Record

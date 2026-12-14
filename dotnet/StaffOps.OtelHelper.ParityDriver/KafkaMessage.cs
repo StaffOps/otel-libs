@@ -336,7 +336,8 @@ internal static partial class CaseKinds
         IProducer<string?, byte[]> producer;
         try
         {
-            producer = new OtelHelperProducerBuilder<string?, byte[]>(KafkaProducerConfig(bootstrap), options).Build();
+            var noAck = input["no_ack"] is JsonValue ack && ack.GetValue<bool>();
+            producer = new OtelHelperProducerBuilder<string?, byte[]>(KafkaProducerConfig(bootstrap, noAck), options).Build();
         }
         catch (Exception ex)
         {
@@ -385,11 +386,12 @@ internal static partial class CaseKinds
         return problem.Length == 0 ? snap : new JsonObject { ["adapter_error"] = problem };
     }
 
-    private static Dictionary<string, string> KafkaProducerConfig(string bootstrap) => new(StringComparer.Ordinal)
+    /// <summary>The producer configuration; <paramref name="noAck"/> gives <c>acks=0</c> (MX14, <c>no_ack</c>).</summary>
+    private static Dictionary<string, string> KafkaProducerConfig(string bootstrap, bool noAck = false) => new(StringComparer.Ordinal)
     {
         ["bootstrap.servers"] = bootstrap,
         ["client.id"] = KfClientId,
-        ["acks"] = "all",
+        ["acks"] = noAck ? "0" : "all",
         ["compression.type"] = "none",
     };
 
@@ -416,7 +418,7 @@ internal static partial class CaseKinds
     }
 
     /// <summary>A message of the case: the header <c>x-parity-app</c>, the sentinels, the decoy traceparent, the key.</summary>
-    private static Message<string?, byte[]> KafkaMessage(KafkaScenario s, byte[] value)
+    private static Message<string?, byte[]> KafkaMessage(KafkaScenario s, byte[]? value)
     {
         var headers = new Headers { { "x-parity-app", Encoding.UTF8.GetBytes("1") } };
         if (s.Input["sentinels"] is JsonValue sentinels && sentinels.GetValue<bool>())
@@ -429,11 +431,19 @@ internal static partial class CaseKinds
             headers.Add("traceparent", Encoding.UTF8.GetBytes(KfDecoyTraceparent));
         }
 
-        return new Message<string?, byte[]> { Key = (string?)s.Input["message_key"], Value = value, Headers = headers };
+        // A null value is a tombstone (MX14, tombstone): Confluent.Kafka sends it as a null record value.
+        return new Message<string?, byte[]> { Key = (string?)s.Input["message_key"], Value = value!, Headers = headers };
     }
 
-    private static byte[] KafkaPayload(KafkaScenario s)
-        => Encoding.UTF8.GetBytes(s.Input["sentinels"] is JsonValue v && v.GetValue<bool>() ? "parity-secret-payload" : "parity-message");
+    private static byte[]? KafkaPayload(KafkaScenario s)
+    {
+        if (s.Input["tombstone"] is JsonValue tombstone && tombstone.GetValue<bool>())
+        {
+            return null;
+        }
+
+        return Encoding.UTF8.GetBytes(s.Input["sentinels"] is JsonValue v && v.GetValue<bool>() ? "parity-secret-payload" : "parity-message");
+    }
 
     /// <summary>2 KiB of random (incompressible) bytes.</summary>
     private static byte[] KafkaOversize()

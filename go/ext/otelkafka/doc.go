@@ -30,8 +30,10 @@
 // "send {topic}" per record, started when the record is buffered (under the
 // record's Context, else the Produce context) and ended when the client is
 // about to call the record's promise, so it includes the linger time and the
-// broker's acknowledgement; after an acknowledgement it carries
-// messaging.destination.partition.id and kafka.offset. One CONSUMER span
+// broker's acknowledgement; after a success it carries
+// messaging.destination.partition.id and kafka.offset (no offset when the
+// client produces with acks=0, kgo.NoAck, whose offsets franz-go makes up, or
+// when it is unknown). One CONSUMER span
 // "process {topic}" per Process call, from the call to fn's return. Both
 // carry messaging.system.name=kafka, messaging.operation.name and .type,
 // messaging.destination.name, server.address / server.port,
@@ -62,14 +64,19 @@
 // spans made with its context.
 //
 // Failures: a send that fails ends ERROR without description, with
-// error.type = the Kafka protocol error name (MESSAGE_TOO_LARGE, also for
-// franz-go's own size check) or the Go D15 type of the error; it writes no
+// error.type = a franz-go client error's stable name (RECORD_TIMEOUT,
+// RECORD_RETRIES, MAX_BUFFERED, CLIENT_CLOSED), else the Kafka protocol error
+// name (MESSAGE_TOO_LARGE, also for franz-go's own size check;
+// UNKNOWN_SERVER_ERROR for a code franz-go does not know), else the Go D15
+// type of the error; it writes no
 // record (the error goes back to the caller). A handler that returns an error
 // or panics ends the process span ERROR with the handler error's D15 type (an
 // ErrorType() string method first) and writes one ERROR log record in the
 // span's context, sampled or not, with the message, exception.*,
 // messaging.system.name, messaging.destination.name, messaging.operation.name
-// and error.type; a panic is re-raised. context.Canceled is not a failure.
+// and error.type; a panic is re-raised. An error whose every leaf is
+// context.Canceled (or a gRPC Canceled status) is not a failure (the core's
+// D15 rule): errors.Join(ctx.Err(), err) is one.
 // No exception event is added.
 //
 // Metrics (recorded sampled or not, with the span current, so an exemplar

@@ -36,8 +36,12 @@ func classify(err error) outcome {
 const maxErrorWalk = 256
 
 // isCancellation reports whether every leaf of err's Unwrap tree is
-// context.Canceled.
+// context.Canceled: the core's D15 rule through internal/exclog (which also
+// takes a gRPC Canceled status leaf), else this package's own walk.
 func isCancellation(err error) bool {
+	if exclog.IsCancellation != nil {
+		return exclog.IsCancellation(err)
+	}
 	leaves, budget := 0, maxErrorWalk
 	ok := walkLeaves(err, &budget, func(leaf error) bool {
 		leaves++

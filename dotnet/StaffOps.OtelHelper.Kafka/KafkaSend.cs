@@ -131,7 +131,10 @@ namespace StaffOps.OtelHelper.Kafka
             }
         }
 
-        /// <summary>The broker acknowledged the record: partition and offset on the span, status Unset.</summary>
+        /// <summary>
+        /// The broker acknowledged the record: partition and offset on the span, status Unset. A known partition
+        /// with an unknown offset (acks=0: librdkafka reports <c>Offset.Unset</c>) keeps the partition only.
+        /// </summary>
         internal void Acknowledged(Partition partition, Offset offset)
             => End(null, partition.Value, offset.Value);
 
@@ -182,10 +185,14 @@ namespace StaffOps.OtelHelper.Kafka
                         _activity.SetTag(KafkaTelemetry.ErrorType, errorType);
                         _activity.SetStatus(ActivityStatusCode.Error);
                     }
-                    else if (partition is { } p && offset is { } o && p >= 0 && o >= 0)
+                    else if (partition is { } p && p >= 0)
                     {
+                        // The partition stays when the offset is unknown (acks=0 reports Offset.Unset; MX14 review M1).
                         _activity.SetTag(KafkaTelemetry.PartitionId, p.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                        _activity.SetTag(KafkaTelemetry.Offset, o);
+                        if (offset is { } o && o >= 0)
+                        {
+                            _activity.SetTag(KafkaTelemetry.Offset, o);
+                        }
                     }
                 }
 

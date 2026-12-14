@@ -23,11 +23,13 @@
 //
 // Spans (semantic conventions v1.45.0 keys only, schema URL 1.45.0;
 // OTEL_SEMCONV_STABILITY_OPT_IN changes nothing in this package): Publish and
-// PublishWithDeferredConfirm make one PRODUCER span "publish {exchange}"
-// (amq.default for the default exchange) with messaging.system.name=rabbitmq,
+// PublishWithDeferredConfirm make one PRODUCER span "publish {exchange}" (for
+// the default exchange "publish {routing key}", the target queue, except an
+// empty key, an amq.gen- queue or amq.rabbitmq.reply-to, which give
+// amq.default) with messaging.system.name=rabbitmq,
 // messaging.operation.name=publish, messaging.operation.type=send,
 // messaging.destination.name ("{exchange}:{routing key}"),
-// messaging.destination.template (the exchange), rabbitmq.destination.routing_key,
+// messaging.destination.template (the same value), rabbitmq.destination.routing_key,
 // messaging.message.id and messaging.message.conversation_id (the MessageId and
 // CorrelationId properties: an application that puts business identifiers in them
 // exports those identifiers), server.address and server.port. The span's
@@ -87,8 +89,8 @@
 // names that span): messaging.client.operation.duration and
 // messaging.client.sent.messages per publish, messaging.client.consumed.messages
 // and messaging.process.duration (equal to the span's duration) per Process
-// call, with messaging.destination.template as destination (the template, else
-// the exchange, amq.default for the default exchange) and never the composite
+// call, with messaging.destination.template as destination (the span's template,
+// else the exchange, amq.default for the default exchange) and never the composite
 // destination name, the routing key, the delivery tag or the ids. RegisterQueueDepth adds the gauge
 // otelhelper.rabbitmq.queue.messages (ready messages, from a passive queue
 // declare on a channel of its own; maps to the Collector receiver's

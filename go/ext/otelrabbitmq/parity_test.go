@@ -390,6 +390,11 @@ func (r *amqpCaseRun) scenario(ctx context.Context) string {
 			return "bind: " + err.Error()
 		}
 	}
+	if exchange == "" {
+		// The default exchange routes on the queue name (MX14: an anonymous
+		// queue is the RPC-reply pattern).
+		key = queue
+	}
 
 	// The send, inside parity-parent with the baggage parity=1.
 	bag, _ := baggage.Parse("parity=1")
@@ -411,7 +416,20 @@ func (r *amqpCaseRun) scenario(ctx context.Context) string {
 		sendCtx = WithOutbox(sendCtx, stored)
 	}
 	var sendErr error
-	if scenario == "broker_failure" {
+	if scenario == "closed_channel" {
+		// A publish on a channel the application closed (MX14): amqp091's
+		// ErrClosed, code 504. The error is the telemetry under test.
+		closed, err := r.conn.Channel()
+		if err != nil {
+			return "channel: " + err.Error()
+		}
+		if err := closed.Close(); err != nil {
+			return "close: " + err.Error()
+		}
+		if err := r.inst.Publish(sendCtx, closed, exchange, key, false, false, r.message(), r.callOptions()...); err == nil {
+			sendErr = fmt.Errorf("the publish on a closed channel succeeded")
+		}
+	} else if scenario == "broker_failure" {
 		if err := ch.Confirm(false); err != nil {
 			return "confirm: " + err.Error()
 		}
@@ -429,7 +447,7 @@ func (r *amqpCaseRun) scenario(ctx context.Context) string {
 	if sendErr != nil {
 		return "publish: " + sendErr.Error()
 	}
-	if scenario == "broker_failure" {
+	if scenario == "broker_failure" || scenario == "closed_channel" {
 		return ""
 	}
 	return r.process(ch, queue, flags)

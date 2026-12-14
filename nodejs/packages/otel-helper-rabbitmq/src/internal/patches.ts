@@ -68,9 +68,21 @@ function guarded(site: string, fn: () => void): void {
   }
 }
 
-/** The `error.type` of a publish that threw (design MQ-D11 item 2): the AMQP name of its code, else the D15 type. */
-export function sendErrorType(err: unknown): string {
-  return amqpName(read(err, 'code')) ?? errorTypeOf(err);
+/** Whether `err` is amqplib's `IllegalOperationError` (`lib/error.js`: its name is on the prototype). */
+function isIllegalOperation(err: unknown): boolean {
+  return read(err, 'name') === 'IllegalOperationError' || read(read(err, 'constructor'), 'name') === 'IllegalOperationError';
+}
+
+/**
+ * The `error.type` of a publish that threw (design MQ-D11 item 2): the AMQP name of its code; for amqplib's
+ * `IllegalOperationError` (a publish on a closed channel) the channel's recorded close reason, else
+ * `channel-error` (MX14 M1, as Go's `ErrClosed`); else the D15 type.
+ */
+export function sendErrorType(err: unknown, channel?: unknown): string {
+  const named = amqpName(read(err, 'code'));
+  if (named !== undefined) return named;
+  if (isIllegalOperation(err)) return (isKey(channel) ? closeReasons.get(channel) : undefined) ?? CHANNEL_ERROR;
+  return errorTypeOf(err);
 }
 
 /** The `error.type` of a confirm that failed on `channel`: the close reason when it closed, else `broker-nack`. */
@@ -237,7 +249,7 @@ export function wrapPublish(original: Callable): Callable {
     try {
       result = original.apply(this, callArgs);
     } catch (err) {
-      started.send.finish(sendErrorType(err));
+      started.send.finish(sendErrorType(err, this));
       throw err;
     }
     started.send.finish(undefined);
@@ -273,7 +285,7 @@ function confirmPublish(original: Callable, channel: unknown, args: unknown[]): 
   try {
     return original.apply(channel, callArgs);
   } catch (err) {
-    started.send.finish(sendErrorType(err));
+    started.send.finish(sendErrorType(err, channel));
     throw err;
   } finally {
     confirmDepth -= 1;

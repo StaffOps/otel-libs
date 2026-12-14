@@ -4,7 +4,9 @@
  * Python `staffops_otel_helper.ext.rabbitmq` write them.
  *
  * - Send: PRODUCER `publish {template}` (the template is the send template of
- *   the scope, else the exchange, `amq.default` for the default exchange),
+ *   the scope, else the exchange; for the default exchange the routing key,
+ *   `amq.default` for an empty, `amq.gen-*` or reply-to key: owner ruling
+ *   2026-12-14),
  *   started in the active context (or under the outbox's stored context), with
  *   the outbox relay link and the send links; the propagator's fields of a copy
  *   of the headers are replaced by what it injects from the send span (and the
@@ -33,7 +35,7 @@ import { emitScopedFailureRecord, errorTypeOf, framedStack, isCancellation, safe
 import {
   DEFAULT_EXCHANGE, K_CONVERSATION_ID, K_DELIVERY_TAG, K_DESTINATION_ANONYMOUS, K_DESTINATION_NAME, K_DESTINATION_TEMPLATE,
   K_DESTINATION_TEMPORARY, K_ERROR_TYPE, K_MESSAGE_ID, K_OPERATION_NAME, K_OPERATION_TYPE, K_ROUTING_KEY, K_SERVER_ADDRESS,
-  K_SERVER_PORT, K_SYSTEM, NAME, PROCESS, PUBLISH, RABBITMQ_SCOPE, SEND, SERVER_NAMED, SYSTEM,
+  K_SERVER_PORT, K_SYSTEM, NAME, PROCESS, PUBLISH, RABBITMQ_SCOPE, REPLY_TO, SEND, SERVER_NAMED, SYSTEM,
 } from './keys';
 import { isKey, isThenable, read, readString, readText } from './read';
 import { outboxOf, sendLinksOf, templateOf, validLinks } from './scopes';
@@ -54,11 +56,24 @@ export function sendDestination(exchange: string, routingKey: string): string {
 }
 
 /**
- * `messaging.destination.name` of a process span (MQ5): `{exchange}:{routing key}:{queue}`, empty parts left
- * out, the routing key left out when it equals the queue, the queue left out when `queuePart` is empty.
+ * The default `messaging.destination.template` of a publish (MQ5, owner ruling 2026-12-14): the exchange; for
+ * the default exchange the routing key, which names the target queue, unless it is empty, server-named
+ * (`amq.gen-*`) or the direct reply-to pseudo-queue (`amq.rabbitmq.reply-to*`): then `amq.default`.
  */
-export function processDestination(exchange: string, routingKey: string, queue: string, queuePart: string): string {
-  return [exchange, routingKey !== queue ? routingKey : '', queuePart].filter((part) => part !== '').join(':');
+export function defaultSendTemplate(exchange: string, routingKey: string): string {
+  if (exchange !== '') return exchange;
+  if (routingKey === '' || routingKey.startsWith(SERVER_NAMED) || routingKey.startsWith(REPLY_TO)) return DEFAULT_EXCHANGE;
+  return routingKey;
+}
+
+/**
+ * `messaging.destination.name` of a process span (MQ5): `{exchange}:{routing key}:{queue}`, empty parts left
+ * out, the queue left out when `queuePart` is empty (unknown, anonymous or temporary), the routing key left out
+ * only when it equals the queue part emitted (MX14 H1: a reply to an anonymous queue on the default exchange
+ * keeps its routing key, so the name is never empty).
+ */
+export function processDestination(exchange: string, routingKey: string, queuePart: string): string {
+  return [exchange, routingKey !== queuePart ? routingKey : '', queuePart].filter((part) => part !== '').join(':');
 }
 
 /** The template of a metric point (design MQ-D14): the template, else the exchange, else `amq.default`. */
@@ -153,7 +168,7 @@ export function startSend(telemetry: Telemetry, channel: unknown, exchangeValue:
   const exchange = typeof exchangeValue === 'string' ? exchangeValue : '';
   const routingKey = typeof routingKeyValue === 'string' ? routingKeyValue : '';
   const active = context.active();
-  const template = templateOf(active) ?? (exchange !== '' ? exchange : DEFAULT_EXCHANGE);
+  const template = templateOf(active) ?? defaultSendTemplate(exchange, routingKey);
   let parent = active;
   let baggage = propagation.getBaggage(active);
   const links: Link[] = [];
@@ -255,7 +270,7 @@ function facts(message: object, channelValue: unknown, options: ProcessOptions):
     address: isKey(connection) ? addresses.get(connection) : undefined,
     anonymous,
     temporary,
-    destination: processDestination(exchange, routingKey, queue, queuePart),
+    destination: processDestination(exchange, routingKey, queuePart),
     template,
   };
 }

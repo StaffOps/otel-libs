@@ -20,6 +20,13 @@ namespace StaffOps.OtelHelper.RabbitMQ
     /// propagation, a raw <c>BasicNackAsync</c> sets no settlement attribute, and a consumer that is not wrapped in
     /// <see cref="OtelHelperAsyncConsumer"/> (or a delivery not handed to <c>ProcessAsync</c>) gives no process
     /// span.
+    /// <para>
+    /// <b>Message and correlation ids are exported.</b> The publish and process spans carry the message's
+    /// <c>MessageId</c> as <c>messaging.message.id</c> and its <c>CorrelationId</c> as
+    /// <c>messaging.message.conversation_id</c> (MQ5, owner ruling Q10), never on metrics. Do not put business
+    /// identifiers (customer, order or document numbers, e-mail addresses) in these properties: they would leave the
+    /// process with the traces.
+    /// </para>
     /// </remarks>
     public static class OtelRabbitMQExtensions
     {
@@ -164,16 +171,19 @@ namespace StaffOps.OtelHelper.RabbitMQ
             => PublishAsync(channel, exchange, routingKey, false, null, body, cancellationToken);
 
         /// <summary>
-        /// Publishes with <c>BasicPublishAsync</c> inside a PRODUCER span <c>publish {exchange}</c>
-        /// (<c>amq.default</c> for the default exchange, or the template of a <c>RabbitMQMessaging.BeginSendTemplate</c>
-        /// scope), injecting the span's context and <c>Baggage.Current</c> with the global propagator into a copy of
+        /// Publishes with <c>BasicPublishAsync</c> inside a PRODUCER span <c>publish {exchange}</c> (for the default
+        /// exchange <c>publish {routing key}</c>, the target queue, or <c>amq.default</c> for an empty key, an
+        /// <c>amq.gen-</c> queue or <c>amq.rabbitmq.reply-to</c>; or the template of a
+        /// <c>RabbitMQMessaging.BeginSendTemplate</c> scope), injecting the span's context and <c>Baggage.Current</c> with the global propagator into a copy of
         /// the properties and of their headers (MQ2, MQ5, MQ6): the caller's objects are not changed. The span and
         /// <c>messaging.client.operation.duration</c> end when <c>BasicPublishAsync</c> completes, which, on a channel
         /// with publisher confirmation tracking, includes the broker's confirm (design MQ-D24). A failure ends the span
         /// ERROR with <c>error.type</c> (design MQ-D11): <c>broker-nack</c> for a confirm nack, <c>no-route</c> for a
         /// returned mandatory message, the AMQP name of a channel or connection close; the exception reaches the
         /// caller and no record is written. A cancellation by <paramref name="cancellationToken"/> leaves the span
-        /// Unset; RabbitMQ.Client's continuation timeout is a failure.
+        /// Unset; RabbitMQ.Client's continuation timeout is a failure. The span exports the properties'
+        /// <c>MessageId</c> and <c>CorrelationId</c> (<c>messaging.message.id</c>,
+        /// <c>messaging.message.conversation_id</c>): they must not hold business identifiers (MQ5, Q10).
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="channel"/>, <paramref name="exchange"/> or <paramref name="routingKey"/> is null.</exception>
         public static async ValueTask PublishAsync(this IChannel channel, string exchange, string routingKey, bool mandatory,
@@ -210,7 +220,9 @@ namespace StaffOps.OtelHelper.RabbitMQ
         /// cancelled leaves it Unset. A <c>NackAsync</c> / <c>RejectAsync</c> of this delivery inside the handler
         /// sets <c>otelhelper.messaging.settlement</c> / <c>otelhelper.messaging.requeue</c> and does not change the
         /// status (MQ13). The helper never settles the delivery. Inside a process span of the same delivery the
-        /// handler runs in that span.
+        /// handler runs in that span. The span exports the message's <c>MessageId</c> and <c>CorrelationId</c>
+        /// (<c>messaging.message.id</c>, <c>messaging.message.conversation_id</c>): they must not hold business
+        /// identifiers (MQ5, Q10).
         /// </summary>
         /// <exception cref="ArgumentNullException"><paramref name="channel"/> or <paramref name="handler"/> is null.</exception>
         /// <exception cref="ArgumentException"><see cref="RabbitMQProcessOptions.Template"/> is empty or blank.</exception>

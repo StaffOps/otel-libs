@@ -122,10 +122,24 @@ def test_send_destination(exchange, key, expected):
 
 @pytest.mark.parametrize(("args", "expected"), [
     (("ex", "rk", "q", "q"), "ex:rk:q"), (("ex", "q", "q", "q"), "ex:q"), (("", "q", "q", "q"), "q"),
-    (("ex", "rk", "amq.gen-1", ""), "ex:rk"), (("", "", "", ""), "")])
+    (("ex", "rk", "amq.gen-1", ""), "ex:rk"), (("", "", "", ""), ""),
+    (("", "amq.gen-1", "amq.gen-1", ""), "amq.gen-1"), (("", "reply", "reply", ""), "reply"),
+    (("ex", "amq.gen-1", "amq.gen-1", ""), "ex:amq.gen-1")])
 def test_process_destination(args, expected):
-    """MQ5: empty parts left out, the routing key left out when it equals the queue."""
+    """MQ5, MX14 H1: empty parts left out; the routing key left out only when it equals the queue part emitted,
+    so a reply to an anonymous or temporary queue on the default exchange keeps a destination name."""
     assert rmq.process_destination(*args) == expected
+
+
+@pytest.mark.parametrize(("exchange", "key", "expected"), [
+    ("orders", "orders.created", "orders"), ("orders", "", "orders"), ("", "jobs", "jobs"),
+    ("", "", "amq.default"), ("", "amq.gen-JzTY20BRgKO", "amq.default"),
+    ("", "amq.rabbitmq.reply-to", "amq.default"), ("", "amq.rabbitmq.reply-to.g1h2AA.v1", "amq.default"),
+    ("", "amq.genuine", "amq.genuine")])
+def test_default_send_template_owner_ruling(exchange, key, expected):
+    """MQ5, owner ruling 2026-12-14: the default exchange uses the routing key (the target queue) as template,
+    except an empty, server-named or direct reply-to key; another exchange is its own template."""
+    assert rmq.default_send_template(exchange, key) == expected
 
 
 def test_metric_destination_never_the_routing_key():
@@ -192,6 +206,73 @@ def test_send_error_type_mapping():
     hostile = _exc("Hostile", "pika.exceptions")
     type(hostile).reply_code = property(lambda self: (_ for _ in ()).throw(RuntimeError()))
     assert rmq.send_error_type(hostile) == "pika.exceptions.Hostile"
+
+
+def test_send_error_type_closed_channel_is_channel_error():
+    """MQ11, MX14 M1: a publish on a channel the client closed or in a wrong state is channel-error (pika
+    ChannelClosedByClient carries 200, a normal close, not a failure code), subclasses and chains included."""
+    by_client = _exc("ChannelClosedByClient", "pika.exceptions", args=(200, "Normal shutdown"))
+    assert rmq.send_error_type(by_client) == "channel-error"
+    assert rmq.send_error_type(_exc("ChannelWrongStateError", "pika.exceptions", args=("Channel is closed.",))) \
+        == "channel-error"
+    invalid = _exc("ChannelInvalidStateError", "aiormq.exceptions", args=("writer is None",))
+    assert rmq.send_error_type(invalid) == "channel-error"
+    sub = type("Sub", (type(invalid),), {"__module__": "aio_pika.exceptions"})("closed")
+    assert rmq.send_error_type(sub) == "channel-error"
+    outer = RuntimeError("wrapped")
+    outer.__context__ = by_client
+    assert rmq.send_error_type(outer) == "channel-error"
+    foreign = _exc("ChannelWrongStateError", "foreign.module")
+    assert rmq.send_error_type(foreign) == "foreign.module.ChannelWrongStateError"
+    assert rmq.send_error_type(_exc("ChannelClosedByBroker", "pika.exceptions", args=(406, "x"))) == \
+        "precondition-failed"
+
+
+def test_publish_on_a_closed_channel_ends_channel_error(tel):
+    """MQ11, MX14 M1: the send span of a publish on a closed pika channel is ERROR channel-error."""
+    def original(self, *args, **kwargs):
+        raise _exc("ChannelWrongStateError", "pika.exceptions", args=("Channel is closed.",))
+
+    with pytest.raises(Exception, match="Channel is closed"):
+        rmq._wrap_blocking_publish(original)(_channel(), "", "jobs", b"x")
+    (span,) = tel.spans()
+    assert span.status.status_code == StatusCode.ERROR and span.attributes["error.type"] == "channel-error"
+    assert _send_points(tel)[rmq.M_SENT] == [{
+        "messaging.system.name": "rabbitmq", "messaging.operation.name": "publish",
+        "messaging.destination.template": "jobs", "error.type": "channel-error",
+        "server.address": "broker.example.com", "server.port": 5672}]
+
+
+def test_default_exchange_template_on_spans_and_metrics(tel):
+    """MQ5, MQ10, owner ruling 2026-12-14: the routing key names the span and the metric template on the default
+    exchange; amq.gen-* and reply-to keep amq.default; the application's template wins."""
+    publish = rmq._wrap_blocking_publish(lambda self, *a, **k: None)
+    publish(_channel(), "", "jobs", b"x")
+    publish(_channel(), "", "amq.rabbitmq.reply-to", b"x")
+    with rmq.send_template("jobs.{tenant}"):
+        publish(_channel(), "", "jobs", b"x")
+    assert [s.name for s in tel.spans()] == ["publish jobs", "publish amq.default", "publish jobs.{tenant}"]
+    assert sorted(p["messaging.destination.template"] for p in _send_points(tel)[rmq.M_SENT]) == [
+        "amq.default", "jobs", "jobs.{tenant}"]
+
+
+def test_instrument_descriptions_are_the_semconv_briefs(tel):
+    """MQ10, MX14 L1: the four instruments carry the semconv v1.45 briefs."""
+    with rmq.process(*_delivery(_channel()), queue="q"):
+        pass
+    rmq._wrap_blocking_publish(lambda self, *a, **k: None)(_channel(), "ex", "rk", b"x")
+    metrics = tel.metrics()
+    assert {name: metrics[name][1].description for name in metrics} == {
+        rmq.M_OPERATION_DURATION: "Duration of messaging operation initiated by a producer or consumer client.",
+        rmq.M_SENT: "Number of messages producer attempted to send to the broker.",
+        rmq.M_CONSUMED: "Number of messages that were delivered to the application.",
+        rmq.M_PROCESS_DURATION: "Duration of processing operation."}
+
+
+def test_module_documents_the_exported_message_ids():
+    """MQ5, Q10, MX14 M2: the module and instrument_rabbitmq() warn that message_id / correlation_id are exported."""
+    for doc in (rmq.__doc__, rmq.instrument_rabbitmq.__doc__):
+        assert "message_id" in doc and "correlation_id" in doc and "business identifiers" in doc
 
 
 def test_rate_limited_first_line_at_once_then_one_per_interval():
@@ -382,11 +463,13 @@ def test_publish_without_properties_and_the_guarded_impl(tel):
 
     rmq._wrap_blocking_publish(blocking_original)(Obj(connection=impl.connection), "", "jobs", b"x")
     (span,) = tel.spans()
-    assert span.name == "publish amq.default"
+    assert span.name == "publish jobs"  # owner ruling 2026-12-14: the default exchange's routing key
     assert dict(span.attributes)["messaging.destination.name"] == "jobs"
+    assert dict(span.attributes)["messaging.destination.template"] == "jobs"
     assert isinstance(seen[0], pika.BasicProperties) and "traceparent" in seen[0].headers
     impl_publish(impl, "ex", "", b"x")  # a select-connection publish: a span of its own
-    assert [s.name for s in tel.spans()] == ["publish amq.default", "publish ex"]
+    impl_publish(impl, "", "amq.gen-abc", b"x")  # a server-named queue keeps amq.default
+    assert [s.name for s in tel.spans()] == ["publish jobs", "publish ex", "publish amq.default"]
 
 
 @pytest.mark.parametrize(("error", "error_type"), [
@@ -562,6 +645,28 @@ def test_process_failure_record_and_status(tel):
     points = tel.metrics()[rmq.M_PROCESS_DURATION][2]
     assert dict(points[0].attributes)["error.type"] == "parity.handler_error"
     assert "error.type" not in dict(tel.metrics()[rmq.M_CONSUMED][2][0].attributes)
+
+
+@pytest.mark.parametrize(("queue", "kwargs", "flag"), [
+    ("amq.gen-JzTY20BRgKO", {}, "messaging.destination.anonymous"),
+    ("rpc.reply.42", {"temporary": True}, "messaging.destination.temporary")])
+def test_process_rpc_reply_keeps_the_destination_name(tel, queue, kwargs, flag):
+    """MQ5, MQ12, MX14 H1: the RPC-reply pattern (default exchange, routing key == an anonymous or temporary
+    queue): the queue part is dropped, the routing key stays, on the span and on the failure record; the span is
+    plain ``process`` and the metric template ``amq.default``."""
+    channel, method, props = _delivery(_channel(), exchange="", routing_key=queue)
+    with pytest.raises(HandlerError):
+        with rmq.process(channel, method, props, queue=queue, **kwargs):
+            raise HandlerError("reply failed")
+    (span,) = tel.spans()
+    attrs = dict(span.attributes)
+    assert span.name == "process" and attrs[flag] is True
+    assert attrs["messaging.destination.name"] == queue and attrs["rabbitmq.destination.routing_key"] == queue
+    assert "messaging.destination.template" not in attrs
+    (record,) = tel.records()
+    assert dict(record.attributes)["messaging.destination.name"] == queue
+    (point,) = tel.metrics()[rmq.M_CONSUMED][2]
+    assert dict(point.attributes)["messaging.destination.template"] == "amq.default"
 
 
 def test_process_cancellation_is_not_an_error(tel):

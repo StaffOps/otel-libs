@@ -57,7 +57,7 @@ const INPUT_SCHEMA = {
   logging: ['attributes', 'in_span'],
   scope_filter: ['scope', 'obtain', 'parent', 'explicit_context', 'subscribe', 'library_meter'],
   mongo_command: ['scenario', 'failpoint', 'client_timeout_ms', 'retry_reads', 'metric_target', 'parent'],
-  kafka_message: [...MQ_INPUT, 'duplicate_traceparent', 'message_key', 'key_option', 'oversize'],
+  kafka_message: [...MQ_INPUT, 'duplicate_traceparent', 'message_key', 'key_option', 'oversize', 'no_ack', 'tombstone'],
   amqp_message: [...MQ_INPUT, 'queue', 'exchange', 'settlement', 'requeue', 'missing_queue'],
 };
 // scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
@@ -90,19 +90,20 @@ const MG_FP_KEYS = new Set(['failCommands', 'errorLabels', 'writeConcernError', 
 // of the mongo_command ones.
 const MQ_SCENARIOS = {
   kafka_message: ['send_then_process', 'send_fire_and_forget', 'outbox_relay', 'handler_failure', 'broker_failure'],
-  amqp_message: ['send_then_process', 'outbox_relay', 'handler_failure', 'broker_failure', 'nack', 'queue_depth'],
+  amqp_message: ['send_then_process', 'outbox_relay', 'handler_failure', 'broker_failure', 'nack', 'queue_depth', 'closed_channel'],
 };
 const MQ_INPUT_ENUMS = {
   parent: ['app', 'none'], process_parent: ['none', 'consumer'], handler_error: ['exception', 'cancelled'],
   stored_context: ['valid', 'missing_traceparent', 'malformed_traceparent'], queue: ['named', 'anonymous', 'temporary'],
   exchange: ['named', 'default'], settlement: ['nack', 'reject'],
 };
-const MQ_INPUT_BOOLS = ['link_only', 'preset_traceparent', 'sentinels', 'duplicate_traceparent', 'key_option', 'oversize', 'requeue', 'missing_queue'];
+const MQ_INPUT_BOOLS = ['link_only', 'preset_traceparent', 'sentinels', 'duplicate_traceparent', 'key_option', 'oversize', 'requeue', 'missing_queue', 'no_ack', 'tombstone'];
 const MQ_INPUT_STRINGS = ['template', 'error_type', 'message_key']; // non-empty
 // Keys that mean something only in some scenarios; anywhere else they would be ignored, so they are fixture errors.
 const MQ_SCENARIO_KEYS = {
   error_type: ['handler_failure'], handler_error: ['handler_failure'], stored_context: ['outbox_relay'],
   duplicate_traceparent: ['send_then_process'], oversize: ['send_fire_and_forget'], missing_queue: ['queue_depth'],
+  no_ack: ['send_fire_and_forget'], tombstone: ['send_then_process'],
   settlement: ['nack', 'handler_failure'],
 };
 const MQ_SPAN_FIELDS = new Set(['name', 'kind', 'scope', 'schema_url', 'status', 'status_description', 'server_address', 'attributes', 'event_names', 'links', 'parent']);

@@ -25,7 +25,7 @@
  * helper) is not patched: one diagnostics line names it (MQ17). Outside the
  * tested versions: one diagnostics line and nothing patched.
  */
-import type { Counter, Histogram, TracerOptions, TracerProvider } from '@opentelemetry/api';
+import { ValueType, type Counter, type Histogram, type TracerOptions, type TracerProvider } from '@opentelemetry/api';
 import { InstrumentationBase, InstrumentationNodeModuleDefinition, isWrapped } from '@opentelemetry/instrumentation';
 import { contribRegistry, reportContained, reportOnce } from '@staffops/otel-helper/internal/contrib';
 import { SCHEMA_URL } from '@staffops/otel-helper/internal/db';
@@ -258,13 +258,16 @@ export class KafkaJsInstrumentation extends InstrumentationBase {
       description: 'Duration of messaging operation initiated by a producer or consumer client.',
       advice: { explicitBucketBoundaries: [...BUCKETS] },
     });
+    // semconv v1.45: the two counters are int instruments (MX14).
     const sentMessages: Counter = this.meter.createCounter(SENT_MESSAGES, {
       unit: '{message}',
       description: 'Number of messages producer attempted to send to the broker.',
+      valueType: ValueType.INT,
     });
     const consumedMessages: Counter = this.meter.createCounter(CONSUMED_MESSAGES, {
       unit: '{message}',
       description: 'Number of messages that were delivered to the application.',
+      valueType: ValueType.INT,
     });
     const processDuration: Histogram = this.meter.createHistogram(PROCESS_DURATION, {
       unit: 's',

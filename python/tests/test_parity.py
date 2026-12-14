@@ -76,7 +76,7 @@ _INPUT_SCHEMA = {
     "logging": {"attributes", "in_span"},
     "scope_filter": {"scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter"},
     "mongo_command": {"scenario", "failpoint", "client_timeout_ms", "retry_reads", "metric_target", "parent"},
-    "kafka_message": _MQ_INPUT | {"duplicate_traceparent", "message_key", "key_option", "oversize"},
+    "kafka_message": _MQ_INPUT | {"duplicate_traceparent", "message_key", "key_option", "oversize", "no_ack", "tombstone"},
     "amqp_message": _MQ_INPUT | {"queue", "exchange", "settlement", "requeue", "missing_queue"},
 }
 # scope_filter value sets (SF-D8). An expectation outside them, or an unsorted list, could never match the
@@ -113,7 +113,8 @@ _MG_FP_KEYS = {"failCommands", "errorLabels", "writeConcernError", "errorExtraIn
 _MQ_SCENARIOS = {
     "kafka_message": ("send_then_process", "send_fire_and_forget", "outbox_relay", "handler_failure",
                       "broker_failure"),
-    "amqp_message": ("send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth"),
+    "amqp_message": ("send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth",
+                     "closed_channel"),
 }
 _MQ_INPUT_ENUMS = {"parent": ("app", "none"), "process_parent": ("none", "consumer"),
                    "handler_error": ("exception", "cancelled"),
@@ -121,12 +122,13 @@ _MQ_INPUT_ENUMS = {"parent": ("app", "none"), "process_parent": ("none", "consum
                    "queue": ("named", "anonymous", "temporary"), "exchange": ("named", "default"),
                    "settlement": ("nack", "reject")}
 _MQ_INPUT_BOOLS = ("link_only", "preset_traceparent", "sentinels", "duplicate_traceparent", "key_option", "oversize",
-                   "requeue", "missing_queue")
+                   "requeue", "missing_queue", "no_ack", "tombstone")
 _MQ_INPUT_STRINGS = ("template", "error_type", "message_key")  # non-empty
 # Keys that mean something only in some scenarios; anywhere else they would be ignored, so they are fixture errors.
 _MQ_SCENARIO_KEYS = {"error_type": ("handler_failure",), "handler_error": ("handler_failure",),
                      "stored_context": ("outbox_relay",), "duplicate_traceparent": ("send_then_process",),
                      "oversize": ("send_fire_and_forget",), "missing_queue": ("queue_depth",),
+                     "no_ack": ("send_fire_and_forget",), "tombstone": ("send_then_process",),
                      "settlement": ("nack", "handler_failure")}
 _MQ_SPAN_FIELDS = {"name", "kind", "scope", "schema_url", "status", "status_description", "server_address",
                    "attributes", "event_names", "links", "parent"}
@@ -996,6 +998,9 @@ class TestHarness:
             ("kafka_message", {"scenario": "outbox_relay", "stored_context": "missing_traceparent"}, {}),
             ("kafka_message", {"scenario": "send_fire_and_forget", "oversize": True}, {}),
             ("kafka_message", {"scenario": "send_then_process", "duplicate_traceparent": True}, {}),
+            ("kafka_message", {"scenario": "send_fire_and_forget", "no_ack": True}, {}),
+            ("kafka_message", {"scenario": "send_then_process", "tombstone": True}, {}),
+            ("amqp_message", {"scenario": "closed_channel"}, {}),
         ]
         for kind, inp, expect in good:
             assert check(kind, inp, expect) == [], (kind, inp, expect)
@@ -1033,6 +1038,11 @@ class TestHarness:
             ("kafka_message", stp, {"dump": {"text": "x"}}),
             ("kafka_message", stp, {"record_count": -1}),
             ("kafka_message", stp, {"span_names": "send"}),
+            ("kafka_message", {"scenario": "closed_channel"}, {}),
+            ("amqp_message", {**stp, "tombstone": True}, {}),
+            ("kafka_message", {**stp, "no_ack": True}, {}),
+            ("kafka_message", {"scenario": "handler_failure", "tombstone": True}, {}),
+            ("kafka_message", {"scenario": "send_fire_and_forget", "no_ack": "yes"}, {}),
         ]
         for kind, inp, expect in bad:
             assert check(kind, inp, expect), (kind, inp, expect)

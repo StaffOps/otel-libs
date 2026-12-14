@@ -164,7 +164,7 @@ var inputSchema = map[string][]string{
 	"logging":          {"attributes", "in_span"},
 	"scope_filter":     {"scope", "obtain", "parent", "explicit_context", "subscribe", "library_meter"},
 	"mongo_command":    {"scenario", "failpoint", "client_timeout_ms", "retry_reads", "metric_target", "parent"},
-	"kafka_message":    append(append([]string{}, messagingInput...), "duplicate_traceparent", "message_key", "key_option", "oversize"),
+	"kafka_message":    append(append([]string{}, messagingInput...), "duplicate_traceparent", "message_key", "key_option", "oversize", "no_ack", "tombstone"),
 	"amqp_message":     append(append([]string{}, messagingInput...), "queue", "exchange", "settlement", "requeue", "missing_queue"),
 }
 
@@ -509,7 +509,7 @@ func validateMongo(c Case) []string {
 var (
 	messagingScenarios = map[string][]string{
 		"kafka_message": {"send_then_process", "send_fire_and_forget", "outbox_relay", "handler_failure", "broker_failure"},
-		"amqp_message":  {"send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth"},
+		"amqp_message":  {"send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth", "closed_channel"},
 	}
 	messagingInputEnums = map[string][]string{
 		"parent":         {"app", "none"},
@@ -521,7 +521,7 @@ var (
 		"settlement":     {"nack", "reject"},
 	}
 	messagingInputBools = []string{"link_only", "preset_traceparent", "sentinels", "duplicate_traceparent", "key_option",
-		"oversize", "requeue", "missing_queue"}
+		"oversize", "requeue", "missing_queue", "no_ack", "tombstone"}
 	messagingInputStrings = []string{"template", "error_type", "message_key"} // non-empty
 	// messagingScenarioKeys: keys that mean something only in some scenarios;
 	// anywhere else they would be ignored, so they are fixture errors.
@@ -531,6 +531,8 @@ var (
 		"stored_context":        {"outbox_relay"},
 		"duplicate_traceparent": {"send_then_process"},
 		"oversize":              {"send_fire_and_forget"},
+		"no_ack":                {"send_fire_and_forget"},
+		"tombstone":             {"send_then_process"},
 		"missing_queue":         {"queue_depth"},
 		"settlement":            {"nack", "handler_failure"},
 	}

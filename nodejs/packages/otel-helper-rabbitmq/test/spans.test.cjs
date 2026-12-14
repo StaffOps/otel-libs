@@ -6,7 +6,7 @@
 // `acceptReply`, `accept`).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { context, propagation, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, TraceFlags } = require('@opentelemetry/api');
+const { context, propagation, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, TraceFlags, ValueType } = require('@opentelemetry/api');
 const helper = require('@staffops/otel-helper');
 const testing = require('@staffops/otel-helper/testing');
 const amqp = require('@staffops/otel-helper-rabbitmq');
@@ -101,18 +101,26 @@ test('publish: a PRODUCER span with the MQ5 keys, injection into a copy of the h
   assert.equal(duration.value.count, 1);
 });
 
-test('sendToQueue: the default exchange, `publish amq.default`; a send template replaces it; no address, no server.* (MQ-D6)', () => {
+test('sendToQueue: the default exchange names the span by the queue, amq.default for unbounded names; a send template wins; no server.* (MQ5, MQ-D6)', async () => {
   const rec = start(instrumentation);
   const conn = fakeConnection();
   const ch = channel(conn);
   ch.sendToQueue('jobs', Buffer.from('x'));
   amqp.withSendTemplate('jobs-tmpl', () => ch.sendToQueue('jobs', Buffer.from('x'), { headers: undefined }));
-  assert.deepEqual(rec.spans.map((s) => s.name), ['publish amq.default', 'publish jobs-tmpl']);
+  ch.sendToQueue('amq.gen-JzTY20BRgKO', Buffer.from('x'));
+  ch.sendToQueue('amq.rabbitmq.reply-to', Buffer.from('x'));
+  // Owner ruling 2026-12-14: the routing key (the target queue) is the default exchange's template.
+  assert.deepEqual(rec.spans.map((s) => s.name), ['publish jobs', 'publish jobs-tmpl', 'publish amq.default', 'publish amq.default']);
   assert.equal(rec.spans[0].attributes['messaging.destination.name'], 'jobs');
-  assert.equal(rec.spans[0].attributes['messaging.destination.template'], 'amq.default');
+  assert.equal(rec.spans[0].attributes['messaging.destination.template'], 'jobs');
   assert.equal(rec.spans[1].attributes['messaging.destination.template'], 'jobs-tmpl');
+  assert.equal(rec.spans[2].attributes['messaging.destination.template'], 'amq.default');
+  assert.equal(rec.spans[2].attributes['messaging.destination.name'], 'amq.gen-JzTY20BRgKO');
   assert.equal(rec.spans[0].attributes['server.address'], undefined);
   assert.equal(rec.spans[0].attributes['messaging.message.id'], undefined);
+  const m = await metrics();
+  const templates = m['messaging.client.sent.messages'].points.map((p) => p.attributes['messaging.destination.template']).sort();
+  assert.deepEqual(templates, ['amq.default', 'jobs', 'jobs-tmpl']);
 });
 
 test('a publish that throws ends ERROR with the D15 type or the AMQP name, no record, and rethrows (MQ11, MQ12)', async () => {
@@ -124,7 +132,8 @@ test('a publish that throws ends ERROR with the D15 type or the AMQP name, no re
   });
   assert.equal(rec.spans[0].status.code, SpanStatusCode.ERROR);
   assert.equal(rec.spans[0].status.message, undefined);
-  assert.equal(rec.spans[0].attributes['error.type'], 'IllegalOperationError');
+  // MX14 M1: amqplib's IllegalOperationError on a channel the application closed is channel-error.
+  assert.equal(rec.spans[0].attributes['error.type'], 'channel-error');
   assert.equal(records.length, 0, 'a send failure writes no record (owner Q2)');
   const coded = patches.wrapPublish(() => {
     throw Object.assign(new Error('refused'), { code: 403 });
@@ -406,6 +415,30 @@ test('anonymous and temporary queues from assertQueue: plain `process`, flags se
   assert.deepEqual(m['messaging.client.consumed.messages'].points.map((p) => [p.attributes['messaging.destination.template'], p.value]), [['orders', 2]], 'one series: the exchange, never the routing key');
 });
 
+test('the RPC-reply pattern: default exchange, routing key = an anonymous or temporary queue; the key stays in the name and record (MQ5, MQ12, MX14 H1)', async () => {
+  const rec = start(instrumentation);
+  const { ch } = open();
+  const declared = ch.assertQueue('', { exclusive: true });
+  reply(ch, 'QueueDeclareOk', { queue: 'amq.gen-reply', messageCount: 0, consumerCount: 0 });
+  await declared;
+  const anon = await consumer(ch, 'amq.gen-reply', () => undefined);
+  anon(delivery({ exchange: '', routingKey: 'amq.gen-reply' }));
+  const { records } = await captureRecords(async () => {
+    assert.throws(() => amqp.withProcessSpan(delivery({ exchange: '', routingKey: 'rpc.reply.42' }), () => {
+      throw new TypeError('reply failed');
+    }, { queue: 'rpc.reply.42', temporary: true }), /reply failed/);
+  });
+  assert.deepEqual(rec.spans.map((s) => [s.name, s.attributes['messaging.destination.name'], s.attributes['rabbitmq.destination.routing_key'], s.attributes['messaging.destination.template']]), [
+    ['process', 'amq.gen-reply', 'amq.gen-reply', undefined],
+    ['process', 'rpc.reply.42', 'rpc.reply.42', undefined],
+  ]);
+  const own = records.filter((r) => r['messaging.system.name'] === 'rabbitmq');
+  assert.equal(own.length, 1);
+  assert.equal(own[0]['messaging.destination.name'], 'rpc.reply.42');
+  const m = await metrics();
+  assert.deepEqual([...new Set(m['messaging.client.consumed.messages'].points.map((p) => p.attributes['messaging.destination.template']))], ['amq.default']);
+});
+
 test('outbox: the send span under the stored context, linked to the relay; invalid maps write one line per reason (MQ8, MQ-D9)', () => {
   const rec = start(instrumentation);
   const { conn, ch } = open();
@@ -476,6 +509,14 @@ test('suppressTracing(): no span, no injection, no point; unsampled: no span, th
     assert.equal(m[name].scope.schemaUrl, 'https://opentelemetry.io/schemas/1.45.0');
   }
   assert.equal(m['messaging.client.sent.messages'].unit, '{message}');
+  // MX14 L1, L2: the semconv v1.45 briefs; the counters are int instruments, the histograms double.
+  const briefs = Object.fromEntries(Object.entries(m).map(([name, x]) => [name, [x.descriptor.description, x.descriptor.valueType]]));
+  assert.deepEqual(briefs, {
+    'messaging.client.operation.duration': ['Duration of messaging operation initiated by a producer or consumer client.', ValueType.DOUBLE],
+    'messaging.client.sent.messages': ['Number of messages producer attempted to send to the broker.', ValueType.INT],
+    'messaging.client.consumed.messages': ['Number of messages that were delivered to the application.', ValueType.INT],
+    'messaging.process.duration': ['Duration of processing operation.', ValueType.DOUBLE],
+  });
 });
 
 test('linkOnly instrumentation option: the automatic span is a child of the ambient context (MQ7)', async () => {

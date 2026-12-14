@@ -232,3 +232,27 @@ func TestLogBridgeScopedHandlerFallback(t *testing.T) {
 		t.Error("a bridge without a provider must use its own handler")
 	}
 }
+
+// MX14 review M2 (specs/messaging-instrumentation): the core exposes its D15
+// cancellation rule to the ext modules; a joined cancellation and real error
+// is a failure.
+func TestExclogIsCancellationIsTheCoreRule(t *testing.T) {
+	if exclog.IsCancellation == nil {
+		t.Fatal("the core's init did not set exclog.IsCancellation")
+	}
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{context.Canceled, true},
+		{fmt.Errorf("wrapped: %w", context.Canceled), true},
+		{errors.Join(context.Canceled, context.Canceled), true},
+		{errors.Join(context.Canceled, errors.New("broker down")), false},
+		{context.DeadlineExceeded, false},
+		{errors.New("x"), false},
+	} {
+		if got := exclog.IsCancellation(c.err); got != c.want {
+			t.Errorf("IsCancellation(%v) = %v, want %v", c.err, got, c.want)
+		}
+	}
+}

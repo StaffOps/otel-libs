@@ -375,6 +375,9 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       [k, '{"scenario": "outbox_relay", "stored_context": "missing_traceparent"}', '{}'],
       [k, '{"scenario": "send_fire_and_forget", "oversize": true}', '{}'],
       [k, '{"scenario": "send_then_process", "duplicate_traceparent": true}', '{}'],
+      [k, '{"scenario": "send_fire_and_forget", "no_ack": true}', '{}'],
+      [k, '{"scenario": "send_then_process", "tombstone": true}', '{}'],
+      [a, '{"scenario": "closed_channel"}', '{}'],
     ];
     for (const [kind, input, expect] of good) assert.deepEqual(validateCase(mq(kind, input, expect)), [], input + expect);
     const stp = '{"scenario": "send_then_process"}';
@@ -411,6 +414,11 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       [k, stp, '{"dump": {"text": "x"}}'],
       [k, stp, '{"record_count": -1}'],
       [k, stp, '{"span_names": "send"}'],
+      [k, '{"scenario": "closed_channel"}', '{}'],
+      [a, '{"scenario": "send_then_process", "tombstone": true}', '{}'],
+      [k, '{"scenario": "send_then_process", "no_ack": true}', '{}'],
+      [k, '{"scenario": "handler_failure", "tombstone": true}', '{}'],
+      [k, '{"scenario": "send_fire_and_forget", "no_ack": "yes"}', '{}'],
     ];
     for (const [kind, input, expect] of bad) assert.notDeepEqual(validateCase(mq(kind, input, expect)), [], kind + input + expect);
   });

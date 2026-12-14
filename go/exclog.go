@@ -18,6 +18,7 @@ func init() {
 	exclog.Emit = emitInstrumentationException
 	exclog.EmitScoped = emitScopedInstrumentationException
 	exclog.TypeOf = errorTypeOf
+	exclog.IsCancellation = isCancellation
 	exclog.Contained = func(site string, v any) {
 		warnContained("exclog:"+site, v,
 			"otelhelper: an instrumentation's exception record was written without part of its detail (a panic in the helper's callback)",

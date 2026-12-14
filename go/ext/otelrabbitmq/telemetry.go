@@ -41,12 +41,21 @@ func newInstrumentation(cfg *config) *Instrumentation {
 	if cfg.hasServer {
 		i.host, i.port = cfg.host, cfg.port
 	}
-	i.opDuration = histogram(i.meter, metricOperationDuration, "Duration of the publish operations.")
-	i.procDuration = histogram(i.meter, metricProcessDuration, "Duration of the processing of a message.")
-	i.sent = counter(i.meter, metricSentMessages, "Number of messages the producer attempted to publish.")
-	i.consumed = counter(i.meter, metricConsumedMessages, "Number of messages given to a process span.")
+	i.opDuration = histogram(i.meter, metricOperationDuration, descOperationDuration)
+	i.procDuration = histogram(i.meter, metricProcessDuration, descProcessDuration)
+	i.sent = counter(i.meter, metricSentMessages, descSentMessages)
+	i.consumed = counter(i.meter, metricConsumedMessages, descConsumedMessages)
 	return i
 }
+
+// Instrument descriptions: the semconv v1.45 briefs (SC45/messaging-metrics.md,
+// as messagingconv.New* sets them; MX14 review L1).
+const (
+	descOperationDuration = "Duration of messaging operation initiated by a producer or consumer client."
+	descProcessDuration   = "Duration of processing operation."
+	descSentMessages      = "Number of messages producer attempted to send to the broker."
+	descConsumedMessages  = "Number of messages that were delivered to the application."
+)
 
 func histogram(m metric.Meter, name, desc string) metric.Float64Histogram {
 	h, err := m.Float64Histogram(name, metric.WithUnit("s"), metric.WithDescription(desc),
@@ -96,15 +105,17 @@ func sendDestination(exchange, key string) string {
 }
 
 // processDestination is messaging.destination.name of a process span (MQ5):
-// "{exchange}:{routing key}:{queue}", empty parts left out, the routing key
-// left out when it equals the queue, the queue left out when it is unknown or
-// anonymous or temporary (queuePart empty).
-func processDestination(exchange, key, queue, queuePart string) string {
+// "{exchange}:{routing key}:{queue}", empty parts left out, the queue left out
+// when it is unknown or anonymous or temporary (queuePart empty), the routing
+// key left out only when it equals the queue part actually emitted. So the
+// reply of an RPC on the default exchange (routing key = an anonymous queue)
+// keeps its routing key as the name (SC45/rabbitmq.md:324; MX14 review H1).
+func processDestination(exchange, key, queuePart string) string {
 	parts := make([]string, 0, 3)
 	if exchange != "" {
 		parts = append(parts, exchange)
 	}
-	if key != "" && key != queue {
+	if key != "" && key != queuePart {
 		parts = append(parts, key)
 	}
 	if queuePart != "" {
@@ -116,6 +127,21 @@ func processDestination(exchange, key, queue, queuePart string) string {
 // isServerNamed reports a server-named queue (design MQ-D6).
 func isServerNamed(queue string) bool {
 	return strings.HasPrefix(queue, "amq.gen-")
+}
+
+// sendTemplate is the default template of a publish (design MQ-D6, owner
+// ruling 2026-12-14, MX14): the exchange; for the default exchange the routing
+// key, which is the target queue, except a server-named queue (amq.gen-), the
+// direct reply-to pseudo-queue (amq.rabbitmq.reply-to) and an empty key,
+// which keep amq.default.
+func sendTemplate(exchange, key string) string {
+	switch {
+	case exchange != "":
+		return exchange
+	case key == "", isServerNamed(key), strings.HasPrefix(key, "amq.rabbitmq.reply-to"):
+		return defaultExchangeName
+	}
+	return key
 }
 
 // metricDestination is the destination attribute of a point (design MQ-D14,

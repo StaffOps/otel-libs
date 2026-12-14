@@ -48,6 +48,8 @@ export const PROCESS = 'process';
 export const SEND = 'send';
 export const DEFAULT_EXCHANGE = 'amq.default';
 export const SERVER_NAMED = 'amq.gen-';
+/** The direct reply-to pseudo-queue: a per-channel name, like a server-named queue (owner ruling 2026-12-14). */
+export const REPLY_TO = 'amq.rabbitmq.reply-to';
 export const BROKER_NACK = 'broker-nack';
 export const CHANNEL_ERROR = 'channel-error';
 export const OTHER = '_OTHER';

@@ -92,7 +92,7 @@ def test_blocking_publish_and_basic_consume_callback(broker, caplog):
     finally:
         connection.close()
     send, process = tel.spans()
-    assert send.name == "publish amq.default" and send.kind == SpanKind.PRODUCER
+    assert send.name == f"publish {queue}" and send.kind == SpanKind.PRODUCER  # owner ruling 2026-12-14
     assert send.parent.span_id == parent.get_span_context().span_id
     assert (send.attributes["server.address"], send.attributes["server.port"]) == address
     assert send.attributes["messaging.destination.name"] == queue
@@ -236,7 +236,9 @@ def test_aio_pika_publish_consume_iterator_and_nack(broker):
     seen = asyncio.run(run())
     spans = tel.spans()
     names = [s.name for s in spans]
-    assert names.count("publish amq.default") == 3
+    # owner ruling 2026-12-14: on the default exchange the routing key (the named queue) is the template
+    assert sum(name.startswith("publish ") for name in names) == 3 and "publish amq.default" not in names
+    assert f"publish {seen['queue']}" in names
     first_process = next(s for s in spans if s.kind == SpanKind.CONSUMER
                          and s.attributes.get("otelhelper.messaging.settlement"))
     assert first_process.name == "process" and first_process.attributes["messaging.destination.temporary"] is True

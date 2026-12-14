@@ -6,6 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const { ValueType } = require('@opentelemetry/api');
 const helper = require('@staffops/otel-helper');
 const testing = require('@staffops/otel-helper/testing');
 const amqp = require('@staffops/otel-helper-rabbitmq');
@@ -20,9 +21,10 @@ test.afterEach(async () => {
 });
 
 /** A promise-API connection whose channels answer `checkQueue` with `answer(queue)` (a value, a throw or a hang). */
-function fakeModel(answer) {
+/** `vhost`: the virtual host the package saw at `open`; `null`: none seen (amqplib loaded before setup()). */
+function fakeModel(answer, vhost = 'parity-vhost') {
   const underlying = {};
-  state.vhosts.set(underlying, 'parity-vhost');
+  if (vhost !== null) state.vhosts.set(underlying, vhost);
   const model = {
     opened: 0,
     channels: [],
@@ -73,6 +75,8 @@ test('registration: invalid arguments fail fast (R8)', () => {
   assert.throws(() => amqp.registerQueueDepth(model, ['q'], { timeoutMs: 0 }), /timeoutMs must be a positive number/);
   assert.throws(() => amqp.registerQueueDepth(model, ['q'], { timeoutMs: Number.NaN }), /timeoutMs/);
   assert.throws(() => amqp.registerQueueDepth(model, ['q'], { meterProvider: {} }), /meterProvider must be a MeterProvider/);
+  assert.throws(() => amqp.registerQueueDepth(model, ['q'], { vhost: '' }), /vhost must be a non-empty string/);
+  assert.throws(() => amqp.registerQueueDepth(model, ['q'], { vhost: 3 }), /vhost must be a non-empty string/);
   assert.equal(model.opened, 0, 'nothing is opened at registration');
 });
 
@@ -103,6 +107,26 @@ test('the ready count per queue with the vhost; a missing queue: no point, one l
   await collect();
   assert.equal(model.channels.flatMap((c) => c.reads).length, reads, 'nothing is read after unregister');
   assert.ok(model.channels.at(-1).closed, 'its channel is closed');
+});
+
+test('the vhost: the option, else the one seen at open, else one line and points without it (MQ14, MX14 L3); int gauge', async () => {
+  const rec = start(instrumentation);
+  const unseen = fakeModel(async () => ({ messageCount: 2 }), null);
+  const gauge = amqp.registerQueueDepth(unseen, ['parity.unseen']);
+  assert.deepEqual(await collect(), { 'parity.unseen': [2, undefined] });
+  await collect();
+  const lines = rec.diagnostics.filter((l) => l.includes('virtual host of a queue-depth connection is unknown'));
+  assert.equal(lines.length, 1, 'one line per gauge');
+  gauge.unregister();
+  const given = amqp.registerQueueDepth(fakeModel(async () => ({ messageCount: 4 }), null), ['parity.given'], { vhost: 'given-vhost' });
+  const seen = amqp.registerQueueDepth(fakeModel(async () => ({ messageCount: 5 })), ['parity.seen'], { vhost: 'option-wins' });
+  const out = await collect();
+  assert.deepEqual([out['parity.given'], out['parity.seen']], [[4, 'given-vhost'], [5, 'option-wins']]);
+  assert.equal(rec.diagnostics.filter((l) => l.includes('virtual host')).length, 1);
+  const m = await metrics();
+  assert.equal(m['otelhelper.rabbitmq.queue.messages'].descriptor.valueType, ValueType.INT);
+  given.unregister();
+  seen.unregister();
 });
 
 test('a read past the deadline is abandoned: no point, a timeout line, the channel closed; a busy read sends nothing new', async (t) => {

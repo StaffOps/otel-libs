@@ -6,8 +6,8 @@
 // Cross-module contract: ext modules are released as separate Go modules and
 // may be built against a newer or older core of the same major version. The
 // exported names Emit, TypeOf, TracerProvider, Option, WithRecordAttributes,
-// WithErrorAttributes, WithMessage, WithRecordFilter, Record, EmitScoped and
-// WithScope, and their signatures, are therefore frozen within a
+// WithErrorAttributes, WithMessage, WithRecordFilter, Record, EmitScoped,
+// WithScope and IsCancellation, and their signatures, are therefore frozen within a
 // major version, and across the whole 0.x series too: the surface is
 // additive-only (a new Option is fine; a changed or removed name or
 // signature is not). contract_test.go asserts the signatures at compile time;
@@ -66,6 +66,14 @@ var EmitScoped func(ctx context.Context, err error, attrs []attribute.KeyValue, 
 // TypeOf is the exception.type of err without a record, set by the core with
 // Emit. While it is nil (the core is not linked) %T is used.
 var TypeOf func(err error) string
+
+// IsCancellation is the core's D15 cancellation rule: every leaf of err's
+// tree is context.Canceled or a gRPC status with codes.Canceled (an
+// unfinished walk is not a cancellation). The ext modules judge their own
+// outcomes with it (specs/messaging-instrumentation MX14 review M2), so
+// errors.Join(ctx.Err(), realErr) is a failure everywhere. Set by the core
+// with Emit; while it is nil the caller keeps its own rule.
+var IsCancellation func(err error) bool
 
 // Contained reports, once per process for each site and type of v, that an
 // option callback of an instrumentation (WithErrorAttributes, WithMessage)

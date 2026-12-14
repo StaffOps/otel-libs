@@ -59,15 +59,33 @@ func TestDestinations(t *testing.T) {
 			t.Errorf("sendDestination(%q, %q) = %q, want %q", c.ex, c.key, got, c.want)
 		}
 	}
-	for _, c := range []struct{ ex, key, queue, part, want string }{
-		{"ex", "rk", "q", "q", "ex:rk:q"},
-		{"", "q", "q", "q", "q"},
-		{"ex", "rk", "amq.gen-1", "", "ex:rk"},
-		{"ex", "", "", "", "ex"},
-		{"", "", "", "", ""},
+	for _, c := range []struct{ ex, key, part, want string }{
+		{"ex", "rk", "q", "ex:rk:q"},
+		{"", "q", "q", "q"},
+		{"ex", "rk", "", "ex:rk"},
+		{"ex", "", "", "ex"},
+		{"", "", "", ""},
+		// MX14 review H1: an RPC reply (default exchange, routing key = the
+		// anonymous or temporary queue) keeps the routing key, the queue part
+		// being dropped (SC45/rabbitmq.md:324).
+		{"", "amq.gen-1", "", "amq.gen-1"},
+		{"", "tmp", "", "tmp"},
+		{"ex", "amq.gen-1", "", "ex:amq.gen-1"},
 	} {
-		if got := processDestination(c.ex, c.key, c.queue, c.part); got != c.want {
-			t.Errorf("processDestination(%q, %q, %q) = %q, want %q", c.ex, c.key, c.queue, got, c.want)
+		if got := processDestination(c.ex, c.key, c.part); got != c.want {
+			t.Errorf("processDestination(%q, %q, %q) = %q, want %q", c.ex, c.key, c.part, got, c.want)
+		}
+	}
+	// Owner ruling 2026-12-14 (MX14): the default exchange's template is the
+	// routing key, except amq.gen-, amq.rabbitmq.reply-to and an empty key.
+	for _, c := range []struct{ ex, key, want string }{
+		{"orders", "created", "orders"}, {"orders", "", "orders"}, {"orders", "amq.gen-1", "orders"},
+		{"", "work", "work"}, {"", "", "amq.default"}, {"", "amq.gen-JzTY20BRgKO", "amq.default"},
+		{"", "amq.rabbitmq.reply-to", "amq.default"}, {"", "amq.rabbitmq.reply-to.g1h2AA==.xyz", "amq.default"},
+		{"", "amq.genx", "amq.genx"},
+	} {
+		if got := sendTemplate(c.ex, c.key); got != c.want {
+			t.Errorf("sendTemplate(%q, %q) = %q, want %q", c.ex, c.key, got, c.want)
 		}
 	}
 	if !isServerNamed("amq.gen-abc") || isServerNamed("orders") {
@@ -102,10 +120,43 @@ func TestOptionsValidation(t *testing.T) {
 	if got := attrsOf(i.serverAttributes()); len(got) != 1 || got["server.address"] != "rabbit.example.com" {
 		t.Errorf("server attributes = %v", got)
 	}
-	cc := newCallConfig(false, []CallOption{nil, WithDestinationTemplate(""), WithQueue("q"), LinkOnly(),
+	cc := newCallConfig(false, []CallOption{nil, WithDestinationTemplate("t"), WithQueue("q"), LinkOnly(),
 		WithLinks(trace.Link{}, trace.Link{SpanContext: remoteParent(t, "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331")})})
-	if cc.template != "" || cc.queue != "q" || !cc.hasQueue || !cc.linkOnly || len(cc.links) != 1 {
+	if cc.err != nil || cc.template != "t" || cc.queue != "q" || !cc.hasQueue || !cc.linkOnly || len(cc.links) != 1 {
 		t.Errorf("call config = %+v", cc)
+	}
+}
+
+// MX14 review L5 (R8): an empty template fails fast in every call that takes
+// it; nothing is published, consumed or processed, no span is started.
+func TestEmptyTemplateFailsFast(t *testing.T) {
+	p := newTestProviders(t, sdktrace.AlwaysSample())
+	i := p.inst(t)
+	if cc := newCallConfig(false, []CallOption{WithDestinationTemplate("")}); !errors.Is(cc.err, errEmptyTemplate) {
+		t.Errorf("call config err = %v", cc.err)
+	}
+	// A later valid template does not clear the error.
+	if cc := newCallConfig(false, []CallOption{WithDestinationTemplate(""), WithDestinationTemplate("t")}); !errors.Is(cc.err, errEmptyTemplate) {
+		t.Errorf("call config err = %v, want it kept", cc.err)
+	}
+	ch := &amqp.Channel{} // never used: the option is checked first
+	bad := WithDestinationTemplate("")
+	if err := i.Publish(context.Background(), ch, "ex", "rk", false, false, amqp.Publishing{}, bad); !errors.Is(err, errEmptyTemplate) {
+		t.Errorf("Publish err = %v", err)
+	}
+	if dc, err := i.PublishWithDeferredConfirm(context.Background(), ch, "ex", "rk", false, false, amqp.Publishing{}, bad); dc != nil || !errors.Is(err, errEmptyTemplate) {
+		t.Errorf("PublishWithDeferredConfirm = %v, %v", dc, err)
+	}
+	if out, err := Consume(ch, "q", "", false, false, false, false, nil, bad); out != nil || !errors.Is(err, errEmptyTemplate) {
+		t.Errorf("Consume = %v, %v", out, err)
+	}
+	called := false
+	err := i.Process(context.Background(), amqp.Delivery{}, func(context.Context) error { called = true; return nil }, bad)
+	if !errors.Is(err, errEmptyTemplate) || called {
+		t.Errorf("Process err = %v, handler called = %v", err, called)
+	}
+	if n := len(p.spans()); n != 0 {
+		t.Errorf("spans = %d, want 0", n)
 	}
 }
 
@@ -259,16 +310,58 @@ func TestPublishDefaultExchangeTemplateAndNoPropagator(t *testing.T) {
 	if err := i.publish(context.Background(), "ex", "", amqp.Publishing{}, []CallOption{WithDestinationTemplate("tmpl")}, do); err != nil {
 		t.Fatal(err)
 	}
+	// Owner ruling 2026-12-14 (MX14): the default exchange's template is the
+	// routing key (the queue), except amq.gen-, amq.rabbitmq.reply-to and an
+	// empty key; an application template still wins.
+	for _, key := range []string{"amq.gen-x", "amq.rabbitmq.reply-to", ""} {
+		if err := i.publish(context.Background(), "", key, amqp.Publishing{}, nil, do); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := i.publish(context.Background(), "", "work", amqp.Publishing{}, []CallOption{WithDestinationTemplate("app")}, do); err != nil {
+		t.Fatal(err)
+	}
 	spans := p.spans()
-	if len(spans) != 2 || spans[0].Name != "publish amq.default" || spans[1].Name != "publish tmpl" {
+	want := []string{"publish work", "publish tmpl", "publish amq.default", "publish amq.default", "publish amq.default", "publish app"}
+	if len(spans) != len(want) {
 		t.Fatalf("spans = %v", spans)
 	}
+	for n, s := range spans {
+		if s.Name != want[n] {
+			t.Errorf("span %d name = %q, want %q", n, s.Name, want[n])
+		}
+		if a := attrsOf(s.Attributes); a["messaging.destination.template"] != strings.TrimPrefix(want[n], "publish ") {
+			t.Errorf("span %d template = %v", n, a["messaging.destination.template"])
+		}
+	}
 	a0, a1 := attrsOf(spans[0].Attributes), attrsOf(spans[1].Attributes)
-	if a0["messaging.destination.name"] != "work" || a0["messaging.destination.template"] != "amq.default" || a0["server.address"] != nil {
+	if a0["messaging.destination.name"] != "work" || a0["server.address"] != nil {
 		t.Errorf("default exchange attributes = %v", a0)
 	}
-	if a1["messaging.destination.name"] != "ex" || a1["messaging.destination.template"] != "tmpl" || a1["rabbitmq.destination.routing_key"] != nil {
+	if a1["messaging.destination.name"] != "ex" || a1["rabbitmq.destination.routing_key"] != nil {
 		t.Errorf("template attributes = %v", a1)
+	}
+	if a := attrsOf(spans[2].Attributes); a["messaging.destination.name"] != "amq.gen-x" {
+		t.Errorf("amq.gen- attributes = %v", a)
+	}
+	if a := attrsOf(spans[4].Attributes); a["messaging.destination.name"] != "amq.default" {
+		t.Errorf("empty key attributes = %v", a)
+	}
+	got := map[any]int{}
+	for _, name := range []string{metricOperationDuration, metricSentMessages} {
+		switch data := p.metrics(t)[name].Data.(type) {
+		case metricdata.Sum[int64]:
+			for _, dp := range data.DataPoints {
+				got[setAttrs(dp.Attributes)["messaging.destination.template"]] += int(dp.Value)
+			}
+		case metricdata.Histogram[float64]:
+			for _, dp := range data.DataPoints {
+				got[setAttrs(dp.Attributes)["messaging.destination.template"]] += int(dp.Count)
+			}
+		}
+	}
+	if got["work"] != 2 || got["amq.default"] != 6 || got["tmpl"] != 2 || got["app"] != 2 {
+		t.Errorf("metric templates = %v", got)
 	}
 }
 
@@ -519,12 +612,18 @@ func TestProcessQueueForms(t *testing.T) {
 	anon := wrappedDelivery(t, acker, "amq.gen-x", QueueFlags{}, amqp.Delivery{Exchange: "ex", RoutingKey: "rk", DeliveryTag: 1})
 	temp := wrappedDelivery(t, acker, "tmp", QueueFlags{Temporary: true}, amqp.Delivery{Exchange: "ex", RoutingKey: "rk", DeliveryTag: 2})
 	raw := amqp.Delivery{Acknowledger: acker, RoutingKey: "q", DeliveryTag: 3}
+	// MX14 review H1: RPC replies on the default exchange to a server-named
+	// queue, by name and as Consume(ch, "") records it (review L4).
+	rpc := wrappedDelivery(t, acker, "amq.gen-r", QueueFlags{}, amqp.Delivery{RoutingKey: "amq.gen-r", DeliveryTag: 4})
+	rpcEmpty := wrappedDelivery(t, acker, "", QueueFlags{Anonymous: true}, amqp.Delivery{RoutingKey: "amq.gen-s", DeliveryTag: 5})
 	ctx, app := p.tp.Tracer("app").Start(context.Background(), "app")
 	_ = i.Process(ctx, anon, ok)
 	_ = i.Process(ctx, temp, ok)
 	_ = i.Process(ctx, raw, ok)
 	_ = i.Process(ctx, raw, ok, WithQueue("q"), WithDestinationTemplate("tmpl"))
 	_ = i.Process(ctx, raw, ok, WithQueue("named"), WithQueueFlags(QueueFlags{Anonymous: true}))
+	_ = i.Process(ctx, rpc, ok)
+	_ = i.Process(ctx, rpcEmpty, ok)
 	app.End()
 	spans := p.spans()
 	want := []struct {
@@ -537,6 +636,11 @@ func TestProcessQueueForms(t *testing.T) {
 		{"process", "q", nil, nil, nil},
 		{"process tmpl", "q", "tmpl", nil, nil},
 		{"process", "q", nil, true, nil},
+		{"process", "amq.gen-r", nil, true, nil},
+		{"process", "amq.gen-s", nil, true, nil},
+	}
+	if len(spans) != len(want) {
+		t.Fatalf("spans = %d, want %d", len(spans), len(want))
 	}
 	for n, w := range want {
 		a := attrsOf(spans[n].Attributes)
@@ -917,18 +1021,26 @@ func TestTrackerAfterStop(t *testing.T) {
 }
 
 func TestErrorHelpers(t *testing.T) {
-	if !isCancellation(context.Canceled) || !isCancellation(fmt.Errorf("w: %w", context.Canceled)) ||
-		!isCancellation(errors.Join(context.Canceled, context.Canceled)) || isCancellation(errors.Join(context.Canceled, errors.New("x"))) ||
-		isCancellation(errors.New("x")) || isCancellation(context.DeadlineExceeded) {
-		t.Error("isCancellation")
+	// The core's rule (exclog.IsCancellation, MX14 review M2), then this
+	// package's own walk without it.
+	prevCancel := exclog.IsCancellation
+	t.Cleanup(func() { exclog.IsCancellation = prevCancel })
+	for _, rule := range []func(error) bool{prevCancel, nil} {
+		exclog.IsCancellation = rule
+		if !isCancellation(context.Canceled) || !isCancellation(fmt.Errorf("w: %w", context.Canceled)) ||
+			!isCancellation(errors.Join(context.Canceled, context.Canceled)) || isCancellation(errors.Join(context.Canceled, errors.New("x"))) ||
+			isCancellation(errors.New("x")) || isCancellation(context.DeadlineExceeded) {
+			t.Errorf("isCancellation (core rule %v)", rule != nil)
+		}
+		var deep error = context.Canceled
+		for n := 0; n < maxErrorWalk+5; n++ {
+			deep = fmt.Errorf("w: %w", deep)
+		}
+		if isCancellation(deep) {
+			t.Errorf("a chain over the budget counted as a cancellation (core rule %v)", rule != nil)
+		}
 	}
-	var deep error = context.Canceled
-	for n := 0; n < maxErrorWalk+5; n++ {
-		deep = fmt.Errorf("w: %w", deep)
-	}
-	if isCancellation(deep) {
-		t.Error("a chain over the budget counted as a cancellation")
-	}
+	exclog.IsCancellation = prevCancel
 	if classify(nil) != outcomeSuccess || classify(context.Canceled) != outcomeCancelled || classify(errors.New("x")) != outcomeFailure {
 		t.Error("classify")
 	}

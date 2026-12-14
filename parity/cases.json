@@ -14690,7 +14690,7 @@
       "id": "kafka.metrics_unsampled",
       "kind": "kafka_message",
       "requirement": "MQ10",
-      "note": "MQ10, MQ-D14: the four metrics are recorded with traces unsampled; partition, offset and client id stay off metrics.",
+      "note": "MQ10, MQ-D14: the four metrics are recorded with traces unsampled; partition, offset and client id stay off metrics. Extended 2026-12-14 (MX14): messaging.operation.type only on messaging.client.operation.duration (SC45/messaging-metrics.md).",
       "env": {
         "OTEL_TRACES_SAMPLER": "always_off"
       },
@@ -14744,6 +14744,9 @@
                   "messaging.destination.name": "parity.messages",
                   "error.type": {
                     "absent": true
+                  },
+                  "messaging.operation.type": {
+                    "absent": true
                   }
                 }
               }
@@ -14764,6 +14767,9 @@
                   "messaging.consumer.group.name": "parity-group",
                   "messaging.destination.partition.id": {
                     "absent": true
+                  },
+                  "messaging.operation.type": {
+                    "absent": true
                   }
                 }
               }
@@ -14782,6 +14788,9 @@
                   "messaging.operation.name": "process",
                   "messaging.destination.name": "parity.messages",
                   "error.type": {
+                    "absent": true
+                  },
+                  "messaging.operation.type": {
                     "absent": true
                   }
                 }
@@ -14865,6 +14874,243 @@
         "python": "pass",
         "dotnet": "pass",
         "nodejs": "pass"
+      }
+    },
+    {
+      "id": "kafka.acks0_no_offset",
+      "kind": "kafka_message",
+      "requirement": "MQ4",
+      "note": "MX14 review M1: a fire-and-forget send with acks=0 gets no broker answer, so its offset is unknown (franz-go counts from 0, librdkafka reports an invalid offset): no kafka.offset; the partition, the client's choice, stays.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_fire_and_forget",
+        "no_ack": true
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages"
+        ],
+        "spans": {
+          "0": {
+            "name": "send parity.messages",
+            "status": "UNSET",
+            "attributes": {
+              "messaging.destination.partition.id": "0",
+              "kafka.offset": {
+                "absent": true
+              },
+              "error.type": {
+                "absent": true
+              }
+            }
+          }
+        },
+        "record_count": 0
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "xfail:MX14"
+      }
+    },
+    {
+      "id": "kafka.tombstone",
+      "kind": "kafka_message",
+      "requirement": "MQ4",
+      "note": "MQ4, SC45/kafka.md:617 (MX14): a null value sets kafka.message.tombstone=true on the send and the process spans (only when true).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "tombstone": true
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "spans": {
+          "0": {
+            "name": "send parity.messages",
+            "attributes": {
+              "kafka.message.tombstone": true
+            }
+          },
+          "1": {
+            "name": "process parity.messages",
+            "attributes": {
+              "kafka.message.tombstone": true
+            }
+          }
+        },
+        "metrics": {
+          "messaging.client.sent.messages": {
+            "series": {
+              "0": {
+                "attributes": {
+                  "kafka.message.tombstone": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "kafka.destination_template",
+      "kind": "kafka_message",
+      "requirement": "MQ3",
+      "note": "MQ3, MQ-D6, MQ-D14 (MX14): an application template replaces the topic in the span names and on every point (as messaging.destination.template, without messaging.destination.name); the spans keep the topic as messaging.destination.name.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "template": "parity.template"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.template",
+          "process parity.template"
+        ],
+        "spans": {
+          "0": {
+            "name": "send parity.template",
+            "attributes": {
+              "messaging.destination.name": "parity.messages",
+              "messaging.destination.template": "parity.template"
+            }
+          },
+          "1": {
+            "name": "process parity.template",
+            "attributes": {
+              "messaging.destination.name": "parity.messages",
+              "messaging.destination.template": "parity.template"
+            }
+          }
+        },
+        "metrics": {
+          "messaging.client.operation.duration": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "parity.template",
+                  "messaging.destination.name": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.client.sent.messages": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "parity.template",
+                  "messaging.destination.name": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.client.consumed.messages": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "parity.template",
+                  "messaging.destination.name": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.process.duration": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "parity.template",
+                  "messaging.destination.name": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "kafka.exemplars",
+      "kind": "kafka_message",
+      "requirement": "MQ10",
+      "note": "MQ10, MQ-D14 (MX14): sampled; each point is recorded with its span current, so the first exemplar of the send points names the send span and that of the process points the process span. Node.js: @opentelemetry/sdk-metrics has no exemplar support (recorded difference, MQ-D14).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process"
+      },
+      "expect": {
+        "span_names": [
+          "send parity.messages",
+          "process parity.messages"
+        ],
+        "metrics": {
+          "messaging.client.operation.duration": {
+            "series": {
+              "0": {
+                "exemplar": "span:0"
+              }
+            }
+          },
+          "messaging.client.sent.messages": {
+            "series": {
+              "0": {
+                "exemplar": "span:0"
+              }
+            }
+          },
+          "messaging.client.consumed.messages": {
+            "series": {
+              "0": {
+                "exemplar": "span:1"
+              }
+            }
+          },
+          "messaging.process.duration": {
+            "series": {
+              "0": {
+                "exemplar": "span:1"
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "skip:no-upstream-node-exemplars"
       }
     },
     {
@@ -15323,7 +15569,7 @@
       "id": "amqp.metrics_unsampled",
       "kind": "amqp_message",
       "requirement": "MQ10",
-      "note": "MQ10, MQ-D14: unsampled; RabbitMQ metrics carry the template, never the composite name, the delivery tag or the message ids.",
+      "note": "MQ10, MQ-D14: unsampled; RabbitMQ metrics carry the template, never the composite name, the delivery tag or the message ids. Extended 2026-12-14 (MX14): messaging.operation.type only on messaging.client.operation.duration (SC45/messaging-metrics.md). server_address on every series, the consumer ones included (MQ-D6).",
       "env": {
         "OTEL_TRACES_SAMPLER": "always_off"
       },
@@ -15374,8 +15620,12 @@
                   "messaging.destination.template": "parity.exchange",
                   "messaging.destination.name": {
                     "absent": true
+                  },
+                  "messaging.operation.type": {
+                    "absent": true
                   }
-                }
+                },
+                "server_address": "configured"
               }
             }
           },
@@ -15397,8 +15647,12 @@
                   },
                   "messaging.message.conversation_id": {
                     "absent": true
+                  },
+                  "messaging.operation.type": {
+                    "absent": true
                   }
-                }
+                },
+                "server_address": "configured"
               }
             }
           },
@@ -15413,8 +15667,12 @@
                   "messaging.destination.template": "parity.queue",
                   "error.type": {
                     "absent": true
+                  },
+                  "messaging.operation.type": {
+                    "absent": true
                   }
-                }
+                },
+                "server_address": "configured"
               }
             }
           }
@@ -15578,7 +15836,7 @@
       "id": "amqp.confirm_nack_broker_nack",
       "kind": "amqp_message",
       "requirement": "MQ11",
-      "note": "MQ11, MQ-D11, MQ-D21: confirms on, a queue with x-max-length=0 and x-overflow=reject-publish: the broker nacks (Python on a blocking channel, MQ-D24).",
+      "note": "MQ11, MQ-D11, MQ-D21: confirms on, a queue with x-max-length=0 and x-overflow=reject-publish: the broker nacks (Python on a blocking channel, MQ-D24). Corrected 2026-12-14 (MX14): Owner ruling 2026-12-14 (MX14): a publish to the default exchange uses the routing key (the target queue) as template; amq.gen-, amq.rabbitmq.reply-to and an empty key keep amq.default.",
       "env": {},
       "code": {},
       "input": {
@@ -15586,18 +15844,18 @@
       },
       "expect": {
         "span_names": [
-          "publish amq.default"
+          "publish parity.reject"
         ],
         "spans": {
           "0": {
-            "name": "publish amq.default",
+            "name": "publish parity.reject",
             "kind": "PRODUCER",
             "status": "ERROR",
             "status_description": "",
             "attributes": {
               "error.type": "broker-nack",
               "messaging.destination.name": "parity.reject",
-              "messaging.destination.template": "amq.default"
+              "messaging.destination.template": "parity.reject"
             }
           }
         },
@@ -15656,7 +15914,7 @@
       "id": "amqp.destination_template_default",
       "kind": "amqp_message",
       "requirement": "MQ5",
-      "note": "MQ5, MQ-D6: the default exchange; the routing key equal to the queue is omitted from the process destination.",
+      "note": "MQ5, MQ-D6: the default exchange; the routing key equal to the queue is omitted from the process destination. Corrected 2026-12-14 (MX14): Owner ruling 2026-12-14 (MX14): a publish to the default exchange uses the routing key (the target queue) as template; amq.gen-, amq.rabbitmq.reply-to and an empty key keep amq.default.",
       "env": {},
       "code": {},
       "input": {
@@ -15665,15 +15923,15 @@
       },
       "expect": {
         "span_names": [
-          "publish amq.default",
+          "publish parity.queue",
           "process parity.queue"
         ],
         "spans": {
           "0": {
-            "name": "publish amq.default",
+            "name": "publish parity.queue",
             "attributes": {
               "messaging.destination.name": "parity.queue",
-              "messaging.destination.template": "amq.default",
+              "messaging.destination.template": "parity.queue",
               "rabbitmq.destination.routing_key": "parity.queue"
             }
           },
@@ -15717,6 +15975,270 @@
               "messaging.destination.name": "parity.exchange:parity.key",
               "messaging.destination.template": {
                 "absent": true
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "amqp.anonymous_queue_default_exchange",
+      "kind": "amqp_message",
+      "requirement": "MQ5",
+      "note": "MX14 review H1 (SC45/rabbitmq.md:324), owner ruling 2026-12-14: the RPC-reply pattern, a publish to the default exchange with a server-named queue as routing key. The publish keeps amq.default; the process span is 'process', anonymous, and keeps the routing key as messaging.destination.name (the queue part is dropped, so the routing key is not); its points carry amq.default.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "exchange": "default",
+        "queue": "anonymous"
+      },
+      "expect": {
+        "span_names": [
+          "publish amq.default",
+          "process"
+        ],
+        "spans": {
+          "0": {
+            "name": "publish amq.default",
+            "attributes": {
+              "messaging.destination.name": {
+                "regex": "^amq\\.gen-"
+              },
+              "messaging.destination.template": "amq.default",
+              "rabbitmq.destination.routing_key": {
+                "regex": "^amq\\.gen-"
+              }
+            }
+          },
+          "1": {
+            "name": "process",
+            "attributes": {
+              "messaging.destination.name": {
+                "regex": "^amq\\.gen-"
+              },
+              "messaging.destination.anonymous": true,
+              "messaging.destination.template": {
+                "absent": true
+              },
+              "rabbitmq.destination.routing_key": {
+                "regex": "^amq\\.gen-"
+              }
+            }
+          }
+        },
+        "metrics": {
+          "messaging.client.sent.messages": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "amq.default",
+                  "messaging.destination.name": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.client.consumed.messages": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "amq.default",
+                  "messaging.destination.name": {
+                    "absent": true
+                  },
+                  "messaging.operation.type": {
+                    "absent": true
+                  }
+                },
+                "server_address": "configured"
+              }
+            }
+          },
+          "messaging.process.duration": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "amq.default",
+                  "messaging.destination.name": {
+                    "absent": true
+                  },
+                  "messaging.operation.type": {
+                    "absent": true
+                  }
+                },
+                "server_address": "configured"
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "amqp.publish_on_closed_channel",
+      "kind": "amqp_message",
+      "requirement": "MQ11",
+      "note": "MQ11, MQ-D11 (MX14): a publish on a channel the application closed fails with the AMQP name of the close, channel-error (Go amqp091 ErrClosed code 504; .NET AlreadyClosedException reply code 200), on the span and on both send points; a send failure writes no record.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "closed_channel"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.exchange"
+        ],
+        "spans": {
+          "0": {
+            "name": "publish parity.exchange",
+            "kind": "PRODUCER",
+            "status": "ERROR",
+            "status_description": "",
+            "server_address": "configured",
+            "event_names": [],
+            "attributes": {
+              "error.type": "channel-error",
+              "messaging.destination.name": "parity.exchange:parity.key",
+              "messaging.destination.template": "parity.exchange"
+            }
+          }
+        },
+        "record_count": 0,
+        "metrics": {
+          "messaging.client.operation.duration": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "error.type": "channel-error",
+                  "messaging.operation.type": "send",
+                  "messaging.destination.template": "parity.exchange"
+                },
+                "server_address": "configured"
+              }
+            }
+          },
+          "messaging.client.sent.messages": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "error.type": "channel-error",
+                  "messaging.operation.type": {
+                    "absent": true
+                  },
+                  "messaging.destination.template": "parity.exchange"
+                },
+                "server_address": "configured"
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
+      "id": "amqp.default_exchange_queue_template",
+      "kind": "amqp_message",
+      "requirement": "MQ5",
+      "note": "Owner ruling 2026-12-14 (MX14): a publish to the default exchange uses the routing key (the target queue) as template; amq.gen-, amq.rabbitmq.reply-to and an empty key keep amq.default. The span name, the span template and every point carry parity.queue (the amq.gen- exception is asserted by amqp.anonymous_queue_default_exchange).",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "send_then_process",
+        "exchange": "default"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.queue",
+          "process parity.queue"
+        ],
+        "spans": {
+          "0": {
+            "name": "publish parity.queue",
+            "attributes": {
+              "messaging.destination.name": "parity.queue",
+              "messaging.destination.template": "parity.queue"
+            }
+          }
+        },
+        "metrics": {
+          "messaging.client.operation.duration": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "parity.queue",
+                  "messaging.operation.type": "send",
+                  "messaging.destination.name": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.client.sent.messages": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "parity.queue",
+                  "messaging.operation.type": {
+                    "absent": true
+                  },
+                  "messaging.destination.name": {
+                    "absent": true
+                  }
+                }
+              }
+            }
+          },
+          "messaging.client.consumed.messages": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "parity.queue",
+                  "messaging.operation.type": {
+                    "absent": true
+                  }
+                },
+                "server_address": "configured"
+              }
+            }
+          },
+          "messaging.process.duration": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "messaging.destination.template": "parity.queue",
+                  "messaging.operation.type": {
+                    "absent": true
+                  }
+                },
+                "server_address": "configured"
               }
             }
           }

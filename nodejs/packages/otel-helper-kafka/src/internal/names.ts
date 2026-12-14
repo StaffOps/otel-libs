@@ -161,7 +161,8 @@ export function configuredAddress(brokers: unknown): Address | undefined {
   return parseBroker((brokers as unknown[])[0]);
 }
 
-const UTF8 = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM: a leading U+FEFF is part of the key, not stripped (MX14 L2; Go, Python and .NET keep it).
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 // A lone surrogate is not valid UTF-8 (the string form of the MQ15 rule).
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 

@@ -363,6 +363,8 @@ class _Settings:
         self.record_message_key = record_message_key
         self.link_only = link_only
         self.template = destination_template
+        if destination_template is not None:
+            _unbound[0] = True
         self._tracer_provider = tracer_provider
         self._meter_provider = meter_provider
         self._tracer: tuple = (None, None)
@@ -909,6 +911,27 @@ class _Process:
 
 
 _DEFAULT_SETTINGS: list = []
+#: [a destination template was configured on an entry point, the unbound process() line was written] (MX14 L4).
+_unbound = [False, False]
+_unbound_lock = threading.Lock()
+
+
+def _reset_unbound_diagnostics() -> None:
+    """Forget the configured template and the unbound process() line (tests)."""
+    with _unbound_lock:
+        _unbound[0] = _unbound[1] = False
+
+
+def _warn_unbound_process() -> None:
+    """One line per process when :func:`process` runs without a consumer while a destination template is
+    configured: that span names the topic, not the template, and has no group, ``server.*`` or key (MX14 L4)."""
+    with _unbound_lock:
+        if not _unbound[0] or _unbound[1]:
+            return
+        _unbound[1] = True
+    _log.warning("[OtelHelper] Kafka process() was called without its consumer while a destination template is "
+                 "configured: that process span uses the topic, not the template, and has no consumer group, "
+                 "server.* or message key. Pass the KafkaConsumer (process(msg, consumer) or consumer.process(msg)).")
 
 
 def _default_settings() -> _Settings:
@@ -928,8 +951,9 @@ def process(message: Any, consumer: Any = None, *, link_only: bool | None = None
 
     ``consumer``: the :class:`KafkaConsumer` the message came from, for ``messaging.consumer.group.name``,
     ``messaging.client.id``, ``server.*``, the key option and the destination template; without it the span
-    has none of them. ``link_only`` overrides the consumer's option; ``links`` are extra links
-    (``Link`` or ``SpanContext``; invalid ones dropped). See :meth:`KafkaConsumer.process`.
+    has none of them: its name and metrics use the topic even when an entry point has a ``destination_template``
+    (one diagnostics line per process then, MX14 L4). ``link_only`` overrides the consumer's option; ``links``
+    are extra links (``Link`` or ``SpanContext``; invalid ones dropped). See :meth:`KafkaConsumer.process`.
 
     Raises:
         TypeError: ``link_only`` is not a bool or None, or ``consumer`` is not a KafkaConsumer.
@@ -939,6 +963,7 @@ def process(message: Any, consumer: Any = None, *, link_only: bool | None = None
     if consumer is not None:
         return consumer.process(message, link_only=link_only, links=links)
     link_only, links = _process_options(link_only, links)
+    _warn_unbound_process()
     settings = _default_settings()
     return _Process(message, settings, _Binding(None), bool(link_only), links)
 

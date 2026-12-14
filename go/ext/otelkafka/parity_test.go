@@ -180,8 +180,12 @@ func runKafkaCase(t *testing.T, c paritytest.Case, addr string) (map[string]any,
 	if r.kCons, err = New(opts...); err != nil {
 		return nil, "New: " + err.Error()
 	}
-	r.producer, err = kgo.NewClient(append([]kgo.Opt{kgo.SeedBrokers(addr), kgo.ClientID(parityClientID),
-		kgo.ProducerBatchCompression(kgo.NoCompression())}, kProd.ClientOpts()...)...)
+	prodOpts := []kgo.Opt{kgo.SeedBrokers(addr), kgo.ClientID(parityClientID), kgo.ProducerBatchCompression(kgo.NoCompression())}
+	if c.Input["no_ack"] == true {
+		// acks=0 (MX14): franz-go needs idempotent writes off for it.
+		prodOpts = append(prodOpts, kgo.RequiredAcks(kgo.NoAck()), kgo.DisableIdempotentWrite())
+	}
+	r.producer, err = kgo.NewClient(append(prodOpts, kProd.ClientOpts()...)...)
 	if err != nil {
 		return nil, "producer: " + err.Error()
 	}
@@ -256,6 +260,9 @@ func (r *kafkaCaseRun) record(topic string, value []byte) *kgo.Record {
 }
 
 func (r *kafkaCaseRun) payload() []byte {
+	if r.c.Input["tombstone"] == true {
+		return nil // a null value (MX14: kafka.message.tombstone)
+	}
 	if r.c.Input["sentinels"] == true {
 		return []byte("parity-secret-payload")
 	}

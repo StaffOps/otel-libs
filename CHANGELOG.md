@@ -6236,6 +6236,82 @@ Unsupported instrumentation versions, task A10 (P18):
   Node.js and .NET jobs, and a host-side reachability step in the Go job.
   `tools/trace_matrix.py` checks the `MQ` prefix. MX3: the .NET
   OpenTelemetry 1.21.0 line (semconv SM2) is on the branch.
+- **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
+  reviews of the Kafka and RabbitMQ packages).** Go and .NET:
+  - *Changed (all languages, owner ruling 2026-12-14):*
+    - RabbitMQ: a publish to the default exchange now uses the routing key (the target queue) as its destination template.
+      The span is named `publish {routing key}` and the routing key is `messaging.destination.template` on the span and
+      the two send metrics. A routing key starting with `amq.gen-` or `amq.rabbitmq.reply-to`, and an empty one, keep
+      `amq.default`. An application template still wins. Dashboards that grouped default-exchange publishes under
+      `amq.default` now see one series per target queue.
+  - *Fixed:*
+    - Go `ext/otelrabbitmq`, .NET `StaffOps.OtelHelper.RabbitMQ`: the process span of an RPC reply (default exchange,
+      routing key = an anonymous or temporary queue) lost `messaging.destination.name`. It now names the routing key
+      (`amq.gen-…`), as semconv requires. The routing key is dropped only when it equals the queue part that is emitted.
+    - Go `ext/otelrabbitmq`: `Consume(ch, "")` marks its deliveries anonymous (`messaging.destination.anonymous=true`), as
+      Python and Node.js do.
+    - Go `ext/otelrabbitmq`: `WithDestinationTemplate("")` is an invalid value. `Publish`, `PublishWithDeferredConfirm`,
+      `Process` and `Consume` return an error and do nothing else (R8). Before, the empty template was ignored.
+    - Go `ext/otelrabbitmq`: the four messaging instruments carry the semconv v1.45 descriptions.
+    - Go `ext/otelkafka`: `kafka.offset` is no longer set when the client produces with `acks=0` (`kgo.NoAck`), whose
+      offsets franz-go makes up, or when the offset is negative. The partition stays.
+    - Go `ext/otelkafka`, `ext/otelmongo`, `ext/otelrabbitmq`: a cancellation is now judged by the core's rule: every leaf
+      of the error is `context.Canceled` or a gRPC Canceled status. `errors.Join(ctx.Err(), err)` is now a failure.
+      Before, Kafka and MongoDB treated it as a cancellation.
+    - Go `ext/otelkafka`: franz-go client errors have stable `error.type` values: `RECORD_TIMEOUT`, `RECORD_RETRIES`,
+      `MAX_BUFFERED`, `CLIENT_CLOSED`. Before, they got the Go type `*errors.errorString`.
+    - .NET `StaffOps.OtelHelper.Kafka`: a send whose delivery report has a partition and no offset (`acks=0`) keeps
+      `messaging.destination.partition.id`. Before, both were dropped.
+    - .NET `StaffOps.OtelHelper.RabbitMQ`: the ambient-span link of a process span compares the ambient span with the
+      creation context by trace id and span id, not by span id only.
+  - *Documentation:*
+    - .NET `StaffOps.OtelHelper.RabbitMQ`: the XML docs and the package description warn that `MessageId` and
+      `CorrelationId` are exported as `messaging.message.id` and `messaging.message.conversation_id`, so they must not
+      hold business identifiers.
+  - *Parity:*
+    - New cases:
+      - `amqp.anonymous_queue_default_exchange`
+      - `amqp.publish_on_closed_channel`
+      - `amqp.default_exchange_queue_template`
+      - `kafka.acks0_no_offset`
+      - `kafka.tombstone`
+      - `kafka.destination_template`
+      - `kafka.exemplars`
+    - New scenario `closed_channel` (RabbitMQ) and new options `no_ack` and `tombstone` (Kafka).
+    - `amqp.destination_template_default` and `amqp.confirm_nack_broker_nack` were corrected for the ruling.
+    - The two `*.metrics_unsampled` cases also assert that `messaging.operation.type` is absent from the sent, consumed and
+      process metrics, and that every RabbitMQ series carries `server.address`.
+  Python and Node.js:
+  - *Fixed:*
+    - **Python, Node.js RabbitMQ: process destination of an RPC reply.** On the default exchange with a routing key
+      equal to an anonymous or temporary queue (the RPC-reply pattern), `messaging.destination.name` was dropped
+      from the process span and the failure record. The routing key is now left out only when it equals the queue
+      part actually written, so the span carries the reply queue (`amq.gen-…`) as its destination name. The span
+      name stays `process` and the metric template stays `amq.default`.
+    - **Python RabbitMQ: a publish on a closed channel is `error.type=channel-error`.** pika
+      `ChannelClosedByClient` (reply code 200, a normal close), pika `ChannelWrongStateError` and aiormq
+      `ChannelInvalidStateError` (also raised through aio-pika) used to give the exception type.
+    - **Node.js RabbitMQ: a publish on a closed channel carries the close reason.** amqplib's
+      `IllegalOperationError` now gives the channel's recorded close reason (`not-found`, `connection-forced`, …),
+      else `channel-error`, as a confirm lost to a close already did. Before, it gave `IllegalOperationError`.
+    - **Python, Node.js RabbitMQ: instrument descriptions** are the semantic conventions v1.45 briefs. **Node.js
+      RabbitMQ and Kafka:** the `messaging.client.sent.messages` and `messaging.client.consumed.messages` counters
+      and the RabbitMQ queue-depth gauge are integer instruments (`ValueType.INT`).
+    - **Node.js RabbitMQ: queue-depth gauge vhost.** `registerQueueDepth()` takes a `vhost` option. When amqplib was
+      loaded before `setup()`, the package never sees the connection open. Without the option, the points then
+      have no `otelhelper.rabbitmq.vhost.name`, and one diagnostics line per gauge says so (it used to be silent).
+    - **Node.js Kafka: a message without a value is a tombstone.** kafkajs writes a missing value as null, so
+      `kafka.message.tombstone=true` is now set for `value: undefined` as well as `value: null`. An empty value is
+      not a tombstone.
+    - **Node.js Kafka: `kafka.message.key` keeps a leading byte-order mark.** UTF-8 keys are decoded with
+      `ignoreBOM`, as in Go, Python and .NET. Before, a leading U+FEFF was stripped.
+    - **Python Kafka: unbound `process(msg)`.** When `process()` (or `@processor()`) runs without its consumer while
+      an entry point has a `destination_template`, one diagnostics line per process says that the span uses the
+      topic, not the template, and has no consumer group, `server.*` or key. Pass the `KafkaConsumer`.
+  - *Documentation:*
+    - Python RabbitMQ: the module and `instrument_rabbitmq()` docstrings warn that `message_id` and
+      `correlation_id` are exported as `messaging.message.id` / `messaging.message.conversation_id`, so they must
+      not hold business identifiers (MQ5, Q10).
 - **Python Kafka tests (task MX7, 2026-12-12).** CI installs the `[kafka]`
   extra on every Python leg (lower legs pin confluent-kafka 2.11.0); the 16
   `kafka_message` parity cases run against the job's Kafka service and their

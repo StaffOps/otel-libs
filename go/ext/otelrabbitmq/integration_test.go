@@ -184,7 +184,7 @@ func TestPublishConsumeAgainstBroker(t *testing.T) {
 			t.Errorf("span %d server.address = %v, want %s", n, a["server.address"], u.Hostname())
 		}
 	}
-	if spans[0].Name != "publish amq.default" || spans[2].Name != "process "+q || spans[2].Parent.SpanID() != spans[0].SpanContext.SpanID() {
+	if spans[0].Name != "publish "+q || spans[2].Name != "process "+q || spans[2].Parent.SpanID() != spans[0].SpanContext.SpanID() {
 		t.Errorf("spans = %s, %s (parent %v)", spans[0].Name, spans[2].Name, spans[2].Parent)
 	}
 	if a := attrsOf(spans[3].Attributes); a["otelhelper.messaging.settlement"] != "nack" || a["otelhelper.messaging.requeue"] != false || spans[3].Status.Code != codes.Unset {
@@ -204,6 +204,57 @@ func TestPublishConsumeAgainstBroker(t *testing.T) {
 		}
 	}
 	goroutinesSettle(t, base)
+}
+
+// MX14 review H1, L4 and the owner ruling of 2026-12-14 on the wire: an RPC
+// reply to a server-named queue through the default exchange, consumed with
+// Consume(ch, ""): the publish keeps amq.default, the process span is
+// "process", anonymous, and names the routing key (SC45/rabbitmq.md:324).
+func TestRPCReplyQueueAgainstBroker(t *testing.T) {
+	uri := brokerURI(t)
+	p := newTestProviders(t, sdktrace.AlwaysSample())
+	conn, rmq, err := Dial(uri, WithTracerProvider(p.tp), WithMeterProvider(p.mp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := ch.QueueDeclare("", false, true, true, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rmq.Publish(context.Background(), ch, "", q.Name, false, false, amqp.Publishing{Body: []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	deliveries, err := Consume(ch, "", "", true, false, false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case d := <-deliveries:
+		if err := rmq.Process(context.Background(), d, func(context.Context) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no delivery")
+	}
+	_ = ch.Close()
+	for range deliveries {
+	}
+	spans := p.spans()
+	if len(spans) != 2 || spans[0].Name != "publish amq.default" || spans[1].Name != "process" {
+		t.Fatalf("spans = %v", spans)
+	}
+	a := attrsOf(spans[1].Attributes)
+	if a["messaging.destination.name"] != q.Name || a["messaging.destination.anonymous"] != true || a["messaging.destination.template"] != nil {
+		t.Errorf("process attributes = %v", a)
+	}
+	if a := attrsOf(spans[0].Attributes); a["messaging.destination.name"] != q.Name || a["messaging.destination.template"] != "amq.default" {
+		t.Errorf("publish attributes = %v", a)
+	}
 }
 
 // MQ11, MQ-D21: a reject-publish queue makes the broker nack: broker-nack;

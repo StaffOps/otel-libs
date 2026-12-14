@@ -38,13 +38,18 @@ if (msg) await withProcessSpan(msg, () => bill(msg));
   URL `https://opentelemetry.io/schemas/1.45.0`, the names Go and Python use.
   Semantic conventions v1.45 keys only: `OTEL_SEMCONV_STABILITY_OPT_IN`
   (`messaging`, `messaging/dup`) changes nothing in this package.
-- **Send**: a PRODUCER span `publish {exchange}` (`publish amq.default` for the
-  default exchange, as `sendToQueue` uses) for every `publish` / `sendToQueue`,
-  promise and callback APIs. Keys: `messaging.system.name=rabbitmq`,
+- **Send**: a PRODUCER span `publish {template}` for every `publish` /
+  `sendToQueue`, promise and callback APIs. The template is yours
+  (`withSendTemplate()`), else the exchange; on the default exchange (what
+  `sendToQueue` uses) it is the routing key, which names the target queue
+  (`publish jobs`), except for an empty key, a server-named queue (`amq.gen-*`)
+  or the direct reply-to pseudo-queue (`amq.rabbitmq.reply-to*`), which keep
+  `publish amq.default`: those names are per connection and would grow the
+  metric series without bound. Keys: `messaging.system.name=rabbitmq`,
   `messaging.operation.name=publish`, `messaging.operation.type=send`,
   `messaging.destination.name` = `{exchange}:{routing key}` (else the one set,
-  else `amq.default`), `messaging.destination.template` = the exchange (or your
-  template, `withSendTemplate()`), `rabbitmq.destination.routing_key`,
+  else `amq.default`), `messaging.destination.template` = that template,
+  `rabbitmq.destination.routing_key`,
   `messaging.message.id` / `messaging.message.conversation_id` from the
   `messageId` / `correlationId` options, and `server.address` /
   `server.port` = the host and port of the URL (or object) given to
@@ -53,7 +58,9 @@ if (msg) await withProcessSpan(msg, () => bill(msg));
   is Unset, a nack is ERROR `error.type=broker-nack`, a confirm lost to a
   channel or connection close carries the close reason (`not-found`,
   `connection-forced`, `channel-error` when your code closed it), never
-  `broker-nack`. There is no confirm timeout in Node.js (Go has one): a
+  `broker-nack`. A publish on a closed channel (amqplib's
+  `IllegalOperationError`) carries the same close reason, `channel-error` when
+  none was seen. There is no confirm timeout in Node.js (Go has one): a
   confirm-channel span stays open until the broker acks or nacks or the channel
   closes. A publish that throws is ERROR with the AMQP name of its code,
   else the error's type. A send failure writes no log record: the error is
@@ -72,7 +79,9 @@ if (msg) await withProcessSpan(msg, () => bill(msg));
   context. The callback runs with the span current and the message's baggage.
   Keys: `messaging.operation.name=process`, `messaging.destination.name` =
   `{exchange}:{routing key}:{queue}` (empty parts left out, the routing key left
-  out when it equals the queue), `messaging.destination.template` = the queue,
+  out when it equals the queue part written: a reply on the default exchange to
+  an anonymous or temporary queue keeps the routing key, so the name is the
+  reply queue), `messaging.destination.template` = the queue,
   `rabbitmq.message.delivery_tag`, the ids, `server.*`. A server-named queue
   (`amq.gen-*`, or `assertQueue('')`) sets `messaging.destination.anonymous`, an
   `exclusive` or `autoDelete` queue declared through the instrumented channel
@@ -104,9 +113,12 @@ if (msg) await withProcessSpan(msg, () => bill(msg));
 - **Metrics**, sampled or not, with the span current: `messaging.client.operation.duration`
   and `messaging.client.sent.messages` per publish, `messaging.client.consumed.messages`
   and `messaging.process.duration` per process span. They carry
-  `messaging.destination.template` = the template, else the exchange
-  (`amq.default`), never the routing key, the queue of an anonymous queue, the
-  delivery tag or the ids. No exemplars in Node.js.
+  `messaging.destination.template` = the span's template (send), else the
+  exchange (`amq.default` for a process span of an anonymous or temporary queue
+  on the default exchange), never the composite destination, the queue of an
+  anonymous queue, the delivery tag or the ids. Descriptions are the semantic
+  conventions' briefs; the two counters are integer instruments. No exemplars
+  in Node.js.
 - **Outbox** (the send span under a context you stored): `storeContext()`
   returns `{ traceparent, tracestate?, baggage? }` to save with the outbox row;
   `withOutbox(stored, fn)` runs `fn` so that its publishes are children of the
@@ -121,12 +133,15 @@ if (msg) await withProcessSpan(msg, () => bill(msg));
   send span started in `fn`; `withSendTemplate(template, fn)` names them by
   `template` instead of the exchange. Each extra link can form an extra
   service-graph edge in the Collector's `servicegraph` connector.
-- **Dead-letter queue depth**: `registerQueueDepth(connection, queues, { timeoutMs? })`
+- **Dead-letter queue depth**: `registerQueueDepth(connection, queues, { timeoutMs?, vhost? })`
   registers the observable gauge `otelhelper.rabbitmq.queue.messages`
   (`{message}`), one point per queue with `otelhelper.rabbitmq.queue.name` and
   `otelhelper.rabbitmq.vhost.name`: the ready count of a passive declare
   (`checkQueue`) on a channel of its own on your connection (a promise-API
-  connection, recovering ones included). It is the Collector receiver's
+  connection, recovering ones included). The virtual host is the one the
+  package saw when the connection opened; when amqplib was loaded before
+  `setup()` it saw none: pass `vhost`, else the points have no vhost attribute
+  and one diagnostics line per gauge says so. It is the Collector receiver's
   `rabbitmq.message.current{state="ready"}` (queue and vhost as resource
   attributes there): relabel to union the two. Each collection is bounded by
   `timeoutMs` (2000, chosen, not measured): at the deadline the read is

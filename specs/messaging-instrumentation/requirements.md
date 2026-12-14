@@ -180,6 +180,10 @@ Terms:
   - It SHALL carry `messaging.operation.type=send`.
   - It SHALL be named `{messaging.operation.name} {destination}` (design
     MQ-D6): Kafka `send {topic}`, RabbitMQ `publish {exchange or amq.default}`.
+    *Corrected 2026-12-14 (MX14, owner ruling):* RabbitMQ `publish {template}`
+    with the MQ5 send template, so a publish to the default exchange is
+    `publish {routing key}` (`publish amq.default` for an empty key, an
+    `amq.gen-` key or an `amq.rabbitmq.reply-to` key).
 - WHEN the application processes one message through the helper's process
   wrapper (or an automatic process span of design MQ-D3) THEN exactly one span
   of kind CONSUMER SHALL be created.
@@ -219,6 +223,9 @@ Terms:
 
 ### MQ4 — Kafka attributes
 
+> **Corrected 2026-12-14 (MX14).** "The value is null" includes a kafkajs message without a value (`undefined`),
+> which kafkajs sends as null (design MQ-D15 note of the same date).
+
 - Send span:
   - `messaging.destination.name` = topic;
   - `messaging.destination.partition.id` (string) and `kafka.offset`, once
@@ -241,13 +248,23 @@ Terms:
     non-empty, else the non-empty one, else `amq.default`;
   - `messaging.destination.template` = the exchange, or `amq.default` for
     the default exchange, unless the application gives a template;
+    *Corrected 2026-12-14 (MX14, owner ruling):* for the default exchange the
+    template is the routing key, which is the target queue; it stays
+    `amq.default` for a routing key starting with `amq.gen-` or
+    `amq.rabbitmq.reply-to`, and for an empty routing key. An application
+    template still wins. The span name and the metrics follow the template
+    (MQ2, MQ3, MQ10);
   - `rabbitmq.destination.routing_key`, when not empty;
   - `messaging.message.id` and `messaging.message.conversation_id`, when the
     message's `message_id` / `correlation_id` properties are set.
 - Process span:
   - `messaging.destination.name` = `{exchange}:{routing key}:{queue}`. Empty
     parts are omitted, and the routing key is omitted when it equals the
-    queue.
+    queue. *Corrected 2026-12-14 (MX14, review H1):* the routing key is omitted
+    only when it equals the queue part actually emitted. For an anonymous or
+    temporary queue the queue part is dropped, so the reply of an RPC through
+    the default exchange (routing key = that queue) keeps the routing key as
+    its name (SC45/rabbitmq.md:324), instead of having no name.
   - `messaging.destination.template` = the queue, unless the application
     gives a template.
   - `rabbitmq.destination.routing_key`, when not empty;
@@ -418,6 +435,10 @@ Terms:
 - The helper SHALL NOT acknowledge, nack or reject a delivery on its own.
 
 ### MQ14 — Dead-letter queue depth gauge (R8)
+
+> **Corrected 2026-12-14 (MX14).** Node.js: when the package did not see the connection open (amqplib loaded before
+> `setup()`), the application passes the vhost (`registerQueueDepth(..., { vhost })`). Without it the points lack the
+> vhost attribute and one diagnostics line per gauge says so (design MQ-D13).
 
 > **Corrected 2026-12-12 (MX8).** Python: a pika call cannot be interrupted, so "abandoned, and its
 > connection closed" happens in two steps. The collection stops waiting at the timeout (no point for the queues

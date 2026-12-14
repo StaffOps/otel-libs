@@ -126,7 +126,8 @@ func (k *Kafka) recordAttributes(b *binding, r *kgo.Record) []attribute.KeyValue
 }
 
 // endSend ends the send span of r when its promise is about to be called:
-// partition and offset after an acknowledgement, the failure rule otherwise
+// partition and offset after a success (no offset under acks=0 or when it is
+// unknown), the failure rule otherwise
 // (MQ11), and the two send metrics recorded with the span current (MQ10).
 func (k *Kafka) endSend(r *kgo.Record, err error) {
 	if r.Context == nil {
@@ -140,9 +141,13 @@ func (k *Kafka) endSend(r *kgo.Record, err error) {
 	var failure []attribute.KeyValue
 	switch classify(err) {
 	case outcomeSuccess:
-		st.span.SetAttributes(
-			semconv.MessagingDestinationPartitionIDKey.String(strconv.Itoa(int(r.Partition))),
-			semconv.KafkaOffsetKey.Int64(r.Offset))
+		// With acks=0 the broker never answers and franz-go counts offsets
+		// from 0, so kafka.offset is left out; so is an unknown (-1) offset.
+		// The partition is the client's choice and stays (MX14 review M1).
+		st.span.SetAttributes(semconv.MessagingDestinationPartitionIDKey.String(strconv.Itoa(int(r.Partition))))
+		if !b.noAck && r.Offset >= 0 {
+			st.span.SetAttributes(semconv.KafkaOffsetKey.Int64(r.Offset))
+		}
 	case outcomeFailure:
 		failure = []attribute.KeyValue{semconv.ErrorTypeKey.String(sendErrorType(err))}
 		st.span.SetAttributes(failure...)

@@ -19,6 +19,12 @@ password or virtual host (MQ18). The send span ends when the publish call return
 channel in confirm mode, and on an aio-pika channel with publisher confirms (its default), that includes the
 broker's confirm, and a nack ends it ERROR with ``error.type=broker-nack``; on a pika ``SelectConnection``
 the confirm arrives later on a callback and is not mapped (design MQ-D24).
+
+.. warning::
+   The message's ``message_id`` and ``correlation_id`` properties are exported on the send and process spans as
+   ``messaging.message.id`` and ``messaging.message.conversation_id`` (owner ruling Q10, MQ5). An application that
+   puts business identifiers in them (an order number, a customer id, an e-mail) exports those values to the
+   telemetry backend: use opaque ids, or keep the business key in the body.
 """
 
 from __future__ import annotations
@@ -99,6 +105,9 @@ _PROCESS = "process"
 _SEND = "send"
 _DEFAULT_EXCHANGE = "amq.default"
 _SERVER_NAMED = "amq.gen-"
+#: Routing keys of the default exchange that keep the ``amq.default`` template (owner ruling 2026-12-14): a
+#: server-named queue and the direct reply-to pseudo-queue are per-connection names, unbounded on a metric.
+_UNBOUNDED_KEYS = (_SERVER_NAMED, "amq.rabbitmq.reply-to")
 _BROKER_NACK = "broker-nack"
 _DEFAULT_PORTS = {"amqp": 5672, "amqps": 5671}
 #: AMQP 0-9-1 reply codes -> lower-hyphen constant names (semconv style; design MQ-D11 item 2), as Go.
@@ -117,6 +126,11 @@ _AIORMQ_CODES = {
     "ConnectionResourceError": 506, "ConnectionNotAllowed": 530, "ConnectionNotImplemented": 540,
     "ConnectionInternalError": 541,
 }
+#: A publish on a channel the client closed, or one in a wrong state: no reply code of its own (pika
+#: ``ChannelClosedByClient`` carries 200, a normal close), mapped to ``channel-error`` (MX14 M1), as Go and .NET.
+_CHANNEL_STATE_ERRORS = {("pika", "ChannelClosedByClient"), ("pika", "ChannelWrongStateError"),
+                         ("aiormq", "ChannelInvalidStateError")}
+_CHANNEL_ERROR = "channel-error"
 _MAX_CHAIN = 8
 _REGISTRY_MAX = 1024
 
@@ -182,19 +196,20 @@ class _Settings:
 
 
 class _Instruments:
-    """The four messaging instruments of MQ10 on one meter."""
+    """The four messaging instruments of MQ10 on one meter; descriptions are the semconv v1.45 briefs (MX14 L1)."""
 
     def __init__(self, meter: Any) -> None:
         self.operation_duration = meter.create_histogram(
-            M_OPERATION_DURATION, unit="s", description="Duration of the publish operations.",
+            M_OPERATION_DURATION, unit="s",
+            description="Duration of messaging operation initiated by a producer or consumer client.",
             explicit_bucket_boundaries_advisory=list(BUCKETS))
         self.process_duration = meter.create_histogram(
-            M_PROCESS_DURATION, unit="s", description="Duration of the processing of a message.",
+            M_PROCESS_DURATION, unit="s", description="Duration of processing operation.",
             explicit_bucket_boundaries_advisory=list(BUCKETS))
         self.sent = meter.create_counter(M_SENT, unit="{message}",
-                                         description="Number of messages the producer attempted to publish.")
+                                         description="Number of messages producer attempted to send to the broker.")
         self.consumed = meter.create_counter(M_CONSUMED, unit="{message}",
-                                             description="Number of messages given to a process span.")
+                                             description="Number of messages that were delivered to the application.")
 
 
 _default_settings: list = [None]
@@ -220,11 +235,23 @@ def send_destination(exchange: str, routing_key: str) -> str:
     return exchange or routing_key or _DEFAULT_EXCHANGE
 
 
+def default_send_template(exchange: str, routing_key: str) -> str:
+    """The default ``messaging.destination.template`` of a publish (MQ5, owner ruling 2026-12-14): the exchange;
+    for the default exchange the routing key, which names the target queue, unless it is empty, server-named
+    (``amq.gen-*``) or the direct reply-to pseudo-queue (``amq.rabbitmq.reply-to*``): then ``amq.default``."""
+    if exchange:
+        return exchange
+    if not routing_key or routing_key.startswith(_UNBOUNDED_KEYS):
+        return _DEFAULT_EXCHANGE
+    return routing_key
+
+
 def process_destination(exchange: str, routing_key: str, queue: str, queue_part: str) -> str:
     """``messaging.destination.name`` of a process span (MQ5): ``{exchange}:{routing key}:{queue}``, empty parts
-    left out, the routing key left out when it equals the queue, the queue left out when ``queue_part`` is empty
-    (unknown, anonymous or temporary)."""
-    parts = [p for p in (exchange, routing_key if routing_key != queue else "", queue_part) if p]
+    left out, the queue left out when ``queue_part`` is empty (unknown, anonymous or temporary), the routing key
+    left out only when it equals the queue part actually emitted (MX14 H1: a reply to an anonymous queue on the
+    default exchange keeps its routing key). ``queue``, the queue consumed, is not needed for that rule."""
+    parts = [p for p in (exchange, routing_key if routing_key != queue_part else "", queue_part) if p]
     return ":".join(parts)
 
 
@@ -344,10 +371,17 @@ def _return_code(exc: BaseException) -> int | None:
     return code if isinstance(code, int) and not isinstance(code, bool) else None
 
 
+def _is_channel_state_error(exc: BaseException) -> bool:
+    """pika ``ChannelClosedByClient`` / ``ChannelWrongStateError`` or aiormq ``ChannelInvalidStateError`` (aio-pika
+    re-exports it): a publish on a closed channel."""
+    return any((c.__module__.split(".")[0], c.__name__) in _CHANNEL_STATE_ERRORS for c in type(exc).__mro__)
+
+
 def send_error_type(exc: BaseException) -> str:
     """``error.type`` of a failed send (design MQ-D11 item 2): the reply name of a ``Basic.Return`` (``no-route``),
     ``broker-nack`` for a publisher-confirm nack, the AMQP reply name of a channel or connection exception in the
-    chain, else the D15 type."""
+    chain, ``channel-error`` for a publish on a channel closed by the client or in a wrong state (MX14 M1), else
+    the D15 type."""
     seen = 0
     current: BaseException | None = exc
     while current is not None and seen < _MAX_CHAIN:
@@ -359,6 +393,8 @@ def send_error_type(exc: BaseException) -> str:
         code = _reply_code(current)
         if code in AMQP_REPLY_NAMES:
             return AMQP_REPLY_NAMES[code]
+        if _is_channel_state_error(current):
+            return _CHANNEL_ERROR
         current = current.__cause__ or current.__context__
         seen += 1
     return error_type(exc)
@@ -544,7 +580,7 @@ def _start_send(settings: _Settings, exchange: str, routing_key: str, headers: M
     """Start the send span of a publish; returns it with the headers to publish (a copy carrying the injection)."""
     exchange = exchange if isinstance(exchange, str) else ""
     routing_key = routing_key if isinstance(routing_key, str) else ""
-    template = _SEND_TEMPLATE.get() or exchange or _DEFAULT_EXCHANGE
+    template = _SEND_TEMPLATE.get() or default_send_template(exchange, routing_key)
     parent = _context.get_current()
     inject_entries = dict(_baggage.get_all(parent) or {})
     links: list = []
@@ -1538,13 +1574,15 @@ def instrument_rabbitmq(*, link_only: bool = False, tracer_provider: Any = None,
     """Trace pika and aio-pika publishes and consumer callbacks, and record the messaging metrics
     (specs/messaging-instrumentation, MQ1–MQ18), under the scope ``StaffOps.OtelHelper.RabbitMQ``.
 
-    - Send: a PRODUCER span "publish {exchange}" (``amq.default`` for the default exchange, or the
-      :func:`send_template` value) per pika ``basic_publish`` (``BlockingConnection``, ``SelectConnection`` and
-      the other adapters) and aio-pika ``Exchange.publish``, injecting its context and the baggage into a copy of
-      the message headers with the global propagator. It ends when the call returns: with a pika blocking channel
-      in confirm mode, or an aio-pika channel with publisher confirms, a broker nack ends it ERROR with
-      ``error.type=broker-nack``; a pika ``SelectConnection`` confirm is not mapped (design MQ-D24). Inside
-      :func:`outbox` it is a child of the stored context; :func:`send_links` adds links.
+    - Send: a PRODUCER span "publish {template}": the :func:`send_template` value, else the exchange, else, for
+      the default exchange, the routing key (the target queue; ``amq.default`` for an empty, ``amq.gen-*`` or
+      ``amq.rabbitmq.reply-to`` key; :func:`default_send_template`) per pika ``basic_publish``
+      (``BlockingConnection``, ``SelectConnection`` and the other adapters) and aio-pika ``Exchange.publish``,
+      injecting its context and the baggage into a copy of the message headers with the global propagator.
+      It ends when the call returns: with a pika blocking channel in confirm mode, or an aio-pika channel with
+      publisher confirms, a broker nack ends it ERROR with ``error.type=broker-nack``; a pika
+      ``SelectConnection`` confirm is not mapped (design MQ-D24). Inside :func:`outbox` it is a child of the
+      stored context; :func:`send_links` adds links.
     - Process: an automatic CONSUMER span around every callback registered with pika ``basic_consume`` or
       aio-pika ``Queue.consume``; :func:`process` for a ``consume()`` generator, ``basic_get``, ``Queue.get`` and
       ``queue.iterator()``.
@@ -1553,6 +1591,9 @@ def instrument_rabbitmq(*, link_only: bool = False, tracer_provider: Any = None,
     - Metrics: ``messaging.client.operation.duration``, ``messaging.client.sent.messages``,
       ``messaging.client.consumed.messages``, ``messaging.process.duration``, recorded sampled or not, with the
       span current (exemplars); destination ``messaging.destination.template``, never the composite name.
+
+    Warning: ``message_id`` and ``correlation_id`` are exported as ``messaging.message.id`` and
+    ``messaging.message.conversation_id`` (MQ5, Q10); never put business identifiers in them.
 
     Call it before creating connections and consumers (patches are per class; a callback registered earlier has
     no automatic span). A second call replaces the options; nothing is patched twice. When contrib's

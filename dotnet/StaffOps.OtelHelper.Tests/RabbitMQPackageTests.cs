@@ -271,17 +271,34 @@ public sealed class RabbitMQPackageTests : IDisposable
     }
 
     [Fact]
-    public async Task Publish_To_The_Default_Exchange_Is_Named_After_Amq_Default()
+    public async Task Publish_To_The_Default_Exchange_Is_Named_After_The_Queue_Or_Amq_Default()
     {
+        // Owner ruling 2026-12-14 (MX14): the routing key (the target queue) is the default exchange's template,
+        // except an empty key, an amq.gen- queue and amq.rabbitmq.reply-to; an application template still wins.
         var fake = new FakeChannel();
         await fake.Object.PublishAsync("", "orders.queue", Encoding.UTF8.GetBytes("x"));
         await fake.Object.PublishAsync("", "", Encoding.UTF8.GetBytes("x"));
         await fake.Object.PublishAsync("orders", "", Encoding.UTF8.GetBytes("x"));
+        await fake.Object.PublishAsync("", "amq.gen-Xyz", Encoding.UTF8.GetBytes("x"));
+        await fake.Object.PublishAsync("", "amq.rabbitmq.reply-to", Encoding.UTF8.GetBytes("x"));
+        using (RabbitMQMessaging.BeginSendTemplate("app"))
+        {
+            await fake.Object.PublishAsync("", "orders.queue", Encoding.UTF8.GetBytes("x"));
+        }
 
         var spans = PackageSpans();
-        Assert.Equal(new[] { "publish amq.default", "publish amq.default", "publish orders" }, spans.Select(s => s.DisplayName));
+        Assert.Equal(new[] { "publish orders.queue", "publish amq.default", "publish orders", "publish amq.default", "publish amq.default", "publish app" },
+            spans.Select(s => s.DisplayName));
         Assert.Equal("orders.queue", spans[0].GetTagItem("messaging.destination.name"));
-        Assert.Equal("amq.default", spans[0].GetTagItem("messaging.destination.template"));
+        Assert.Equal("orders.queue", spans[0].GetTagItem("messaging.destination.template"));
+        Assert.Equal("amq.gen-Xyz", spans[3].GetTagItem("messaging.destination.name"));
+        Assert.Equal("amq.default", spans[3].GetTagItem("messaging.destination.template"));
+        Assert.Equal("amq.default", spans[4].GetTagItem("messaging.destination.template"));
+        Assert.Equal("app", spans[5].GetTagItem("messaging.destination.template"));
+        var sent = Points().Where(p => p.Name == "messaging.client.sent.messages").ToList();
+        Assert.Equal(new[] { "amq.default", "app", "orders", "orders.queue" },
+            sent.Select(p => (string?)p.Tags["messaging.destination.template"]).Order().ToArray());
+        Assert.Equal(3, Assert.Single(sent, p => (string?)p.Tags["messaging.destination.template"] == "amq.default").Count);
         Assert.Equal("amq.default", spans[1].GetTagItem("messaging.destination.name"));
         Assert.Null(spans[1].GetTagItem("rabbitmq.destination.routing_key"));
         Assert.Equal("orders", spans[2].GetTagItem("messaging.destination.name"));
@@ -1064,13 +1081,27 @@ public sealed class RabbitMQPackageTests : IDisposable
         => Assert.Equal(expected, RabbitMQTelemetry.SendDestination(exchange, routingKey));
 
     [Theory]
-    [InlineData("ex", "rk", "q", "q", "ex:rk:q")]
-    [InlineData("ex", "q", "q", "q", "ex:q")]
-    [InlineData("", "", "q", "q", "q")]
-    [InlineData("ex", "rk", "amq.gen-1", "", "ex:rk")]
-    [InlineData("", "", "", "", "")]
-    public void Process_Destination_Follows_MQ5(string exchange, string routingKey, string queue, string queuePart, string expected)
-        => Assert.Equal(expected, RabbitMQTelemetry.ProcessDestination(exchange, routingKey, queue, queuePart));
+    [InlineData("ex", "rk", "q", "ex:rk:q")]
+    [InlineData("ex", "q", "q", "ex:q")]
+    [InlineData("", "", "q", "q")]
+    [InlineData("ex", "rk", "", "ex:rk")]
+    [InlineData("", "", "", "")]
+    [InlineData("", "amq.gen-1", "", "amq.gen-1")] // MX14 review H1: an RPC reply keeps its routing key
+    [InlineData("", "tmp", "", "tmp")]
+    public void Process_Destination_Follows_MQ5(string exchange, string routingKey, string queuePart, string expected)
+        => Assert.Equal(expected, RabbitMQTelemetry.ProcessDestination(exchange, routingKey, queuePart));
+
+    [Theory]
+    [InlineData("orders", "created", "orders")]
+    [InlineData("orders", "amq.gen-1", "orders")]
+    [InlineData("", "work", "work")]
+    [InlineData("", "", "amq.default")]
+    [InlineData("", "amq.gen-JzTY20BRgKO", "amq.default")]
+    [InlineData("", "amq.rabbitmq.reply-to", "amq.default")]
+    [InlineData("", "amq.rabbitmq.reply-to.g1h2AA==.xyz", "amq.default")]
+    [InlineData("", "amq.genx", "amq.genx")]
+    public void Send_Template_Follows_The_Owner_Ruling(string exchange, string routingKey, string expected)
+        => Assert.Equal(expected, RabbitMQTelemetry.SendTemplate(exchange, routingKey));
 
     [Fact]
     public void Header_Values_Are_Strings_Or_Utf8_Bytes()

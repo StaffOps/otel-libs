@@ -29,6 +29,8 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/semconv/v1.45.0/messagingconv"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/staffops/otel-libs/go/internal/exclog"
 )
 
 // ── helpers ──────────────────────────────────────────────────────────────
@@ -368,6 +370,87 @@ func TestSendFailures(t *testing.T) {
 	}
 	if total != 4 || withType != 3 {
 		t.Errorf("sent.messages total %d, series with error.type %d", total, withType)
+	}
+}
+
+func TestSendOffsetRules(t *testing.T) {
+	// MX14 review M1: under acks=0 (franz-go counts offsets from 0 without a
+	// broker answer) and with an unknown offset (-1) the send span has no
+	// kafka.offset; the partition stays.
+	useW3C(t)
+	p := newTestProviders(t, sdktrace.AlwaysSample())
+	k := p.kafka(t)
+	sendRecord(k, &kgo.Record{Topic: "unknown-offset", Value: []byte("v"), Context: context.Background()}, 3, -1, nil)
+	if a := attrsOf(p.span(t, "send unknown-offset")); a["messaging.destination.partition.id"] != "3" || a["kafka.offset"] != nil {
+		t.Errorf("unknown offset: %v", a)
+	}
+	kn := p.kafka(t)
+	kn.bindAcks("", "", []string{"broker.example.com:9092"}, nil, true)
+	sendRecord(kn, &kgo.Record{Topic: "no-ack", Value: []byte("v"), Context: context.Background()}, 2, 0, nil)
+	if a := attrsOf(p.span(t, "send no-ack")); a["messaging.destination.partition.id"] != "2" || a["kafka.offset"] != nil {
+		t.Errorf("acks=0: %v", a)
+	}
+	// The binding reads acks=0 from a real client's options.
+	kc := p.kafka(t)
+	cl, err := kgo.NewClient(append([]kgo.Opt{kgo.SeedBrokers("127.0.0.1:1"), kgo.RequiredAcks(kgo.NoAck()), kgo.DisableIdempotentWrite()}, kc.ClientOpts()...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl.Close()
+	if b := kc.current(); !b.noAck {
+		t.Errorf("binding = %+v, want noAck", b)
+	}
+	ka := p.kafka(t)
+	cl2, err := kgo.NewClient(append([]kgo.Opt{kgo.SeedBrokers("127.0.0.1:1")}, ka.ClientOpts()...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl2.Close()
+	if b := ka.current(); b.noAck {
+		t.Errorf("binding = %+v, want acks on (the franz-go default)", b)
+	}
+}
+
+func TestSendErrorTypesAndCancellation(t *testing.T) {
+	// MX14 review M3: the franz-go client errors get stable names, before a
+	// broker error they wrap; review M2: the core's D15 cancellation rule, so a
+	// joined cancellation and real error is a failure.
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{kgo.ErrRecordTimeout, "RECORD_TIMEOUT"},
+		{fmt.Errorf("%w, last err: %w", kgo.ErrRecordTimeout, kerr.NotEnoughReplicas), "RECORD_TIMEOUT"},
+		{kgo.ErrRecordRetries, "RECORD_RETRIES"},
+		{kgo.ErrMaxBuffered, "MAX_BUFFERED"},
+		{fmt.Errorf("produce: %w", kgo.ErrClientClosed), "CLIENT_CLOSED"},
+		{kerr.NotEnoughReplicas, "NOT_ENOUGH_REPLICAS"},
+		{errors.New("other"), "*errors.errorString"},
+	} {
+		if got := sendErrorType(c.err); got != c.want {
+			t.Errorf("sendErrorType(%v) = %q, want %q", c.err, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		err  error
+		want outcome
+	}{
+		{nil, outcomeSuccess},
+		{context.Canceled, outcomeCancelled},
+		{fmt.Errorf("w: %w", context.Canceled), outcomeCancelled},
+		{errors.Join(context.Canceled, context.Canceled), outcomeCancelled},
+		{errors.Join(context.Canceled, errors.New("broker down")), outcomeFailure},
+		{context.DeadlineExceeded, outcomeFailure},
+	} {
+		if got := classify(c.err); got != c.want {
+			t.Errorf("classify(%v) = %v, want %v", c.err, got, c.want)
+		}
+	}
+	prev := exclog.IsCancellation
+	exclog.IsCancellation = nil
+	defer func() { exclog.IsCancellation = prev }()
+	if classify(fmt.Errorf("w: %w", context.Canceled)) != outcomeCancelled || classify(errors.New("x")) != outcomeFailure {
+		t.Error("classify without the core's rule")
 	}
 }
 

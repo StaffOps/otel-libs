@@ -522,12 +522,13 @@ Scenarios:
 
 | Scenario | Kind | Calls (step 3) |
 |---|---|---|
-| `send_then_process` | both | send one message to `parity.messages` (Kafka) or to `parity.exchange` with routing key `parity.key` (RabbitMQ; with `exchange: default` the default exchange and routing key `parity.queue`; with `queue: anonymous` / `temporary` a server-named / exclusive auto-delete queue bound with `parity.key` replaces `parity.queue`), optionally with key `message_key` (Kafka); then process it. `preset_traceparent`: the application's headers already hold the decoy `traceparent`. `duplicate_traceparent` (Kafka): the record is sent by the raw client, not the helper, with `traceparent` twice, the decoy first and `parity-parent` last |
-| `send_fire_and_forget` | Kafka | the client's fire-and-forget send (Go `Produce` with a promise, Python `produce` then `flush()`, Node.js `send()` not awaited, then wait for the span to end, .NET `Produce(…, handler)`), to `parity.small` with 2 KiB of random bytes and no compression when `oversize`, else to `parity.messages`; no process step |
+| `send_then_process` | both | send one message to `parity.messages` (Kafka) or to `parity.exchange` with routing key `parity.key` (RabbitMQ; with `exchange: default` the default exchange and routing key `parity.queue`; with `queue: anonymous` / `temporary` a server-named / exclusive auto-delete queue bound with `parity.key` replaces `parity.queue`, and with `exchange: default` too the routing key is that queue's name, the RPC-reply pattern; *added 2026-12-14, MX14*), optionally with key `message_key` (Kafka), or with a null value (`tombstone`, Kafka; *added 2026-12-14, MX14*); then process it. `preset_traceparent`: the application's headers already hold the decoy `traceparent`. `duplicate_traceparent` (Kafka): the record is sent by the raw client, not the helper, with `traceparent` twice, the decoy first and `parity-parent` last |
+| `send_fire_and_forget` | Kafka | the client's fire-and-forget send (Go `Produce` with a promise, Python `produce` then `flush()`, Node.js `send()` not awaited, then wait for the span to end, .NET `Produce(…, handler)`), to `parity.small` with 2 KiB of random bytes and no compression when `oversize`, else to `parity.messages`; with `no_ack` the producer uses `acks=0` (Go `kgo.RequiredAcks(kgo.NoAck())` with idempotent writes off, Python `acks: 0` and `enable.idempotence: false`, Node.js `send({ acks: 0 })`; *added 2026-12-14, MX14*); no process step |
 | `outbox_relay` | both | read the stored map of `stored_context` (`valid`: the fixed stored context and baggage; `missing_traceparent`: the baggage only; `malformed_traceparent`: `traceparent: 00-parity-not-a-traceparent-01`), enter the outbox scope with it inside `parity-parent`, send one message, then process it |
 | `handler_failure` | both | as `send_then_process`, but the handler fails: it raises the language's error whose D15 override type is `error_type` with the message `parity handler failure` (`handler_error: exception`, the default), or is cancelled by the caller (`cancelled`: Go `context.Canceled`, Python `asyncio.CancelledError`, Node.js an `AbortError`, .NET `OperationCanceledException` on the caller's cancelled token); with `settlement` (RabbitMQ) it first nacks or rejects the delivery (`requeue`, default `false`) |
 | `broker_failure` | both | Kafka: send 2 KiB of random bytes, no compression, to `parity.small`, and await the result (code 10 `MESSAGE_TOO_LARGE`). RabbitMQ: on a channel with publisher confirms (Python a blocking channel, MQ-D24), publish to the default exchange with routing key `parity.reject` (a confirm nack). No process step |
 | `nack` | RabbitMQ | as `send_then_process`, but the handler nacks or rejects (`settlement`, default `nack`; `requeue`, default `false`) and returns normally |
+| `closed_channel` | RabbitMQ | *Added 2026-12-14 (MX14).* Open a second channel with the package's channel API, close it, then publish to `parity.exchange` with routing key `parity.key` on it through the package (the failure is expected: Go amqp091 `ErrClosed`, .NET `AlreadyClosedException`, Python pika `ChannelWrongStateError` / aio-pika a closed-channel error, Node.js amqplib `IllegalOperationError`); no process step |
 | `queue_depth` | RabbitMQ | publish three messages to `parity.dlq`, register the package's queue-depth gauge (MQ14) on `parity.dlq` (and on the missing queue `parity.missing` with `missing_queue`), collect the metrics once; no span is expected |
 
 Options and where they apply (a key outside its scenarios or kind is a fixture error):
@@ -537,7 +538,8 @@ the process wrapper, MQ9), `template` (the application's destination template),
 `preset_traceparent`, `sentinels` (both kinds); `error_type`, `handler_error`
 (`handler_failure` only); `stored_context` (`outbox_relay` only); Kafka only:
 `duplicate_traceparent` (`send_then_process` only), `message_key`, `key_option`, `oversize`
-(`send_fire_and_forget` only); RabbitMQ only: `queue` (`named` \| `anonymous` \|
+(`send_fire_and_forget` only), `no_ack` (`send_fire_and_forget` only), `tombstone`
+(`send_then_process` only; both booleans *added 2026-12-14, MX14*); RabbitMQ only: `queue` (`named` \| `anonymous` \|
 `temporary`), `exchange` (`named` \| `default`), `settlement` (`nack` \| `reject`; `nack`
 and `handler_failure` only), `requeue` (needs `settlement`), `missing_queue` (`queue_depth`
 only). The string options are non-empty.
@@ -568,6 +570,20 @@ field of a span, record, metric or series; an unknown instrument name; a `status
 `server_address` outside its set; a reference outside its set; an empty or matcher
 `attributes` object; a plain object on a leaf field; a `message_headers` that is not a
 sorted list of strings; a `dump` that is not a matcher object.
+
+*Added 2026-12-14 (MX14).* New scenario `closed_channel` (RabbitMQ) and options `no_ack`, `tombstone` (Kafka): the
+four validators accept them (Go `go/internal/paritytest`, .NET `ParityHarness`, Python `tests/test_parity.py`,
+Node.js `test/parity/harness.cjs`). New cases:
+`amqp.anonymous_queue_default_exchange`, `amqp.publish_on_closed_channel`, `amqp.default_exchange_queue_template`,
+`kafka.acks0_no_offset`, `kafka.tombstone`, `kafka.destination_template`, `kafka.exemplars` (Node.js
+`skip:no-upstream-node-exemplars`, the recorded difference of MQ-D14; `kafka.acks0_no_offset` stays `xfail:MX14` for
+Node.js: kafkajs returns no record metadata under `acks: 0`, so the partition is unknown, design MQ-D11 note). Owner ruling 2026-12-14: a publish to the
+default exchange names its span and points after the routing key (the queue), except `amq.gen-`,
+`amq.rabbitmq.reply-to` and an empty key, which keep `amq.default`; `amqp.destination_template_default` and
+`amqp.confirm_nack_broker_nack` were corrected the same day. `kafka.metrics_unsampled` and `amqp.metrics_unsampled`
+also assert that `messaging.operation.type` is only on `messaging.client.operation.duration`, and
+`amqp.metrics_unsampled` that every series has the configured `server_address`. Histogram bucket bounds have no
+snapshot field and are checked by the packages' unit tests.
 
 Diagnostics lines asserted by the cases: the outbox line names its reason (`missing
 traceparent` / `malformed traceparent`, MQ-D9 item 4) and never the map's values; the gauge's

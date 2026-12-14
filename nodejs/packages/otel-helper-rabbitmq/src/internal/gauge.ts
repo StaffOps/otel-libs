@@ -19,7 +19,7 @@
  * previous failure kind (`timeout` when it had none). The gauge never
  * consumes, acknowledges, purges or declares a queue.
  */
-import { metrics, type MeterProvider, type ObservableGauge, type ObservableResult } from '@opentelemetry/api';
+import { metrics, ValueType, type MeterProvider, type ObservableGauge, type ObservableResult } from '@opentelemetry/api';
 import { report, reportContained } from '@staffops/otel-helper/internal/contrib';
 import {
   DEFAULT_QUEUE_DEPTH_TIMEOUT_MS, K_GAUGE_QUEUE, K_GAUGE_VHOST, KIND_ACCESS_REFUSED, KIND_CONNECTION_LOST, KIND_MISSING_QUEUE, KIND_READ_FAILED,
@@ -34,6 +34,11 @@ export interface QueueDepthOptions {
   readonly timeoutMs?: number | undefined;
   /** The MeterProvider of the gauge (default: the one `setup()` bound to the package, else the global one). */
   readonly meterProvider?: MeterProvider | undefined;
+  /**
+   * The virtual host of `connection`, for `otelhelper.rabbitmq.vhost.name` (MQ14). Default: the one the
+   * package saw when the connection opened; pass it when amqplib was loaded before `setup()` (MX14 L3).
+   */
+  readonly vhost?: string | undefined;
 }
 
 /** A registered queue-depth gauge. */
@@ -85,6 +90,7 @@ function deadline(ms: number): { readonly expired: Promise<'timeout'>; cancel():
 class Gauge implements QueueDepth {
   #channel: unknown;
   #vhost: string | undefined;
+  #vhostWarned = false;
   #closed = false;
   #busy = false;
   readonly #kinds = new Map<string, string>();
@@ -95,6 +101,7 @@ class Gauge implements QueueDepth {
     readonly queues: readonly string[],
     private readonly timeoutMs: number,
     private readonly owner: Registration,
+    private readonly vhostOption: string | undefined,
   ) {}
 
   /** One collection: at most `timeoutMs`; the queues not read have no point (one line per change). */
@@ -120,6 +127,8 @@ class Gauge implements QueueDepth {
       }
     }
     const snapshot = new Map(results);
+    const vhost = this.vhostOption ?? this.#vhost;
+    if (vhost === undefined && snapshot.size > 0) this.#warnVhost();
     for (const queue of this.queues) {
       const value = snapshot.get(queue);
       if (value === undefined) {
@@ -128,7 +137,7 @@ class Gauge implements QueueDepth {
         continue;
       }
       this.#recovered(queue);
-      result.observe(value, this.#vhost === undefined ? { [K_GAUGE_QUEUE]: queue } : { [K_GAUGE_QUEUE]: queue, [K_GAUGE_VHOST]: this.#vhost });
+      result.observe(value, vhost === undefined ? { [K_GAUGE_QUEUE]: queue } : { [K_GAUGE_QUEUE]: queue, [K_GAUGE_VHOST]: vhost });
     }
   }
 
@@ -206,6 +215,13 @@ class Gauge implements QueueDepth {
     report(`${NAME}: queue depth not read for a queue; its point is not updated until it is read again`, { queue, kind });
   }
 
+  /** One line per gauge: its points lack the vhost attribute MQ14 requires (the connection's `open` was not seen). */
+  #warnVhost(): void {
+    if (this.#vhostWarned) return;
+    this.#vhostWarned = true;
+    report(`${NAME}: the virtual host of a queue-depth connection is unknown (amqplib loaded before setup()); its points have no vhost attribute until registerQueueDepth() gets the vhost option`);
+  }
+
   #recovered(queue: string): void {
     this.#failing.delete(queue);
     if (!this.#kinds.delete(queue)) return;
@@ -247,6 +263,7 @@ function registration(provider: MeterProvider): Registration {
   const instrument = meter.createObservableGauge(M_QUEUE_MESSAGES, {
     unit: '{message}',
     description: 'Messages ready in the queue, from a passive queue declare.',
+    valueType: ValueType.INT,
   });
   const created: Registration = { instrument, gauges: new Set() };
   instrument.addCallback(async (result: ObservableResult) => {
@@ -295,11 +312,15 @@ export function registerQueueDepth(connection: unknown, queues: readonly string[
   if (opts !== undefined && (typeof opts !== 'object' || opts === null || Array.isArray(opts))) {
     throw new TypeError(`registerQueueDepth(): options must be an object, got ${typeName(opts)}`);
   }
-  const extra = opts === undefined ? [] : Object.keys(opts).filter((k) => (opts as Record<string, unknown>)[k] !== undefined && k !== 'timeoutMs' && k !== 'meterProvider');
+  const extra = opts === undefined ? [] : Object.keys(opts).filter((k) => (opts as Record<string, unknown>)[k] !== undefined && !['timeoutMs', 'meterProvider', 'vhost'].includes(k));
   if (extra.length > 0) throw new TypeError(`registerQueueDepth(): options has unknown key(s) ${extra.sort().join(', ')}`);
   const timeout: unknown = read(opts, 'timeoutMs');
   if (timeout !== undefined && !(typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0)) {
     throw new TypeError('registerQueueDepth(): timeoutMs must be a positive number of milliseconds');
+  }
+  const vhost: unknown = read(opts, 'vhost');
+  if (vhost !== undefined && !(typeof vhost === 'string' && vhost !== '')) {
+    throw new TypeError('registerQueueDepth(): vhost must be a non-empty string');
   }
   const meterProvider: unknown = read(opts, 'meterProvider');
   if (meterProvider !== undefined && typeof read(meterProvider, 'getMeter') !== 'function') {
@@ -307,7 +328,7 @@ export function registerQueueDepth(connection: unknown, queues: readonly string[
   }
   const provider = (meterProvider as MeterProvider | undefined) ?? boundTelemetry()?.meterProvider() ?? metrics.getMeterProvider();
   const owner = registration(provider);
-  const gauge = new Gauge(connection, [...(list as string[])], timeout ?? DEFAULT_QUEUE_DEPTH_TIMEOUT_MS, owner);
+  const gauge = new Gauge(connection, [...(list as string[])], timeout ?? DEFAULT_QUEUE_DEPTH_TIMEOUT_MS, owner, vhost);
   owner.gauges.add(gauge);
   return gauge;
 }

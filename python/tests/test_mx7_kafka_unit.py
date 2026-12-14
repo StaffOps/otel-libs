@@ -42,9 +42,11 @@ CONF = {"bootstrap.servers": "kafka-1.example.com:9093,kafka-2.example.com:9093"
 @pytest.fixture(autouse=True)
 def _clean_outbox_state():
     kafka._reset_outbox_diagnostics()
+    kafka._reset_unbound_diagnostics()
     clock = kafka._clock[0]
     yield
     kafka._reset_outbox_diagnostics()
+    kafka._reset_unbound_diagnostics()
     kafka._clock[0] = clock
 
 
@@ -759,6 +761,32 @@ def test_process_without_consumer_and_unusual_messages():
             "kafka.message.tombstone": True}
         assert second.name == "process" and "messaging.destination.name" not in second.attributes
         kafka._DEFAULT_SETTINGS.clear()
+
+
+def test_unbound_process_with_a_template_configured_writes_one_line(caplog):
+    """MX14 L4: process() without its consumer drops the group, server.*, the template and the key option; with
+    a destination template configured on an entry point, one diagnostics line per process says so."""
+    with Telemetry() as t, caplog.at_level(logging.WARNING, logger="staffops_otel_helper"):
+        with kafka.process(FakeMessage()):
+            pass
+        assert not [line for line in _diag_lines(caplog) if "without its consumer" in line]
+        consumer = _consumer(t, destination_template=lambda topic: "orders.{tenant}")
+        with consumer.process(FakeMessage()):
+            pass
+        assert not [line for line in _diag_lines(caplog) if "without its consumer" in line]
+        for _ in range(2):
+            with kafka.process(FakeMessage()):
+                pass
+
+        @kafka.processor()
+        def handle(message):  # noqa: ANN001,ANN202
+            return message
+
+        handle(FakeMessage())
+        (line,) = [line for line in _diag_lines(caplog) if "without its consumer" in line]
+        assert "destination template" in line and "Pass the KafkaConsumer" in line
+        assert [s.name for s in t.spans()] == ["process orders.{tenant}"], "only the bound span is on this provider"
+    kafka._DEFAULT_SETTINGS.clear()
 
 
 def test_processor_decorates_sync_and_async_handlers():

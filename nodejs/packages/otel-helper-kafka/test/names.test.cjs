@@ -69,6 +69,9 @@ test('messageKey: UTF-8 bytes or a string, cut to 256 code points; null, invalid
   assert.equal(names.messageKey('\uD800x'), undefined);
   assert.equal(names.messageKey(null), undefined);
   assert.equal(names.messageKey(42), undefined);
+  // MX14 L2: a leading byte-order mark is part of the key (ignoreBOM), as Go, Python and .NET keep it.
+  assert.equal(names.messageKey(Buffer.from([0xef, 0xbb, 0xbf, 0x6b])), '\uFEFFk');
+  assert.equal(names.messageKey('\uFEFFk'), '\uFEFFk');
 });
 
 test('spanName, read and readText', () => {

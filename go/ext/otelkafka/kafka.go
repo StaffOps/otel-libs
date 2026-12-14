@@ -80,13 +80,19 @@ func (k *Kafka) bindClient(cl *kgo.Client) {
 	group, _ := cl.OptValue(kgo.ConsumerGroup).(string)
 	seeds, _ := cl.OptValue(kgo.SeedBrokers).([]string)
 	hooks, _ := cl.OptValue(kgo.WithHooks).([]kgo.Hook)
-	k.bind(clientID, group, seeds, hooks)
+	acks, _ := cl.OptValue(kgo.RequiredAcks).(kgo.Acks)
+	k.bindAcks(clientID, group, seeds, hooks, acks == kgo.NoAck())
 }
 
-// bind records the client's settings. Only the first client is kept: a
-// second one writes a line and keeps the first one's settings.
+// bind records the client's settings, with acknowledgements on.
 func (k *Kafka) bind(clientID, group string, seeds []string, hooks []kgo.Hook) {
-	b := &binding{clientID: clientID, group: group}
+	k.bindAcks(clientID, group, seeds, hooks, false)
+}
+
+// bindAcks records the client's settings. Only the first client is kept: a
+// second one writes a line and keeps the first one's settings.
+func (k *Kafka) bindAcks(clientID, group string, seeds []string, hooks []kgo.Hook, noAck bool) {
+	b := &binding{clientID: clientID, group: group, noAck: noAck}
 	switch {
 	case k.cfg.hasAddr:
 		b.host, b.port, b.hasAddr = k.cfg.host, k.cfg.port, true

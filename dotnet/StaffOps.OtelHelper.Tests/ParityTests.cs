@@ -341,6 +341,9 @@ public class ParityHarnessTests
             (K, """{"scenario": "outbox_relay", "stored_context": "missing_traceparent"}""", "{}"),
             (K, """{"scenario": "send_fire_and_forget", "oversize": true}""", "{}"),
             (K, """{"scenario": "send_then_process", "duplicate_traceparent": true}""", "{}"),
+            (K, """{"scenario": "send_fire_and_forget", "no_ack": true}""", "{}"),
+            (K, """{"scenario": "send_then_process", "tombstone": true}""", "{}"),
+            (A, """{"scenario": "closed_channel"}""", "{}"),
         })
         {
             var errs = ParityHarness.ValidateCase(Case(kind, input, expect));
@@ -353,6 +356,11 @@ public class ParityHarnessTests
             (K, "{}", "{}"),
             (K, """{"scenario": "nack"}""", "{}"),
             (A, """{"scenario": "send_fire_and_forget"}""", "{}"),
+            (K, """{"scenario": "closed_channel"}""", "{}"),
+            (A, """{"scenario": "send_then_process", "tombstone": true}""", "{}"),
+            (K, """{"scenario": "send_then_process", "no_ack": true}""", "{}"),
+            (K, """{"scenario": "handler_failure", "tombstone": true}""", "{}"),
+            (K, """{"scenario": "send_fire_and_forget", "no_ack": "yes"}""", "{}"),
             (K, """{"scenario": "send_then_process", "queue": "named"}""", "{}"),
             (A, """{"scenario": "send_then_process", "key_option": true}""", "{}"),
             (K, """{"scenario": "send_then_process", "parent": "local"}""", "{}"),

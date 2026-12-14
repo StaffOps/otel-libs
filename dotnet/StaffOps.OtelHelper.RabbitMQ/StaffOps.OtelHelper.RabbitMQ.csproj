@@ -8,7 +8,7 @@
 
     <PackageId>StaffOps.OtelHelper.RabbitMQ</PackageId>
     <Version>0.3.0-rc.5</Version>
-    <Description>RabbitMQ (RabbitMQ.Client 7.3+) instrumentation opt-in subpackage for StaffOps.OtelHelper: helper-owned publish and process spans, header propagation, outbox, links, settlement attributes, messaging metrics and a queue-depth gauge</Description>
+    <Description>RabbitMQ (RabbitMQ.Client 7.3+) instrumentation opt-in subpackage for StaffOps.OtelHelper: helper-owned publish and process spans, header propagation, outbox, links, settlement attributes, messaging metrics and a queue-depth gauge. The spans export the messages' MessageId and CorrelationId (messaging.message.id, messaging.message.conversation_id): do not put business identifiers in them</Description>
   </PropertyGroup>
 
   <ItemGroup>

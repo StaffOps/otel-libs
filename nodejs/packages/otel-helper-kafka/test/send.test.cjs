@@ -6,10 +6,10 @@
 // diagnostics, failures, the two send metrics, sampled or not.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { context, propagation, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, TraceFlags } = require('@opentelemetry/api');
+const { context, propagation, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace, TraceFlags, ValueType } = require('@opentelemetry/api');
 const helper = require('@staffops/otel-helper');
 const testing = require('@staffops/otel-helper/testing');
-const { kafkaInstrumentation, storeContext, withOutbox, withSendLinks } = require('@staffops/otel-helper-kafka');
+const { kafkaInstrumentation, storeContext, withOutbox, withProcessSpan, withSendLinks } = require('@staffops/otel-helper-kafka');
 const ki = require('../dist/internal/kafka-instrumentation.js');
 const prop = require('../dist/internal/propagation.js');
 const { SCOPE, KafkaJSNonRetriableError, KafkaJSProtocolError, captureRecords, fakeKafkajs, metrics, start } = require('./fixtures/fakes.cjs');
@@ -123,6 +123,23 @@ test('a transaction\'s send and sendBatch get send spans', async () => {
   await tx.send({ topic: 't', messages: [{ value: 'x' }] });
   await tx.sendBatch({ topicMessages: [{ topic: 't', messages: [{ value: 'y' }] }] });
   assert.deepEqual(rec.spans.map((s) => s.name), ['send t', 'send t']);
+});
+
+test('a message without a value is a tombstone, as kafkajs writes it (MX14 L1); the four instruments are the semconv briefs, counters int', async () => {
+  const { rec, producer } = harness();
+  await producer.send({ topic: 't', messages: [{ key: 'k' }] });
+  await producer.send({ topic: 't', messages: [{ key: 'k', value: undefined }] });
+  await producer.send({ topic: 't', messages: [{ key: 'k', value: '' }] });
+  assert.deepEqual(rec.spans.map((s) => s.attributes['kafka.message.tombstone']), [true, true, undefined], 'an empty value is not a tombstone');
+  await withProcessSpan({ topic: 't', partition: 0, message: { key: null, value: null, offset: '1', headers: {} } }, () => undefined);
+  const m = await metrics();
+  const briefs = Object.fromEntries(Object.entries(m).map(([name, x]) => [name, [x.descriptor.description, x.descriptor.valueType]]));
+  assert.deepEqual(briefs, {
+    'messaging.client.operation.duration': ['Duration of messaging operation initiated by a producer or consumer client.', ValueType.DOUBLE],
+    'messaging.client.sent.messages': ['Number of messages producer attempted to send to the broker.', ValueType.INT],
+    'messaging.client.consumed.messages': ['Number of messages that were delivered to the application.', ValueType.INT],
+    'messaging.process.duration': ['Duration of processing operation.', ValueType.DOUBLE],
+  });
 });
 
 test('key option, tombstone and template on the span; never the key on metrics', async () => {

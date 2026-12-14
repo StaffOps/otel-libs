@@ -77,6 +77,7 @@ test('publish then the automatic consume span: configured address, child of the 
   assert.deepEqual([send.attributes['server.address'], send.attributes['server.port']], configured());
   assert.equal(processSpan.name, 'process', 'a server-named queue: plain process (MQ5)');
   assert.equal(processSpan.attributes['messaging.destination.anonymous'], true);
+  assert.equal(processSpan.attributes['messaging.destination.name'], queue, 'the RPC-reply pattern keeps the routing key (MX14 H1)');
   assert.equal(processSpan.parentSpanContext.spanId, send.spanContext().spanId);
   assert.equal(processSpan.attributes['otelhelper.messaging.settlement'], 'nack');
   assert.equal(processSpan.attributes['otelhelper.messaging.requeue'], false);

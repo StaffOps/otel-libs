@@ -52,6 +52,9 @@ func TestParityMessagingSchema(t *testing.T) {
 		{k, `{"scenario": "outbox_relay", "stored_context": "missing_traceparent"}`, `{}`},
 		{k, `{"scenario": "send_fire_and_forget", "oversize": true}`, `{}`},
 		{k, `{"scenario": "send_then_process", "duplicate_traceparent": true}`, `{}`},
+		{k, `{"scenario": "send_fire_and_forget", "no_ack": true}`, `{}`},
+		{k, `{"scenario": "send_then_process", "tombstone": true}`, `{}`},
+		{a, `{"scenario": "closed_channel"}`, `{}`},
 	}
 	for i, g := range good {
 		if errs := ValidateCase(messagingCase(t, g[0], g[1], g[2])); len(errs) != 0 {
@@ -63,6 +66,11 @@ func TestParityMessagingSchema(t *testing.T) {
 		{k, `{}`, `{}`},
 		{k, `{"scenario": "nack"}`, `{}`},
 		{a, `{"scenario": "send_fire_and_forget"}`, `{}`},
+		{k, `{"scenario": "closed_channel"}`, `{}`},
+		{a, `{"scenario": "send_then_process", "tombstone": true}`, `{}`},
+		{k, `{"scenario": "send_then_process", "no_ack": true}`, `{}`},
+		{k, `{"scenario": "handler_failure", "tombstone": true}`, `{}`},
+		{k, `{"scenario": "send_fire_and_forget", "no_ack": "yes"}`, `{}`},
 		{k, `{"scenario": "send_then_process", "queue": "named"}`, `{}`},
 		{a, `{"scenario": "send_then_process", "key_option": true}`, `{}`},
 		{k, `{"scenario": "send_then_process", "parent": "local"}`, `{}`},

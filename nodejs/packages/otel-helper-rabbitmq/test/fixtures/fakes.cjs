@@ -50,7 +50,7 @@ async function metrics() {
   const out = {};
   for (const sm of resourceMetrics.scopeMetrics) {
     if (sm.scope.name !== SCOPE) continue;
-    for (const m of sm.metrics) out[m.descriptor.name] = { scope: sm.scope, unit: m.descriptor.unit, points: m.dataPoints };
+    for (const m of sm.metrics) out[m.descriptor.name] = { scope: sm.scope, unit: m.descriptor.unit, descriptor: m.descriptor, points: m.dataPoints };
   }
   return out;
 }

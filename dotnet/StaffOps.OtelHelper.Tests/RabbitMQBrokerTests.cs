@@ -133,6 +133,8 @@ public sealed class RabbitMQBrokerTests : IDisposable
         Assert.Equal(spans[0].SpanId, spans[1].ParentSpanId);
         Assert.Equal($"00-{spans[0].TraceId.ToHexString()}-{spans[0].SpanId.ToHexString()}-{(byte)spans[0].ActivityTraceFlags:x2}", Header(got.BasicProperties.Headers, "traceparent"));
         Assert.True(spans[1].GetTagItem("messaging.destination.anonymous") is true);
+        Assert.Equal(queue, spans[1].GetTagItem("messaging.destination.name")); // MX14 review H1 (SC45/rabbitmq.md:324)
+        Assert.Equal("amq.default", spans[0].GetTagItem("messaging.destination.template"));
         Assert.Equal("nack", spans[1].GetTagItem("otelhelper.messaging.settlement"));
         Assert.Equal(ActivityStatusCode.Unset, spans[1].Status);
         var text = string.Join("\n", spans.SelectMany(s => s.TagObjects).Select(t => $"{t.Key}={t.Value}"));

@@ -193,10 +193,12 @@ func TestClassifyAndCodes(t *testing.T) {
 	for err, want := range map[error]outcome{
 		nil:                  outcomeSuccess,
 		mongo.ErrNoDocuments: outcomeSuccess,
-		fmt.Errorf("x: %w", mongo.ErrNoDocuments): outcomeSuccess,
-		fmt.Errorf("x: %w", context.Canceled):     outcomeCancelled,
-		context.DeadlineExceeded:                  outcomeFailure,
-		errors.New("network"):                     outcomeFailure,
+		fmt.Errorf("x: %w", mongo.ErrNoDocuments):            outcomeSuccess,
+		fmt.Errorf("x: %w", context.Canceled):                outcomeCancelled,
+		errors.Join(context.Canceled, context.Canceled):      outcomeCancelled,
+		errors.Join(context.Canceled, errors.New("network")): outcomeFailure,
+		context.DeadlineExceeded:                             outcomeFailure,
+		errors.New("network"):                                outcomeFailure,
 	} {
 		if got := classify(err); got != want {
 			t.Errorf("classify(%v) = %v, want %v", err, got, want)

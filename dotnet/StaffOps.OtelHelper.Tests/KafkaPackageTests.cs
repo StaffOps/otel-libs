@@ -368,6 +368,48 @@ public sealed class KafkaPackageTests : IDisposable
         Assert.DoesNotContain("error.type", sent.Tags.Keys);
     }
 
+    /// <summary>MX14 review M1: an acknowledgement without a known offset (acks=0) keeps the partition, no offset.</summary>
+    [Fact]
+    public async Task An_Unknown_Offset_Keeps_The_Partition()
+    {
+        using var p = Build();
+        var fake = new FakeProducer
+        {
+            Answer = (message, _) => Task.FromResult(new DeliveryResult<string?, byte[]>
+            {
+                Topic = Topic, Partition = new Partition(3), Offset = Offset.Unset, Message = message,
+            }),
+        };
+        await Producer(fake).ProduceAsync(Topic, Message());
+        var span = Assert.Single(p.Spans.Ended());
+        Assert.Equal("3", span.GetTagItem("messaging.destination.partition.id"));
+        Assert.Null(span.GetTagItem("kafka.offset"));
+        Assert.Equal(ActivityStatusCode.Unset, span.Status);
+    }
+
+    /// <summary>
+    /// MX14 review L7: with <c>always_off</c> and no parent the send still injects a valid, unsampled root context,
+    /// as Go, Python and Node.js do: OpenTelemetry .NET 1.21 answers a dropped root with <c>PropagationData</c>
+    /// (<c>TracerProviderSdk.PropagateOrIgnoreData</c>), so an activity exists and its context is injected.
+    /// </summary>
+    [Fact]
+    public async Task Always_Off_Without_A_Parent_Injects_An_Unsampled_Root_Context()
+    {
+        using var p = Build(sampler: "always_off");
+        Activity.Current = null;
+        var fake = new FakeProducer();
+        await Producer(fake).ProduceAsync(Topic, Message());
+        var parts = Header(Assert.Single(fake.Calls).Message.Headers, "traceparent").Split('-');
+        Assert.Equal(4, parts.Length);
+        Assert.Equal("00", parts[0]);
+        Assert.Matches("^[0-9a-f]{32}$", parts[1]);
+        Assert.NotEqual(new string('0', 32), parts[1]);
+        Assert.Matches("^[0-9a-f]{16}$", parts[2]);
+        Assert.NotEqual(new string('0', 16), parts[2]);
+        Assert.Equal(0, Convert.ToByte(parts[3], 16) & 0x01); // not sampled
+        Assert.DoesNotContain(p.Spans.Ended(), s => s.Recorded);
+    }
+
     /// <summary>MQ6: propagation keys replaced on a copy of the headers, other headers kept.</summary>
     [Fact]
     public async Task Headers_Are_Injected_Into_A_Copy_Replacing_The_Propagator_Keys()

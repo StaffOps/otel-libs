@@ -11,8 +11,9 @@
  * ```
  *
  * Spans (scope `StaffOps.OtelHelper.RabbitMQ`, semconv v1.45 keys only):
- * PRODUCER `publish {exchange | amq.default | template}` for every
- * `publish` / `sendToQueue` (a confirm channel's span ends at the broker's
+ * PRODUCER `publish {template | exchange | queue | amq.default}` for every
+ * `publish` / `sendToQueue` (on the default exchange the routing key names it,
+ * `amq.default` for an empty, `amq.gen-*` or reply-to key; a confirm channel's span ends at the broker's
  * confirm: a nack is `error.type=broker-nack`, a confirm lost to a close the
  * close reason); CONSUMER `process {queue}` around every `consume` callback,
  * ended when it returns, throws or its promise settles, and around

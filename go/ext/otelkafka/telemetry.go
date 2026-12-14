@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -76,6 +77,9 @@ type binding struct {
 	host     string
 	port     int
 	hasAddr  bool
+	// noAck: the client produces with acks=0 (kgo.NoAck), so the offsets
+	// franz-go gives the promises are made up (MX14 review M1).
+	noAck bool
 	// disabled: another instrumentation's hooks are on the client (MQ17).
 	disabled bool
 }
@@ -184,22 +188,53 @@ const (
 )
 
 // classify: no error is a success, the caller's cancellation is not a
-// failure, anything else (a timeout included) is.
+// failure, anything else (a timeout included) is. Cancellation is the core's
+// D15 rule (MX14 review M2): every leaf of err's tree is context.Canceled or
+// a gRPC Canceled status, so errors.Join(ctx.Err(), realErr) is a failure.
 func classify(err error) outcome {
 	switch {
 	case err == nil:
 		return outcomeSuccess
-	case errors.Is(err, context.Canceled):
+	case isCancellation(err):
 		return outcomeCancelled
 	}
 	return outcomeFailure
 }
 
+// isCancellation is the core's rule through internal/exclog; while the core
+// is not linked (never in practice: this package imports it), errors.Is.
+func isCancellation(err error) bool {
+	if exclog.IsCancellation != nil {
+		return exclog.IsCancellation(err)
+	}
+	return errors.Is(err, context.Canceled)
+}
+
+// franzErrorNames are the stable error.type values of the franz-go client
+// errors a promise gets (FRANZ v1.22.4 pkg/kgo/errors.go; MX14 review M3).
+// They come first: ErrRecordTimeout may wrap the last broker error.
+var franzErrorNames = []struct {
+	err  error
+	name string
+}{
+	{kgo.ErrRecordTimeout, "RECORD_TIMEOUT"},
+	{kgo.ErrRecordRetries, "RECORD_RETRIES"},
+	{kgo.ErrMaxBuffered, "MAX_BUFFERED"},
+	{kgo.ErrClientClosed, "CLIENT_CLOSED"},
+}
+
 // sendErrorType is error.type of a failed send (design MQ-D11 item 2): the
-// Kafka protocol error name of a kerr.Error in err's chain (franz-go wraps
-// it with fmt.Errorf; its Message is the protocol name, MESSAGE_TOO_LARGE for
-// code 10), else the D15 default type.
+// stable name of a franz-go client error in err's chain (franzErrorNames),
+// else the Kafka protocol error name of a kerr.Error in err's chain
+// (franz-go wraps it with fmt.Errorf; its Message is the protocol name,
+// MESSAGE_TOO_LARGE for code 10; a code franz-go does not know is
+// UNKNOWN_SERVER_ERROR), else the D15 default type.
 func sendErrorType(err error) string {
+	for _, f := range franzErrorNames {
+		if errors.Is(err, f.err) {
+			return f.name
+		}
+	}
 	var ke *kerr.Error
 	if errors.As(err, &ke) && ke != nil && ke.Message != "" {
 		return ke.Message

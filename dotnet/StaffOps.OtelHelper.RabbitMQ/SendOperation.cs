@@ -30,12 +30,13 @@ namespace StaffOps.OtelHelper.RabbitMQ
         internal BasicProperties Properties { get; }
 
         /// <summary>
-        /// Starts the PRODUCER span <c>publish {template}</c> (the template is the scope's, else the exchange,
-        /// <c>amq.default</c> for the default exchange) and builds the properties to publish.
+        /// Starts the PRODUCER span <c>publish {template}</c> (the template is the scope's, else the exchange; for the
+        /// default exchange the routing key, or <c>amq.default</c> for an empty key, an <c>amq.gen-</c> queue or
+        /// <c>amq.rabbitmq.reply-to</c>) and builds the properties to publish.
         /// </summary>
         internal static SendOperation Start(IChannel channel, string exchange, string routingKey, IReadOnlyBasicProperties? properties)
         {
-            var template = RabbitMQMessaging.CurrentTemplate ?? (exchange.Length > 0 ? exchange : RabbitMQTelemetry.DefaultExchange);
+            var template = RabbitMQMessaging.CurrentTemplate ?? RabbitMQTelemetry.SendTemplate(exchange, routingKey);
             var server = ChannelRegistry.Find(channel)?.Address;
 
             var parent = default(ActivityContext);

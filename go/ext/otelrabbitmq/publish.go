@@ -18,8 +18,9 @@ import (
 var errNilChannel = errors.New("otelrabbitmq: nil channel")
 
 // Publish publishes msg with ch.PublishWithContext inside a PRODUCER send span
-// "publish {exchange}" (amq.default for the default exchange, or the
-// WithDestinationTemplate value), injecting the span's context and the
+// "publish {exchange}" (for the default exchange the routing key, which is the
+// target queue, or amq.default for an empty key, a server-named amq.gen- queue
+// or amq.rabbitmq.reply-to; or the WithDestinationTemplate value), injecting the span's context and the
 // baggage into a copy of msg.Headers with the global propagator (MQ2, MQ5,
 // MQ6). The span and messaging.client.operation.duration end when
 // PublishWithContext returns (design MQ-D24). A publish made with
@@ -27,6 +28,9 @@ var errNilChannel = errors.New("otelrabbitmq: nil channel")
 func (i *Instrumentation) Publish(ctx context.Context, ch *amqp.Channel, exchange, key string, mandatory, immediate bool, msg amqp.Publishing, opts ...CallOption) error {
 	if ch == nil {
 		return errNilChannel
+	}
+	if err := newCallConfig(false, opts).err; err != nil {
+		return err
 	}
 	return i.publish(ctx, exchange, key, msg, opts, func(ctx context.Context, m amqp.Publishing) error {
 		return ch.PublishWithContext(ctx, exchange, key, mandatory, immediate, m)
@@ -46,6 +50,9 @@ func (i *Instrumentation) Publish(ctx context.Context, ch *amqp.Channel, exchang
 func (i *Instrumentation) PublishWithDeferredConfirm(ctx context.Context, ch *amqp.Channel, exchange, key string, mandatory, immediate bool, msg amqp.Publishing, opts ...CallOption) (*amqp.DeferredConfirmation, error) {
 	if ch == nil {
 		return nil, errNilChannel
+	}
+	if err := newCallConfig(false, opts).err; err != nil {
+		return nil, err
 	}
 	var dc *amqp.DeferredConfirmation
 	err := i.publishConfirm(ctx, ch, ch.NotifyClose, exchange, key, msg, opts, func(ctx context.Context, m amqp.Publishing) (confirmation, error) {
@@ -78,10 +85,7 @@ func (i *Instrumentation) startSend(ctx context.Context, exchange, key string, m
 	cc := newCallConfig(false, opts)
 	template := cc.template
 	if template == "" {
-		template = exchange
-		if template == "" {
-			template = defaultExchangeName
-		}
+		template = sendTemplate(exchange, key)
 	}
 	s := &sendSpan{i: i, template: template, destName: sendDestination(exchange, key), ended: make(chan struct{})}
 
