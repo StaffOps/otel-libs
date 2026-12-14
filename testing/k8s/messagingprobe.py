@@ -112,6 +112,7 @@ EXPECTED = HERE / "messaging" / "expected.json"
 LANGS = ("go", "python", "node", "dotnet")
 SYSTEMS = ("kafka", "rabbitmq")
 RING_LANGS = ("go", "dotnet", "python", "node")  # the hop order
+LEG_ROLES = ("producer", "producer-off", "consumer", "linkonly")
 VARIANTS: dict[str, tuple[str, str]] = {f"{lang}-{system}": (lang, system) for system in SYSTEMS for lang in LANGS}
 VARIANTS.update({f"ring-{system}": ("ring", system) for system in SYSTEMS})
 CELLS = ("send", "process", "linkonly", "delayed", "server", "acks0", "rpc", "closed_channel", "record",
@@ -220,7 +221,9 @@ def service_re(variant: str) -> str:
     """A regex over the variant's services (for Loki and Prometheus matchers)."""
     if is_ring(variant):
         return f"mq-({'|'.join(RING_LANGS)})-{system_of(variant)}-ring"
-    return f"mq-{lang_of(variant)}-{system_of(variant)}-.+"
+    # The leg's roles only: the ring leg's services (``mq-<lang>-<system>-ring``) share the prefix (mx15a: the
+    # ring's dotnet->python hop was counted on the dotnet leg's edge cell).
+    return f"mq-{lang_of(variant)}-{system_of(variant)}-(?:{'|'.join(LEG_ROLES)})"
 
 
 def prefix(run: str, variant: str) -> str:
