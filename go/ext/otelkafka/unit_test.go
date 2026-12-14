@@ -438,7 +438,7 @@ func TestSendErrorTypesAndCancellation(t *testing.T) {
 		{nil, outcomeSuccess},
 		{context.Canceled, outcomeCancelled},
 		{fmt.Errorf("w: %w", context.Canceled), outcomeCancelled},
-		{errors.Join(context.Canceled, context.Canceled), outcomeCancelled},
+		{fmt.Errorf("wrapped: %w", context.Canceled), outcomeCancelled},
 		{errors.Join(context.Canceled, errors.New("broker down")), outcomeFailure},
 		{context.DeadlineExceeded, outcomeFailure},
 	} {

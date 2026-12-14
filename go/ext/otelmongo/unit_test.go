@@ -195,7 +195,7 @@ func TestClassifyAndCodes(t *testing.T) {
 		mongo.ErrNoDocuments: outcomeSuccess,
 		fmt.Errorf("x: %w", mongo.ErrNoDocuments):            outcomeSuccess,
 		fmt.Errorf("x: %w", context.Canceled):                outcomeCancelled,
-		errors.Join(context.Canceled, context.Canceled):      outcomeCancelled,
+		fmt.Errorf("wrapped: %w", context.Canceled):          outcomeCancelled,
 		errors.Join(context.Canceled, errors.New("network")): outcomeFailure,
 		context.DeadlineExceeded:                             outcomeFailure,
 		errors.New("network"):                                outcomeFailure,

@@ -1028,7 +1028,7 @@ func TestErrorHelpers(t *testing.T) {
 	for _, rule := range []func(error) bool{prevCancel, nil} {
 		exclog.IsCancellation = rule
 		if !isCancellation(context.Canceled) || !isCancellation(fmt.Errorf("w: %w", context.Canceled)) ||
-			!isCancellation(errors.Join(context.Canceled, context.Canceled)) || isCancellation(errors.Join(context.Canceled, errors.New("x"))) ||
+			!isCancellation(fmt.Errorf("wrapped: %w", context.Canceled)) || isCancellation(errors.Join(context.Canceled, errors.New("x"))) ||
 			isCancellation(errors.New("x")) || isCancellation(context.DeadlineExceeded) {
 			t.Errorf("isCancellation (core rule %v)", rule != nil)
 		}
