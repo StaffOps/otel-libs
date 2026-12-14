@@ -365,7 +365,8 @@ def kafka_producer_role(cfg: Config, tracer: Any) -> int:
     def delivered(topic: str, case: str, count: int = 1, p: Any = None) -> Callable[[], str | None]:
         def step() -> str | None:
             for _ in range(count):
-                error = kafka_send(cfg, p or producer, topic, case)
+                # Not `p or producer`: a producer with an empty queue is falsy (len() == 0), mx15a/mx15c.
+                error = kafka_send(cfg, p if p is not None else producer, topic, case)
                 if error is not None:
                     return f"send failed ({kafka_error_name(error)})"
             return None
