@@ -43,7 +43,7 @@ Cells per variant (``CELLS``; a cell that does not apply to a variant answers NA
   server          ``server.address`` / ``server.port`` of every messaging span and metric series:
                   the bootstrap Service ``probe-kafka-bootstrap`` 9092 (never the advertised
                   listener ``broker.probe-kafka...``), ``probe-rabbitmq`` 5672
-  acks0           Kafka acks 0: Unset and no ``messaging.kafka.offset`` (Node.js NA, owner ruling)
+  acks0           Kafka acks 0: Unset and no ``kafka.offset`` (Node.js NA, owner ruling)
   rpc             RabbitMQ RPC reply: ``publish amq.default`` by the consumer under its process
                   span, and the producer's reply process span named ``process`` with
                   ``messaging.destination.name`` ``amq.gen-...`` and anonymous ``true`` (MX14)
@@ -429,7 +429,7 @@ def check_send(lay: Layout) -> Obs:
                 if any(k.startswith("messaging.kafka.message.key") for k in s.attrs):
                     problems.append(f"{where}: a message key attribute (MQ-D15: off by default)")
                 if step not in SEND_ERRORS[system] and step != "acks0":
-                    for key in ("messaging.destination.partition.id", "messaging.kafka.offset"):
+                    for key in ("messaging.destination.partition.id", "kafka.offset"):
                         if not s.attrs.get(key):
                             problems.append(f"{where}: no {key} after the ack")
     if lay.outside:
@@ -549,8 +549,8 @@ def check_acks0(lay: Layout) -> Obs:
         return Obs(OBS_NODATA if lay.root is None else OBS_FAIL, "no acks0 send span")
     problems = []
     for s in spans:
-        if s.attrs.get("messaging.kafka.offset"):
-            problems.append(f"messaging.kafka.offset={s.attrs['messaging.kafka.offset']!r} under acks 0 (want none)")
+        if s.attrs.get("kafka.offset"):
+            problems.append(f"kafka.offset={s.attrs['kafka.offset']!r} under acks 0 (want none)")
         problems += _status_problems("acks0 send", s, None)
     return _result(f"acks0 send: offset {'absent' if not problems else 'present'}", problems)
 
@@ -673,7 +673,8 @@ def check_unsampled(recs: Records, lay: Layout, cache: verify.TraceCache, tempo,
         problems.append(f"{len(got)} {UNSAMPLED_ERROR} records (want 1)")
     lb = got[0]
     tid = verify.norm_trace(lb.get("trace_id", ""))
-    if verify.sampled(lb):
+    # Loki keeps the OTLP flags only when non-zero (k8s01 run mx15a): an absent flags field is unsampled here.
+    if str(lb.get("flags", "")).strip() and verify.sampled(lb):
         problems.append("the record's sampled flag is on (the always_off producer's decision did not reach "
                         "the consumer)")
     if not tid:

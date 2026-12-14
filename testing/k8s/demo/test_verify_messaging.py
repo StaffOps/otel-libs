@@ -108,7 +108,7 @@ class Leg:
             for _ in range(n):
                 extra = {}
                 if system == "kafka" and not err and step != "acks0":
-                    extra = {"messaging.destination.partition.id": "0", "messaging.kafka.offset": 7}
+                    extra = {"messaging.destination.partition.id": "0", "kafka.offset": 7}
                 if err:
                     extra["error.type"] = err
                 name_dest = dest
@@ -176,7 +176,7 @@ def records_for(leg: Leg) -> list[tuple[dict, str]]:
     fail = leg.proc_id("fail")
     return [
         ({"service_name": cons, "messaging_system_name": leg.system, "error_type": mp.UNSAMPLED_ERROR,
-          "trace_id": "ab" * 16, "span_id": "cd" * 8, "severity_number": "17", "flags": "0"}, "handler failed"),
+          "trace_id": "ab" * 16, "span_id": "cd" * 8, "severity_number": "17"}, "handler failed"),
         ({"service_name": cons, "messaging_system_name": leg.system, "error_type": mp.HANDLER_ERROR,
           "trace_id": leg.trace, "span_id": fail, "severity_number": "17", "flags": "01"}, "handler failed"),
         ({"service_name": cons, "severity_number": "9"}, "plain log line"),
@@ -427,13 +427,13 @@ class TraceCellTests(unittest.TestCase):
         lay = layout_of(leg)
         send = find(lay, lambda s: s.span_id == leg.ids["send"][0][0])
         send.attrs["messaging.kafka.message.key"] = "k"
-        del send.attrs["messaging.kafka.offset"]
+        del send.attrs["kafka.offset"]
         err = find(lay, lambda s: s.span_id == leg.ids["broker_error"][0][0])
         err.attrs["error.type"] = "_MSG_TIMED_OUT"
         err.message = "broker said something"
         obs = mp.check_send(lay)
         self.assertEqual(obs.state, verify.OBS_FAIL)
-        for needle in ("message key", "no messaging.kafka.offset", "MESSAGE_TOO_LARGE", "status description"):
+        for needle in ("message key", "no kafka.offset", "MESSAGE_TOO_LARGE", "status description"):
             self.assertIn(needle, obs.detail)
 
     def test_send_count_and_scope(self):
@@ -496,7 +496,7 @@ class TraceCellTests(unittest.TestCase):
     def test_acks0_offset_must_be_absent(self):
         leg = Leg("go-kafka")
         lay = layout_of(leg)
-        find(lay, lambda s: s.span_id == leg.ids["acks0"][0][0]).attrs["messaging.kafka.offset"] = "3"
+        find(lay, lambda s: s.span_id == leg.ids["acks0"][0][0]).attrs["kafka.offset"] = "3"
         self.assertIn("under acks 0 (want none)", mp.check_acks0(lay).detail)
 
     def test_rpc_reply_shape(self):
