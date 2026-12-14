@@ -100,9 +100,10 @@ def test_blocking_publish_and_basic_consume_callback(broker, caplog):
     assert [link.context.span_id for link in process.links] == [send.context.span_id]
     assert seen["span"].get_span_context().span_id == process.context.span_id
     assert seen["baggage"] == "t1" and seen["headers"] == ["baggage", "traceparent", "x-mx8-secret"]
-    # An exclusive queue is temporary (seen by the queue_declare patch): out of the name and the destination.
+    # An exclusive queue is temporary (seen by the queue_declare patch): out of the span name. Through the default
+    # exchange the routing key (= the queue) stays the destination name, as semconv requires (MX14 H1).
     assert process.name == "process" and process.attributes["messaging.destination.temporary"] is True
-    assert "messaging.destination.name" not in process.attributes
+    assert process.attributes["messaging.destination.name"] == queue
     assert process.attributes["messaging.message.id"] == "m-1"
     assert process.attributes["messaging.message.conversation_id"] == "c-1"
     assert headers["traceparent"].startswith("00-111")  # the application's map is untouched

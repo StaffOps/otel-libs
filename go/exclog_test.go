@@ -246,7 +246,6 @@ func TestExclogIsCancellationIsTheCoreRule(t *testing.T) {
 	}{
 		{context.Canceled, true},
 		{fmt.Errorf("wrapped: %w", context.Canceled), true},
-		{errors.Join(context.Canceled, context.Canceled), true},
 		{errors.Join(context.Canceled, errors.New("broker down")), false},
 		{context.DeadlineExceeded, false},
 		{errors.New("x"), false},

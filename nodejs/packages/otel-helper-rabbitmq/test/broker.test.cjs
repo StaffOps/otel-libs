@@ -138,7 +138,7 @@ test('get + withProcessSpan on a named, exclusive queue: temporary, plain proces
   const processSpan = rec.spans[1];
   assert.equal(processSpan.name, 'process');
   assert.equal(processSpan.attributes['messaging.destination.temporary'], true);
-  assert.equal(processSpan.attributes['messaging.destination.name'], undefined, 'default exchange, routing key = queue, temporary queue: no part left (MQ5)');
+  assert.equal(processSpan.attributes['messaging.destination.name'], 'otelhelper.node.test.temporary', 'default exchange, routing key = queue, temporary queue: the routing key stays the destination name (MX14 H1)');
 });
 
 test('the queue-depth gauge against the broker: the ready count, a missing queue has no point and one line (MQ14, MX13)', { skip }, async (t) => {
