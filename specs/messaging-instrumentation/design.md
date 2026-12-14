@@ -2271,6 +2271,25 @@ k8s01 brokers and probes after the report and keep the manifests under
 
 **Alternatives.** Strimzi: rejected (an operator for one test broker).
 
+
+> **Corrected 2026-12-14 (MX15, k8s01 runs mx15a–mx15d, independent observability review).**
+> 1. *Collector timing, as read from the live CRs:* the gateway servicegraph connector has `store.ttl: 10s`
+>    and `max_items: 10000` (not 2 s); there is **no** `tail_sampling` processor in the agent or the gateway
+>    (the 30 s `decision_wait` above does not apply on k8s01); agent and gateway batch 5 s; span_metrics
+>    cumulative, flush 30 s, expiration 5 m, exemplars on; Tempo 3.1.1 single binary **without** the
+>    metrics-generator, so the parent-only service-graph backend is not observable here and every edge comes
+>    from the gateway connector (links first: link-only gives +1 per message). Probe SDKs export every 1 s.
+> 2. *Expired-edge delta:* not observable on k8s01. The cluster's background expires about 2 edges per second,
+>    so a leg's 1–3 expired edges disappear in it. The evidence for the delayed message is the missing +1 on
+>    its edge count instead.
+> 3. *Outbox relay:* not part of MX15. Its parent and link are asserted by the demo leg (MX20).
+> 4. *Not observable from the backends:* the schema URL (the Tempo v2 API omits it) and Node.js integer
+>    counters (Prometheus OTLP ingest stores floats). Both rest on unit and parity tests.
+> 5. *Backend impact found:* the gateway's span_metrics dimension `messaging.destination.name` puts one series
+>    per server-named reply queue (`amq.gen-*`) and per composite destination into
+>    `traces_span_metrics_calls_total`. That reintroduces the cardinality the helper keeps off its own metrics.
+>    This is a platform change (drop the dimension, or rewrite `amq.gen-*` before the connector), tracked
+>    outside this repo.
 ## MQ-D23 — RabbitMQ clients
 
 > *Added 2026-12-04 (r2, review H5).* r1 presented the RabbitMQ clients as
