@@ -1011,3 +1011,23 @@ def test_version_gate_reads_tuple_and_string_versions(reported):
             return reported
 
     assert kafka._supported(Module) is True
+
+
+@pytest.mark.parametrize("acks", [0, "0", " 0 "])
+def test_acks_zero_records_no_offset(acks):
+    """MX15 (k8s01 run mx15a): under acks=0 librdkafka can report an offset the broker never confirmed, so the send
+    span keeps the partition and records no kafka.offset, as Go does (MQ-D11, MX14 M1); the alias key counts too."""
+    for key in ("acks", "request.required.acks"):
+        with Telemetry() as t:
+            fake, producer = _producer(t, {**CONF, key: acks})
+            producer.produce("orders", b"x")
+            fake.deliver(partition=2, offset=4)
+            (span,) = t.spans()
+            assert span.attributes["messaging.destination.partition.id"] == "2"
+            assert "kafka.offset" not in span.attributes
+    with Telemetry() as t:
+        fake, producer = _producer(t, {**CONF, "acks": "all"})
+        producer.produce("orders", b"x")
+        fake.deliver(partition=2, offset=4)
+        (span,) = t.spans()
+        assert span.attributes["kafka.offset"] == 4

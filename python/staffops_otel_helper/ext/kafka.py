@@ -417,7 +417,7 @@ class _Settings:
 class _Binding:
     """What the telemetry takes from a client's configuration: address, client id, group (MQ4, MQ-D6)."""
 
-    __slots__ = ("address", "port", "client_id", "group")
+    __slots__ = ("address", "port", "client_id", "group", "no_ack")
 
     def __init__(self, conf: Mapping | None) -> None:
         conf = conf or {}
@@ -427,6 +427,10 @@ class _Binding:
         self.client_id = client_id if isinstance(client_id, str) and client_id else None
         group = conf.get("group.id")
         self.group = group if isinstance(group, str) and group else None
+        # acks=0 (MX15 run mx15a): librdkafka can report an offset the broker never confirmed, so none is recorded,
+        # as in Go (MQ-D11, MX14 M1). ``acks`` and its alias ``request.required.acks``; int or string.
+        acks = conf.get("acks", conf.get("request.required.acks"))
+        self.no_ack = str(acks).strip() == "0" if acks is not None and not isinstance(acks, bool) else False
 
     def server(self) -> dict:
         if self.address is None:
@@ -632,7 +636,8 @@ class _Send:
             return
         if isinstance(partition, int) and not isinstance(partition, bool) and partition >= 0:
             self.span.set_attribute(PARTITION_ID, str(partition))
-        if isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0:
+        if (isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0
+                and not self.binding.no_ack):
             self.span.set_attribute(KAFKA_OFFSET, offset)
 
 
