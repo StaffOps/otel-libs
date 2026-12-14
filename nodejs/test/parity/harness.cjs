@@ -20,7 +20,9 @@ const LANGS = ['go', 'python', 'dotnet', 'nodejs'];
 // scope-filter SF-D8 (SFT3, 2026-12-10): the .NET-only and Python-only cases.
 const PERMANENT_SKIPS = new Set(['skip:no-upstream-rpc-metrics', 'skip:no-upstream-resource-proto-key', 'skip:no-upstream-node-http-opt-in-metrics', 'skip:no-upstream-node-bin-padding', 'skip:no-upstream-node-exemplar-filter', 'skip:case-sensitive-languages', 'skip:python-only-variable',
   // MG-D8 (MT3, 2026-12-10): the .NET-only span-scope case; Node.js records no exemplars (the SDK has no exemplar support).
-  'skip:mongo-helper-span-scope', 'skip:no-upstream-node-exemplars']);
+  'skip:mongo-helper-span-scope', 'skip:no-upstream-node-exemplars',
+  // MX14 owner ruling 2026-12-14: kafkajs returns no record metadata under acks: 0, so the partition is unknown.
+  'skip:kafkajs-acks0-no-partition']);
 
 // ── schema (mirrors python/tests/test_parity.py and go/parity_match_test.go) ──
 const COMMON_EXPECT = new Set(['error', 'warning', 'warning_count', 'log', 'diagnostics', 'helper_log', 'console']);

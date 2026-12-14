@@ -1245,6 +1245,8 @@ when semconv publishes one.
 >   returns no `RecordMetadata` under `acks: 0` (its `sendMessages` skips the response), so the send span has neither
 >   `kafka.offset` nor `messaging.destination.partition.id`: the case stays `xfail:MX14` for Node.js, because the
 >   partition its partitioner chose is not visible to the helper.
+>   **Owner ruling 2026-12-14:** a recorded Node.js difference, status `skip:kafkajs-acks0-no-partition`; it goes into the
+>   "Known emitted-telemetry gaps" rows (MX17).
 
 ## MQ-D12 — RabbitMQ settlement rule (R8)
 

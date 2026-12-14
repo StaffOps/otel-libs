@@ -14912,7 +14912,7 @@
         "go": "pass",
         "python": "pass",
         "dotnet": "pass",
-        "nodejs": "xfail:MX14"
+        "nodejs": "skip:kafkajs-acks0-no-partition"
       }
     },
     {

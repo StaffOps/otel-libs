@@ -385,6 +385,7 @@ each case's note names the ruling), on the recorded lists:
 | `skip:dotnet-mongo-no-insert-batch-size` | .NET | `mongo.bulk_batch_size_inserts` | the native `insert` never carries `db.operation.batch.size` (owner Q20, 2026-12-07) |
 | `skip:dotnet-mongo-no-sensitive-code` | .NET | `mongo.sensitive_command_code` | no server code for a sensitive command (MG-D7) |
 | `skip:no-upstream-node-exemplars` | Node.js | `mongo.operation_duration_exemplar` | `@opentelemetry/sdk-metrics` has no exemplar support (MG6, MG-D6); `mongo.operation_duration_metric` asserts the rest of the point |
+| `skip:kafkajs-acks0-no-partition` | Node.js | `kafka.acks0_no_offset` | kafkajs returns no record metadata under `acks: 0`, so the send span has no partition unless the application picks it (owner ruling 2026-12-14, MX14; design MQ-D11) |
 
 *Dropped 2026-12-11 (MT9c):* `skip:dotnet-mongo-no-failed-bulk-size` (.NET, `mongo.client_bulk_error_batch_size`).
 The owner ruling of 2026-12-11 (MT9a review M5) sets the requests sent on a failed or cancelled bulk too, so
@@ -576,8 +577,8 @@ four validators accept them (Go `go/internal/paritytest`, .NET `ParityHarness`, 
 Node.js `test/parity/harness.cjs`). New cases:
 `amqp.anonymous_queue_default_exchange`, `amqp.publish_on_closed_channel`, `amqp.default_exchange_queue_template`,
 `kafka.acks0_no_offset`, `kafka.tombstone`, `kafka.destination_template`, `kafka.exemplars` (Node.js
-`skip:no-upstream-node-exemplars`, the recorded difference of MQ-D14; `kafka.acks0_no_offset` stays `xfail:MX14` for
-Node.js: kafkajs returns no record metadata under `acks: 0`, so the partition is unknown, design MQ-D11 note). Owner ruling 2026-12-14: a publish to the
+`skip:no-upstream-node-exemplars`, the recorded difference of MQ-D14; `kafka.acks0_no_offset` is
+`skip:kafkajs-acks0-no-partition` for Node.js by owner ruling of 2026-12-14: kafkajs returns no record metadata under `acks: 0`, so the partition is unknown, design MQ-D11 note). Owner ruling 2026-12-14: a publish to the
 default exchange names its span and points after the routing key (the queue), except `amq.gen-`,
 `amq.rabbitmq.reply-to` and an empty key, which keep `amq.default`; `amqp.destination_template_default` and
 `amqp.confirm_nack_broker_nack` were corrected the same day. `kafka.metrics_unsampled` and `amqp.metrics_unsampled`

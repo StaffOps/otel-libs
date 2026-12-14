@@ -134,7 +134,7 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       'skip:no-rpc-status-yet': true, 'skip:pending-SM5': true,
       pass: false, 'skip:no-upstream-rpc-metrics': false, 'skip:no-upstream-node-bin-padding': false,
       'skip:case-sensitive-languages': false, 'skip:python-only-variable': false,
-      'skip:mongo-helper-span-scope': false, 'skip:no-upstream-node-exemplars': false, 'skip:dotnet-mongo-no-getmore-link': true,
+      'skip:mongo-helper-span-scope': false, 'skip:no-upstream-node-exemplars': false, 'skip:kafkajs-acks0-no-partition': false, 'skip:dotnet-mongo-no-getmore-link': true,
     };
     for (const [status, pending] of Object.entries(statuses)) {
       assert.deepEqual(pendingAtRelease([{ id: 'x', status: { go: 'pass', nodejs: status } }]), pending ? [`x: ${status}`] : [], status);
