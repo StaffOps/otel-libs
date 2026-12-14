@@ -53,6 +53,16 @@ Modes:
                      testing/k8s/mongo/expected.json; the gateway connector's
                      database_name_attributes read first; Tempo read through the guard.
                      Exit 1 on FAIL, XPASS, UNEXPECTED or BLOCKED.
+  messaging --run <id>
+                     the Kafka and RabbitMQ probe Jobs of testing/k8s/messaging/probe.sh
+                     (specs/messaging-instrumentation MX15, design MQ-D22; messagingprobe.py):
+                     per variant <lang>-<system> and ring-<system> the cells of
+                     testing/k8s/messaging/expected.json (spans, link-only, delayed consume,
+                     server.address, RPC reply, Loki records and the unsampled control, the four
+                     metrics, exemplars, service-graph edges, span metrics, the queue-depth gauge
+                     against --queues-file, MQ18 sentinels, the cross-language ring); the
+                     gateway's timing settings recorded first; Tempo read through the guard.
+                     Exit 1 on FAIL, XPASS, UNEXPECTED or BLOCKED.
 
 smoke: one PASS/FAIL line per check; exit 1 when any check fails. Every
 mode exits 2 on usage errors.
@@ -2022,6 +2032,8 @@ def main(argv: list[str] | None = None) -> int:
     mysqlprobe.add_parser(sub)
     import mongoprobe  # specs/mongodb-instrumentation MT7 / MT9e: the MongoDB probe checks
     mongoprobe.add_parser(sub)
+    import messagingprobe  # specs/messaging-instrumentation MX15: the Kafka and RabbitMQ probe checks
+    messagingprobe.add_parser(sub)
     args = parser.parse_args(argv)
 
     b = Backends(
@@ -2044,6 +2056,8 @@ def main(argv: list[str] | None = None) -> int:
         return mysqlprobe.main_mysql(b, args, end)
     if args.mode == "mongo":
         return mongoprobe.main_mongo(b, args, end)
+    if args.mode == "messaging":
+        return messagingprobe.main_messaging(b, args, end)
     start = end - args.since
     rep = Report()
     verify_smoke(b, args.namespace, args.run, args.langs, start, end, rep)

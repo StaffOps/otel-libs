@@ -6236,6 +6236,37 @@ Unsupported instrumentation versions, task A10 (P18):
   Node.js and .NET jobs, and a host-side reachability step in the Go job.
   `tools/trace_matrix.py` checks the `MQ` prefix. MX3: the .NET
   OpenTelemetry 1.21.0 line (semconv SM2) is on the branch.
+- **k8s01 messaging probe (messaging task MX15, 2026-12-14).**
+  `testing/k8s/messaging/probe.sh` runs a single-node Kafka (KRaft, 4.4.0) and a
+  RabbitMQ (4.4.1-alpine), both pinned by digest with data on emptyDir. Kafka is
+  bootstrapped through a Service whose name differs from its advertised
+  listener. RabbitMQ has a throwaway user, vhost and generated password, all
+  carrying the MQ18 sentinel.
+  Probes run one Job (one pod) at a time, so at most three pods exist:
+  - a language leg per language and system, with producer, producer-off
+    (`always_off`), consumer and link-only containers, each with its own
+    service name;
+  - a cross-language ring per system (Go → .NET → Python → Node.js → Go).
+  The Go probes are the test-only modules `go/ext/otelkafka/kafkatest` and
+  `go/ext/otelrabbitmq/rabbitmqtest` (never tagged); the Python, Node.js and
+  .NET probes live under `testing/k8s/messaging/<lang>/`. Also added:
+  `testing/k8s/build-messagingprobe.sh`, and `verify.py messaging` with its
+  cells against `testing/k8s/messaging/expected.json` (design MQ-D22):
+  - send, process, link-only and delayed-consume span shapes;
+  - `server.address` = the bootstrap/connection host;
+  - acks 0 without an offset;
+  - the RPC reply destination;
+  - `channel-error` on a closed channel;
+  - Loki records by `messaging_system_name` + `error_type`, with a positive
+    control and an unsampled (`always_off` producer) control;
+  - the four metrics: counts, the 14 bucket bounds, bounded labels;
+  - exemplars;
+  - service-graph edges per pair;
+  - span metrics;
+  - the queue-depth gauge against `rabbitmqctl messages_ready`;
+  - MQ18 sentinel scans of Tempo, Loki and Prometheus;
+  - the ring.
+  The gateway's timing settings are recorded. CI builds the Go and .NET probes.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

@@ -18,11 +18,13 @@ Phase K on `k8s01` ([`specs/soak-simulation/`](../../specs/soak-simulation/);
 | `build-demo.sh` | Builds and pushes the twelve demo images (`otel-libs-demo-<lang>-<app>`, tag from `demo/demo-tag.sh`); `MIN_FREE_GB` disk guard, exit 4 when the registry refuses authentication (specs/demo-environment DE4) |
 | `demo/demo.sh` | The demo environment: shared PostgreSQL + Redis and the worker/api/backend apps per language; `apply [--lang <lang> \| --all]` (K-D2 pre-flight + FailedScheduling watch), `scale --lang <lang> <n> \| --all <n>` (demo apps only), `delete --lang <lang> \| --all`, `render`; env overrides through `DEMO_ENV_FILE` ([below](#demo-env-overrides-and-scale-de13)) (DE2, DE4, DE13) |
 | `build-fakeotlp.sh` | Builds and pushes the test-only OTLP receiver `otel-libs-fakeotlp` from `testing/fakeotlp` of HEAD (tag: newest commit that touched it), the soak's hung (`--hang`) and redirect (`/parity-redirect-c/`) sinks; prints the digest to record; `PUSH=0` builds into the builder cache only; same `MIN_FREE_GB` guard and exit codes as `build-demo.sh` (specs/soak-simulation K-hang) |
-| `verify.py` | Read-only checks in Tempo, Loki and Prometheus; `smoke --run <id>`, `examples`, `demo --run <id>` (demo checks a–g against `demo/expected.json`, `--dry-run` = pre-flight only; specs/demo-environment DE-D11); `mysql --run <id>` (the MySQL probe cells against `mysql/expected.json`, `mysqlprobe.py`; specs/semconv-v1.45 SM11); `mongo --run <id>` (the MongoDB probe cells against `mongo/expected.json`, `mongoprobe.py`; specs/mongodb-instrumentation MT7, MT9e); the soak modes `platform --run <id>` (K1, `soakplatform.py`) and `soak <passive\|gate\|count\|shut\|identity\|labels\|cal\|extras\|report> --run <id>` (K-count, `soakcount.py`; `extras`, the K8b service-graph, canary, SR9 orphan, SR10 and severity checks, `soakextras.py`; `identity` and `labels`, K3 and K5, `soakident.py`; [below](#soak-phase-k)) |
+| `verify.py` | Read-only checks in Tempo, Loki and Prometheus; `smoke --run <id>`, `examples`, `demo --run <id>` (demo checks a–g against `demo/expected.json`, `--dry-run` = pre-flight only; specs/demo-environment DE-D11); `mysql --run <id>` (the MySQL probe cells against `mysql/expected.json`, `mysqlprobe.py`; specs/semconv-v1.45 SM11); `mongo --run <id>` (the MongoDB probe cells against `mongo/expected.json`, `mongoprobe.py`; specs/mongodb-instrumentation MT7, MT9e); `messaging --run <id>` (the Kafka/RabbitMQ probe cells against `messaging/expected.json`, `messagingprobe.py`; specs/messaging-instrumentation MX15); the soak modes `platform --run <id>` (K1, `soakplatform.py`) and `soak <passive\|gate\|count\|shut\|identity\|labels\|cal\|extras\|report> --run <id>` (K-count, `soakcount.py`; `extras`, the K8b service-graph, canary, SR9 orphan, SR10 and severity checks, `soakextras.py`; `identity` and `labels`, K3 and K5, `soakident.py`; [below](#soak-phase-k)) |
 | `build-mysqlprobe.sh` | Builds and pushes the five MySQL probe images (`otel-libs-mysqlprobe-{go,python,node,dotnet26,dotnet30}`, tag = short HEAD sha); one at a time, `MIN_FREE_GB` (5) guard measured with `DF_IMAGE` (`postgres:17.11-alpine`, never pulled), exit 4 when the registry refuses authentication (specs/semconv-v1.45 SM11) |
 | `mysql/probe.sh` | The MySQL probe: MySQL 8.4.11 by digest on emptyDir and one Job per variant; `render`, `apply-db`, `run` (waves of `MAX_PARALLEL` ≤ 3, default 2), `delete-jobs`, `delete` ([below](#mysql-probe-sm11)) |
 | `build-mongoprobe.sh` | Builds and pushes the four MongoDB probe images (`otel-libs-mongoprobe-{go,python,node,dotnet}`, tag = short HEAD sha); one at a time, same `MIN_FREE_GB` (5) guard and exit codes as `build-mysqlprobe.sh` (specs/mongodb-instrumentation MT7, MT9e) |
 | `mongo/probe.sh` | The MongoDB probe: per leg (`rs1` one member, `rs3` three members in one pod) a replica set of mongo 8.0.40 by digest on emptyDir and one Job per language, one at a time; `render`, `legs`, `up`, `run`, `down`, `delete-jobs`, `delete` ([below](#mongodb-probe-mt7)) |
+| `build-messagingprobe.sh` | Builds and pushes the four messaging probe images (`otel-libs-mqprobe-{go,python,node,dotnet}`, tag = short HEAD sha; the Go image holds `kafkaprobe` and `rabbitmqprobe`); one at a time, same `MIN_FREE_GB` (5) guard and exit codes as `build-mongoprobe.sh` (specs/messaging-instrumentation MX15) |
+| `messaging/probe.sh` | The Kafka and RabbitMQ probe: one single-node Kafka (KRaft) and one RabbitMQ by digest on emptyDir, and one Job (one pod, four containers) per leg, one at a time; `render`, `all`, `up`, `run`, `queues`, `down`, `delete-jobs` ([below](#messaging-probe-mx15)) |
 | `soak/` | The soak run loop `soak.py` (modes `run`, `cal`, `shut`, the trap, `cleanup`), its guards and k6 script generator ([`soak/README.md`](soak/README.md)) |
 | `images/<lang>.Dockerfile` | Smoke images; `images/python-smoke.py` is the Python smoke program |
 
@@ -427,6 +429,81 @@ Tempo is read through the soak's guard (sequential, at most 10 reads per minute)
 `--variants`, `--window` (60m: it must hold both legs), `--settle` (2m), `--expected`,
 `--min-interval` (6 s).
 
+## Messaging probe (MX15)
+
+[specs/messaging-instrumentation](../../specs/messaging-instrumentation/) design MQ-D22, task MX15:
+the Kafka and RabbitMQ packages of the four languages (`go/ext/otelkafka`, `go/ext/otelrabbitmq`,
+the Python `[kafka]` and `[rabbitmq]` extras, `@staffops/otel-helper-kafka` and `-rabbitmq`,
+`StaffOps.OtelHelper.Kafka` and `.RabbitMQ`) against real brokers on k8s01, outside the demo.
+
+**Brokers** (`up`, kept for the whole run, removed by `down`):
+
+| Broker | Image (by digest) | Reached as | Notes |
+|---|---|---|---|
+| Kafka | `apache/kafka:4.4.0`, single node, KRaft | `probe-kafka-bootstrap:9092` | advertises `broker.probe-kafka.<ns>.svc.cluster.local:9092` (headless Service `probe-kafka`), a different name, so `server.address` must be the bootstrap name (MQ-D6); heap 384 MiB; auto topic creation off: `up` creates the run's topics (one partition; `<prefix>.big` with `max.message.bytes=1024`); uid 1000 |
+| RabbitMQ | `rabbitmq:4.4.1-alpine` | `probe-rabbitmq:5672` | user `parity-secret-user`, vhost `parity-secret-vhost`, password generated into the Secret `probe-rabbitmq` by `up` (never printed): the MQ18 sentinels; uid 100 |
+
+**Legs.** One Job (one pod) per leg, one at a time, so at most **three** pods exist: the two brokers
+and one probe pod. Each finished Job is deleted (`KEEP_JOBS=1` keeps it; the logs of every container
+are printed when it fails).
+
+| Leg | Containers (service `mq-<lang>-<system>-<role>`) |
+|---|---|
+| `<lang>-<system>` (8) | `producer`, `producer-off` (`OTEL_TRACES_SAMPLER=always_off`), `consumer`, `linkonly`, all the language's image |
+| `ring-<system>` (2) | one per language, role `ring`: Go starts on `mq.<run>.ring.0`, .NET relays 0 -> 1, Python 1 -> 2, Node.js 2 -> 3, Go consumes 3 (`RING_MESSAGES` messages, 2) |
+
+The containers of a pod coordinate through files in a shared emptyDir (`/sync`): the producers wait
+for the consumers' ready files. The producer makes one trace (root `mq.probe`, a `mq.probe.step`
+span per step, the helper's send spans under them, the consumer's process spans under the sends).
+Kafka steps: `send` (3), `fail`, `acks0` (a second producer with acks 0), `linkonly` (2, to the
+link-only consumer), `broker_error` (4 KiB to `<prefix>.big`: MESSAGE_TOO_LARGE), `delayed` (the
+handler sleeps `DELAY_S`, 40, longer than the gateway's tail-sampling wait plus the service-graph
+store TTL). RabbitMQ steps, publisher confirms on: `send` (3), `fail`, `nack` (a deliberate nack
+inside the span), `rpc` (a reply over the default exchange to the producer's server-named queue),
+`linkonly` (2), `broker_error` (an undeclared exchange: not-found), `closed_channel` (channel-error),
+`delayed`. `producer-off` sends one `unsampled` message. Handler failures carry `error.type`
+ProbeHandlerError / ProbeUnsampledError; the RabbitMQ consumer dead-letters `fail`, `nack` and
+`unsampled` into `<prefix>.dlq` and registers the queue-depth gauge for that DLQ and a missing
+queue. Every message carries the sentinel header `x-probe-secret`, a sentinel payload and (Kafka) a
+sentinel key. After the RabbitMQ legs `run` saves `rabbitmqctl list_queues name messages_ready` of
+the vhost to `$OUT_DIR/<run>-rabbitmq-queues.json` (`OUT_DIR` default `${TMPDIR:-/tmp}/otel-libs-mx15`).
+The full contract is [`messaging/CONTRACT.md`](messaging/CONTRACT.md), which the programs under `messaging/<lang>/` implement;
+the Go probes are the test-only modules `go/ext/otelkafka/kafkatest` and
+`go/ext/otelrabbitmq/rabbitmqtest` (never tagged).
+
+```bash
+testing/k8s/build-messagingprobe.sh                 # go python node dotnet, one at a time (commit first)
+testing/k8s/messaging/probe.sh render               # brokers and the ten Jobs (offline)
+RUN=mx15a testing/k8s/messaging/probe.sh all        # up, the ten legs, the queue snapshot, down
+python3 -I testing/k8s/verify.py messaging --run mx15a \
+  --queues-file "${TMPDIR:-/tmp}/otel-libs-mx15/mx15a-rabbitmq-queues.json"   # >= 3 min after the last Job
+# By hand (brokers stay up between legs):
+RUN=mx15a testing/k8s/messaging/probe.sh up
+RUN=mx15a LEGS="go-kafka ring-kafka" testing/k8s/messaging/probe.sh run
+testing/k8s/messaging/probe.sh down                 # Jobs, brokers, Services and the Secret
+```
+
+`verify.py messaging` first records the gateway's service-graph store, span-metrics dimensions,
+tail-sampling and batch settings (from the `opentelemetry/otel-gateway` OpenTelemetryCollector) and
+the Prometheus exemplar flag. Tempo runs no metrics-generator here, so the edges are the gateway
+connector's, which correlates a CONSUMER span by its links (MQ-D8): link-only consumption gives one
+edge per message too. Cells per variant (n/a where a cell does not apply, `messagingprobe.NA_TEXT`):
+`send`, `process`, `linkonly`, `delayed`, `server` (the bootstrap / connection host on every span
+and series, never the advertised listener), `acks0` (no offset; Node.js n/a), `rpc` (`publish
+amq.default`, reply `process` with `amq.gen-...` and anonymous), `closed_channel`, `record` (Loki by
+`messaging_system_name` + `error_type`: exactly one ProbeHandlerError record at the failing span,
+no other messaging record in the window), `unsampled` (one ProbeUnsampledError record, sampled flag
+off, its trace absent from Tempo, no producer-off trace), `metrics` (counts per role and
+`error_type`, the 14 bucket bounds, bounded labels, RabbitMQ templates), `exemplar` (resolve to the
+send / process span; Node.js n/a), `edge` (+1 per timely message per pair, the delayed message
+expired, the failed counter), `span_metrics` (series and STATUS_CODE_ERROR on the failing names;
+dimensions recorded), `gauge` (the DLQ's last value 3 = `messages_ready`, the vhost attribute, no
+point for the missing queue; BLOCKED without `--queues-file`), `sentinel` (no `parity-secret` in
+Tempo, Loki or Prometheus except the gauge's vhost attribute), `ring_trace` and `ring_edge`. The
+metric cells use a window ending 150 s after the producer's root span plus the delay and linger,
+and are BLOCKED before that. Options: `--variants`, `--window` (90m), `--settle` (2m), `--delay`
+(40), `--ring-messages` (2), `--queues-file`, `--expected`, `--min-interval` (6 s).
+
 ## Soak (Phase K)
 
 The soak ([`specs/soak-simulation/`](../../specs/soak-simulation/) r6.2)
@@ -544,6 +621,7 @@ failed):
 ```bash
 testing/k8s/smoke-jobs.sh delete
 testing/k8s/examples/examples.sh delete   # all languages; LANGS=... for a subset
+testing/k8s/messaging/probe.sh down       # messaging probe Jobs, brokers and their Secret
 ```
 
 Both delete only objects in the test namespace labelled with their component
