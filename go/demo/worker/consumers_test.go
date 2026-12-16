@@ -342,6 +342,62 @@ func TestKafkaTopicMissingAfterBrokerLossIsDeclaredAndConsumed(t *testing.T) {
 	}
 }
 
+func TestKafkaUnknownTopicIDRebuildsTheClientWithOneWarningPerSeries(t *testing.T) {
+	_, tp := producerContext(t)
+	provider, rec := testProviders()
+	inst, _ := otelkafka.New(otelkafka.WithTracerProvider(provider), otelkafka.WithMeterProvider(noop.NewMeterProvider()))
+	idErr := fmt.Errorf("fetch: %w", kerr.UnknownTopicID)
+	clients := []*fakeKafka{
+		{inst: inst, polls: []kafkaPoll{{err: idErr}}},
+		{inst: inst, polls: []kafkaPoll{{err: idErr}}},                                              // same series: no second WARN
+		{inst: inst, polls: []kafkaPoll{{recs: []*kgo.Record{kafkaRecord(tp, "a")}}, {err: idErr}}}, // consumes, then a new series
+		{inst: inst, polls: []kafkaPoll{{recs: []*kgo.Record{kafkaRecord(tp, "b")}}}},
+	}
+	var mu sync.Mutex
+	opens := 0
+	logs := &demotest.Logs{}
+	k := &kafkaHop{logger: logs.Logger(), declare: func(context.Context) (bool, error) { return false, nil },
+		open: func() (kafkaConsumer, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			c := clients[opens]
+			opens++
+			return c, nil
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		demokit.Supervise(ctx, logs.Logger(), "kafka", demokit.Backoff{Initial: time.Millisecond, Max: time.Millisecond}, k.session)
+		close(done)
+	}()
+	waitUntil(t, func() bool { commits, _ := clients[3].state(); return len(commits) == 1 })
+	cancel()
+	<-done
+	for i, c := range clients[:3] {
+		if _, closed := c.state(); strings.Join(closed, ",") != "final commit,close" {
+			t.Errorf("client %d not closed before the rebuild: %v", i, closed)
+		}
+	}
+	var rebuilt, ended int
+	for _, r := range logs.Records() {
+		switch r.Message {
+		case "kafka client rebuilt: topic id changed":
+			rebuilt++
+			if r.Attrs["error.type"] != "UNKNOWN_TOPIC_ID" {
+				t.Errorf("error.type = %q", r.Attrs["error.type"])
+			}
+		case "broker session ended":
+			ended++
+			if r.Attrs["error.type"] != "UNKNOWN_TOPIC_ID" {
+				t.Errorf("session WARN error.type = %q (the kerr name)", r.Attrs["error.type"])
+			}
+		}
+	}
+	if rebuilt != 2 || ended != 3 || len(rec.Ended()) != 2 {
+		t.Errorf("rebuild WARNs = %d (one per series), session ends = %d, spans = %d", rebuilt, ended, len(rec.Ended()))
+	}
+}
+
 func TestKafkaFetchWarningsAreRateLimited(t *testing.T) {
 	logs := &demotest.Logs{}
 	clock := time.Unix(0, 0)

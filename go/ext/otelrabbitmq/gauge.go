@@ -337,8 +337,9 @@ func (g *depthGauge) drainStates() {
 func (g *depthGauge) read(ch gaugeChannel, pending []string, deadline time.Time) ([]depthRead, bool) {
 	out := make(chan depthRead, len(pending))
 	finished := make(chan struct{})
-	// abandoned is set at the deadline, before the results are drained: the
-	// reader sends no further declare on a channel the gauge is about to close.
+	// abandoned is set at the deadline, before the results are drained: on a
+	// channel the gauge is about to close the reader sends at most the declare
+	// already started, none after it.
 	var abandoned atomic.Bool
 	g.bg.Add(1)
 	helperGoroutines.Add(1)

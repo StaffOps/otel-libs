@@ -111,8 +111,12 @@ func (a *api) sendEvents(ctx context.Context, orderID, scenario string) {
 }
 
 func (a *api) eventNotSent(ctx context.Context, system string, err error) {
+	errorType := demokit.ErrorType(err)
+	if system == "kafka" {
+		errorType = demokit.KafkaErrorType(err) // the helper send span's value
+	}
 	a.logger.WarnContext(ctx, "order event not published", "messaging.system.name", system,
-		"error.type", demokit.ErrorType(err), "error", err.Error())
+		"error.type", errorType, "error", err.Error())
 }
 
 // relay is the outbox relay of the RabbitMQ hop (MQ-D25 item 4, MQ-D9): an
@@ -132,26 +136,69 @@ func (a *api) relay(ctx context.Context, outbox func(context.Context, map[string
 // broker auto-creation off, franz-go waits for the missing topic's metadata
 // until the context ends and never reports UNKNOWN_TOPIC_OR_PARTITION within
 // the 2 s bound. The loop also declares every KafkaTopicCheckEvery.
+//
+// An UNKNOWN_TOPIC_ID or UNKNOWN_TOPIC_OR_PARTITION send result also
+// rebuilds the client: franz-go keeps the deleted topic's id in its metadata
+// and sends with it to a broker whose topic, recreated, has a new id. The
+// loop declares the topic first, then calls rebuild, at most once per
+// minRebuildGap; the first rebuild of a series (until a send succeeds)
+// writes one WARN.
 type kafkaHop struct {
-	logger     *slog.Logger
-	produce    func(ctx context.Context, body []byte) error
-	again      chan struct{}
-	checkEvery time.Duration
+	logger        *slog.Logger
+	produce       func(ctx context.Context, body []byte) error
+	again         chan struct{}
+	rebuildReq    chan struct{}
+	checkEvery    time.Duration
+	rebuild       func() error
+	minRebuildGap time.Duration
+	lastRebuild   time.Time
+	inSeries      atomic.Bool
 }
 
-func newKafkaHop(logger *slog.Logger, produce func(ctx context.Context, body []byte) error) *kafkaHop {
-	return &kafkaHop{logger: logger, produce: produce, again: make(chan struct{}, 1), checkEvery: demokit.KafkaTopicCheckEvery}
+// minRebuildGap is the least time between two client rebuilds.
+const minRebuildGap = 5 * time.Second
+
+func newKafkaHop(logger *slog.Logger, produce func(ctx context.Context, body []byte) error, rebuild func() error) *kafkaHop {
+	return &kafkaHop{logger: logger, produce: produce, again: make(chan struct{}, 1), rebuildReq: make(chan struct{}, 1),
+		checkEvery: demokit.KafkaTopicCheckEvery, rebuild: rebuild, minRebuildGap: minRebuildGap}
 }
 
 func (k *kafkaHop) Send(ctx context.Context, body []byte) error {
 	err := k.produce(ctx, body)
-	if err != nil {
-		select {
-		case k.again <- struct{}{}:
-		default:
-		}
+	switch {
+	case err == nil:
+		k.inSeries.Store(false)
+	case demokit.IsUnknownTopic(err):
+		notify(k.rebuildReq)
+	default:
+		notify(k.again)
 	}
 	return err
+}
+
+// notify sends on a one-slot channel without blocking; a pending signal
+// covers a second one.
+func notify(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
+	}
+}
+
+// rebuildClient replaces the producer client (the loop's goroutine only).
+func (k *kafkaHop) rebuildClient() error {
+	if !k.lastRebuild.IsZero() && time.Since(k.lastRebuild) < k.minRebuildGap {
+		return nil
+	}
+	k.lastRebuild = time.Now()
+	if err := k.rebuild(); err != nil {
+		return err
+	}
+	if !k.inSeries.Swap(true) {
+		k.logger.Warn("kafka client rebuilt: topic id changed", "messaging.system.name", "kafka",
+			"messaging.destination.name", demokit.KafkaTopic)
+	}
+	return nil
 }
 
 // session is the Kafka declaration loop's session (demokit.Supervise):
@@ -167,10 +214,13 @@ func (k *kafkaHop) session(declare func(context.Context) (bool, error), ok func(
 		tick := time.NewTicker(k.checkEvery)
 		defer tick.Stop()
 		for {
+			rebuild := false
 			select {
 			case <-ctx.Done():
 				return true, nil
 			case <-k.again:
+			case <-k.rebuildReq:
+				rebuild = true
 			case <-tick.C:
 			}
 			created, err := declare(ctx)
@@ -180,6 +230,11 @@ func (k *kafkaHop) session(declare func(context.Context) (bool, error), ok func(
 			if created {
 				k.logger.Warn("kafka topic was missing: declared again", "messaging.system.name", "kafka",
 					"messaging.destination.name", demokit.KafkaTopic)
+			}
+			if rebuild {
+				if err := k.rebuildClient(); err != nil {
+					return true, err
+				}
 			}
 		}
 	}

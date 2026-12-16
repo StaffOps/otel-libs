@@ -91,33 +91,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	kafkaInst, err := otelkafka.New()
-	if err != nil {
-		return fmt.Errorf("instrument kafka: %w", err)
+	producer := &kafkaProducer{}
+	if err := producer.rebuild(); err != nil {
+		return err
 	}
-	kcl, err := kgo.NewClient(append([]kgo.Opt{
-		kgo.SeedBrokers(demokit.KafkaBootstrap()),
-		kgo.ClientID(demokit.KafkaClientID("api")),
-		kgo.RequiredAcks(kgo.AllISRAcks()),
-		kgo.MetadataMaxAge(30 * time.Second),
-		// A send opened during an outage ends within 10 s (MX19 cross-language rule).
-		kgo.RecordDeliveryTimeout(10 * time.Second),
-		// Not idempotent: franz-go never fails an idempotent record once a
-		// request was sent (producer.go:592-596, v1.22.4), so after a broker
-		// replacement the records, their promises and the helper's send spans
-		// stayed open; without it the context or the delivery timeout ends them.
-		kgo.DisableIdempotentWrite(),
-	}, kafkaInst.ClientOpts()...)...)
-	if err != nil {
-		return fmt.Errorf("kafka client: %w", err)
-	}
+	kafka := newKafkaHop(logger, func(ctx context.Context, body []byte) error {
+		return producer.client().ProduceSync(ctx, &kgo.Record{Topic: demokit.KafkaTopic, Value: body}).FirstErr()
+	}, producer.rebuild)
 	rmq, err := otelrabbitmq.New(otelrabbitmq.WithServerAddress(rabbitCfg.Host, rabbitCfg.Port))
 	if err != nil {
 		return fmt.Errorf("instrument rabbitmq: %w", err)
 	}
-	kafka := newKafkaHop(logger, func(ctx context.Context, body []byte) error {
-		return kcl.ProduceSync(ctx, &kgo.Record{Topic: demokit.KafkaTopic, Value: body}).FirstErr()
-	})
 	rabbit := &rabbitHop{logger: logger}
 	decl := &declared{}
 
@@ -145,7 +129,7 @@ func run() error {
 	go func() {
 		defer loops.Done()
 		demokit.Supervise(brokersCtx, logger, "kafka", demokit.DefaultBackoff,
-			kafka.session(func(ctx context.Context) (bool, error) { return demokit.DeclareKafka(ctx, kcl) }, decl.Kafka))
+			kafka.session(func(ctx context.Context) (bool, error) { return demokit.DeclareKafka(ctx, producer.client()) }, decl.Kafka))
 	}()
 	go func() {
 		defer loops.Done()
@@ -177,13 +161,13 @@ func run() error {
 	// loops (the RabbitMQ session closes its channel, then its connection),
 	// waiting for them at most loopsStopTimeout; close the Kafka client; the
 	// telemetry flush (deferred) comes last.
-	demokit.RunSteps(logger, demokit.Step{Name: "kafka flush", Timeout: kafkaFlushTimeout, Run: kcl.Flush})
+	demokit.RunSteps(logger, demokit.Step{Name: "kafka flush", Timeout: kafkaFlushTimeout, Run: func(ctx context.Context) error { return producer.client().Flush(ctx) }})
 	stopBrokers()
 	if !demokit.WaitWithin(&loops, loopsStopTimeout) {
 		logger.Warn("broker loops still running at shutdown", "demo.timeout_seconds", loopsStopTimeout.Seconds())
 	}
 	demokit.RunSteps(logger,
-		demokit.Step{Name: "kafka close", Timeout: kafkaCloseTimeout, Run: func(context.Context) error { kcl.Close(); return nil }})
+		demokit.Step{Name: "kafka close", Timeout: kafkaCloseTimeout, Run: func(context.Context) error { producer.client().Close(); return nil }})
 	return runErr
 }
 
@@ -300,4 +284,52 @@ func (q redisQueue) Add(ctx context.Context, stream string, values map[string]an
 		Approx: true,
 		Values: values,
 	}).Result()
+}
+
+// kafkaProducer holds the api's franz-go producer client, which the Kafka
+// hop replaces after an unknown-topic-id result: a fresh client loads fresh
+// metadata with the recreated topic's id. One otelkafka.Kafka per client.
+type kafkaProducer struct {
+	mu sync.RWMutex
+	cl *kgo.Client
+}
+
+func (p *kafkaProducer) client() *kgo.Client {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.cl
+}
+
+// rebuild builds a new client and swaps it in; the old one is closed in the
+// background (its buffered records fail with CLIENT_CLOSED, which ends their
+// send spans).
+func (p *kafkaProducer) rebuild() error {
+	inst, err := otelkafka.New()
+	if err != nil {
+		return fmt.Errorf("instrument kafka: %w", err)
+	}
+	cl, err := kgo.NewClient(append([]kgo.Opt{
+		kgo.SeedBrokers(demokit.KafkaBootstrap()),
+		kgo.ClientID(demokit.KafkaClientID("api")),
+		kgo.RequiredAcks(kgo.AllISRAcks()),
+		kgo.MetadataMaxAge(30 * time.Second),
+		// A send opened during an outage ends within 10 s (MX19 cross-language rule).
+		kgo.RecordDeliveryTimeout(10 * time.Second),
+		// Not idempotent: franz-go never fails an idempotent record once a
+		// request was sent (producer.go:592-596, v1.22.4), so after a broker
+		// replacement the records, their promises and the helper's send spans
+		// stayed open; without it the context or the delivery timeout ends them.
+		kgo.DisableIdempotentWrite(),
+	}, inst.ClientOpts()...)...)
+	if err != nil {
+		return fmt.Errorf("kafka client: %w", err)
+	}
+	p.mu.Lock()
+	old := p.cl
+	p.cl = cl
+	p.mu.Unlock()
+	if old != nil {
+		go old.Close()
+	}
+	return nil
 }

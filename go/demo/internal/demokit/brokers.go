@@ -12,6 +12,7 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -184,6 +185,37 @@ func DeclareKafka(ctx context.Context, r kmsg.Requestor) (created bool, err erro
 // was deleted (a replaced broker loses it) and must be declared again.
 func IsUnknownTopic(err error) bool {
 	return errors.Is(err, kerr.UnknownTopicOrPartition) || errors.Is(err, kerr.UnknownTopicID)
+}
+
+// kafkaClientErrorNames are franz-go's client errors with their stable
+// error.type names, checked first (ErrRecordTimeout may wrap the last broker
+// error): the rule ext/otelkafka applies to its send spans (telemetry.go
+// sendErrorType), so the demo's WARN record and the send span agree.
+var kafkaClientErrorNames = []struct {
+	err  error
+	name string
+}{
+	{kgo.ErrRecordTimeout, "RECORD_TIMEOUT"},
+	{kgo.ErrRecordRetries, "RECORD_RETRIES"},
+	{kgo.ErrMaxBuffered, "MAX_BUFFERED"},
+	{kgo.ErrClientClosed, "CLIENT_CLOSED"},
+}
+
+// KafkaErrorType is the error.type of a failed Kafka send or fetch, as
+// ext/otelkafka names it: a franz-go client error's stable name, else the
+// Kafka protocol error name of a kerr.Error in the chain (UNKNOWN_TOPIC_ID),
+// else ErrorType.
+func KafkaErrorType(err error) string {
+	for _, f := range kafkaClientErrorNames {
+		if errors.Is(err, f.err) {
+			return f.name
+		}
+	}
+	var ke *kerr.Error
+	if errors.As(err, &ke) && ke != nil && ke.Message != "" {
+		return ke.Message
+	}
+	return ErrorType(err)
 }
 
 // HopError is a messaging hop failure the demo names itself; ErrorType gives
@@ -366,7 +398,7 @@ func Supervise(ctx context.Context, logger *slog.Logger, system string, b Backof
 		if err != nil {
 			errText = err.Error()
 		}
-		logger.Warn(msg, "messaging.system.name", system, "error.type", ErrorType(err), "error", errText,
+		logger.Warn(msg, "messaging.system.name", system, "error.type", KafkaErrorType(err), "error", errText,
 			"demo.retry_seconds", delay.Seconds())
 		select {
 		case <-ctx.Done():

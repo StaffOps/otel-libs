@@ -15,6 +15,7 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/staffops/otel-libs/go/demo/internal/demotest"
 	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
 
@@ -205,6 +206,23 @@ func TestIsUnknownTopic(t *testing.T) {
 	}
 	if IsUnknownTopic(nil) {
 		t.Error("nil")
+	}
+}
+
+func TestKafkaErrorTypeMatchesTheHelper(t *testing.T) {
+	for err, want := range map[error]string{
+		fmt.Errorf("x: %w", kerr.UnknownTopicID):                                  "UNKNOWN_TOPIC_ID",
+		kerr.UnknownTopicOrPartition:                                              "UNKNOWN_TOPIC_OR_PARTITION",
+		fmt.Errorf("%w, last err: %w", kgo.ErrRecordTimeout, kerr.UnknownTopicID): "RECORD_TIMEOUT",
+		kgo.ErrClientClosed:                                                       "CLIENT_CLOSED",
+		&HopError{Type: "no-assignment"}:                                          "no-assignment",
+	} {
+		if got := KafkaErrorType(err); got != want {
+			t.Errorf("KafkaErrorType(%v) = %q, want %q", err, got, want)
+		}
+	}
+	if KafkaErrorType(context.DeadlineExceeded) != ErrorType(context.DeadlineExceeded) {
+		t.Error("other errors keep ErrorType")
 	}
 }
 

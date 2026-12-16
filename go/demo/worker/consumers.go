@@ -78,6 +78,9 @@ type kafkaHop struct {
 	// fetchWarnEvery with the count suppressed since; a good poll resets it.
 	lastFetchWarn time.Time
 	suppressed    int
+	// inSeries is set by the first client rebuild after an unknown-topic
+	// error and cleared by a poll that returns records: one WARN per series.
+	inSeries bool
 }
 
 func (k *kafkaHop) clock() time.Time {
@@ -110,7 +113,17 @@ func (k *kafkaHop) session(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 		if demokit.IsUnknownTopic(err) {
+			// franz-go keeps the deleted topic's id: close this client (the
+			// deferred steps) and build a new one with fresh metadata.
+			if !k.inSeries {
+				k.inSeries = true
+				k.logger.Warn("kafka client rebuilt: topic id changed", "messaging.system.name", "kafka",
+					"messaging.destination.name", demokit.KafkaTopic, "error.type", demokit.KafkaErrorType(err))
+			}
 			return true, err
+		}
+		if len(recs) > 0 {
+			k.inSeries = false
 		}
 		k.fetchError(err)
 		// A replaced broker loses the topic, and the group client may then
@@ -155,7 +168,7 @@ func (k *kafkaHop) fetchError(err error) {
 		return
 	}
 	k.logger.Warn("kafka fetch failed", "messaging.system.name", "kafka",
-		"error.type", demokit.ErrorType(err), "error", err.Error(), "demo.suppressed", k.suppressed)
+		"error.type", demokit.KafkaErrorType(err), "error", err.Error(), "demo.suppressed", k.suppressed)
 	k.lastFetchWarn, k.suppressed = now, 0
 }
 
@@ -171,7 +184,7 @@ func (k *kafkaHop) handle(ctx context.Context, c kafkaConsumer, rec *kgo.Record)
 	defer cancel()
 	if err := c.Commit(cctx, rec); err != nil {
 		k.logger.WarnContext(ctx, "order event not committed", "messaging.system.name", "kafka",
-			"error.type", demokit.ErrorType(err), "error", err.Error())
+			"error.type", demokit.KafkaErrorType(err), "error", err.Error())
 	}
 }
 

@@ -72,13 +72,19 @@ type fakeGaugeChan struct {
 	closed     atomic.Bool
 	closeCalls atomic.Int64
 	declares   atomic.Int64
-	closing    chan struct{}
-	closeOnce  sync.Once
-	states     chan *amqp.StateChanged
+	// declareAfterClose counts declares started after Close was called: a real
+	// broker answers one with a connection exception (504).
+	declareAfterClose atomic.Int64
+	closing           chan struct{}
+	closeOnce         sync.Once
+	states            chan *amqp.StateChanged
 }
 
 func (ch *fakeGaugeChan) QueueDeclarePassive(name string, _, _, _, _ bool, _ amqp.Table) (amqp.Queue, error) {
 	ch.declares.Add(1)
+	if ch.closeCalls.Load() > 0 {
+		ch.declareAfterClose.Add(1)
+	}
 	if name == "panic" {
 		panic("client bug")
 	}
@@ -286,6 +292,13 @@ func TestQueueDepthTimeoutWithoutRecovery(t *testing.T) {
 	if countLines(diag.String(), "(timeout)") != 2 {
 		t.Errorf("diagnostics = %q", diag.String())
 	}
+	// A real broker answers the pending declare before the channel's close-ok,
+	// so Close must wait for the abandoned reader (the fake's Close would end
+	// the declare at once): no Close while the declare is pending.
+	time.Sleep(100 * time.Millisecond)
+	if n := conn.channels[0].closeCalls.Load(); n != 0 {
+		t.Fatalf("the channel was closed while its declare was pending (%d)", n)
+	}
 	// The broker answers the pending declare: the abandoned reader returns
 	// without declaring "b", then the channel is closed.
 	conn.mu.Lock()
@@ -302,6 +315,11 @@ func TestQueueDepthTimeoutWithoutRecovery(t *testing.T) {
 	}
 	if n := conn.channels[0].declares.Load(); n != 1 {
 		t.Errorf("declares on the abandoned channel = %d, want 1 (none after the deadline)", n)
+	}
+	for i, ch := range conn.channels {
+		if n := ch.declareAfterClose.Load(); n != 0 {
+			t.Errorf("channel %d: %d declare(s) started after Close", i, n)
+		}
 	}
 	goroutinesSettle(t, base)
 }

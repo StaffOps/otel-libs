@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -145,7 +146,7 @@ func TestHopFailuresAreOneWarningEachAndStill201(t *testing.T) {
 		kafkaErr, rabbitErr error
 		want                map[string]string
 	}{
-		"kafka down":       {kafkaErr: kerr.UnknownTopicOrPartition, want: map[string]string{"kafka": demokit.ErrorType(kerr.UnknownTopicOrPartition)}},
+		"kafka down":       {kafkaErr: kerr.UnknownTopicOrPartition, want: map[string]string{"kafka": "UNKNOWN_TOPIC_OR_PARTITION"}},
 		"rabbitmq return":  {rabbitErr: &demokit.ReturnedError{Code: 312}, want: map[string]string{"rabbitmq": "no-route"}},
 		"rabbitmq nack":    {rabbitErr: demokit.ErrBrokerNack, want: map[string]string{"rabbitmq": "broker-nack"}},
 		"rabbitmq offline": {rabbitErr: demokit.ErrNotConnected, want: map[string]string{"rabbitmq": "not-connected"}},
@@ -274,7 +275,7 @@ func TestKafkaHopRedeclaresAfterAnySendFailure(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		return produceErr
-	})
+	}, func() error { return nil })
 	k.checkEvery = time.Hour // only the failures trigger here
 	d := &declared{}
 	decl := &countingDeclare{}
@@ -324,8 +325,100 @@ func TestKafkaHopRedeclaresAfterAnySendFailure(t *testing.T) {
 	}
 }
 
+func TestKafkaHopRebuildsTheClientAfterUnknownTopicID(t *testing.T) {
+	logs := &demotest.Logs{}
+	var mu sync.Mutex
+	produceErr := error(kerr.UnknownTopicID)
+	rebuilds := 0
+	k := newKafkaHop(logs.Logger(), func(context.Context, []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		return produceErr
+	}, func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		rebuilds++
+		return nil
+	})
+	k.checkEvery = time.Hour
+	k.minRebuildGap = 0
+	count := func() int { mu.Lock(); defer mu.Unlock(); return rebuilds }
+	decl := &countingDeclare{n: 1} // already past the failing first call
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		demokit.Supervise(ctx, logs.Logger(), "kafka", demokit.Backoff{Initial: time.Millisecond, Max: time.Millisecond},
+			k.session(decl.declare, func() {}))
+		close(done)
+	}()
+	waitFor(t, func() bool { return decl.count() == 2 })
+	// The recreated topic has a new id: the send fails with UNKNOWN_TOPIC_ID,
+	// the loop declares (already exists) and rebuilds the client.
+	_ = k.Send(ctx, nil)
+	waitFor(t, func() bool { return count() == 1 })
+	_ = k.Send(ctx, nil) // same series: rebuilt again, no second WARN
+	waitFor(t, func() bool { return count() == 2 })
+	mu.Lock()
+	produceErr = nil
+	mu.Unlock()
+	_ = k.Send(ctx, nil) // a good send ends the series
+	mu.Lock()
+	produceErr = kerr.UnknownTopicOrPartition
+	mu.Unlock()
+	_ = k.Send(ctx, nil) // a new series: WARN again
+	waitFor(t, func() bool { return count() == 3 })
+	cancel()
+	<-done
+	var warns int
+	for _, r := range logs.Records() {
+		if r.Message == "kafka client rebuilt: topic id changed" {
+			warns++
+		}
+	}
+	if warns != 2 || decl.count() < 5 {
+		t.Errorf("rebuild WARNs = %d (one per series), declarations = %d", warns, decl.count())
+	}
+}
+
+func TestKafkaHopRebuildIsRateLimitedAndFailureEndsTheSession(t *testing.T) {
+	k := newKafkaHop((&demotest.Logs{}).Logger(), nil, func() error { return errors.New("bad option") })
+	if err := k.rebuildClient(); err == nil {
+		t.Error("a failed rebuild is reported")
+	}
+	calls := 0
+	k.rebuild = func() error { calls++; return nil }
+	_ = k.rebuildClient() // within minRebuildGap of the failed attempt
+	if calls != 0 {
+		t.Errorf("rebuilds within %v: %d", k.minRebuildGap, calls)
+	}
+	k.lastRebuild = time.Now().Add(-time.Minute)
+	_ = k.rebuildClient()
+	if calls != 1 {
+		t.Errorf("rebuilds = %d", calls)
+	}
+	// A failed rebuild ends the loop's session (Supervise retries).
+	k2 := newKafkaHop((&demotest.Logs{}).Logger(), nil, func() error { return errors.New("bad option") })
+	k2.checkEvery = time.Hour
+	notify(k2.rebuildReq)
+	established, err := k2.session(func(context.Context) (bool, error) { return false, nil }, func() {})(context.Background())
+	if !established || err == nil {
+		t.Errorf("established=%v err=%v", established, err)
+	}
+}
+
+func TestKafkaWarningUsesTheHelperErrorType(t *testing.T) {
+	f := newAPI(t)
+	kafka, _, _ := withEvents(t, f)
+	kafka.err = fmt.Errorf("produce: %w", kerr.UnknownTopicID)
+	f.post(`{"order_id":"ok-1","customer":"c","amount":11,"scenario":"ok"}`)
+	w := warnings(f)
+	if len(w) != 1 || w[0].Attrs["error.type"] != "UNKNOWN_TOPIC_ID" {
+		t.Errorf("warnings = %+v", w)
+	}
+}
+
 func TestKafkaHopRedeclaresPeriodically(t *testing.T) {
-	k := newKafkaHop((&demotest.Logs{}).Logger(), func(context.Context, []byte) error { return nil })
+	k := newKafkaHop((&demotest.Logs{}).Logger(), func(context.Context, []byte) error { return nil }, func() error { return nil })
 	if k.checkEvery != demokit.KafkaTopicCheckEvery {
 		t.Errorf("checkEvery = %v", k.checkEvery)
 	}
@@ -345,7 +438,7 @@ func TestKafkaHopRedeclaresPeriodically(t *testing.T) {
 }
 
 func TestKafkaHopDeclarationFailureEndsTheSession(t *testing.T) {
-	k := newKafkaHop((&demotest.Logs{}).Logger(), func(context.Context, []byte) error { return nil })
+	k := newKafkaHop((&demotest.Logs{}).Logger(), func(context.Context, []byte) error { return nil }, func() error { return nil })
 	k.checkEvery = time.Millisecond
 	calls := 0
 	established, err := k.session(func(context.Context) (bool, error) {
