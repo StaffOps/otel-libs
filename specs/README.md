@@ -35,8 +35,11 @@ Planning artefacts for `otel-libs`. Conventions and principles live in
    ([ADR-018](decisions/ADR-018-0.3.0-scope-expansion.md); *amended 2026-12-04: no longer .NET parked or code after `0.3.0` final*).
    [requirements](mongodb-instrumentation/requirements.md) ·
    [design](mongodb-instrumentation/design.md) · [tasks](mongodb-instrumentation/tasks.md)
-   [`messaging-instrumentation/`](messaging-instrumentation/) — **r4.2**, reviewed, owner questions answered 2026-12-07 — ready for implementation. Tasks A62/A63: opt-in
-   Kafka and RabbitMQ, helper-owned spans in all four languages, with a demo leg before A66 (MQ-D25, review findings applied, to confirm at MX18).
+   [`messaging-instrumentation/`](messaging-instrumentation/) — **r4.2**, reviewed, owner questions answered 2026-12-07; packages implemented
+   (MX0–MX15 done, the `k8s01` probe runs of 2026-12-14 scored 9.0; release plumbing MX16, 2026-12-16). Tasks A62/A63: opt-in
+   Kafka and RabbitMQ, helper-owned spans in all four languages (Go `ext/otelkafka`, `ext/otelrabbitmq`; Python extras
+   `[kafka]`, `[rabbitmq]`; npm `@staffops/otel-helper-kafka`, `-rabbitmq`; NuGet `StaffOps.OtelHelper.Kafka`, `.RabbitMQ`),
+   with a demo leg before A66 (MQ-D25, review findings applied, to confirm at MX18; MX17–MX21 open).
    [requirements](messaging-instrumentation/requirements.md) ·
    [design](messaging-instrumentation/design.md) · [tasks](messaging-instrumentation/tasks.md)
    [`semconv-v1.45/`](semconv-v1.45/) — **r5.1** (r4.2 reviewed, owner questions answered 2026-12-07; Go part implemented, its review open). Task A64: semconv v1.43 → v1.45 for SQL/Redis/AWS and core keys,

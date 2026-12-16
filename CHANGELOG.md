@@ -6267,6 +6267,13 @@ Unsupported instrumentation versions, task A10 (P18):
   - MQ18 sentinel scans of Tempo, Loki and Prometheus;
   - the ring.
   The gateway's timing settings are recorded. CI builds the Go and .NET probes.
+- **Messaging release plumbing (messaging task MX16, 2026-12-16).** The release skill names the new packages: Go
+  `ext/otelkafka` and `ext/otelrabbitmq` (tags, core require bump, `check-core.sh`, the always-on coverage gate), the
+  eight NuGet and nine npm packages, and the four test-only modules (`mysqltest` and the three probes) to tidy and never tag. It records the pending
+  owner step: the npmjs bootstrap of `@staffops/otel-helper-mongo`, `-kafka` and `-rabbitmq` (MT13), without which the
+  first `nodejs/v*` publish of those names fails. `nodejs/ci/version.mjs` messages count the tarballs from its package
+  list instead of saying "seven". `testing/verify.sh` builds and tests `ext/otelmongo/mongotest`,
+  `ext/otelkafka/kafkatest` and `ext/otelrabbitmq/rabbitmqtest`, as CI does.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

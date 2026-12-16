@@ -12,9 +12,9 @@ Decision record: `specs/config-contract-v0.3/design.md` D10 (+ "A11 ruling").
 |---|---|---|
 | Python | `vX.Y.Z[-rc.N]` | CI `publish-python-release` → GitHub Release (wheel + sdist) |
 | Go core | `go/vX.Y.Z[-rc.N]` | nothing (module proxy reads the tag); CI runs the Go release gate (below) |
-| Go ext | `go/ext/{otelaws,otelmongo,otelredis,otelsql}/vX.Y.Z[-rc.N]` (`otelmongo` first tagged with the core `v0.3.0`, ADR-017 ruling 3, ADR-018) | same |
-| .NET | `dotnet/vX.Y.Z[-rc.N]` | CI `publish-dotnet-release` → GitHub NuGet: the six `StaffOps.OtelHelper*` packages (`.Mongo` added in 0.3.0, task MT9d; first published `0.3.0-rc.2`; the tag `dotnet/v0.3.0-rc.1` failed CI and published nothing; from `0.3.0-rc.1`, task C2; `0.2.x` stays published as `OtelHelper*`, no compatibility package, O2) |
-| Node.js | `nodejs/vX.Y.Z[-rc.N]` | CI `publish-nodejs-npmjs` → npmjs (trusted publishing, provenance), then `publish-nodejs-ghp` → GitHub Packages; the six packages at one version. **The first release needs the one-time bootstrap below** |
+| Go ext | `go/ext/{otelaws,otelkafka,otelmongo,otelrabbitmq,otelredis,otelsql}/vX.Y.Z[-rc.N]` (`otelmongo`, `otelkafka` and `otelrabbitmq` first tagged with the core `v0.3.0`, ADR-017 ruling 3, ADR-018, messaging MX16) | same |
+| .NET | `dotnet/vX.Y.Z[-rc.N]` | CI `publish-dotnet-release` → GitHub NuGet: the eight `StaffOps.OtelHelper*` packages (`.Mongo`, `.Kafka` and `.RabbitMQ` added in 0.3.0, tasks MT9d, MX11, MX12; first published `0.3.0-rc.2`; the tag `dotnet/v0.3.0-rc.1` failed CI and published nothing; from `0.3.0-rc.1`, task C2; `0.2.x` stays published as `OtelHelper*`, no compatibility package, O2) |
+| Node.js | `nodejs/vX.Y.Z[-rc.N]` | CI `publish-nodejs-npmjs` → npmjs (trusted publishing, provenance), then `publish-nodejs-ghp` → GitHub Packages; the nine packages at one version (`-mongo`, `-kafka` and `-rabbitmq` added in 0.3.0). **A new package name needs the one-time bootstrap below before its first tag** (pending for those three, MT13 / MX16) |
 
 A `v*` tag never publishes .NET or Node.js (`*` does not match `/`). Every
 release job fails when the tag does not match the version the source
@@ -26,22 +26,23 @@ normalization (`v0.3.0-rc.3` = `0.3.0rc3`), .NET with every project
 1. All tasks for the release done and validated (change-loop); CHANGELOG
    section states the version and date; migration guide current.
 2. Versions: `python/pyproject.toml` in **PEP 440** (`0.3.0rc2`, not
-   `0.3.0-rc.2`); Go needs no file change; .NET: the `<Version>` of the six packed
-   projects (`dotnet/StaffOps.OtelHelper*/*.csproj` except `.Tests`; the CI
+   `0.3.0-rc.2`); Go needs no file change; .NET: the `<Version>` of the eight packed
+   projects (`dotnet/StaffOps.OtelHelper*/*.csproj` except `.Tests` and `.ParityDriver`; the CI
    loops list them by name) equals the tag version; the release job packs them
    with `/p:ContinuousIntegrationBuild=true` (SourceLink, normalized paths —
    `dotnet/Directory.Build.props`). Before the tag, pack locally in Docker with
-   `.git` present and check six `StaffOps.OtelHelper*.nupkg`, none named
+   `.git` present and check eight `StaffOps.OtelHelper*.nupkg`, none named
    `OtelHelper*` (CI `build-lib` and `publish-dotnet` assert it; `publish-dotnet-release` also checks each file name carries the tag version before the push).
    Node.js (SemVer, not PEP 440), in Docker from the repository root:
    ```bash
    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/nodejs:/w" -w /w node:24-slim node ci/version.mjs set 0.3.0-rc.1
    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/nodejs:/w:ro" -w /w node:24-slim node ci/version.mjs check nodejs/v0.3.0-rc.1
    ```
-   `set` moves every location together — the six `packages/*/package.json`
+   `set` moves every location together — the nine `packages/*/package.json`
    `version`s, the opt-in packages' exact `@staffops/otel-helper` peer, the
    `VERSION` constants (`otel-helper/src/version.ts`, the
-   `-sql`/`-redis`/`-aws` `src/internal/*-instrumentation.ts`), the
+   `-sql`/`-redis`/`-aws`/`-mongo`/`-kafka`/`-rabbitmq` `src/internal/*-instrumentation.ts`,
+   `-pino`/`-winston` `src/version.ts`), the
    `packages/*` entries of `package-lock.json`, the `ARG HELPER_VERSION`
    default of every `example/*/Dockerfile.demo`, and the mentions of the
    previous version in `nodejs/README.md`, `nodejs/HOW-TO.md` and the package
@@ -101,14 +102,14 @@ normalization (`v0.3.0-rc.3` = `0.3.0rc3`), .NET with every project
   22.15.0) and `build-lib-node`; `publish-nodejs-ghp` needs
   `publish-nodejs-npmjs`. The two jobs never share a token: npmjs gets
   `id-token: write` only, GitHub Packages `packages: write` only.
-- `build-lib-node` packs the six tarballs once (on every PR and push too),
+- `build-lib-node` packs the nine tarballs once (on every PR and push too),
   checks them, records their `sha256sum` as a job output and runs `npm
   publish --dry-run` for every version not yet on npmjs.
 - Each publish job: `sha256sum --strict -c` of the recorded sums and
-  `ci/version.mjs verify-sums` (exactly the six tarballs, no other `.tgz`) →
+  `ci/version.mjs verify-sums` (exactly the nine tarballs, no other `.tgz`) →
   `ci/version.mjs check <tag> --tarballs` (name, version and core peer read
   inside each tarball) → publish, core first, then `-sql`, `-redis`, `-aws`,
-  `-pino`, `-winston`:
+  `-pino`, `-winston`, `-mongo`, `-kafka`, `-rabbitmq` (`ci/version.mjs tarballs` order):
   - npmjs: `npm install -g npm@^11.5.1`, a guard that npm ≥ 11.5.1, then
     `npm publish ./tarballs/<t> --provenance --access public --tag
     <latest|next>` (OIDC, no token);
@@ -167,6 +168,16 @@ also shows `0.0.0-stage`, a placeholder npm itself creates on a new
 package's first publish ("Temporary package placeholder for staged
 publishing"): leave it alone. Do not run these steps again; they stay here
 for a new package or a new scope.
+
+**PENDING for 0.3.0 (owner, MT13 / MX16, added 2026-12-16):** `@staffops/otel-helper-mongo`,
+`@staffops/otel-helper-kafka` and `@staffops/otel-helper-rabbitmq` do not exist on npmjs yet;
+the first `nodejs/v*` tag that carries them fails in `publish-nodejs-npmjs` until they do.
+Run steps 1–4 as written; in step 5 set
+`pkgs='otel-helper-mongo otel-helper-kafka otel-helper-rabbitmq'` and replace the
+publish loop by `for p in $pkgs; do npm publish "./tarballs/staffops-$p-0.0.0-bootstrap.0.tgz" --access public --tag bootstrap --userconfig="$cfg" "$reg"; done`
+(the six older names already hold `0.0.0-bootstrap.0`: publishing them again fails E403);
+steps 5–10 then act on `$pkgs`, the three names. Expect the login, 6 web 2FA confirmations in step 5
+(3 publishes, 3 deprecates) and 3 more in step 10 (one `npm trust list` per package).
 
 npm accepts a trusted publisher only for a package that already exists. The
 bootstrap publishes a throwaway version, `0.0.0-bootstrap.0`, of each of the
@@ -240,11 +251,11 @@ enabled is required"; `docker` works. The image is pinned by digest:
    printf "%s\n" "//registry.npmjs.org/:_authToken=\${NPM_BOOTSTRAP_TOKEN}" > "$cfg"
    npm whoami --registry="$npmjs" --userconfig="$cfg"
    ```
-5. **Publish ×6 with `--tag bootstrap`, wait until readable, then deprecate
-   ×6**, in the same container. Each write asks for a web 2FA confirmation
+5. **Publish each of `$pkgs` (×6 in 2026-11; the three new names for 0.3.0) with `--tag bootstrap`, wait until readable, then deprecate
+   each**, in the same container. Each write asks for a web 2FA confirmation
    (expect 12: one per publish, one per deprecate). A freshly published
    package can return 404 on read for a few minutes, so `npm deprecate`
-   right after the publish fails E404: wait until all six answer 200.
+   right after the publish fails E404: wait until every name in `$pkgs` answers 200.
    ```bash
    pkgs='otel-helper otel-helper-sql otel-helper-redis otel-helper-aws otel-helper-pino otel-helper-winston'
    for t in $(node ci/version.mjs tarballs 0.0.0-bootstrap.0); do
@@ -268,7 +279,7 @@ enabled is required"; `docker` works. The image is pinned by digest:
    until the rc.1 publish, then removed (see "Required protection"),
    tag policy `nodejs/v*`; org 2FA required; ruleset `release-tags` with
    `refs/tags/go/**/*`). Re-run the `gh api` checks of the section above.
-8. **Trusted publisher, per package** (all six): npmjs → package → Settings
+8. **Trusted publisher, per package** (every name in `$pkgs`): npmjs → package → Settings
    → Trusted Publisher → GitHub Actions: organization or user `StaffOps`,
    repository `otel-libs`, workflow filename `ci.yml`, environment
    `nodejs-release`. **Tick "Allow npm publish"**; leave "Allow npm
@@ -403,7 +414,7 @@ Before the tag, in addition to "Before tagging":
 - `testing/verify.sh --release` green: with `PARITY_RELEASE=1` the .NET
   runner fails while a `dotnet` status is `xfail:*`, `skip:phase-c` or
   `skip:C<n>-…` (only D-NET15 skips may stay).
-- `<Version>` = the tag version (`0.3.0-rc.2` now) in the six packed projects; the examples
+- `<Version>` = the tag version (`0.3.0-rc.2` now) in the eight packed projects; the examples
   (`dotnet/example/*`, `-p:OtelHelperVersion`) and `testing/e2e/dotnet-smoke`
   build on the packed packages, so pack first and run
   `SMOKE_LANGS=dotnet testing/e2e/smoke.sh`.
@@ -423,7 +434,7 @@ Before the tag, in addition to "Before tagging":
   with another core version — or do the deferred C19 M1 (a public or
   `[InternalsVisibleTo]`-free surface) first.
 
-After the tag: the `publish-dotnet-release` run is green; the six
+After the tag: the `publish-dotnet-release` run is green; the eight
 `StaffOps.OtelHelper*` packages exist on GitHub Packages at the version (a
 token with `read:packages`); an install smoke in a throwaway `sdk` container
 (`dotnet new console`, the `nuget.config` mapping, `dotnet add package
@@ -542,7 +553,7 @@ task C3, 1.15.x → 1.20.x):
   metrics, logs, the `/metrics` exposition) on the same runtime, then
   `testing/e2e/dotnet-prom-scrape.sh` (scrape from another container).
 - The suite on `sdk:8.0` with coverage (`dotnet/TESTS.md`), `dotnet pack` of
-  the six packages, and a consumer of the packed packages against a
+  the eight packages, and a consumer of the packed packages against a
   throwaway Collector.
 
 ## Tagging (the owner pushes tags; auto mode blocks it for the agent)
@@ -551,18 +562,20 @@ task C3, 1.15.x → 1.20.x):
   push events and no workflow runs (rc.1 lost its CI this way). Push the
   Python tag alone, then the Go tags; push a `nodejs/v*` tag on its own too.
 - Give the owner the commands as `! cd <repo> && …` lines.
-- **Go ext/otelsql, ext/otelredis and ext/otelmongo depend on the core (task
-  A36, added 2026-11-19; otelredis: task A52, 2026-12-08; otelmongo: task MT4).**
-  All three import the core and their `go.mod`
+- **Go ext/otelsql, ext/otelredis, ext/otelmongo, ext/otelkafka and ext/otelrabbitmq depend on the core (task
+  A36, added 2026-11-19; otelredis: task A52, 2026-12-08; otelmongo: task MT4; otelkafka and
+  otelrabbitmq: tasks MX5, MX6).**
+  All five import the core and their `go.mod`
   replaces the core with `../..` on the branch; a consumer ignores the
   replace and fetches the required core tag. Order, every Go release:
   1. tag and push `go/vX.Y.Z[-rc.N]` (the core) first;
   2. in a commit, set `require github.com/staffops/otel-libs/go vX.Y.Z[-rc.N]`
-     in `go/ext/otelsql/go.mod`, `go/ext/otelredis/go.mod` and
-     `go/ext/otelmongo/go.mod` (keep the
-     replace), in `go/demo/go.mod` and in
-     `go/ext/otelsql/mysqltest/go.mod`, `go mod tidy` in all five
-     (`mysqltest` is test-only: never tag it). When pgx or go-sql-driver/mysql
+     in the `go.mod` of `go/ext/otelsql`, `otelredis`, `otelmongo`, `otelkafka` and
+     `otelrabbitmq` (keep the
+     replace), in `go/demo/go.mod` and in the test-only modules
+     `go/ext/otelsql/mysqltest`, `go/ext/otelmongo/mongotest`, `go/ext/otelkafka/kafkatest` and
+     `go/ext/otelrabbitmq/rabbitmqtest`, `go mod tidy` in all ten
+     (the four test-only modules: never tag them). When pgx or go-sql-driver/mysql
      is raised there, re-read `ScanColumn` of both drivers: `ext/otelsql/scan.go`
      ignores its errors because it only converts in memory;
   3. on that commit run the check below. **Do not create the ext tag if it
@@ -570,11 +583,11 @@ task C3, 1.15.x → 1.20.x):
      core (specs/semconv-v1.45, B27). The Go proxy serves a tag as soon as it
      is pushed and keeps it, so CI on the tag is only an alarm:
      `docker run --rm -v "$PWD:/src:ro" -w /src golang:1.26 sh go/ext/check-core.sh otelsql`,
-     then the same with `otelredis` and `otelmongo`;
-  4. tag `go/ext/otelsql/vX.Y.Z[-rc.N]`, `go/ext/otelredis/vX.Y.Z[-rc.N]` and
-     `go/ext/otelmongo/vX.Y.Z[-rc.N]` on that commit (`go/ext/otelaws` may go
+     then the same with `otelredis`, `otelmongo`, `otelkafka` and `otelrabbitmq`;
+  4. tag `go/ext/{otelsql,otelredis,otelmongo,otelkafka,otelrabbitmq}/vX.Y.Z[-rc.N]` on that
+     commit (`go/ext/otelaws` may go
      with them; at most three tags per push: more start no CI run, so push the
-     four ext tags in two pushes).
+     six ext tags in two pushes).
   This applies to every ext module that requires the core. CI step "Ext
   modules against their required core version, without the replace" runs the
   same check (blocking on `v*` tags, informational elsewhere; on a
@@ -592,7 +605,7 @@ task C3, 1.15.x → 1.20.x):
     status that is an `xfail:*` or a skip other than a recorded difference;
   - the core tests and the core coverage gate (>= 90 %) on every Go tag; the
     ext build/vet/test loop of every released ext module;
-  - the ext coverage gate (>= 90 %): `otelmongo` always, the tagged module on
+  - the ext coverage gate (>= 90 %): `otelmongo`, `otelkafka` and `otelrabbitmq` always, the tagged module on
     its `go/ext/<module>/v*` tag; the other modules only warn, so read their
     "ext/<module> coverage" lines in the branch run before tagging them;
   - on a `go/ext/<module>/v*` tag, "Release gate - tagged ext module against its
@@ -618,10 +631,10 @@ task C3, 1.15.x → 1.20.x):
   --latest=false` for tags containing `-`; check anyway).
 - **Node.js** (after the tag's publish jobs finish; no approval step):
   - attestations: `npm view @staffops/otel-helper@<v> dist.attestations` is
-    present for all six, and each npmjs page shows "Provenance";
+    present for all nine, and each npmjs page shows "Provenance";
   - dist-tags: `npm view @staffops/otel-helper dist-tags` — an rc on `next`,
     a stable release on `latest`;
-  - GitHub Packages: the six packages at `<v>` on the repository's Packages page;
+  - GitHub Packages: the nine packages at `<v>` on the repository's Packages page;
   - install smoke in a throwaway container: `npm init -y && npm install
     @staffops/otel-helper@<v> @staffops/otel-helper-sql@<v>
     @opentelemetry/api@~1.10.0 && node -e "require('@staffops/otel-helper')"

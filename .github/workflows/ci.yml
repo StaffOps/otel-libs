@@ -1202,7 +1202,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [node-test, node-mongo]
     outputs:
-      # sha256sum lines of the seven tarballs: the publish jobs check them (M2).
+      # sha256sum lines of every PACKAGES tarball (ci/version.mjs, nine in 0.3.0): the publish jobs check them (M2).
       sha256: ${{ steps.pack.outputs.sha256 }}
     defaults:
       run:
@@ -1498,7 +1498,7 @@ jobs:
           gh release upload "$REF_NAME" dist/* --clobber \
             || gh release create "$REF_NAME" dist/* --generate-notes "${pre[@]}"
 
-  # Requirement JS10, design D-JS11: the same seven tarballs (built once by
+  # Requirement JS10, design D-JS11: the same tarballs, one per ci/version.mjs PACKAGES entry (built once by
   # build-lib-node) go to npmjs — trusted publishing (OIDC, no token) with
   # provenance — and then to GitHub Packages (GITHUB_TOKEN), in two jobs so the
   # OIDC token and the packages token never share a job (security M3). The
@@ -1538,7 +1538,7 @@ jobs:
         with:
           name: node-packages
           path: nodejs/tarballs
-      # M2: exactly the seven tarballs build-lib-node packed, byte for byte, then
+      # M2: exactly the PACKAGES tarballs build-lib-node packed, byte for byte, then
       # the tag against every version location and inside each tarball.
       - name: Tarballs are the ones build-lib-node recorded; tag matches every version
         id: version
@@ -1603,7 +1603,7 @@ jobs:
         with:
           name: node-packages
           path: nodejs/tarballs
-      # M2: exactly the seven tarballs build-lib-node packed, byte for byte, then
+      # M2: exactly the PACKAGES tarballs build-lib-node packed, byte for byte, then
       # the tag against every version location and inside each tarball.
       - name: Tarballs are the ones build-lib-node recorded; tag matches every version
         id: version

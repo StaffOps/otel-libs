@@ -254,7 +254,7 @@ describe('verifySums (JS10 publication; M2: the publish job checks the tarballs 
     return file;
   };
 
-  it('sha256sum output for the seven tarballs verifies', () => {
+  it('sha256sum output for the nine tarballs verifies', () => {
     const dir = tarballs('1.0.0');
     assert.deepEqual(verifySums(dir, '1.0.0', sums(dir, '1.0.0')), []);
   });
@@ -274,11 +274,11 @@ describe('verifySums (JS10 publication; M2: the publish job checks the tarballs 
     assert.ok(problems.some((p) => p.includes('not a sha256sum line')));
   });
 
-  it('a listed name outside the seven fails', () => {
+  it('a listed name outside the nine fails', () => {
     const dir = tarballs('1.0.0');
     const file = sums(dir, '1.0.0');
     writeFileSync(file, `${readFileSync(file, 'utf8')}${'0'.repeat(64)}  other.tgz\n`);
-    assert.deepEqual(verifySums(dir, '1.0.0', file), ['other.tgz: listed but not one of the seven release tarballs']);
+    assert.deepEqual(verifySums(dir, '1.0.0', file), [`other.tgz: listed but not one of the ${PACKAGES.length} release tarballs`]);
   });
 });
 

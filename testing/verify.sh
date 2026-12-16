@@ -88,7 +88,9 @@ step_go_ext() {
     # PARITY_KAFKA_BOOTSTRAP (the CI job has a Kafka service container, MX5).
     # ext/otelrabbitmq: its broker tests and amqp_message parity cases skip without
     # PARITY_RABBITMQ_URI (the CI job has a RabbitMQ service container, MX6).
-    for d in ext/otelaws ext/otelkafka ext/otelmongo ext/otelrabbitmq ext/otelredis ext/otelsql ext/otelsql/mysqltest demo; do
+    # ext/otelmongo/mongotest, ext/otelkafka/kafkatest, ext/otelrabbitmq/rabbitmqtest: test-only
+    # modules (the k8s01 probes, MT7 / MX15), never released; CI builds them in the same loop.
+    for d in ext/otelaws ext/otelkafka ext/otelmongo ext/otelrabbitmq ext/otelredis ext/otelsql ext/otelsql/mysqltest ext/otelmongo/mongotest ext/otelkafka/kafkatest ext/otelrabbitmq/rabbitmqtest demo; do
       echo "== $d"; (cd "$d" && go build ./... && go vet ./... && go test -count=1 ./...)
     done
     for d in example/go-custom-signals ../testing/e2e/go-smoke; do
