@@ -1,6 +1,6 @@
 # Messaging instrumentation (Kafka, RabbitMQ) — design
 
-**Status**: r4.2 — reviewed, owner questions answered 2026-12-07 — ready for implementation. Requirements:
+**Status**: r4.3 — reviewed, owner questions answered 2026-12-07; MQ-D25 corrected 2026-12-16 after the MX18 confirmation review (to re-confirm before MX18 code). Requirements:
 [requirements.md](requirements.md). Tasks: [tasks.md](tasks.md). Contract
 tasks A62 (Kafka) and A63 (RabbitMQ). Scope decision:
 [ADR-018](../decisions/ADR-018-0.3.0-scope-expansion.md) (owner rulings
@@ -8,6 +8,10 @@ R1–R14 of 2026-12-04), plus two later rulings of that day: the scope-name
 convention and helper-owned .NET spans. requirements.md "Owner rulings
 applied" lists the rulings this spec uses; this design does not reopen them.
 
+> *Corrected 2026-12-16 (r4.3, MX18 confirmation review of MQ-D25 and MG-D10: 0 BLOCKING, 2 HIGH,
+> 5 MEDIUM, 7 LOW).* MQ-D25 items 1, 2, 5–9 and "Tools to change" are corrected; the item's note
+> says what was wrong. The MongoDB server start (HIGH-1) is corrected in MG-D10.
+>
 > *Corrected 2026-12-07 (r4.2, review J1 of the demo leg, .NET re-check J2; owner
 > answers).* MQ-D25 is rewritten; its note says what was wrong. MQ-D24 cites
 > `Activity.cs` at v11.0.0, the version the .NET 1.21 bump brings. The last branch
@@ -2534,6 +2538,23 @@ the .NET restore rule: build the producer under
 >   (J1-H4), and half of the tools to change were missing (J1-H5);
 > - "only the success path" left out the outbox and the nack, which the owner
 >   wants (J1-M1); the capacity fallback rotated languages (J1-M2).
+>
+> *Corrected 2026-12-16 (r4.3, MX18 confirmation review).* What r4.2 got wrong:
+> - item 9 gave a Kafka heap (256–384 Mi) that never ran and no requests or limits; the
+>   MX15 values are now the starting values and MX18 measures them (HIGH-2);
+> - the pre-flight ran twice (backing services, then apps) and the second one printed the
+>   rotation hint, so "stop and ask" was not what the tools did (MEDIUM-1);
+> - item 6 had MX18 measure a recovery whose hops only exist in MX19, and PostgreSQL had no
+>   recovery criterion (MEDIUM-2);
+> - the dead-letter exchange had no type or binding key, and "declare everything" could be
+>   read as the exchange only: a nacked or an unroutable message could vanish (MEDIUM-3);
+> - item 7 had no data source (the copy metric has no family label; RabbitMQ sends are
+>   `publish`, not `send`; nothing read backing-pod restarts) (MEDIUM-4);
+> - item 5 bounded flush plus close together but no single call, and left out the MX15
+>   channel-before-connection order (MEDIUM-5);
+> - LOW: stale line references, a gauge cell that failed a fresh run, the probe's Secret and
+>   probe password wording, `demo-rabbitmq-auth` missing from the reuse test, one link per
+>   process span, the Kafka `client.id` follow-up of MX15.
 
 **Choice.** No new application pod and no change to the existing Redis hop. The
 MongoDB leg ([MG-D10](../mongodb-instrumentation/design.md)) lands in the same
@@ -2547,12 +2568,26 @@ name, metric label and count belongs to one hop:
 |---|---|
 | Kafka topic (1 partition), consumer group | `demo.<lang>.orders.kafka`, `demo-workers-<lang>` |
 | RabbitMQ exchange (direct) and queue, routing key | `demo.<lang>.orders.rabbitmq`, `order` |
-| Dead-letter exchange and queue | `demo.<lang>.orders.rabbitmq.dlq` |
+| Dead-letter exchange (`fanout`) and queue | `demo.<lang>.orders.rabbitmq.dlq` |
 
 **2. Topology is declared by the applications.** Broker auto-creation is off.
 - The api and the worker each declare everything they use, at start, after each
   reconnect, and after an unknown-topic or AMQP 404 error. "Already exists" is
-  success; arguments are identical in both.
+  success; arguments are identical in both. For RabbitMQ "everything" is, in both
+  processes: the exchange, the queue with its argument `x-dead-letter-exchange`
+  (the `fanout` DLX of item 1, so the dead-letter routing key does not matter), the
+  binding `order`, the DLX, the dead-letter queue and its binding. *(r4.3, MEDIUM-3)*
+- RabbitMQ publishes set `mandatory`; a returned message is a send failure (the WARN
+  record of item 4), never silent (principle 8). *(r4.3, MEDIUM-3)* The broker sends
+  `basic.return` before the `basic.ack` of a returned message, so the confirmation
+  alone reads success: .NET throws `PublishReturnException` (tracking on); Python
+  opens the channel with `publisher_confirms=True, on_return_raises=True` (aio-pika's
+  default is `False`); Go (`NotifyReturn`) and Node.js (the channel `'return'` event)
+  set a `message_id` per publish and treat a publish as failed when a return with
+  that id arrives before its confirmation completes. The helper's send span still
+  reads OK for a returned message in Go and Node.js (the 312 → `no-route` row is
+  mapped only in Python and .NET, see the MX8 note above): a recorded gap of the
+  demo cell, not a check. *(r4.3 confirmation, HIGH-B)*
 - Consumers start at `earliest`, commit (Kafka) or ack (RabbitMQ) after
   processing, and commit once more on shutdown.
 - The api is ready only after its first declaration. The state is then latched:
@@ -2599,7 +2634,10 @@ Names are those of MQ-D3, final when the package tasks fix them.
   5 s). A replaced broker starts again at 0.
 - **Shutdown order** in both apps: stop the server or the consumer (finishing the
   current message and its commit), flush the producers, close the clients, flush
-  telemetry. The pod grace is 15 s. The workers already use 13 s of it (8 s drive
+  telemetry. RabbitMQ channels close before their connection (MX15: Node.js lost an
+  ack the other way round). Each flush or close has its own timeout, together at most
+  1.5 s; an overrun abandons that call and goes on (a redelivery is allowed inside
+  the item 7 margin). *(r4.3, MEDIUM-5)* The pod grace is 15 s. The workers already use 13 s of it (8 s drive
   grace, 5 s telemetry flush), so the consumer stops **during** the drive grace
   and flush plus close get 1.5 s together. The `ShutdownBudget` tests
   (`testing/k8s/demo/test_demo_apps.py:475`, `go/demo/worker/worker_test.go:350`,
@@ -2615,12 +2653,25 @@ Names are those of MQ-D3, final when the package tasks fix them.
 The services are a separate list: `demo-postgres`, `demo-redis`, `demo-kafka`,
 `demo-rabbitmq`, `demo-mongo`. They are not added to `ROLL_LIST`
 (`testing/k8s/soakplatform.py:86-98`): each of its roles must match a Running
-pod, so `verify.py platform` would fail whenever the demo is not deployed. MX18
-measures the recovery; the 10 min are fixed before A66, never after a failure.
+pod, so `verify.py platform` would fail whenever the demo is not deployed. MX19
+measures the recovery (the hops exist from MX19; MX18 only proves that each service
+is Ready again after its pod is deleted); the 10 min are fixed before A66, never
+after a failure. *(r4.3, MEDIUM-2)* "Sends and processes again" per service:
+`demo-redis`, `demo-kafka`, `demo-rabbitmq`: the hop's send and process spans;
+`demo-postgres`: `ok` orders answered 201 with `demo.order.process` Unset;
+`demo-mongo`: the MG-D10 `update` and `find` spans without error.
 
 **7. Hourly hop check in K8a.** `coverage()` sums span metrics per service
 (`testing/k8s/soakcount.py:1239-1252`), so a dead hop hides behind the others. A
-new check, per language and hop (`redis`, `kafka`, `rabbitmq`), by span name:
+new check, per language and hop (`redis`, `kafka`, `rabbitmq`), by span name.
+*Source (r4.3, MEDIUM-4):* the gateway's `traces_span_metrics_calls_total` by
+`service_name`, `span_kind`, `span_name`, `status_code`, with the K-D19 series
+rules (the copy metric has no family label); a gateway restart invalidates the
+window. Send = PRODUCER `send {topic}` (Kafka) or `publish {exchange}` (RabbitMQ,
+MQ-D6), process = CONSUMER `process {destination}`. Restart times = `startTime` and
+`restartCount` of the five backing Deployments' pods, read by `soakplatform` at each
+guard read. MongoDB (MG-D10): CLIENT `update orders` / `find orders` by
+`service_name`, same series rules. The check:
 - every judged hour has send > 0 and process > 0;
 - over the judged span, sends without error equal processes, within the messages
   of 2 min at each end;
@@ -2634,9 +2685,12 @@ A test holds one stalled hop next to two healthy ones and expects FAIL.
 - the send span and the process span (parent and link; RabbitMQ: the outbox shape
   of item 4), scope names, the four MQ-D14 metrics, an exemplar that resolves to
   the span (Node.js: n/a);
+- exactly one link on each process span (the consumer loop has no ambient span);
+  *(r4.3, LOW-6)*
 - a nacked process span with its settlement attributes and status Unset;
 - a **gauge cell**: 10 on the dead-letter queue when the broker and the run are
-  older than 15 min, else between 1 and 10;
+  older than 15 min, else between 0 and 10 (0 until the first nack, the tenth
+  message); *(r4.3, LOW-2)*
 - the messaging edge. The three hops share one service-graph series (`api` →
   `worker`, `connection_type="messaging_system"`), so the threshold of 0.8
   messages per `ok` order becomes 2.4, and each hop is proven in Tempo. The Redis
@@ -2646,15 +2700,32 @@ A test holds one stalled hop next to two healthy ones and expects FAIL.
 MX15, pinned by digest, as `Deployment`s with strategy `Recreate` and `emptyDir`,
 like the other backing services.
 - **Kafka**: KRaft, one plaintext listener inside the namespace, no credentials (accepted by the owner 2026-12-07),
-  an explicit heap of 256–384 Mi (the image default is 1 G), short retention by
-  time and size.
+  a fixed heap (`-Xmx384m -Xms384m`, the MX15 value; the image default is 1 G),
+  short retention by time and size. The Go and .NET demos set the Kafka `client.id`
+  (MX15 follow-up). *(r4.3, HIGH-2, LOW-7)*
 - **RabbitMQ**: user and password in a `rabbitmq.conf` from a Secret, mounted as a
   file, mode 0440 (DE-D13). The image's `_PASS_FILE` variable is gone since 3.9.
-  Probes use no password; the apps read `DEMO_RABBITMQ_PASSWORD_FILE`.
+  Readiness `rabbitmq-diagnostics -q ping`, liveness `tcpSocket` (as
+  `testing/k8s/messaging/probe.sh:285-292`); neither uses the password; the apps read `DEMO_RABBITMQ_PASSWORD_FILE`. The Secret is built the DE-D13
+  way (from a file, never `--from-literal` as `testing/k8s/messaging/probe.sh:495`).
+  *(r4.3, LOW-3, LOW-4)*
 - **`demo.sh apply_backing`** returns early when PostgreSQL and Redis exist
   (`:845-860`). It must require all five services, of one run, and otherwise report
-  partial state. `run_cpu`, `run_memory` and `run_pods` (`:134-136`) sum the five.
-- **Capacity**: the application budgets are measured again in MX19. When the five
+  partial state; its reuse test also needs the Secret `demo-rabbitmq-auth` next to
+  `demo-postgres-auth demo-postgres-initdb demo-redis-auth` (`:850`). `run_cpu`,
+  `run_memory` and `run_pods` (`:132-136`) sum the five.
+- **Sizes** *(r4.3, HIGH-2)*: the starting values are those that ran in MX15 and MT7,
+  per pod requests / limit: Kafka 100 m, 640 Mi / 1 Gi; RabbitMQ 50 m, 192 Mi /
+  512 Mi; MongoDB 25 m, 192 Mi / 512 Mi plus its `rs-init` container 5 m, 32 Mi /
+  128 Mi (MG-D10). With PostgreSQL and Redis the backing services request about
+  225 m and 1152 Mi (45 m and 96 Mi today). MX18 measures the
+  three new services under the demo load as DE7 did and records the values in the
+  demo design's Budget table (dated); requests move to the measured values.
+- **Capacity**: the application budgets are measured again in MX19. `demo.sh apply
+  --all` runs **one** pre-flight for `run_*` plus `apps_requests` of the four
+  languages before it creates anything (`run_*` counted only when this call creates
+  the backing services: reused ones are already in the node's sum of requests); on a failure it prints "does not fit; ask the
+  owner (MQ-D25 item 9)", not the rotation hint (DE-O8) *(r4.3, MEDIUM-1)*. When the five
   services and the four languages do not fit the K-D2 pre-flight together, the work
   **stops and the owner is asked**. Languages are never rotated for A66: a rotated
   window is not the combined one that ADR-018 R14 asks for.
@@ -2676,8 +2747,8 @@ probes and the package tests cover them, except throughput, which nothing does.
 | MX21 | soak tools | the restart list, the hourly MongoDB check |
 
 **Tools to change.** MX20:
-- `verify.py` `match_ok_trace` and its "13 expected items" text (`:1560`),
-  `BACKING_PODS` (`:414`), `EXEMPLAR_CELLS`, `DEMO_CELLS`;
+- `verify.py` `match_ok_trace` and its "13 expected items" text (`:1588`),
+  `BACKING_PODS` (`:438`), `EXEMPLAR_CELLS`, `DEMO_CELLS` (lines as of 2026-12-16);
 - `demofixtures.py` `required_spans` (`:50`);
 - the tables "Expected trace" and "Scenario table" in
   [`../demo-environment/design.md`](../demo-environment/design.md), dated.
@@ -2694,7 +2765,8 @@ MX21:
 - the dry-run seed of `soak.py` (`:1215`), which lists two backing services.
 
 MX18: `demo.sh` `env_name_denied` (`:495`) also denies `DEMO_KAFKA_*`,
-`DEMO_RABBITMQ_*` and `DEMO_MONGO_*`.
+`DEMO_RABBITMQ_*` and `DEMO_MONGO_*`; the single pre-flight of item 9 and its
+message. MX21 also: the backing-pod restart read of item 7 in `soakplatform.py`.
 
 PRODUCER and CONSUMER spans are fixed span families (soak K-D19), so the spans
 per `ok` request rise and no earlier K-cal value is valid. `demo.outbox.relay` and

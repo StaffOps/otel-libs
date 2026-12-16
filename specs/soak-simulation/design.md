@@ -613,6 +613,13 @@ was not taken: accepted gap AG2.)*
 pod slots only; the owner then raised kubelet `maxPods` (K0b ruling 3), which
 moved the binding constraint to CPU and memory requests. Rewritten in place —
 the r5 draft was not committed.)*
+> *Corrected 2026-12-16 (messaging MQ-D25 r4.3, MX18 confirmation review MEDIUM-1).* For A66 (the
+> 0.3.0 re-soak with the messaging and MongoDB legs) languages are **never rotated**: ADR-018 R14 asks
+> for the combined window. `demo.sh apply --all` pre-flights the five backing services and the four
+> languages in one call (the backing services' requests counted only when that call creates them);
+> when they do not fit, the work stops and the owner is asked. The rotation
+> below stays for runs outside A66.
+
 **Choice**: the pre-flight reads the node's `status.allocatable` and Σ
 `resources.requests` of its non-terminated pods
 (`status.phase!=Succeeded,status.phase!=Failed`, init containers counted the

@@ -2033,6 +2033,14 @@ channel scope: rejected by Q14.
 > *Added 2026-12-07 (r4.6; owner answer on MT11, review J1).* Owner: MongoDB gets a
 > small demo leg too, in the same change as the messaging one. **Review findings
 > applied 2026-12-07, to confirm at MX18.**
+>
+> *Corrected 2026-12-16 (MX18 confirmation review, HIGH-1).* r4.6 asked the server to
+> initiate itself at every start, be Ready only as a writable primary and be reached
+> by its Service name, but named no mechanism; MT7's working setup initiated from
+> outside (`testing/k8s/mongo/probe.sh:300-328`) and published the headless Service
+> before readiness (`:212-215`). With a normal Service a not-Ready pod has no
+> endpoint, so the member could never initiate and never become Ready. "Server" now
+> names the mechanism, the Service and the sizes.
 
 **Choice.**
 - **Backend** (`demo-<lang>-backend`, scenario `ok` only, inside
@@ -2046,12 +2054,28 @@ channel scope: rejected by Q14.
 - **Names**: database `demo_mongo_<lang>`, collection `orders`. The name must differ
   from the PostgreSQL database `demo_<lang>`: the Collector names a database node by
   `db.namespace` (MG-D2), and equal names would merge the two nodes.
-- **Server**: one pod `demo-mongo`, pinned by digest, `Deployment` with `Recreate`
-  and `emptyDir`; a single-member replica set whose member address is the Service
-  name; the initiation is idempotent and runs at every start, because a replaced pod
-  has an empty data directory; Ready only when the member is a writable primary. An
-  explicit WiredTiger cache of 0.25 GB, the smallest the server accepts; requests
-  and limits `unmeasured`. No credentials (accepted by the owner 2026-12-07), as `demo-kafka`: it holds synthetic
+- **Server**: one pod `demo-mongo`, image `mongo:8.0.40` pinned by digest as MT7,
+  `Deployment` with `Recreate` and `emptyDir`, `mongod` run directly as MT7
+  (`probe.sh:158`), `env: HOME=/tmp` on both containers (as `probe.sh:296-298`); a single-member replica set whose member address is
+  `demo-mongo:27017`.
+  - **Service**: headless, `publishNotReadyAddresses: true` (as `probe.sh:212-215`),
+    so the name resolves to the pod before it is Ready.
+  - **Initiation**: a second container `rs-init` (same image, read-only root) loops
+    `mongosh --host localhost`: `rs.status()`, else `rs.initiate` with the one member
+    (idempotent as `probe.sh:322`), until `db.hello().isWritablePrimary`, then sleeps.
+    A loop that times out (120 s) exits non-zero, so the restart is visible. Not a
+    `postStart` hook: the kubelet publishes `status.podIP` only after the hook ends
+    (`pkg/kubelet/kubelet.go:1975,2093`, v1.34.0), so the Service name has no
+    endpoint during it and every fresh pod would fail its first start *(confirmation
+    review 2026-12-16, HIGH-A)*. Readiness fails until the member is primary.
+  - **Readiness**: exec `mongosh --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'`,
+    period 15 s, timeout 5 s; liveness stays `tcpSocket`. The cost of the exec probe
+    (a `mongosh` start per period) is `unmeasured`; MX18 measures it, and a
+    sidecar loop that writes a ready file is the fallback if it is too high.
+  - **Sizes**: WiredTiger cache 0.25 GB, the smallest the server accepts; requests
+    25 m / 192 Mi, limit 512 Mi as MT7, recalibrated in MX18 (messaging MQ-D25
+    item 9); `rs-init` 5 m / 32 Mi, limit 128 Mi, `unmeasured` (while it sleeps it runs
+    only a shell; MX18 measures it). No credentials (accepted by the owner 2026-12-07), as `demo-kafka`: it holds synthetic
   orders, and a replica set with authentication also needs a key file. That the URI's
   user and password reach no signal stays a package test (MT4–MT9b).
 - **`verify.py demo`** (MX20):

@@ -17,6 +17,14 @@ Contract tasks in [`../config-contract-v0.3/tasks.md`](../config-contract-v0.3/t
 Release: `0.3.0` in the four languages (design MQ-D1). No code is written. MX1
 and MX2 are done.
 
+> *Corrected 2026-12-16 (MQ-D25 r4.3, MX18 confirmation reviews).* MX18 also measures the
+> three new services' requests (demo Budget table, dated), the MongoDB readiness exec-probe cost,
+> the single pre-flight and its message, the `demo-rabbitmq-auth` reuse, and the `rs-init`
+> container of MG-D10. MX19 measures recovery for all five services by the item 6 criteria, sets
+> the Kafka `client.id` (Go, .NET), `mandatory` with return handling per language, and the
+> per-call shutdown timeouts. MX20 adds one link per process span and the gauge cell 0–10. MX21
+> adds the backing-pod restart read and the MongoDB hourly source.
+>
 > *Corrected 2026-12-07 (r4.2, review J1 of the demo leg, .NET re-check J2; owner
 > answers).* MX18–MX21 follow the rewritten MQ-D25 (dispositions: "Review J1"
 > below) and share the change with MongoDB task MT11. MX11 cites `Activity.cs` at
