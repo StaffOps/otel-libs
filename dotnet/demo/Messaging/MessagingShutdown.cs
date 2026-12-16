@@ -25,6 +25,12 @@ public static class MessagingShutdown
     /// <summary>Api: the RabbitMQ connection's close.</summary>
     public static readonly TimeSpan ApiRabbitConnectionClose = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>
+    /// Worker: the longest wait of one Kafka <c>Consume</c> call. The consumer sees the stop only between
+    /// calls, so its stop can wait this long before the steps below start (not a flush or close).
+    /// </summary>
+    public static readonly TimeSpan WorkerKafkaPoll = TimeSpan.FromMilliseconds(500);
+
     /// <summary>Worker: the Kafka consumer's last commit.</summary>
     public static readonly TimeSpan WorkerKafkaCommit = TimeSpan.FromMilliseconds(200);
 
@@ -45,6 +51,9 @@ public static class MessagingShutdown
 
     /// <summary>The api's steps together (each step as used by the api's stop).</summary>
     public static TimeSpan Api => ApiKafkaFlush + ApiKafkaClose + ApiRabbitChannelClose + ApiRabbitConnectionClose;
+
+    /// <summary>The worker's consumers' whole stop: the last poll, then the steps (concurrent with the drive grace).</summary>
+    public static TimeSpan WorkerStop => WorkerKafkaPoll + Worker;
 
     /// <summary>The worker's steps together (each step as used by the worker's two consumers).</summary>
     public static TimeSpan Worker => WorkerKafkaCommit + WorkerKafkaClose + WorkerKafkaAdminClose + WorkerRabbitCancel + WorkerRabbitChannelClose + WorkerRabbitConnectionClose;

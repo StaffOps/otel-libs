@@ -94,8 +94,10 @@ type QueueDepth struct {
 //
 // Without Config.Recovery a channel closed by a failure (a missing queue closes
 // it, AMQP 404) is replaced: the next queue of the same collection is read on a
-// new channel; a declare still pending at the deadline has its channel closed,
-// never reused. With Config.Recovery the gauge never closes its channel while
+// new channel; a declare still pending at the deadline has its channel closed
+// once that declare returns (no further declare is sent on it: RabbitMQ answers
+// a method on a channel it has closed with a connection exception, 504), never
+// reused. With Config.Recovery the gauge never closes its channel while
 // the connection is registered for recovery (closing a channel while the
 // connection is down would make every recovery attempt fail): a pending declare
 // keeps the channel busy, and collections skip it until the reply or the
@@ -335,6 +337,9 @@ func (g *depthGauge) drainStates() {
 func (g *depthGauge) read(ch gaugeChannel, pending []string, deadline time.Time) ([]depthRead, bool) {
 	out := make(chan depthRead, len(pending))
 	finished := make(chan struct{})
+	// abandoned is set at the deadline, before the results are drained: the
+	// reader sends no further declare on a channel the gauge is about to close.
+	var abandoned atomic.Bool
 	g.bg.Add(1)
 	helperGoroutines.Add(1)
 	go func() {
@@ -342,7 +347,10 @@ func (g *depthGauge) read(ch gaugeChannel, pending []string, deadline time.Time)
 		defer g.bg.Done()
 		defer close(finished)
 		defer close(out)
-		for _, q := range pending {
+		for i, q := range pending {
+			if i > 0 && abandoned.Load() {
+				return
+			}
 			n, err := passiveDeclare(ch, q)
 			out <- depthRead{queue: q, n: n, err: err}
 			if err != nil {
@@ -362,6 +370,7 @@ func (g *depthGauge) read(ch gaugeChannel, pending []string, deadline time.Time)
 			reads = append(reads, r)
 		case <-timer.C:
 			// Results already sent count; the declare still running is abandoned.
+			abandoned.Store(true)
 			for {
 				select {
 				case r, ok := <-out:
@@ -400,9 +409,10 @@ func (g *depthGauge) abandon(ch gaugeChannel) {
 	if g.conn.IsRecoveryEnabled() {
 		return
 	}
+	finished := g.busy
 	g.busy = nil
 	g.forget()
-	g.closeInBackground(ch)
+	g.closeInBackground(ch, finished)
 }
 
 // afterError handles a failed read; it returns whether the remaining queues
@@ -432,7 +442,12 @@ func (g *depthGauge) forget() {
 	g.ch, g.states, g.usable = nil, nil, false
 }
 
-func (g *depthGauge) closeInBackground(ch gaugeChannel) {
+// closeInBackground closes ch on a goroutine of its own, after the reader
+// goroutine abandoned on it has returned when after is set: a channel.close sent
+// while that declare is pending is answered (close-ok after declare-ok), but a
+// declare the reader sent after the channel.close would make the broker close
+// the whole connection (504, CI flake of TestQueueDepthAgainstBroker).
+func (g *depthGauge) closeInBackground(ch gaugeChannel, after <-chan struct{}) {
 	g.bg.Add(1)
 	helperGoroutines.Add(1)
 	go func() {
@@ -443,6 +458,9 @@ func (g *depthGauge) closeInBackground(ch gaugeChannel) {
 				warnContained("queue-depth-close", r)
 			}
 		}()
+		if after != nil {
+			<-after
+		}
 		if h := gaugeHookBeforeClose.Load(); h != nil {
 			(*h)()
 		}
@@ -456,7 +474,7 @@ func (g *depthGauge) stop() {
 	g.mu.Lock()
 	g.stopped = true
 	if g.ch != nil && !g.conn.IsRecoveryEnabled() {
-		g.closeInBackground(g.ch)
+		g.closeInBackground(g.ch, nil)
 	}
 	// With recovery the channel stays open: empty its state listener now so
 	// the library's later changes have the whole buffer (the listener cannot

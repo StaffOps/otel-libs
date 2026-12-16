@@ -262,7 +262,7 @@ public class WorkerTests
     {
         // demo.sh sets terminationGracePeriodSeconds: 15 on the app pods (testing/k8s/demo/test_demo_apps.py).
         Assert.Equal(TimeSpan.FromSeconds(8), Driver.DriveGrace);
-        Assert.Equal(TimeSpan.FromSeconds(10), Driver.HostShutdownTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(9), Driver.HostShutdownTimeout);
         Assert.True(Driver.DriveGrace < Driver.HostShutdownTimeout);
         Assert.Equal(TimeSpan.FromSeconds(5), DemoHosting.FlushTimeout);
         Assert.True(Driver.DriveGrace + DemoHosting.FlushTimeout < TimeSpan.FromSeconds(15));
@@ -282,8 +282,12 @@ public class WorkerTests
         Driver.ConfigureHost(options);
         Assert.True(options.ServicesStopConcurrently);
         Assert.Equal(Driver.HostShutdownTimeout, options.ShutdownTimeout);
-        var concurrentStop = Driver.DriveGrace > MessagingShutdown.Worker ? Driver.DriveGrace : MessagingShutdown.Worker;
-        Assert.True(concurrentStop <= Driver.HostShutdownTimeout);
+        // The consumers' whole stop (the last Consume poll, then the steps) runs during the drive grace.
+        Assert.Equal(KafkaOrderConsumer.DefaultPollTimeout, MessagingShutdown.WorkerKafkaPoll);
+        Assert.Equal(MessagingShutdown.WorkerKafkaPoll + MessagingShutdown.Worker, MessagingShutdown.WorkerStop);
+        var concurrentStop = Driver.DriveGrace > MessagingShutdown.WorkerStop ? Driver.DriveGrace : MessagingShutdown.WorkerStop;
+        Assert.True(concurrentStop < Driver.HostShutdownTimeout);
+        // Worst case: the host's whole stop timeout, then the telemetry flush, below the pod grace.
         Assert.True(Driver.HostShutdownTimeout + DemoHosting.FlushTimeout < TimeSpan.FromSeconds(15));
     }
 

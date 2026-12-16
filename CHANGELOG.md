@@ -3456,6 +3456,11 @@ renamed span or a dropped metric.
 
 ### Go — detailed changes
 
+- **Fixed (Go): `ext/otelrabbitmq` queue-depth gauge could break the connection after an abandoned read (found by
+  CI on Go 1.27, 2026-12-16).** When a collection hit its deadline, the channel was closed while a passive declare was
+  still in flight; the abandoned reader then sent the next declare on that channel after `channel.close`, and RabbitMQ
+  closed the whole connection (504). The reader now stops at the deadline and the channel is closed only after it
+  returns, so nothing is sent after `channel.close`.
 - **Fixed (Go): `ext/otelrabbitmq` maps a returned mandatory message (messaging task MX22, owner ruling
   2026-12-16).** A mandatory message the broker returns (`Basic.Return`) now ends its `PublishWithDeferredConfirm`
   send span ERROR at its confirm, with the reply code's name: `no-route` (312), `no-consumers` (313), else `_OTHER`,

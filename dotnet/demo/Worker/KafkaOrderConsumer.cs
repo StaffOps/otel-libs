@@ -24,7 +24,7 @@ public sealed class KafkaOrderConsumer : BackgroundService
     public static readonly TimeSpan DefaultNoAssignmentWindow = TimeSpan.FromSeconds(60);
 
     /// <summary>The wait of one <c>Consume</c> call; the stop and the assignment are checked between calls.</summary>
-    public static readonly TimeSpan DefaultPollTimeout = TimeSpan.FromMilliseconds(500);
+    public static readonly TimeSpan DefaultPollTimeout = MessagingShutdown.WorkerKafkaPoll;
 
     private readonly Func<AssignmentTracker, IConsumer<Ignore, string>> _build;
     private readonly ILogger<KafkaOrderConsumer> _logger;

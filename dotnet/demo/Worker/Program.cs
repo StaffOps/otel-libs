@@ -13,7 +13,7 @@ using StaffOps.OtelLibs.Demo.Messaging;
 using StaffOps.OtelLibs.Demo.Worker;
 
 var builder = Host.CreateApplicationBuilder(args);
-// Shutdown budget (DE-D7 amendment 2026-12-01, MQ-D25 item 5): the host stop inside 10 s, the hosted
+// Shutdown budget (DE-D7 amendment 2026-12-01, MQ-D25 item 5): the host stop inside 9 s, the hosted
 // services stopping concurrently (drives in flight at most Driver.DriveGrace, 8 s; meanwhile the Kafka and
 // RabbitMQ consumers' commit and closes, at most MessagingShutdown.Worker, 1.5 s), then the flush at most
 // DemoHosting.FlushTimeout (5 s), below the pod's 15 s terminationGracePeriodSeconds.

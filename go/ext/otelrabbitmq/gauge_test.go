@@ -71,12 +71,14 @@ type fakeGaugeChan struct {
 	conn       *fakeGaugeConn
 	closed     atomic.Bool
 	closeCalls atomic.Int64
+	declares   atomic.Int64
 	closing    chan struct{}
 	closeOnce  sync.Once
 	states     chan *amqp.StateChanged
 }
 
 func (ch *fakeGaugeChan) QueueDeclarePassive(name string, _, _, _, _ bool, _ amqp.Table) (amqp.Queue, error) {
+	ch.declares.Add(1)
 	if name == "panic" {
 		panic("client bug")
 	}
@@ -265,8 +267,10 @@ func TestQueueDepthMissingQueueWithRecovery(t *testing.T) {
 	goroutinesSettle(t, base)
 }
 
-// Without recovery a declare pending at the deadline has its channel closed;
-// the next collection reads on a new channel.
+// Without recovery a declare pending at the deadline has its channel closed
+// once it returns, and no further declare is sent on that channel (RabbitMQ
+// would answer it with a connection exception, 504); the next collection
+// reads on a new channel.
 func TestQueueDepthTimeoutWithoutRecovery(t *testing.T) {
 	base := helperGoroutines.Load()
 	diag := captureDiag(t)
@@ -282,13 +286,22 @@ func TestQueueDepthTimeoutWithoutRecovery(t *testing.T) {
 	if countLines(diag.String(), "(timeout)") != 2 {
 		t.Errorf("diagnostics = %q", diag.String())
 	}
-	conn.setHang(nil)
+	// The broker answers the pending declare: the abandoned reader returns
+	// without declaring "b", then the channel is closed.
+	conn.mu.Lock()
+	pending := conn.hang
+	conn.hang = nil
+	conn.mu.Unlock()
+	close(pending)
 	if got := gaugePoints(t, p); got["a"] != 1 || got["b"] != 2 {
 		t.Errorf("points after = %v", got)
 	}
 	_ = q.Unregister()
 	if conn.opened() != 2 || hooked.Load() < 1 || conn.channels[0].closeCalls.Load() != 1 {
 		t.Errorf("channels = %d, hook = %d", conn.opened(), hooked.Load())
+	}
+	if n := conn.channels[0].declares.Load(); n != 1 {
+		t.Errorf("declares on the abandoned channel = %d, want 1 (none after the deadline)", n)
 	}
 	goroutinesSettle(t, base)
 }

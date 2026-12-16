@@ -96,8 +96,12 @@ public sealed class Driver(HttpClient api, ILogger<Driver> logger, TimeSpan inte
     /// </summary>
     public static readonly TimeSpan DriveGrace = TimeSpan.FromSeconds(8);
 
-    /// <summary>The host's shutdown timeout (drive grace + the flush), set by Program.cs.</summary>
-    public static readonly TimeSpan HostShutdownTimeout = TimeSpan.FromSeconds(10);
+    /// <summary>
+    /// The host's shutdown timeout, set by Program.cs: above the drive grace (8 s), which the messaging
+    /// consumers' stop overlaps, and with the telemetry flush (5 s) below the pod's 15 s grace (9 + 5 = 14 s;
+    /// 10 s would reach the grace exactly).
+    /// </summary>
+    public static readonly TimeSpan HostShutdownTimeout = TimeSpan.FromSeconds(9);
 
     /// <summary>
     /// The worker host's stop (DE-D7 amendment 2026-12-01, messaging MQ-D25 item 5): at most

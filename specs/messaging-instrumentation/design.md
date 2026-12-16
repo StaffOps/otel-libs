@@ -1126,6 +1126,16 @@ without wrapping every client method.
 > mode) and aiormq `PublishError.message.delivery.reply_code` (aio-pika with `on_return_raises=True`). It is
 > checked before `broker-nack`. The other languages should use the same row; only Python has it today.
 >
+> **Recorded 2026-12-16 (MX19 k8s01 recovery run, Go demo analysis; not yet confirmed in a trace).** Go
+> `ext/otelkafka` starts the send span when franz-go buffers the record and ends it when franz-go calls the
+> record's promise. With franz-go's default idempotent producer, a record whose produce request was sent is never
+> failed by franz-go (`kgo/producer.go:592-596` at v1.22.4): when the broker is replaced it can stay buffered past
+> the caller's context and `RecordDeliveryTimeout`, so its send span stays open and is never exported, and later
+> records of that partition queue behind it. The helper mirrors the client correctly; the gap is the client's. To
+> document in MX17 (Go README/HOW-TO): with idempotent writes an outage can leave send spans open; producers
+> that need every send to end (the demo api, after this run) use `kgo.DisableIdempotentWrite()`. The k8s01
+> re-run is to show ERROR send spans during the outage.
+>
 > **Corrected 2026-12-16 (owner ruling, MX22; found by the MX18 confirmation review).** Go and Node.js map the
 > `Basic.Return` row too, in `0.3.0`, so that all four languages end a returned mandatory publish's send span
 > ERROR with the reply-code name (312 → `no-route`, 313 → `no-consumers`, another code → `_OTHER`) on the
