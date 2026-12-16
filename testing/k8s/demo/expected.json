@@ -8,13 +8,15 @@
     "also_xfail lists further open tasks a cell needs before it can pass (checked by spec_lint like the primary task).",
     "b.db_client requires the exemplar's span to be a DB CLIENT span (db.system.name, or the legacy db.system; 2026-11-27, DE11; A43 was decided 2026-11-17: upstream PR, no helper workaround). Go passes since SM7 (semconv-v1.45, 2026-12-08: the helper histogram is recorded at End in the DB CLIENT span's context; A43 closed; set to pass 2026-12-10 by SM10, to be confirmed by the SM10 demo run on k8s01). .NET passes since A60 (2026-12-02, image ef67962: 26/26 resolved exemplar spans are DB CLIENT spans).",
     "reason: an xfail cell is XFAIL only when every observed problem contains one of these substrings; any other problem makes it FAIL (DE-D11 r3.7).",
-    "requires_series: an n/a cell that is NA only while the metric series exist (Node.js: metrics without SDK exemplars)."
+    "requires_series: an n/a cell that is NA only while the metric series exist (Node.js: metrics without SDK exemplars).",
+    "MX20 (2026-12-16, messaging MQ-D25 item 8, MongoDB MG-D10): b.db_client selects db_system_name=\"postgresql\" and b.mongo_client db_system_name=\"mongodb\", each wanting the exemplar span of its system; m.<system>.* are the Kafka and RabbitMQ hops of the demo leg (spans, nacked span, the four MQ-D14 metrics, exemplars, the dead-letter gauge). Predictions from the spec; the MX20 run on k8s01 replaces each with the measured cell."
   ],
   "cells": [
     "a",
     "b.http_server",
     "b.rpc_server",
     "b.db_client",
+    "b.mongo_client",
     "b.demo_order",
     "c",
     "d.demo",
@@ -24,6 +26,14 @@
     "e.trace",
     "e.edges",
     "e.edge.db",
+    "m.kafka.spans",
+    "m.kafka.metrics",
+    "m.kafka.exemplar",
+    "m.rabbitmq.spans",
+    "m.rabbitmq.nack",
+    "m.rabbitmq.metrics",
+    "m.rabbitmq.exemplar",
+    "m.rabbitmq.gauge",
     "g.secret",
     "g.sentinel.db",
     "g.sentinel.app"
@@ -34,6 +44,7 @@
       "b.http_server": "pass",
       "b.rpc_server": "pass",
       "b.db_client": "pass",
+      "b.mongo_client": "pass",
       "b.demo_order": "pass",
       "c": "pass",
       "d.demo": "pass",
@@ -43,6 +54,14 @@
       "e.trace": "pass",
       "e.edges": "pass",
       "e.edge.db": "pass",
+      "m.kafka.spans": "pass",
+      "m.kafka.metrics": "pass",
+      "m.kafka.exemplar": "pass",
+      "m.rabbitmq.spans": "pass",
+      "m.rabbitmq.nack": "pass",
+      "m.rabbitmq.metrics": "pass",
+      "m.rabbitmq.exemplar": "pass",
+      "m.rabbitmq.gauge": "pass",
       "g.secret": "pass",
       "g.sentinel.db": "pass",
       "g.sentinel.app": "pass"
@@ -55,6 +74,7 @@
         "ref": "docs/site/library/overview.md, gap row 'Python and Node.js gRPC' (legacy rpc.* attributes, no RPC metrics)"
       },
       "b.db_client": "pass",
+      "b.mongo_client": "pass",
       "b.demo_order": "pass",
       "c": "pass",
       "d.demo": "pass",
@@ -64,6 +84,14 @@
       "e.trace": "pass",
       "e.edges": "pass",
       "e.edge.db": "pass",
+      "m.kafka.spans": "pass",
+      "m.kafka.metrics": "pass",
+      "m.kafka.exemplar": "pass",
+      "m.rabbitmq.spans": "pass",
+      "m.rabbitmq.nack": "pass",
+      "m.rabbitmq.metrics": "pass",
+      "m.rabbitmq.exemplar": "pass",
+      "m.rabbitmq.gauge": "pass",
       "g.secret": "pass",
       "g.sentinel.db": "pass",
       "g.sentinel.app": "pass"
@@ -84,6 +112,11 @@
         "ref": "nodejs/README.md section 'Known differences from Go and Python' ('No runtime metrics and no exemplars'); docs/site/library/overview.md gap row 'Node.js runtime metrics and exemplars'; @opentelemetry/sdk-metrics 3.0.0 has no exemplar code",
         "requires_series": true
       },
+      "b.mongo_client": {
+        "expect": "n/a:upstream-no-sdk-exemplars",
+        "ref": "nodejs/README.md section 'Known differences from Go and Python' ('No runtime metrics and no exemplars'); docs/site/library/overview.md gap row 'Node.js runtime metrics and exemplars'; @opentelemetry/sdk-metrics 3.0.0 has no exemplar code",
+        "requires_series": true
+      },
       "b.demo_order": {
         "expect": "n/a:upstream-no-sdk-exemplars",
         "ref": "nodejs/README.md section 'Known differences from Go and Python' ('No runtime metrics and no exemplars'); docs/site/library/overview.md gap row 'Node.js runtime metrics and exemplars'; @opentelemetry/sdk-metrics 3.0.0 has no exemplar code",
@@ -97,6 +130,22 @@
       "e.trace": "pass",
       "e.edges": "pass",
       "e.edge.db": "pass",
+      "m.kafka.spans": "pass",
+      "m.kafka.metrics": "pass",
+      "m.kafka.exemplar": {
+        "expect": "n/a:upstream-no-sdk-exemplars",
+        "ref": "nodejs/README.md section 'Known differences from Go and Python' ('No runtime metrics and no exemplars'); docs/site/library/overview.md gap row 'Node.js runtime metrics and exemplars'; @opentelemetry/sdk-metrics 3.0.0 has no exemplar code",
+        "requires_series": true
+      },
+      "m.rabbitmq.spans": "pass",
+      "m.rabbitmq.nack": "pass",
+      "m.rabbitmq.metrics": "pass",
+      "m.rabbitmq.exemplar": {
+        "expect": "n/a:upstream-no-sdk-exemplars",
+        "ref": "nodejs/README.md section 'Known differences from Go and Python' ('No runtime metrics and no exemplars'); docs/site/library/overview.md gap row 'Node.js runtime metrics and exemplars'; @opentelemetry/sdk-metrics 3.0.0 has no exemplar code",
+        "requires_series": true
+      },
+      "m.rabbitmq.gauge": "pass",
       "g.secret": "pass",
       "g.sentinel.db": "pass",
       "g.sentinel.app": "pass"
@@ -106,6 +155,7 @@
       "b.http_server": "pass",
       "b.rpc_server": "pass",
       "b.db_client": "pass",
+      "b.mongo_client": "pass",
       "b.demo_order": "pass",
       "c": "pass",
       "d.demo": "pass",
@@ -115,6 +165,14 @@
       "e.trace": "pass",
       "e.edges": "pass",
       "e.edge.db": "pass",
+      "m.kafka.spans": "pass",
+      "m.kafka.metrics": "pass",
+      "m.kafka.exemplar": "pass",
+      "m.rabbitmq.spans": "pass",
+      "m.rabbitmq.nack": "pass",
+      "m.rabbitmq.metrics": "pass",
+      "m.rabbitmq.exemplar": "pass",
+      "m.rabbitmq.gauge": "pass",
       "g.secret": "pass",
       "g.sentinel.db": "pass",
       "g.sentinel.app": "pass"

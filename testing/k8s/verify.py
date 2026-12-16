@@ -19,7 +19,9 @@ Modes:
                      BLOCKED and a language x cell matrix; exit 1 on FAIL, XPASS,
                      UNEXPECTED or BLOCKED. --dry-run runs the read-only pre-flight
                      only (Prometheus flags and start time, exemplar storage, the run's
-                     target_info series and pods).
+                     target_info series and pods). Since MX20 (2026-12-16) also the Kafka
+                     and RabbitMQ hops and the MongoDB calls of the demo leg (messaging
+                     MQ-D25 item 8, MongoDB MG-D10): cells b.mongo_client and m.<system>.*.
   platform --run <id> the soak K1 platform snapshot, entry gate and baselines
                      (specs/soak-simulation K1, r6.2; soakplatform.py): records the
                      Collector CRs, Prometheus, versions, limits and node; runs the mesh
@@ -415,27 +417,102 @@ LOKI_PAGE_LIMIT = 2000
 MIN_SLICE = 60
 STEP = 30
 EXPECTED_JSON = Path(__file__).resolve().parent / "demo" / "expected.json"
-# b cells: (cell, app, metric selector, extra label matchers).
+# b cells: (cell, app, metric selector, extra label matchers). MX20 (2026-12-16, MongoDB
+# MG-D10): the DB histogram carries PostgreSQL and MongoDB points, so b.db_client selects
+# db_system_name="postgresql" and b.mongo_client does the same for mongodb; both also want
+# the exemplar's span to be a CLIENT span of that system (EXEMPLAR_DB_SYSTEM).
 EXEMPLAR_CELLS = {
     "b.http_server": ("api", "http_server_request_duration_seconds_bucket", ""),
     "b.rpc_server": ("backend", "rpc_server_call_duration_seconds_bucket", ""),
-    "b.db_client": ("backend", "db_client_operation_duration_seconds_bucket", ""),
+    "b.db_client": ("backend", "db_client_operation_duration_seconds_bucket", 'db_system_name="postgresql"'),
+    "b.mongo_client": ("backend", "db_client_operation_duration_seconds_bucket", 'db_system_name="mongodb"'),
     "b.demo_order": ("backend", "demo_order_duration_seconds_bucket", ""),
 }
+EXEMPLAR_DB_SYSTEM = {"b.db_client": "postgresql", "b.mongo_client": "mongodb"}
 # .NET records the gRPC server duration as an HTTP server duration (design "Metric map").
 EXEMPLAR_OVERRIDES = {
     ("dotnet", "b.rpc_server"): ("backend", "http_server_request_duration_seconds_bucket",
                                  'http_route="/demo.v1.OrderService/PlaceOrder"'),
 }
+# ── the demo leg (messaging MQ-D25, MongoDB MG-D10; task MX20) ──
+MQ_SYSTEMS = ("kafka", "rabbitmq")
+MQ_SCOPE = {"kafka": "StaffOps.OtelHelper.Kafka", "rabbitmq": "StaffOps.OtelHelper.RabbitMQ"}
+MQ_SEND_OP = {"kafka": "send", "rabbitmq": "publish"}  # MQ-D6
+MQ_SERVER = {"kafka": ("demo-kafka", "9092"), "rabbitmq": ("demo-rabbitmq", "5672")}
+MQ_SETTLEMENT = "otelhelper.messaging.settlement"
+MQ_REQUEUE = "otelhelper.messaging.requeue"
+OUTBOX_RELAY = "demo.outbox.relay"
+# The four MQ-D14 families as Prometheus names (as messagingprobe.py, MX15).
+MQ_OP_DURATION = "messaging_client_operation_duration_seconds"
+MQ_PROCESS_DURATION = "messaging_process_duration_seconds"
+MQ_SENT = "messaging_client_sent_messages_total"
+MQ_CONSUMED = "messaging_client_consumed_messages_total"
+MQ_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0)
+MQ_FORBIDDEN_LABEL = re.compile(r"^(network_|messaging_message_|messaging_kafka_|messaging_rabbitmq_|"
+                                r"messaging_destination_partition|messaging_batch_|messaging_client_id)")
+# (family, app, span kind its exemplar names): sends on the api, processing on the worker.
+MQ_FAMILIES = ((MQ_OP_DURATION, "api", "producer"), (MQ_SENT, "api", "producer"),
+               (MQ_CONSUMED, "worker", "consumer"), (MQ_PROCESS_DURATION, "worker", "consumer"))
+GAUGE_METRIC_RE = "otelhelper_rabbitmq_queue_messages.*"
+GAUGE_QUEUE_LABEL = "otelhelper_rabbitmq_queue_name"
+# MQ-D25 item 5: every tenth message is nacked into a dead-letter queue of x-max-length 10;
+# the gauge reads 10 once the broker and the run are old enough, else 0-10 (r4.3 LOW-2).
+DLQ_MAX = 10
+# Review L1 (2026-12-16): 100 ok orders take about 12 min at the default rate; 18 min
+# (1080 s) leaves room for the first minutes of a run and a slow broker start.
+GAUGE_FULL_AFTER = 1080
+MONGO_HELPER_SCOPE = "StaffOps.OtelHelper.Mongo"
+# MongoDB MG-D9 / owner Q17: the .NET operation span is the driver's own.
+MONGO_SPAN_SCOPE = {"go": MONGO_HELPER_SCOPE, "python": MONGO_HELPER_SCOPE, "node": MONGO_HELPER_SCOPE,
+                    "dotnet": "MongoDB.Driver"}
+# The three hops (Redis, Kafka, RabbitMQ) share one api -> worker messaging_system edge:
+# 0.8 messages per ok order and hop (MQ-D25 item 8).
+MESSAGING_HOPS = 3
+MESSAGING_EDGE_SHARE = 0.8 * MESSAGING_HOPS
+
+
+def mq_topic(lang: str) -> str:
+    """Kafka topic, RabbitMQ exchange and queue base name of one language (MQ-D25 item 1)."""
+    return f"demo.{lang}.orders"
+
+
+def mq_destination(lang: str, system: str) -> str:
+    return f"{mq_topic(lang)}.{system}"
+
+
+def mq_dlq(lang: str) -> str:
+    return f"{mq_destination(lang, 'rabbitmq')}.dlq"
+
+
+def kafka_group(lang: str) -> str:
+    return f"demo-workers-{lang}"
+
+
+def postgres_node(lang: str) -> str:
+    """The PostgreSQL service-graph node (db.namespace, as recorded before the leg, run 20261116t1812)."""
+    return f"demo_{lang}"
+
+
+def mongo_node(lang: str) -> str:
+    """The MongoDB database and service-graph node (MG-D10: differs from the PostgreSQL one)."""
+    return f"demo_mongo_{lang}"
+
+
+MQ_CELLS = ("m.kafka.spans", "m.kafka.metrics", "m.kafka.exemplar",
+            "m.rabbitmq.spans", "m.rabbitmq.nack", "m.rabbitmq.metrics", "m.rabbitmq.exemplar",
+            "m.rabbitmq.gauge")
 DEMO_CELLS = ("a", *EXEMPLAR_CELLS, "c", "d.demo", "d.grpc", "d.http", "d.db",
-              "e.trace", "e.edges", "e.edge.db", "g.secret", "g.sentinel.db", "g.sentinel.app")
+              "e.trace", "e.edges", "e.edge.db", *MQ_CELLS, "g.secret", "g.sentinel.db", "g.sentinel.app")
 EXPECT_RE = re.compile(r"^(pass|xfail:[A-Za-z0-9][A-Za-z0-9-]*|n/a:[a-z0-9][a-z0-9-]*)$")
 # DR12 hygiene patterns. The 48-hex token is anchored: no longer hex run around it.
 HEX48_RE = re.compile(r"(^|[^0-9a-fA-F])[0-9a-fA-F]{48}([^0-9a-fA-F]|$)")
 SECRET_RES = (("hex48", HEX48_RE), ("password=", re.compile(r"(?i)password=")),
               ("userinfo", re.compile(r"://[^/@]+:[^@]+@")))
 POD_RE = re.compile(r"^demo-(go|python|node|dotnet)-(worker|api|backend)-[a-z0-9-]+$")
-BACKING_PODS = "demo-postgres-.*|demo-redis-.*"
+# The five backing services (MQ-D25 item 6, MG-D10); BACKING_PODS is the g hygiene regex.
+BACKING_SERVICES = ("demo-postgres", "demo-redis", "demo-kafka", "demo-rabbitmq", "demo-mongo")
+BACKING_PODS = "|".join(f"{s}-.*" for s in BACKING_SERVICES)
+BACKING_POD_RE = re.compile(r"^(" + "|".join(BACKING_SERVICES) + r")-[a-z0-9]+-[a-z0-9]+$")
 CONNECTION_ERROR_RE = r"[0-9]+"  # TraceQL regexes are anchored: a status code is digits only.
 
 # Observed states of one cell, before the expectation is applied.
@@ -547,8 +624,17 @@ class Span:
         return self.kind == "client" and bool(self.attrs.get("db.system.name") or self.attrs.get("db.system"))
 
     def is_postgres(self) -> bool:
-        return self.kind == "client" and "postgresql" in (
-            self.attrs.get("db.system.name"), self.attrs.get("db.system"))
+        return self.is_db_system("postgresql")
+
+    def is_mongo(self) -> bool:
+        return self.is_db_system("mongodb")
+
+    def is_db_system(self, system: str) -> bool:
+        """A DB CLIENT span of ``system`` (db.system.name, or the legacy db.system)."""
+        return self.kind == "client" and system in (self.attrs.get("db.system.name"), self.attrs.get("db.system"))
+
+    def mq_system(self) -> str:
+        return self.attrs.get("messaging.system.name", "")
 
     def values(self):
         """(field label, value) for every scanned value; labels never carry the value."""
@@ -819,6 +905,13 @@ class DemoRun:
     # Latest start of each pod (startTime or a container's running.startedAt): the
     # youngest one gates the window (startup race, DE-D11 r3.6).
     latest_starts: list[int] = field(default_factory=list)
+    # lang -> the youngest start of that language's app pods (the gauge cell's run age).
+    lang_latest: dict[str, int] = field(default_factory=dict)
+    # backing service (BACKING_SERVICES) -> the youngest start of its pods; "" error = read.
+    backing_starts: dict[str, int] = field(default_factory=dict)
+    backing_error: str = ""
+    # lang -> Tempo search hits of the run's ok drive traces (one search per language).
+    ok_hits: dict[str, list[dict]] = field(default_factory=dict)
 
     @property
     def window(self) -> int:
@@ -902,6 +995,7 @@ def demo_preflight(b: Backends, context: str, run: DemoRun, rep: DemoReport,
             first, latest = pod_times(pod)
             if latest is not None:
                 run.latest_starts.append(latest)
+                run.lang_latest[m.group(1)] = max(run.lang_latest.get(m.group(1), latest), latest)
             run.pods.setdefault(m.group(1), []).append((name, first or run.window_start))
         rep.info("preflight pods labelled otel-libs/run=" + run.run + ": "
                  + (" ".join(f"{lang}={len(p)}" for lang, p in sorted(run.pods.items())) or "none"))
@@ -909,6 +1003,7 @@ def demo_preflight(b: Backends, context: str, run: DemoRun, rep: DemoReport,
         run.pods_error = str(exc)
         rep.info(f"preflight pods unreadable: {exc}")
         return
+    backing_preflight(context, run, rep, kubectl)
     if run.latest_starts and run.window_start < max(run.latest_starts) + STARTUP_GRACE:
         rep.blocked(f"preflight: the window starts at {run.window_start}, less than {STARTUP_GRACE}s "
                     f"after the youngest app pod start {max(run.latest_starts)} (startup race, "
@@ -944,6 +1039,28 @@ def exemplar_filter_env(context: str, run: DemoRun, rep: DemoReport, kubectl) ->
     else:
         rep.info(f"preflight OTEL_METRICS_EXEMPLAR_FILTER unset in {len(names)} app Deployment(s)"
                  + (f" (envFrom not read: {sorted(env_from)})" if env_from else ""))
+
+
+def backing_preflight(context: str, run: DemoRun, rep: DemoReport, kubectl) -> None:
+    """The youngest start of each backing service's pods (MX20): the gauge cell wants 10
+    only when demo-rabbitmq is older than GAUGE_FULL_AFTER. Read by the
+    app.kubernetes.io/name label, not by run: backing services can outlive a run."""
+    selector = f"app.kubernetes.io/name in ({','.join(BACKING_SERVICES)})"
+    try:
+        items = kubectl(context, ["pods", "-n", run.namespace, "-l", selector])
+    except QueryError as exc:
+        run.backing_error = str(exc)
+        rep.info(f"preflight backing pods unreadable: {exc}")
+        return
+    for pod in items.get("items") or []:
+        m = BACKING_POD_RE.match((pod.get("metadata") or {}).get("name", ""))
+        latest = pod_times(pod)[1] if m else None
+        if latest is not None:
+            run.backing_starts[m.group(1)] = max(run.backing_starts.get(m.group(1), latest), latest)
+    missing = [s for s in BACKING_SERVICES if s not in run.backing_starts]
+    rep.info("preflight backing services (youngest pod start): "
+             + (" ".join(f"{s}={t}" for s, t in sorted(run.backing_starts.items())) or "none")
+             + (f"; none found for {missing}" if missing else ""))
 
 
 def pod_times(pod: dict) -> tuple[int | None, int | None]:
@@ -1119,23 +1236,24 @@ def check_b(b: Backends, run: DemoRun, lang: str, cell: str, cache: TraceCache) 
         return Obs(OBS_ERROR, f"query error: {exc}")
     note = ""
     problems = []
-    if cell == "b.db_client":
+    system = EXEMPLAR_DB_SYSTEM.get(cell)
+    if system:
         # DR6: the exemplar names the DB CLIENT span itself. A43 was decided 2026-11-17
         # (upstream PR, no helper workaround), so "any span of its trace" no longer passes
-        # (DE11, 2026-11-27); Go and .NET are xfail:A43 in expected.json.
-        # Span.is_db_client accepts the legacy db.system too: an instrumentation on old
-        # semconv still names the DB span (code review L1, 2026-11-27).
-        note = " (exemplar span must be a DB CLIENT span)"
+        # (DE11, 2026-11-27). Span.is_db_system accepts the legacy db.system too: an
+        # instrumentation on old semconv still names the DB span (code review L1, 2026-11-27).
+        # MX20 (MG-D10): the span must also be of the cell's system, as the selector.
+        note = f" (exemplar span must be a {system} DB CLIENT span)"
         missed = set(misses)
         resolved = [(t, s) for t, s in pairs_to_check if (t, s) not in missed]
         not_db = 0
         for t, s in resolved:
             span = next((x for x in cache.get(t) or [] if x.span_id == norm_span(s)), None)
-            if span is None or not span.is_db_client():
+            if span is None or not span.is_db_system(system):
                 not_db += 1
         if not_db:
             problems.append(f"{not_db} of {len(resolved)} resolved exemplar spans are not a DB CLIENT "
-                            "span (db.system.name or db.system)")
+                            f"span of {system} (db.system.name or db.system)")
     if no_span:
         problems.append(f"{no_span} exemplars without span_id")
     if invalid:
@@ -1552,27 +1670,72 @@ def match_ok_trace(spans: list[Span], lang: str) -> list[str]:
     pick(11, 10, lambda s: s.service == svc(lang, "api") and redis(s, ("XADD",)))
     prod = found.get(10)
     if prod is not None:
+        # MX20: the worker has three CONSUMER hops; the Redis one is picked by its system.
         pick(12, 10, lambda s: s.service == svc(lang, "worker") and s.kind == "consumer"
-             and s.name == f"process {dest}" and s.attrs.get("messaging.operation.type") == "process"
+             and s.name == f"process {dest}" and s.attrs.get("messaging.system.name") == "redis"
+             and s.attrs.get("messaging.operation.type") == "process"
              and s.attrs.get("messaging.consumer.group.name") == "demo-workers"
              and (prod.trace_id, prod.span_id) in s.links, direct=True)
     pick(13, 12, lambda s: s.service == svc(lang, "worker") and redis(s, ("XACK",)))
-    names = {1: "demo.drive root", 2: "worker HTTP CLIENT", 3: "api SERVER POST /orders",
-             4: "demo.order.accept", 5: "api Redis GET/SET", 6: "api gRPC CLIENT",
-             7: "backend gRPC SERVER", 8: "demo.order.process", 9: "backend PostgreSQL CLIENT",
-             10: "PRODUCER send", 11: "Redis XADD", 12: "CONSUMER (parent = link = PRODUCER)",
-             13: "Redis XACK"}
-    return [f"{n} {names[n]}" for n in names if n not in found]
+    # The demo leg (MQ-D25 items 3-5, MG-D10), items 14-20 of design "Expected trace".
+    kafka, rabbit = mq_destination(lang, "kafka"), mq_destination(lang, "rabbitmq")
+
+    def mq(s: Span, app: str, kind: str, system: str, name: str) -> bool:
+        return (s.service == svc(lang, app) and s.kind == kind and s.name == name
+                and s.mq_system() == system and s.scope == MQ_SCOPE[system])
+
+    def one_link_to(s: Span, n: int) -> bool:
+        target = found.get(n)
+        return target is not None and s.links == [(target.trace_id, target.span_id)]
+
+    pick(14, 4, lambda s: mq(s, "api", "producer", "kafka", f"send {kafka}"))
+    pick(15, 14, lambda s: mq(s, "worker", "consumer", "kafka", f"process {kafka}")
+         and s.attrs.get("messaging.consumer.group.name") == kafka_group(lang) and one_link_to(s, 14),
+         direct=True)
+    pick(16, 3, lambda s: s.service == svc(lang, "api") and s.kind == "internal"
+         and s.name == OUTBOX_RELAY and s.scope == DEMO_SCOPE)
+    if 16 in found:
+        pick(17, 4, lambda s: mq(s, "api", "producer", "rabbitmq", f"publish {rabbit}")
+             and one_link_to(s, 16) and s.parent_id != found[16].span_id, direct=True)
+    pick(18, 17, lambda s: mq(s, "worker", "consumer", "rabbitmq", f"process {rabbit}")
+         and one_link_to(s, 17), direct=True)
+    mongo = lambda s, op: (s.service == svc(lang, "backend") and s.is_mongo()  # noqa: E731
+                           and s.name == f"{op} orders" and s.attrs.get("db.namespace") == mongo_node(lang)
+                           and s.scope == MONGO_SPAN_SCOPE[lang])
+    pick(19, 8, lambda s: mongo(s, "update"))
+    pick(20, 8, lambda s: mongo(s, "find"))
+    missing = [f"{n} {OK_TRACE_ITEMS[n]}" for n in OK_TRACE_ITEMS if n not in found]
+    return missing
+
+
+# Items of design "Expected trace" (specs/demo-environment), matched by match_ok_trace.
+OK_TRACE_ITEMS = {
+    1: "demo.drive root", 2: "worker HTTP CLIENT", 3: "api SERVER POST /orders",
+    4: "demo.order.accept", 5: "api Redis GET/SET", 6: "api gRPC CLIENT",
+    7: "backend gRPC SERVER", 8: "demo.order.process", 9: "backend PostgreSQL CLIENT",
+    10: "PRODUCER send", 11: "Redis XADD", 12: "CONSUMER (parent = link = PRODUCER)",
+    13: "Redis XACK", 14: "Kafka PRODUCER send", 15: "Kafka CONSUMER (parent = the one link = PRODUCER)",
+    16: "demo.outbox.relay", 17: "RabbitMQ PRODUCER publish (parent accept, the one link = relay)",
+    18: "RabbitMQ CONSUMER (parent = the one link = PRODUCER)", 19: "backend MongoDB update orders",
+    20: "backend MongoDB find orders"}
+
+
+def ok_hits(b: Backends, run: DemoRun, lang: str) -> list[dict]:
+    """Search hits of the run's ok drive traces started before the window end; one
+    Tempo search per language, shared by e.trace and the m.<system>.spans cells."""
+    if lang not in run.ok_hits:
+        q = (f"{{resource.service.name={_quote(svc(lang, 'worker'))} && "
+             f'resource.otel_libs.run={_quote(run.run)} && name="demo.drive" && span.demo.scenario="ok"}}')
+        found = b.tempo_search(q, run.window_start, run.window_end, limit=20)
+        run.ok_hits[lang] = [t for t in found if int(t.get("startTimeUnixNano") or 0) < run.window_end * 10**9]
+    return run.ok_hits[lang]
 
 
 def check_e_trace(b: Backends, run: DemoRun, lang: str, cache: TraceCache) -> Obs:
-    q = (f"{{resource.service.name={_quote(svc(lang, 'worker'))} && "
-         f'resource.otel_libs.run={_quote(run.run)} && name="demo.drive" && span.demo.scenario="ok"}}')
     try:
-        found = b.tempo_search(q, run.window_start, run.window_end, limit=20)
+        found = ok_hits(b, run, lang)
     except QueryError as exc:
         return Obs(OBS_ERROR, f"query error: {exc}")
-    found = [t for t in found if int(t.get("startTimeUnixNano") or 0) < run.window_end * 10**9]
     if not found:
         return Obs(OBS_NODATA, "no ok trace started before the window end")
     best: list[str] | None = None
@@ -1585,7 +1748,8 @@ def check_e_trace(b: Backends, run: DemoRun, lang: str, cache: TraceCache) -> Ob
             continue
         missing = match_ok_trace(spans, lang)
         if not missing:
-            return Obs(OBS_PASS, f"ok trace {norm_trace(t['traceID'])} matches the 13 expected items")
+            return Obs(OBS_PASS, f"ok trace {norm_trace(t['traceID'])} matches the "
+                                 f"{len(OK_TRACE_ITEMS)} expected items")
         if best is None or len(missing) < len(best):
             best = missing
     return Obs(OBS_FAIL, f"none of {min(len(found), MAX_E_TRACES)} ok traces matches; closest misses "
@@ -1621,33 +1785,52 @@ def check_e_edges(b: Backends, run: DemoRun, lang: str, rep: DemoReport) -> dict
             problems.append(f"{client} -> {server} edge (no connection_type) has no requests")
     expected_ok = OK_ORDERS_PER_SECOND * run.window
     msg, _ = total(svc(lang, "api"), svc(lang, "worker"), "messaging_system")
-    parts.append(f"api->worker messaging {msg:.1f} (min {0.8 * expected_ok:.1f})")
-    if msg < 0.8 * expected_ok:
-        problems.append(f"messaging edge {msg:.1f} < 0.8 x {expected_ok:.1f} expected ok orders")
-    try:
-        q = (f"{{resource.service.name={_quote(svc(lang, 'worker'))} && resource.otel_libs.run="
-             f"{_quote(run.run)} && kind=consumer && link:spanID != nil}}")
-        linked = len(b.tempo_search(q, run.window_start, run.window_end, limit=1000))
-        ratio = f"{msg / linked:.2f}" if linked else "n/a"
-        parts.append(f"TraceQL linked CONSUMER traces {linked} (messaging edge / linked = {ratio})")
-        if linked == 0:
-            problems.append("no CONSUMER span with a link in Tempo")
-    except QueryError as exc:
-        problems.append(f"link cross-check query error: {exc}")
+    # MX20: the Redis, Kafka and RabbitMQ hops share this one series, so the minimum is 2.4
+    # messages per ok order (MQ-D25 item 8), and each hop is proven in Tempo below.
+    parts.append(f"api->worker messaging {msg:.1f} (min {MESSAGING_EDGE_SHARE * expected_ok:.1f}, "
+                 f"{MESSAGING_HOPS} hops)")
+    if msg < MESSAGING_EDGE_SHARE * expected_ok:
+        problems.append(f"messaging edge {msg:.1f} < {MESSAGING_EDGE_SHARE:.1f} x {expected_ok:.1f} "
+                        f"expected ok orders ({MESSAGING_HOPS} hops)")
+    linked_parts, linked_total = [], 0
+    for system in ("redis", *MQ_SYSTEMS):
+        try:
+            q = (f"{{resource.service.name={_quote(svc(lang, 'worker'))} && resource.otel_libs.run="
+                 f"{_quote(run.run)} && kind=consumer && span.messaging.system.name={_quote(system)}"
+                 " && link:spanID != nil}")
+            linked = len(b.tempo_search(q, run.window_start, run.window_end, limit=1000))
+            # Review MEDIUM-2 (2026-12-16): the shared edge lets one hop lose much while the
+            # others carry it, so each hop also needs 0.8 linked CONSUMER traces per ok order.
+            linked_parts.append(f"{system}={linked} ({linked / expected_ok:.2f} per ok order)"
+                                if expected_ok else f"{system}={linked}")
+            linked_total += linked
+            if linked == 0:
+                problems.append(f"no {system} CONSUMER span with a link in Tempo")
+            elif linked < 0.8 * expected_ok:
+                problems.append(f"{system} linked CONSUMER traces {linked} < 0.8 x {expected_ok:.1f} "
+                                "expected ok orders")
+        except QueryError as exc:
+            problems.append(f"{system} link cross-check query error: {exc}")
+    ratio = f"{msg / linked_total:.2f}" if linked_total else "n/a"
+    parts.append(f"TraceQL linked CONSUMER traces {' '.join(linked_parts) or 'unread'} "
+                 f"(messaging edge / linked = {ratio})")
     # Edge series carry no run label: they are scoped by service name only.
     parts.append("edges scoped by service name, not by run")
     edges_obs = _result("; ".join(parts), problems)
     backend = svc(lang, "backend")
     db = {k: v for k, v in edges.items() if k[0] == backend}
-    good = [(k[1], sum(v.values())) for k, v in db.items() if k[2] == "database" and sum(v.values()) > 0]
     seen = ", ".join(f"{k[1]}[{k[2] or 'none'}]={sum(v.values()):.1f}" for k, v in sorted(db.items()))
-    if good:
-        db_obs = Obs(OBS_PASS, f"backend -> {good[0][0]} connection_type=database {good[0][1]:.1f}")
-    elif db:
-        db_obs = Obs(OBS_FAIL, f"no connection_type=database edge from the backend; edges {seen}",
-                     problems=[f"no connection_type=database edge; edges {seen}"])
-    else:
+    # MX20 (MongoDB MG-D10): both database nodes, each by name; one alone does not pass
+    # (a MongoDB edge would otherwise hide a missing PostgreSQL one).
+    nodes = {"PostgreSQL": postgres_node(lang), "MongoDB": mongo_node(lang)}
+    got = {label: sum(db.get((backend, node, "database"), {}).values()) for label, node in nodes.items()}
+    db_problems = [f"no connection_type=database edge to the {label} node {nodes[label]}"
+                   for label, value in got.items() if value <= 0]
+    if not db:
         db_obs = Obs(OBS_NODATA, "no service-graph edge from the backend")
+    else:
+        db_obs = _result(", ".join(f"backend -> {nodes[label]} connection_type=database {value:.1f}"
+                                   for label, value in got.items()) + f"; edges {seen}", db_problems)
     api = svc(lang, "api")
     redis = [f"{k[1]}[{k[2] or 'none'}]={sum(v.values()):.1f}" for k, v in sorted(edges.items())
              if k[0] == api and not k[1].startswith("demo-")]
@@ -1696,6 +1879,440 @@ def servicegraph_dropped(b: Backends, run: DemoRun, rep: DemoReport) -> None:
                  "(reported, not gated)")
     except QueryError as exc:
         rep.info(f"e: service_graph expired-edge share unreadable: {exc}")
+
+
+# ── check m: the demo leg's Kafka and RabbitMQ hops (messaging MQ-D25 item 8; task MX20) ──
+
+MQ_MAX_PROBLEMS = 8
+MQ_MAX_INCOMPLETE = 1  # of the MAX_E_TRACES examined ok traces (review MEDIUM-1)
+
+
+def _mq_cap(problems: list[str]) -> list[str]:
+    uniq = list(dict.fromkeys(problems))
+    return uniq[:MQ_MAX_PROBLEMS] + ([f"(+{len(uniq) - MQ_MAX_PROBLEMS} more)"] if len(uniq) > MQ_MAX_PROBLEMS else [])
+
+
+def _mq_span_problems(where: str, s: Span, lang: str, system: str, app: str, kind: str) -> list[str]:
+    """Service, kind, scope, MQ-D6 name, operation, destination and configured server of one span."""
+    out = []
+    dest = mq_destination(lang, system)
+    op = MQ_SEND_OP[system] if kind == "producer" else "process"
+    if s.service != svc(lang, app) or s.kind != kind:
+        out.append(f"{where}: {s.service} {s.kind} (want {svc(lang, app)} {kind})")
+    if s.scope != MQ_SCOPE[system]:
+        out.append(f"{where}: scope {s.scope!r} (want {MQ_SCOPE[system]!r}, MQ-D16)")
+    if s.name != f"{op} {dest}":
+        out.append(f"{where}: name {s.name!r} (want {op + ' ' + dest!r}, MQ-D6)")
+    want = {"messaging.operation.name": op, "messaging.operation.type": "send" if kind == "producer" else "process"}
+    for key, value in want.items():
+        if s.attrs.get(key) != value:
+            out.append(f"{where}: {key}={s.attrs.get(key)!r} (want {value!r})")
+    name = s.attrs.get("messaging.destination.name", "")
+    # RabbitMQ process spans carry the full composite {exchange}:{routing key}:{queue} (review L3).
+    full = f"{dest}:order:{dest}" if system == "rabbitmq" and kind == "consumer" else dest
+    if (system == "kafka" or kind == "consumer") and name != full:
+        out.append(f"{where}: messaging.destination.name={name!r} (want {full!r})")
+    elif system == "rabbitmq" and kind == "producer" and dest not in name:
+        out.append(f"{where}: messaging.destination.name={name!r} (want {dest!r} in it)")
+    host, port = MQ_SERVER[system]
+    got = (s.attrs.get("server.address"), s.attrs.get("server.port"))
+    # The configured address (MQ-D6); required on sends, checked on process spans when set.
+    if (kind == "producer" or got != (None, None)) and got != (host, port):
+        out.append(f"{where}: server.address/port {got} (want {(host, port)}, the configured address)")
+    if system == "kafka" and kind == "producer" and any(k.startswith("messaging.kafka.message.key") for k in s.attrs):
+        out.append(f"{where}: a message key attribute (MQ-D15: off by default)")
+    if s.status != "unset":
+        out.append(f"{where}: status {s.status} (want unset)")
+    if s.attrs.get("error.type"):
+        out.append(f"{where}: error.type={s.attrs['error.type']!r} on a span that did not fail")
+    if s.detail_keys():
+        out.append(f"{where}: exception detail on the span {s.detail_keys()} (ADR-016)")
+    return out
+
+
+def _mq_process_problems(where: str, p: Span, lang: str, system: str, by_id: dict[str, Span]) -> list[str]:
+    """A process span: parent = its send span, exactly one link and it is that send span
+    (MQ-D8; the consumer loop has no ambient span, MQ-D25 item 8 r4.3 LOW-6)."""
+    out = _mq_span_problems(where, p, lang, system, "worker", "consumer")
+    send = by_id.get(p.parent_id)
+    if send is None or send.kind != "producer" or send.mq_system() != system:
+        out.append(f"{where}: parent is not the {system} send span (MQ-D8)")
+    if len(p.links) != 1:
+        out.append(f"{where}: {len(p.links)} links (want exactly 1)")
+    elif send is not None and p.links[0] != (send.trace_id, send.span_id):
+        out.append(f"{where}: its link is not its parent send span (MQ-D8)")
+    if system == "kafka":
+        got = p.attrs.get("messaging.consumer.group.name")
+        if got != kafka_group(lang):
+            out.append(f"{where}: messaging.consumer.group.name={got!r} (want {kafka_group(lang)!r})")
+        if p.attrs.get(MQ_SETTLEMENT):
+            out.append(f"{where}: {MQ_SETTLEMENT} on a Kafka span")
+    elif p.attrs.get(MQ_SETTLEMENT) and (p.attrs.get(MQ_SETTLEMENT), p.attrs.get(MQ_REQUEUE)) != ("nack", "false"):
+        out.append(f"{where}: {MQ_SETTLEMENT}={p.attrs.get(MQ_SETTLEMENT)!r} {MQ_REQUEUE}="
+                   f"{p.attrs.get(MQ_REQUEUE)!r} (want nack, false; MQ-D12)")
+    return out
+
+
+def mq_hop_count_problems(spans: list[Span], system: str) -> list[str]:
+    """Count problems of one system's hop in one ok trace: not exactly one send span and one
+    process span (a missed send, a lost message or a redelivery)."""
+    sends = sum(1 for s in spans if s.kind == "producer" and s.mq_system() == system)
+    procs = sum(1 for s in spans if s.kind == "consumer" and s.mq_system() == system)
+    out = []
+    if sends != 1:
+        out.append(f"{system}: {sends} send spans in an ok trace (want 1)")
+    if procs != 1:
+        out.append(f"{system}: {procs} process spans in an ok trace (want 1)")
+    return out
+
+
+def mq_hop_problems(spans: list[Span], lang: str, system: str) -> list[str]:
+    """Shape problems of one system's spans in one ok trace (empty = every send and process
+    span well formed): Kafka's send below demo.order.accept, RabbitMQ's the outbox shape of
+    MQ-D25 item 4 (parent demo.order.accept, the one link demo.outbox.relay, MQ-D9); counts
+    are mq_hop_count_problems."""
+    by_id = {s.span_id: s for s in spans}
+    sends = [s for s in spans if s.kind == "producer" and s.mq_system() == system]
+    procs = [s for s in spans if s.kind == "consumer" and s.mq_system() == system]
+    out = []
+    accept = _demo_span(spans, lang, "api", "demo.order.accept")
+    for s in sends:
+        where = f"{system} send"
+        out += _mq_span_problems(where, s, lang, system, "api", "producer")
+        if accept is None:
+            out.append(f"{where}: no demo.order.accept in the trace")
+        elif system == "kafka":
+            if not descends(s, accept, by_id):
+                out.append(f"{where}: not below demo.order.accept")
+        else:
+            if s.parent_id != accept.span_id:
+                out.append(f"{where}: parent is not demo.order.accept (MQ-D9: the stored context)")
+            relays = [r for r in spans if r.service == svc(lang, "api") and r.name == OUTBOX_RELAY
+                      and r.kind == "internal" and r.scope == DEMO_SCOPE]
+            if len(relays) != 1:
+                out.append(f"{where}: {len(relays)} {OUTBOX_RELAY} spans (want 1)")
+            elif s.links != [(relays[0].trace_id, relays[0].span_id)]:
+                out.append(f"{where}: links {len(s.links)}, want exactly the one link to {OUTBOX_RELAY} (MQ-D9)")
+    for p in procs:
+        out += _mq_process_problems(f"{system} process", p, lang, system, by_id)
+    return out
+
+
+def check_m_spans(b: Backends, run: DemoRun, lang: str, system: str, cache: TraceCache) -> Obs:
+    """m.<system>.spans: the send and process spans of the run's ok traces."""
+    try:
+        found = ok_hits(b, run, lang)
+    except QueryError as exc:
+        return Obs(OBS_ERROR, f"query error: {exc}")
+    if not found:
+        return Obs(OBS_NODATA, "no ok trace started before the window end")
+    # Review MEDIUM-1 (2026-12-16): a wrong span shape fails at once; a missing or duplicate
+    # hop (a broker hiccup, a redelivery) fails only when no trace has a complete hop or more
+    # than MQ_MAX_INCOMPLETE of the examined traces lack one.
+    problems: list[str] = []
+    counts: list[str] = []
+    traces = hops = 0
+    for t in found[:MAX_E_TRACES]:
+        try:
+            spans = cache.get(t.get("traceID", ""))
+        except QueryError as exc:
+            return Obs(OBS_ERROR, f"query error: {exc}")
+        if not spans:
+            continue
+        traces += 1
+        problems += mq_hop_problems(spans, lang, system)
+        got = mq_hop_count_problems(spans, system)
+        hops += not got
+        counts += got
+    if not traces:
+        return Obs(OBS_FAIL, "no ok trace fetchable", problems=["no ok trace fetchable"])
+    incomplete = traces - hops
+    detail = (f"{traces} ok traces, {hops} complete {system} hops, {incomplete} incomplete "
+              f"(send {MQ_SEND_OP[system]} {mq_destination(lang, system)}, process)")
+    if hops == 0 or incomplete > MQ_MAX_INCOMPLETE:
+        problems = [f"{incomplete} of {traces} ok traces lack a complete {system} hop "
+                    f"(at most {MQ_MAX_INCOMPLETE}, and one complete)"] + counts + problems
+    elif counts:
+        detail += f"; tolerated: {'; '.join(dict.fromkeys(counts))}"
+    return _result(detail, _mq_cap(problems))
+
+
+def check_m_nack(b: Backends, run: DemoRun, lang: str, cache: TraceCache) -> Obs:
+    """m.rabbitmq.nack: a deliberately nacked process span (MQ-D25 item 5) carries the
+    MQ-D12 settlement attributes and stays Unset."""
+    q = (f"{{resource.service.name={_quote(svc(lang, 'worker'))} && resource.otel_libs.run={_quote(run.run)}"
+         f' && kind=consumer && span.messaging.system.name="rabbitmq" && span.{MQ_SETTLEMENT}="nack"}}')
+    try:
+        found = b.tempo_search(q, run.window_start, run.window_end, limit=MAX_E_TRACES)
+    except QueryError as exc:
+        return Obs(OBS_ERROR, f"query error: {exc}")
+    found = [t for t in found if int(t.get("startTimeUnixNano") or 0) < run.window_end * 10**9]
+    if not found:
+        return Obs(OBS_NODATA, "no nacked RabbitMQ process span in the window")
+    problems: list[str] = []
+    nacked = 0
+    for t in found[:MAX_E_TRACES]:
+        try:
+            spans = cache.get(t.get("traceID", ""))
+        except QueryError as exc:
+            return Obs(OBS_ERROR, f"query error: {exc}")
+        by_id = {s.span_id: s for s in spans or []}
+        for p in spans or []:
+            if p.kind != "consumer" or p.mq_system() != "rabbitmq" or not p.attrs.get(MQ_SETTLEMENT):
+                continue
+            nacked += 1
+            where = "nacked process"
+            problems += _mq_process_problems(where, p, lang, "rabbitmq", by_id)
+            if (p.attrs.get(MQ_SETTLEMENT), p.attrs.get(MQ_REQUEUE)) != ("nack", "false"):
+                problems.append(f"{where}: {MQ_SETTLEMENT}={p.attrs.get(MQ_SETTLEMENT)!r} "
+                                f"{MQ_REQUEUE}={p.attrs.get(MQ_REQUEUE)!r} (want nack, false)")
+    if not nacked:
+        problems.append("no nacked process span in the fetched traces")
+    return _result(f"{nacked} nacked RabbitMQ process spans in {min(len(found), MAX_E_TRACES)} traces "
+                   f"({MQ_SETTLEMENT}=nack, {MQ_REQUEUE}=false, status Unset)", _mq_cap(problems))
+
+
+def _mq_pairs(run: DemoRun, lang: str) -> dict[str, set[tuple[str, str]]]:
+    return {app: run.instances.get((lang, app), set()) for app in ("api", "worker")}
+
+
+def _app_of(labels: dict, pairs: dict[str, set[tuple[str, str]]]) -> str | None:
+    inst = labels.get("instance", "")
+    return next((app for app, ps in pairs.items() if any(i == inst for _, i in ps)), None)
+
+
+def _mq_family(name: str) -> str | None:
+    for fam in (MQ_OP_DURATION, MQ_PROCESS_DURATION):
+        if name in (f"{fam}_count", f"{fam}_bucket", f"{fam}_sum"):
+            return fam
+    for fam in (MQ_SENT, MQ_CONSUMED):
+        if name in (fam, fam.removesuffix("_total")):
+            return fam
+    return None
+
+
+def _mq_bucket_problems(fam: str, les: set) -> list[str]:
+    try:
+        got = [float(le) for le in les]
+    except (TypeError, ValueError):
+        return [f"{fam}: a bucket bound is not a number"]
+    finite = sorted(x for x in got if x != float("inf"))
+    if len(finite) != len(MQ_BUCKETS) or any(abs(a - b) > 1e-9 for a, b in zip(finite, MQ_BUCKETS)) \
+            or float("inf") not in got:
+        return [f"{fam}: bucket bounds {finite} (want the 14 of MQ-D14 and +Inf)"]
+    return []
+
+
+def check_m_metrics(b: Backends, run: DemoRun, lang: str, system: str) -> Obs:
+    """m.<system>.metrics: the four MQ-D14 families of the language's api (send) and worker
+    (process), with messaging_system_name=<system>, their labels and buckets, and a
+    non-error increase in the window."""
+    if run.target_error:
+        return Obs(OBS_ERROR, f"target_info unreadable: {run.target_error}")
+    pairs = _mq_pairs(run, lang)
+    flat = {p for ps in pairs.values() for p in ps}
+    if not flat:
+        return Obs(OBS_NODATA, f"no target_info instance of {svc(lang, 'api')} or {svc(lang, 'worker')}")
+    problems = [f"no target_info instance of {svc(lang, app)}" for app, ps in pairs.items() if not ps]
+    sysm = f'messaging_system_name={_quote(system)}'
+    try:
+        series = b.prom_series(f'{{__name__=~"messaging_.*",{_instance_matcher(flat)},{sysm}}}',
+                               run.window_start, run.window_end)
+        increases: dict[str, float] = {}
+        errors: dict[str, float] = {}
+        for fam, app, _ in MQ_FAMILIES:
+            ps = pairs[app]
+            if not ps:
+                continue
+            metric = f"{fam}_count" if fam in (MQ_OP_DURATION, MQ_PROCESS_DURATION) else fam
+            for s in b.prom_query_range(f'{metric}{{{_instance_matcher(ps)},{sysm}}}',
+                                        run.window_start, run.window_end, STEP):
+                inc = series_increase(s.get("values") or [], run.window_start)
+                into = errors if (s.get("metric") or {}).get("error_type") else increases
+                into[fam] = into.get(fam, 0.0) + inc
+    except QueryError as exc:
+        return Obs(OBS_ERROR, f"query error: {exc}")
+    series = [m for m in series if m.get("messaging_system_name", system) == system and _mq_family(m.get("__name__", ""))]
+    if not series and not any(increases.values()):
+        return Obs(OBS_NODATA, f"no {system} messaging series of the run's api and worker")
+    dest = mq_destination(lang, system)
+    host, port = MQ_SERVER[system]
+    for fam, app, _ in MQ_FAMILIES:
+        mine = [m for m in series if _mq_family(m.get("__name__", "")) == fam and _app_of(m, pairs) == app]
+        if not mine:
+            problems.append(f"{fam}: no series of {svc(lang, app)}")
+        if increases.get(fam, 0.0) <= 0:
+            problems.append(f"{fam}: no non-error increase in the window")
+    for m in series:
+        name = m["__name__"]
+        bad = sorted(k for k in m if MQ_FORBIDDEN_LABEL.match(k))
+        if bad:
+            problems.append(f"{name}: unbounded labels {bad} (MQ-D14)")
+        if m.get("otel_scope_name") not in (None, MQ_SCOPE[system]):
+            problems.append(f"{name}: scope {m.get('otel_scope_name')!r} (want {MQ_SCOPE[system]!r})")
+        if system == "kafka":
+            if m.get("messaging_destination_name") != dest:
+                problems.append(f"{name}: messaging_destination_name={m.get('messaging_destination_name')!r} "
+                                f"(want {dest!r})")
+        else:
+            if m.get("messaging_destination_template") != dest:
+                problems.append(f"{name}: messaging_destination_template={m.get('messaging_destination_template')!r}"
+                                f" (want {dest!r}, MQ-D6)")
+            if "messaging_destination_name" in m:
+                problems.append(f"{name}: the composite destination name as a label (MQ-D14: the template only)")
+        if (m.get("server_address"), m.get("server_port")) != (host, port):
+            problems.append(f"{name}: server_address/port {(m.get('server_address'), m.get('server_port'))} "
+                            f"(want {(host, port)})")
+        if system == "kafka" and _mq_family(name) in (MQ_CONSUMED, MQ_PROCESS_DURATION) \
+                and m.get("messaging_consumer_group_name") != kafka_group(lang):
+            problems.append(f"{name}: messaging_consumer_group_name={m.get('messaging_consumer_group_name')!r} "
+                            f"(want {kafka_group(lang)!r})")
+    for fam in (MQ_OP_DURATION, MQ_PROCESS_DURATION):
+        les = {m.get("le") for m in series if m.get("__name__") == f"{fam}_bucket" and m.get("le")}
+        if les:
+            problems += _mq_bucket_problems(fam, les)
+        elif any(_mq_family(m.get("__name__", "")) == fam for m in series):
+            problems.append(f"{fam}: no bucket series")
+    shown = " ".join(f"{f.removeprefix('messaging_')}={increases.get(f, 0.0):g}" for f, _, _ in MQ_FAMILIES)
+
+    def share(f: str) -> str:
+        total = increases.get(f, 0.0) + errors.get(f, 0.0)
+        return f"{errors.get(f, 0.0) / total:.2f}" if total else "n/a"
+    shares = " ".join(f"{f.removeprefix('messaging_')}={share(f)}" for f, _, _ in MQ_FAMILIES)
+    return _result(f"{len(series)} {system} series; non-error increase {shown}; error_type share {shares} "
+                   "(reported, not gated)", _mq_cap(problems))
+
+
+def check_m_exemplar(b: Backends, run: DemoRun, lang: str, system: str, cache: TraceCache) -> Obs:
+    """m.<system>.exemplar: exemplars of the two MQ-D14 histograms resolve to the leg's
+    send span (api) and process span (worker) of that system (Node.js: n/a)."""
+    if run.flags_error:
+        return Obs(OBS_BLOCKED, f"Prometheus flags unreadable: {run.flags_error}")
+    if run.exemplar_storage is False:
+        return Obs(OBS_BLOCKED, "exemplar-storage absent from the Prometheus flags")
+    if run.target_error:
+        return Obs(OBS_ERROR, f"target_info unreadable: {run.target_error}")
+    pairs = _mq_pairs(run, lang)
+    if not any(pairs.values()):
+        return Obs(OBS_NODATA, f"no target_info instance of {svc(lang, 'api')} or {svc(lang, 'worker')}",
+                   series=False)
+    problems: list[str] = []
+    total = tried = resolved = 0
+    exists = False
+    for fam, app, kind in ((MQ_OP_DURATION, "api", "producer"), (MQ_PROCESS_DURATION, "worker", "consumer")):
+        ps = pairs[app]
+        if not ps:
+            problems.append(f"no target_info instance of {svc(lang, app)}")
+            continue
+        selector = f"{fam}_bucket{{{_instance_matcher(ps)},messaging_system_name={_quote(system)}}}"
+        try:
+            data = b.prom_exemplars(selector, run.window_start, run.window_end)
+            if not data:
+                exists = exists or bool(b.prom_series(selector, run.window_start, run.window_end))
+        except QueryError as exc:
+            return Obs(OBS_ERROR, f"query error: {exc}")
+        insts = {i for _, i in ps}
+        refs: dict[str, set[str]] = {}
+        for series in data:
+            if (series.get("seriesLabels") or {}).get("instance") not in insts:
+                continue
+            exists = True
+            for ex in series.get("exemplars") or []:
+                labels = ex.get("labels") or {}
+                tid = norm_trace(labels.get("trace_id", "") or labels.get("traceID", ""))
+                sid = norm_span(labels.get("span_id", "") or labels.get("spanID", ""))
+                if not tid or not sid:
+                    problems.append(f"{fam}: an exemplar without a valid trace_id and span_id")
+                    continue
+                total += 1
+                refs.setdefault(tid, set()).add(sid)
+        check = [(t, s) for t in sorted(refs)[:MAX_EXEMPLAR_TRACES] for s in sorted(refs[t])]
+        if not check:
+            continue
+        try:
+            _, misses, _ = cache.resolve(check)
+        except QueryError as exc:
+            return Obs(OBS_ERROR, f"query error: {exc}")
+        tried += len(check)
+        resolved += len(check) - len(misses)
+        if misses:
+            problems.append(f"{fam}: {len(misses)} exemplar (trace, span) pairs do not resolve after one retry")
+        for t, s in check:
+            if (t, s) in misses:
+                continue
+            span = next((x for x in cache.get(t) or [] if x.span_id == s), None)
+            if span is None or span.kind != kind or span.mq_system() != system \
+                    or span.scope != MQ_SCOPE[system] or span.service != svc(lang, app):
+                problems.append(f"{fam}: an exemplar names {span.name if span else '?'} "
+                                f"({span.kind if span else '?'}), not the {system} {kind} span of {svc(lang, app)}")
+    if total == 0 and not problems:
+        return Obs(OBS_NODATA, f"0 exemplars on the two {system} histograms "
+                               f"(series {'present' if exists else 'absent'})", series=exists)
+    obs = _result(f"{total} exemplars; {resolved}/{tried} (trace, span) resolve to the {system} "
+                  "send/process spans", _mq_cap(problems))
+    obs.series = True if total else exists
+    return obs
+
+
+def check_m_gauge(b: Backends, run: DemoRun, lang: str) -> Obs:
+    """m.rabbitmq.gauge: otelhelper.rabbitmq.queue.messages of the worker on the dead-letter
+    queue: 10 when demo-rabbitmq and the language's pods started GAUGE_FULL_AFTER (18 min) or
+    more before the window end, else 0 to 10 (MQ-D25 item 8, r4.3 LOW-2; review L1)."""
+    if run.target_error:
+        return Obs(OBS_ERROR, f"target_info unreadable: {run.target_error}")
+    ps = run.instances.get((lang, "worker"), set())
+    if not ps:
+        return Obs(OBS_NODATA, f"no target_info instance of {svc(lang, 'worker')} for run {run.run}")
+    try:
+        vec = b.prom_query(f"last_over_time({{__name__=~{_quote(GAUGE_METRIC_RE)},{_instance_matcher(ps)}}}"
+                           f"[{run.window}s])", run.window_end)
+    except QueryError as exc:
+        return Obs(OBS_ERROR, f"query error: {exc}")
+    if not vec:
+        return Obs(OBS_NODATA, f"no {GAUGE_METRIC_RE} point of {svc(lang, 'worker')}")
+    dlq = mq_dlq(lang)
+    points: dict[str, float] = {}
+    dups: dict[str, int] = {}
+    for s in vec:  # review L2: duplicate series of one queue (a re-registration) keep the max
+        queue = (s.get("metric") or {}).get(GAUGE_QUEUE_LABEL, "")
+        value = float(s["value"][1])
+        dups[queue] = dups.get(queue, 0) + 1
+        points[queue] = max(points.get(queue, value), value)
+    problems = []
+    other = sorted(set(points) - {dlq})
+    if other:
+        problems.append(f"points for other queues {other} (want the dead-letter queue only)")
+    if dlq not in points:
+        return _result(f"no point for {dlq}", problems + [f"no point for {dlq}"])
+    value = points[dlq]
+    broker = run.backing_starts.get("demo-rabbitmq")
+    app = run.lang_latest.get(lang)
+    if broker is None or app is None:
+        full, why = False, ("start of demo-rabbitmq unknown" if broker is None else f"start of the {lang} pods unknown")
+        why += (f" ({run.backing_error})" if broker is None and run.backing_error else "") + ": 0-10 applies"
+    else:
+        age = run.window_end - max(broker, app)
+        full = age >= GAUGE_FULL_AFTER
+        why = f"broker and run {age}s old at the window end ({'>=' if full else '<'} {GAUGE_FULL_AFTER}s)"
+    if value != int(value) or not 0 <= value <= DLQ_MAX:
+        problems.append(f"{dlq}: last value {value:g} (want an integer 0-{DLQ_MAX})")
+    elif full and value != DLQ_MAX:
+        problems.append(f"{dlq}: last value {value:g} (want {DLQ_MAX}: x-max-length after 100 ok orders)")
+    dup = f"; {dups[dlq]} series for {dlq}, the max kept" if dups.get(dlq, 0) > 1 else ""
+    return _result(f"{dlq} gauge {value:g}; {why}{dup}", problems)
+
+
+def check_m(b: Backends, run: DemoRun, lang: str, cache: TraceCache) -> dict[str, Obs]:
+    """The MQ_CELLS of one language, in their order."""
+    out: dict[str, Obs] = {}
+    for system in MQ_SYSTEMS:
+        out[f"m.{system}.spans"] = check_m_spans(b, run, lang, system, cache)
+        if system == "rabbitmq":
+            out["m.rabbitmq.nack"] = check_m_nack(b, run, lang, cache)
+        out[f"m.{system}.metrics"] = check_m_metrics(b, run, lang, system)
+        out[f"m.{system}.exemplar"] = check_m_exemplar(b, run, lang, system, cache)
+    out["m.rabbitmq.gauge"] = check_m_gauge(b, run, lang)
+    return out
 
 
 # ── check g: hygiene (DR12) ──
@@ -1976,6 +2593,8 @@ def verify_demo(b: Backends, context: str, run: DemoRun, rep: DemoReport, *,
             rep.cell(lang, cell, obs)
         rep.cell(lang, "e.trace", check_e_trace(b, run, lang, cache))
         for cell, obs in check_e_edges(b, run, lang, rep).items():
+            rep.cell(lang, cell, obs)
+        for cell, obs in check_m(b, run, lang, cache).items():
             rep.cell(lang, cell, obs)
         for cell, obs in check_g(b, run, lang, cache, loki_hits).items():
             rep.cell(lang, cell, obs)

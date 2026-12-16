@@ -51,13 +51,20 @@ def required_spans(lang: str, scen: str) -> set[tuple[str, str]]:
     """(service, span name) every recorded trace of the scenario must hold: the
     worker's drive and the api's accept; the backend's PlaceOrder and process
     unless the api fails first (unhandled); the queue PRODUCER and CONSUMER
-    spans for ok (DE-D6: the CONSUMER is in the producer's trace)."""
+    spans for ok (DE-D6: the CONSUMER is in the producer's trace), and since MX20
+    the demo leg's ok spans: the Kafka send and process, the outbox relay, the
+    RabbitMQ publish and process (messaging MQ-D25 items 3-5) and the MongoDB
+    update and find (MG-D10)."""
     worker, api, backend = (verify.svc(lang, a) for a in ("worker", "api", "backend"))
     out = {(worker, "demo.drive"), (api, "demo.order.accept")}
     if scen != "unhandled":
         out |= {(backend, "demo.v1.OrderService/PlaceOrder"), (backend, "demo.order.process")}
     if scen == "ok":
-        out |= {(api, f"send demo:{lang}:orders"), (worker, f"process demo:{lang}:orders")}
+        kafka, rabbit = verify.mq_destination(lang, "kafka"), verify.mq_destination(lang, "rabbitmq")
+        out |= {(api, f"send demo:{lang}:orders"), (worker, f"process demo:{lang}:orders"),
+                (api, f"send {kafka}"), (worker, f"process {kafka}"), (api, verify.OUTBOX_RELAY),
+                (api, f"publish {rabbit}"), (worker, f"process {rabbit}"),
+                (backend, "update orders"), (backend, "find orders")}
     return out
 
 

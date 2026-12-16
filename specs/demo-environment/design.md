@@ -1305,6 +1305,23 @@ review LOW.)*
 but is not the owning span.
 *(r3, 2026-11-16: run-token messages, log inside the owning span — N2, audit #7.)*
 
+> *Amended 2026-12-16 (MX20; messaging MQ-D25 items 3–5, MongoDB MG-D10).* The `ok` row gains
+> the demo leg. **api**, inside `demo.order.accept`: a Kafka send to `demo.<lang>.orders.kafka`
+> and, through the outbox (`demo.outbox.relay`), a RabbitMQ publish to the exchange
+> `demo.<lang>.orders.rabbitmq` (routing key `order`), both under one 2 s bound; a failure or
+> the bound gives one WARN record in the demo scope and the order is still 201. **worker**: one
+> Kafka process span (group `demo-workers-<lang>`, commit after it) and one RabbitMQ process
+> span per message; every tenth RabbitMQ message is nacked without requeue into
+> `demo.<lang>.orders.rabbitmq.dlq` (`x-max-length=10`), its process span Unset with
+> `otelhelper.messaging.settlement=nack` and `otelhelper.messaging.requeue=false`; the worker's
+> gauge `otelhelper.rabbitmq.queue.messages` reads that queue. **backend**, inside
+> `demo.order.process` after PostgreSQL: MongoDB `update orders` (upsert) and `find orders` on
+> `demo_mongo_<lang>`, `_id` = the order id, best effort under 1 s (a failure: the package's
+> ERROR record, one demo WARN, the order still succeeds and `demo.order.process` stays Unset).
+> The error scenarios are unchanged: the leg runs on `ok` only. `verify.py demo` cells:
+> `b.mongo_client`, `m.<system>.*` (spans, nack, metrics, exemplar, gauge), and the reworked
+> `e.edges` / `e.edge.db` (testing/k8s/verify.py, task MX20).
+
 ## Expected trace (reference, `ok`)
 
 | # | Service | Kind | Name (pattern) | Parent | Key attributes |
@@ -1322,6 +1339,35 @@ but is not the owning span.
 | 11 | api | CLIENT | Redis `XADD` | 10 | `db.system.name=redis` |
 | 12 | worker | CONSUMER | `process demo:<lang>:orders` | 10, link → 10 | DE-D6 |
 | 13 | worker | CLIENT | Redis `XACK` | 12 | — |
+| 14 | api | PRODUCER | `send demo.<lang>.orders.kafka` | 4 (any depth) | `messaging.system.name=kafka`, scope `StaffOps.OtelHelper.Kafka` |
+| 15 | worker | CONSUMER | `process demo.<lang>.orders.kafka` | 14, exactly one link → 14 | `messaging.consumer.group.name=demo-workers-<lang>` |
+| 16 | api | INTERNAL | `demo.outbox.relay` | 3 (any depth) | scope `otel-libs-demo` |
+| 17 | api | PRODUCER | `publish demo.<lang>.orders.rabbitmq` | 4 (direct: the stored context), exactly one link → 16 | `messaging.system.name=rabbitmq`, scope `StaffOps.OtelHelper.RabbitMQ` (MQ-D9) |
+| 18 | worker | CONSUMER | `process demo.<lang>.orders.rabbitmq` | 17, exactly one link → 17 | every tenth: `otelhelper.messaging.settlement=nack`, `otelhelper.messaging.requeue=false`, Unset |
+| 19 | backend | CLIENT | `update orders` | 8 (any depth) | `db.system.name=mongodb`, `db.namespace=demo_mongo_<lang>`; scope `StaffOps.OtelHelper.Mongo` (.NET `MongoDB.Driver`) |
+| 20 | backend | CLIENT | `find orders` | 8 (any depth) | as 19 |
+
+> *Amended 2026-12-16 (MX20; messaging MQ-D25 item 8, MongoDB MG-D10).* Items 14–20 are the demo
+> leg; `verify.py` `match_ok_trace` reports any of the 20 items it cannot find ("matches the 20
+> expected items"; it said 13 before). Item 12 is picked by `messaging.system.name=redis` too,
+> since the worker now has three CONSUMER hops. The process spans of items 15 and 18 carry exactly
+> one link, to their parent send span: the consumer loop has no ambient span (MQ-D8). The publish of
+> item 17 is a child of `demo.order.accept`, not of the relay (outbox shape R5, MQ-D9). The
+> fixtures `testing/k8s/demo/fixtures/tempo-<lang>-ok-leg.json` add items 14–20 to the recorded
+> `ok` traces synthetically until the MX20 run on k8s01 re-records them (`verify.py record`).
+>
+> *Amended 2026-12-16 (MX20, independent observability review: MEDIUM-1, MEDIUM-2, L1–L3, L5).*
+> `m.<system>.spans` judges two kinds of problems over the examined `ok` traces (at most 5): a
+> wrong span shape (name, scope, links, attributes, status) fails the cell at once; a missing or
+> duplicate hop (a broker hiccup, a Kafka redelivery with two process spans) fails it only when no
+> trace has a complete hop or more than one trace lacks one, and the cell reports the count.
+> `e.edges` keeps the 2.4 aggregate and also wants, per hop, at least 0.8 linked CONSUMER traces
+> per expected `ok` order in Tempo (each hop's count is reported next to its share), so one hop
+> cannot lose half its messages behind the other two. The dead-letter gauge wants 10 only when the
+> broker and the run are 18 min (1080 s) old, not 15 min; duplicate series of the queue keep the
+> largest value and are reported. RabbitMQ process spans carry the full
+> `{exchange}:order:{queue}` destination name, compared exactly. `m.<system>.metrics` reports
+> the `error_type` share of each family (not gated).
 
 ## Metric map and per-language names (reference)
 

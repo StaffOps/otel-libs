@@ -6301,6 +6301,14 @@ Unsupported instrumentation versions, task A10 (P18):
   apps plus the services it creates and asks for the owner instead of suggesting a rotation; `DEMO_ENV_FILE` also
   refuses `DEMO_KAFKA_*`, `DEMO_RABBITMQ_*`, `DEMO_MONGO_*`. Backing requests 225 m / 1152 Mi in 5 pods. Measured on
   k8s01 (idle; recorded in MQ-D25 item 9 and MG-D10). Upgrade: `demo.sh delete --all` before the next `apply`.
+- **`verify.py demo` checks the messaging and MongoDB legs (messaging MX20, code part, 2026-12-16; the k8s01 run
+  is still open).** `b.db_client` and the new `b.mongo_client` select `db_system_name`; new `m.kafka.*` and
+  `m.rabbitmq.*` cells: send and process spans with exactly one link and the outbox shape, the nacked process
+  span, the four MQ-D14 metrics (error share reported, not gated), exemplars (Node.js n/a), the dead-letter gauge
+  (10 after 18 min, else 0–10). One incomplete hop in five examined `ok` traces is tolerated; a wrong span shape
+  fails. `e.edges` needs 2.4 messaging edges per `ok` order and 0.8 linked traces per order on each hop;
+  `e.edge.db` needs both the PostgreSQL and the MongoDB node; the `ok` trace has 20 items; five backing pods.
+  Fixtures `tempo-<lang>-ok-leg.json` are built from the spec until the first recorded run replaces them.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

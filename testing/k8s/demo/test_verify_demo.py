@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import io
 import json
 import sys
@@ -130,6 +131,120 @@ def trace_hex(data: dict) -> str:
 
 def spans_of(lang: str, scen: str) -> list[verify.Span]:
     return verify.parse_trace(fixture(lang, scen))
+
+
+# ── MX20: the demo leg's ok trace (messaging MQ-D25 items 3-5, MongoDB MG-D10) ──
+# Until the MX20 run on k8s01 re-records the ok fixtures (``verify.py record``), the leg's
+# spans are synthetic: fixtures/tempo-<lang>-ok-leg.json is the recorded ok trace plus the
+# seven spans the spec names, built by build_leg_fixture (LegFixtureTest keeps the committed
+# file equal to it). Ids are derived from the language and the span's role; times sit
+# inside demo.order.accept / demo.order.process.
+LEG_SPANS = ("kafka_send", "kafka_process", "relay", "rabbitmq_publish", "rabbitmq_process",
+             "mongo_update", "mongo_find")
+
+
+def leg_fixture(lang: str) -> dict:
+    return json.loads((FIXTURES / f"tempo-{lang}-ok-leg.json").read_text())
+
+
+def leg_spans(lang: str) -> list[verify.Span]:
+    return verify.parse_trace(leg_fixture(lang))
+
+
+def _b64(hex_id: str) -> str:
+    return base64.b64encode(bytes.fromhex(hex_id)).decode()
+
+
+def leg_span_id(lang: str, role: str) -> str:
+    return hashlib.sha256(f"mx20-{lang}-{role}".encode()).hexdigest()[:16]
+
+
+def _leg_attr(key: str, value: str | int) -> dict:
+    if isinstance(value, int):
+        return {"key": key, "value": {"intValue": str(value)}}
+    return _kv(key, value)
+
+
+def build_leg_fixture(lang: str) -> dict:
+    """The recorded ok trace of ``lang`` plus the leg's spans, in Tempo's JSON shape."""
+    data = fixture(lang, "ok")
+    spans = verify.parse_trace(data)
+    tid = spans[0].trace_id
+    accept = next(s for s in spans if s.name == "demo.order.accept")
+    process = next(s for s in spans if s.name == "demo.order.process")
+    api, worker, backend = (verify.svc(lang, a) for a in ("api", "worker", "backend"))
+    kafka, rabbit = verify.mq_destination(lang, "kafka"), verify.mq_destination(lang, "rabbitmq")
+    ids = {role: leg_span_id(lang, role) for role in LEG_SPANS}
+    mongo_scope = verify.MONGO_SPAN_SCOPE[lang]
+
+    def mq_attrs(system: str, op: str, dest: str, group: bool = False) -> dict:
+        host, port = verify.MQ_SERVER[system]
+        out = {"messaging.system.name": system, "messaging.operation.name": op,
+               "messaging.operation.type": "send" if op != "process" else "process",
+               "messaging.destination.name": dest, "server.address": host, "server.port": int(port)}
+        if group:
+            out["messaging.consumer.group.name"] = verify.kafka_group(lang)
+        return out
+
+    def mongo_attrs(op: str) -> dict:
+        return {"db.system.name": "mongodb", "db.system": "mongodb", "db.namespace": verify.mongo_node(lang),
+                "db.collection.name": "orders", "db.operation.name": op, "server.address": "demo-mongo"}
+
+    # (service, scope, role, parent id, name, kind, start offset ns, attributes, link roles)
+    plan = (
+        (api, verify.MQ_SCOPE["kafka"], "kafka_send", accept.span_id, f"send {kafka}", "PRODUCER", 100_000,
+         {**mq_attrs("kafka", "send", kafka), "messaging.destination.partition.id": "0"}, ()),
+        (worker, verify.MQ_SCOPE["kafka"], "kafka_process", ids["kafka_send"], f"process {kafka}", "CONSUMER",
+         5_000_000, mq_attrs("kafka", "process", kafka, group=True), ("kafka_send",)),
+        (api, verify.DEMO_SCOPE, "relay", accept.span_id, verify.OUTBOX_RELAY, "INTERNAL", 110_000, {}, ()),
+        (api, verify.MQ_SCOPE["rabbitmq"], "rabbitmq_publish", accept.span_id, f"publish {rabbit}", "PRODUCER",
+         120_000, {**mq_attrs("rabbitmq", "publish", f"{rabbit}:order"),
+                   "rabbitmq.destination.routing_key": "order"}, ("relay",)),
+        (worker, verify.MQ_SCOPE["rabbitmq"], "rabbitmq_process", ids["rabbitmq_publish"], f"process {rabbit}",
+         "CONSUMER", 6_000_000, mq_attrs("rabbitmq", "process", f"{rabbit}:order:{rabbit}"), ("rabbitmq_publish",)),
+        (backend, mongo_scope, "mongo_update", process.span_id, "update orders", "CLIENT", 300_000,
+         mongo_attrs("update"), ()),
+        (backend, mongo_scope, "mongo_find", process.span_id, "find orders", "CLIENT", 400_000,
+         mongo_attrs("find"), ()),
+    )
+    base = {"api": accept.start_ns, "worker": accept.start_ns, "backend": process.start_ns}
+    for service, scope, role, parent, name, kind, offset, attrs, links in plan:
+        start = base[service.rsplit("-", 1)[1]] + offset
+        span = {"traceId": _b64(tid), "spanId": _b64(ids[role]), "parentSpanId": _b64(parent), "name": name,
+                "kind": f"SPAN_KIND_{kind}", "startTimeUnixNano": str(start), "endTimeUnixNano": str(start + 900_000),
+                "attributes": [_leg_attr(k, v) for k, v in attrs.items()],
+                "links": [{"traceId": _b64(tid), "spanId": _b64(ids[r])} for r in links], "status": {}}
+        if not span["links"]:
+            del span["links"]
+        batch = next(b for b in data["batches"]
+                     if verify._attrs(b["resource"]["attributes"]).get("service.name") == service)
+        group = next((g for g in batch["scopeSpans"] if (g.get("scope") or {}).get("name") == scope), None)
+        if group is None:
+            group = {"scope": {"name": scope}, "spans": []}
+            batch["scopeSpans"].append(group)
+        group["spans"].append(span)
+    return data
+
+
+def leg_regress(lang: str, role: str, attrs: dict[str, str] | None = None, drop: tuple[str, ...] = (),
+                **fields) -> dict:
+    """The leg fixture with the span of ``role`` changed: ``attrs`` set, ``drop`` removed,
+    raw JSON ``fields`` (links, parentSpanId, status, name) replaced; ``scope`` renames the
+    span's whole scope group."""
+    data = leg_fixture(lang)
+    sid = _b64(leg_span_id(lang, role))
+    for batch in data["batches"]:
+        for group in batch["scopeSpans"]:
+            if fields.get("scope") and any(s["spanId"] == sid for s in group["spans"]):
+                group["scope"] = {"name": fields["scope"]}
+            for span in group["spans"]:
+                if span["spanId"] != sid:
+                    continue
+                span["attributes"] = [a for a in span.get("attributes") or []
+                                      if a["key"] not in set(drop) | set(attrs or {})]
+                span["attributes"] += [_kv(k, v) for k, v in (attrs or {}).items()]
+                span.update({k: v for k, v in fields.items() if k != "scope"})
+    return data
 
 
 class FakeBackends:
@@ -1135,7 +1250,14 @@ class CheckETest(unittest.TestCase):
 
     def test_ok_traces_match(self) -> None:
         for lang in ("go", "python", "node", "dotnet"):
-            self.assertEqual(verify.match_ok_trace(spans_of(lang, "ok"), lang), [], lang)
+            self.assertEqual(verify.match_ok_trace(leg_spans(lang), lang), [], lang)
+
+    def test_pre_leg_ok_trace_misses_exactly_the_leg_items(self) -> None:
+        # MX20: an ok trace of the images before the leg lacks items 14-20 and nothing else.
+        for lang in ("go", "python", "node", "dotnet"):
+            self.assertEqual(verify.match_ok_trace(spans_of(lang, "ok"), lang),
+                             [f"{n} {verify.OK_TRACE_ITEMS[n]}" for n in range(14, 21)], lang)
+        self.assertEqual(len(verify.OK_TRACE_ITEMS), 20)
 
     def test_worker_client_span_must_be_named_post(self) -> None:
         # DE24 (after A58): item 2 accepts "POST" only, Go included; otelhttp's
@@ -1148,38 +1270,49 @@ class CheckETest(unittest.TestCase):
             self.assertEqual(verify.match_ok_trace(spans, lang)[0], "2 worker HTTP CLIENT", lang)
 
     def test_consumer_link_and_parent_required(self) -> None:
-        spans = spans_of("go", "ok")
-        cons = next(s for s in spans if s.kind == "consumer")
+        spans = leg_spans("go")
+        cons = next(s for s in spans if s.kind == "consumer" and s.mq_system() == "redis")
         cons.links = []
         self.assertEqual(verify.match_ok_trace(spans, "go"),
                          ["12 CONSUMER (parent = link = PRODUCER)", "13 Redis XACK"])
-        spans = spans_of("go", "ok")
+        spans = leg_spans("go")
         spans = [s for s in spans if s.name != "demo.drive"]
-        self.assertEqual(len(verify.match_ok_trace(spans, "go")), 13)
-        spans = [s for s in spans_of("go", "ok") if s.kind != "producer"]
+        self.assertEqual(len(verify.match_ok_trace(spans, "go")), 20)
+        spans = [s for s in leg_spans("go") if s.name != "send demo:go:orders"]
         self.assertIn("10 PRODUCER send", verify.match_ok_trace(spans, "go"))
 
     def test_producer_is_picked_by_messaging_system_name(self) -> None:
         # semconv-v1.45 SM10 (2026-12-10): item 10 keys on messaging.system.name; the old
         # messaging.system alone is not enough, and its absence does not matter.
-        spans = spans_of("go", "ok")
-        prod = next(s for s in spans if s.kind == "producer")
+        spans = leg_spans("go")
+        prod = next(s for s in spans if s.name == "send demo:go:orders")
         self.assertEqual((prod.attrs.get("messaging.system.name"), prod.attrs.get("messaging.system")),
                          ("redis", "redis"))
         del prod.attrs["messaging.system.name"]
         self.assertIn("10 PRODUCER send", verify.match_ok_trace(spans, "go"))
-        spans = spans_of("go", "ok")
-        prod = next(s for s in spans if s.kind == "producer")
+        spans = leg_spans("go")
+        prod = next(s for s in spans if s.name == "send demo:go:orders")
         del prod.attrs["messaging.system"]
         self.assertEqual(verify.match_ok_trace(spans, "go"), [])
+        # MX20: the Redis CONSUMER is picked by messaging.system.name=redis too.
+        spans = leg_spans("go")
+        cons = next(s for s in spans if s.name == "process demo:go:orders")
+        cons.attrs["messaging.system.name"] = "kafka"
+        self.assertEqual(verify.match_ok_trace(spans, "go"),
+                         ["12 CONSUMER (parent = link = PRODUCER)", "13 Redis XACK"])
 
     def test_check_e_trace(self) -> None:
         b = FakeBackends()
-        tid = b.add_trace(fixture("node", "ok"))
+        tid = b.add_trace(leg_fixture("node"))
         start = str((WEND - 60) * 10**9)
         b.search.append((('name="demo.drive"',), [{"traceID": tid, "startTimeUnixNano": start}]))
         obs = verify.check_e_trace(b, make_run("node"), "node", cache(b))
         self.assertEqual(obs.state, "pass", obs.detail)
+        self.assertIn("matches the 20 expected items", obs.detail)
+        b.traces[tid] = fixture("node", "ok")  # before the leg
+        obs = verify.check_e_trace(b, make_run("node"), "node", cache(b))
+        self.assertEqual(obs.state, "fail")
+        self.assertIn("missing 14 Kafka PRODUCER send", obs.problems)
         b.traces[tid] = {"batches": []}
         self.assertEqual(verify.check_e_trace(b, make_run("node"), "node", cache(b)).state, "fail")
         b.search[0] = (('name="demo.drive"',), [{"traceID": tid, "startTimeUnixNano": str(NOW * 10**9)}])
@@ -1196,14 +1329,15 @@ class CheckETest(unittest.TestCase):
                 metric["connection_type"] = ctype
             vec.append({"metric": metric, "value": [WEND, str(value)]})
         b.prom_vec.append(("traces_service_graph_request_total", vec))
-        b.search.append((("link:spanID != nil",), [{"traceID": "a"}] * 100))
+        b.search.append((("link:spanID != nil",), [{"traceID": "a"}] * 120))  # >= 0.8 x 126 per hop (MX20)
         return b
 
     def test_edges(self) -> None:
         good = [("demo-node-worker", "demo-node-api", "", "false", 126), ("demo-node-worker", "demo-node-api", "", "true", 54),
                 ("demo-node-api", "demo-node-backend", "", "false", 126),
-                ("demo-node-api", "demo-node-worker", "messaging_system", "false", 120),
+                ("demo-node-api", "demo-node-worker", "messaging_system", "false", 360),
                 ("demo-node-backend", "demo_node", "database", "false", 300),
+                ("demo-node-backend", "demo_mongo_node", "database", "false", 250),
                 ("demo-node-api", "redis", "virtual_node", "false", 10)]
         out = io.StringIO()
         res = verify.check_e_edges(self.edges(*good), make_run("node"), "node", report(out))
@@ -1216,7 +1350,7 @@ class CheckETest(unittest.TestCase):
         res = verify.check_e_edges(self.edges(*bad), make_run("go"), "go", report())
         self.assertEqual(res["e.edges"].state, "fail")
         self.assertIn("worker -> api edge (no connection_type) has no requests", res["e.edges"].detail)
-        self.assertIn("50.0 < 0.8 x 126.0", res["e.edges"].detail)
+        self.assertIn("50.0 < 2.4 x 126.0", res["e.edges"].detail)
         self.assertEqual(res["e.edge.db"].state, "fail")
         self.assertIn("postgresql[virtual_node]", res["e.edge.db"].detail)
         res = verify.check_e_edges(self.edges(), make_run("go"), "go", report())
@@ -1229,7 +1363,7 @@ class CheckETest(unittest.TestCase):
         b = self.edges(("demo-go-worker", "demo-go-api", "", "false", 1))
         b.search = []
         res = verify.check_e_edges(b, make_run(), "go", report())
-        self.assertIn("no CONSUMER span with a link", res["e.edges"].detail)
+        self.assertIn("no redis CONSUMER span with a link", res["e.edges"].detail)
 
     def test_dropped_spans_info(self) -> None:
         b = FakeBackends()
@@ -1457,7 +1591,8 @@ class HygieneTest(unittest.TestCase):
         self.assertEqual(sorted(hits["*"]), ["hex48 in a Loki line of pod demo-postgres-0",
                                              "userinfo in a Loki line of pod demo-postgres-0"])
         self.assertNotIn("node", hits)
-        self.assertIn('k8s_pod_name=~"demo-go-api-7d9-abc|demo-node-worker-1-x|demo-postgres-.*|demo-redis-.*"',
+        self.assertIn('k8s_pod_name=~"demo-go-api-7d9-abc|demo-node-worker-1-x|demo-postgres-.*|demo-redis-.*|'
+                      'demo-kafka-.*|demo-rabbitmq-.*|demo-mongo-.*"',
                       seen[0])
         self.assertEqual(verify.loki_hygiene(b, make_run()), ({}, ""))
         b.fail = "loki"
@@ -1501,7 +1636,9 @@ class PreflightAndDriverTest(unittest.TestCase):
         self.assertEqual(run.pods["go"][0][0], "demo-go-api-5f-abc")
         self.assertEqual(calls, [
             ("k8s01", ["deployments", "-n", "dev-otel-libs", "-l", f"otel-libs/run={RUNS['go']},otel-libs/lang"]),
-            ("k8s01", ["pods", "-n", "dev-otel-libs", "-l", f"otel-libs/run={RUNS['go']}"])])
+            ("k8s01", ["pods", "-n", "dev-otel-libs", "-l", f"otel-libs/run={RUNS['go']}"]),
+            ("k8s01", ["pods", "-n", "dev-otel-libs", "-l", "app.kubernetes.io/name in (demo-postgres,"
+                       "demo-redis,demo-kafka,demo-rabbitmq,demo-mongo)"])])
         text = out.getvalue()
         self.assertIn("2 per app = the app's SDK target_info + the gateway span-metrics target_info", text)
         self.assertIn("OTEL_METRICS_EXEMPLAR_FILTER unset in", text)
@@ -1913,9 +2050,9 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertTrue(all("count_over_time counts 9" in o.detail for o in c.values()))
 
     def test_low_edges_report_ratio_and_scope(self) -> None:
-        b = CheckETest().edges(("demo-go-api", "demo-go-worker", "messaging_system", "false", 120))
+        b = CheckETest().edges(("demo-go-api", "demo-go-worker", "messaging_system", "false", 360))
         res = verify.check_e_edges(b, make_run(), "go", report())
-        self.assertIn("messaging edge / linked = 1.20", res["e.edges"].detail)
+        self.assertIn("messaging edge / linked = 1.00", res["e.edges"].detail)  # 360 / (3 hops x 120)
         self.assertIn("edges scoped by service name, not by run", res["e.edges"].detail)
 
 
@@ -1933,14 +2070,14 @@ class DE11Test(unittest.TestCase):
         b.exemplars = [exemplar_series("inst-go-backend", (tid, db.span_id))]
         obs = verify.check_b(b, run, "go", "b.db_client", cache(b))
         self.assertEqual(obs.state, "pass", obs.detail)
-        self.assertIn("must be a DB CLIENT span", obs.detail)
+        self.assertIn("must be a postgresql DB CLIENT span", obs.detail)  # MX20: by system
         # The parent span (A43: Go XSAM, .NET Npgsql) fails; the former xfail:A43 reason explains it
         # in the test copy, and the shipped file (Go passes since SM7) judges it FAIL.
         b.exemplars = [exemplar_series("inst-go-backend", (tid, proc.span_id), (tid, db.span_id))]
         obs = verify.check_b(b, run, "go", "b.db_client", cache(b))
         self.assertEqual(obs.state, "fail")
         self.assertEqual(obs.problems, ["1 of 2 resolved exemplar spans are not a DB CLIENT span "
-                                        "(db.system.name or db.system)"])
+                                        "of postgresql (db.system.name or db.system)"])
         self.assertEqual(xfail_report().cell("go", "b.db_client", obs), "XFAIL")
         self.assertEqual(report().cell("go", "b.db_client", obs), "FAIL")
         # Other b cells keep "a span of the trace".
@@ -2055,6 +2192,649 @@ class DE11Test(unittest.TestCase):
         verify.demo_preflight(FakeBackends(), "k8s01", make_run(window_start=0), rep, kubectl=kubectl_for([]))
         self.assertIn("OTEL_METRICS_EXEMPLAR_FILTER not checked: no app Deployment matched", out.getvalue())
         self.assertNotIn("unset in 0", out.getvalue())
+
+
+
+# ── MX20: the demo leg's cells (messaging MQ-D25 item 8, MongoDB MG-D10) ──
+
+SETTLE = {verify.MQ_SETTLEMENT: "nack", verify.MQ_REQUEUE: "false"}
+
+
+def leg_backends(lang: str = "go", data: dict | None = None) -> tuple[FakeBackends, str]:
+    b = FakeBackends()
+    tid = b.add_trace(data if data is not None else leg_fixture(lang))
+    b.search.append((('name="demo.drive"',), [{"traceID": tid, "startTimeUnixNano": str((WEND - 60) * 10**9)}]))
+    return b, tid
+
+
+class LegFixtureTest(unittest.TestCase):
+    def test_committed_leg_fixtures_are_reproducible(self) -> None:
+        for lang in verify.LANGS:
+            self.assertEqual(leg_fixture(lang), build_leg_fixture(lang), lang)
+
+    def test_leg_fixture_is_the_recorded_trace_plus_seven_spans(self) -> None:
+        for lang in verify.LANGS:
+            rec = {s.span_id: s for s in spans_of(lang, "ok")}
+            leg = {s.span_id: s for s in leg_spans(lang)}
+            self.assertEqual(set(leg) - set(rec), {leg_span_id(lang, r) for r in LEG_SPANS}, lang)
+            self.assertEqual({k: leg[k] for k in rec}, rec, lang)
+            for batch in leg_fixture(lang)["batches"]:
+                self.assertEqual(verify._attrs(batch["resource"]["attributes"]).get("service.version"),
+                                 FIXTURE_IMAGE)
+
+    def test_mongo_scope_per_language(self) -> None:
+        for lang in verify.LANGS:
+            mongo = [s for s in leg_spans(lang) if s.is_mongo()]
+            self.assertEqual({s.scope for s in mongo}, {verify.MONGO_SPAN_SCOPE[lang]}, lang)
+        self.assertEqual(verify.MONGO_SPAN_SCOPE["dotnet"], "MongoDB.Driver")  # owner Q17
+
+
+class LegTraceShapeTest(unittest.TestCase):
+    """match_ok_trace items 14-20 (design "Expected trace", MX20)."""
+
+    def miss(self, data: dict, lang: str = "go") -> list[str]:
+        return verify.match_ok_trace(verify.parse_trace(data), lang)
+
+    def test_one_link_per_process_span(self) -> None:
+        tid = _b64(trace_hex(leg_fixture("go")))
+        two = [{"traceId": tid, "spanId": _b64(leg_span_id("go", "kafka_send"))},
+               {"traceId": tid, "spanId": _b64(leg_span_id("go", "relay"))}]
+        self.assertEqual(self.miss(leg_regress("go", "kafka_process", links=two)),
+                         ["15 Kafka CONSUMER (parent = the one link = PRODUCER)"])
+        self.assertEqual(self.miss(leg_regress("go", "rabbitmq_process", links=[])),
+                         ["18 RabbitMQ CONSUMER (parent = the one link = PRODUCER)"])
+
+    def test_outbox_shape(self) -> None:
+        relay = _b64(leg_span_id("go", "relay"))
+        # The semconv shape (send under the relay) is not the R5 outbox shape.
+        self.assertEqual(self.miss(leg_regress("go", "rabbitmq_publish", parentSpanId=relay)),
+                         ["17 RabbitMQ PRODUCER publish (parent accept, the one link = relay)",
+                          "18 RabbitMQ CONSUMER (parent = the one link = PRODUCER)"])
+        self.assertEqual(self.miss(leg_regress("go", "rabbitmq_publish", links=[]))[0],
+                         "17 RabbitMQ PRODUCER publish (parent accept, the one link = relay)")
+        self.assertEqual(self.miss(leg_regress("go", "relay", name="relay"))[0], "16 demo.outbox.relay")
+
+    def test_scope_system_and_names(self) -> None:
+        self.assertEqual(self.miss(leg_regress("go", "kafka_send", scope="other")),
+                         ["14 Kafka PRODUCER send", "15 Kafka CONSUMER (parent = the one link = PRODUCER)"])
+        self.assertEqual(self.miss(leg_regress("go", "kafka_send", name="send demo:go:orders")),
+                         ["14 Kafka PRODUCER send", "15 Kafka CONSUMER (parent = the one link = PRODUCER)"])
+        self.assertEqual(self.miss(leg_regress("go", "kafka_process",
+                                               attrs={"messaging.consumer.group.name": "demo-workers"})),
+                         ["15 Kafka CONSUMER (parent = the one link = PRODUCER)"])
+
+    def test_mongo_calls_under_process_with_their_scope_and_database(self) -> None:
+        self.assertEqual(self.miss(leg_regress("go", "mongo_find", attrs={"db.namespace": "demo_go"})),
+                         ["20 backend MongoDB find orders"])
+        self.assertEqual(self.miss(leg_regress("dotnet", "mongo_update", scope=verify.MONGO_HELPER_SCOPE),
+                                   "dotnet"),  # the scope group holds both calls
+                         ["19 backend MongoDB update orders", "20 backend MongoDB find orders"])
+        accept = _b64(next(s.span_id for s in leg_spans("go") if s.name == "demo.order.accept"))
+        self.assertEqual(self.miss(leg_regress("go", "mongo_update", parentSpanId=accept)),
+                         ["19 backend MongoDB update orders"])
+
+
+class CheckMSpansTest(unittest.TestCase):
+    def spans_obs(self, data: dict, system: str, lang: str = "go") -> verify.Obs:
+        b, _ = leg_backends(lang, data)
+        return verify.check_m_spans(b, make_run(lang), lang, system, cache(b))
+
+    def test_pass_every_language(self) -> None:
+        for lang in verify.LANGS:
+            for system in verify.MQ_SYSTEMS:
+                obs = self.spans_obs(leg_fixture(lang), system, lang)
+                self.assertEqual(obs.state, "pass", (lang, system, obs.detail))
+                self.assertIn(f"1 complete {system} hops", obs.detail)
+
+    def test_pre_leg_trace_fails(self) -> None:
+        obs = self.spans_obs(fixture("go", "ok"), "kafka")
+        self.assertEqual(obs.state, "fail")
+        self.assertEqual(obs.problems, ["1 of 1 ok traces lack a complete kafka hop (at most 1, and one complete)",
+                                        "kafka: 0 send spans in an ok trace (want 1)",
+                                        "kafka: 0 process spans in an ok trace (want 1)"])
+
+    def test_one_stalled_hop(self) -> None:
+        """The Kafka hop stalls (no send, no process) while Redis and RabbitMQ carry on: only
+        m.kafka.spans fails."""
+        data = leg_fixture("go")
+        gone = {_b64(leg_span_id("go", r)) for r in ("kafka_send", "kafka_process")}
+        for batch in data["batches"]:
+            for group in batch["scopeSpans"]:
+                group["spans"] = [x for x in group["spans"] if x["spanId"] not in gone]
+        self.assertEqual(self.spans_obs(data, "kafka").state, "fail")
+        self.assertEqual(self.spans_obs(data, "rabbitmq").state, "pass")
+        self.assertEqual(verify.match_ok_trace(verify.parse_trace(data), "go"),
+                         ["14 Kafka PRODUCER send", "15 Kafka CONSUMER (parent = the one link = PRODUCER)"])
+
+    def test_shape_problems(self) -> None:
+        tid = _b64(trace_hex(leg_fixture("go")))
+        send = {"traceId": tid, "spanId": _b64(leg_span_id("go", "kafka_send"))}
+        relay = _b64(leg_span_id("go", "relay"))
+        cases = [
+            (leg_regress("go", "kafka_process", links=[send, send]), "kafka", "kafka process: 2 links (want exactly 1)"),
+            (leg_regress("go", "rabbitmq_publish", parentSpanId=relay), "rabbitmq",
+             "rabbitmq send: parent is not demo.order.accept (MQ-D9: the stored context)"),
+            (leg_regress("go", "rabbitmq_publish", links=[]), "rabbitmq",
+             "rabbitmq send: links 0, want exactly the one link to demo.outbox.relay (MQ-D9)"),
+            (leg_regress("go", "kafka_send", scope="other"), "kafka",
+             "kafka send: scope 'other' (want 'StaffOps.OtelHelper.Kafka', MQ-D16)"),
+            (leg_regress("go", "kafka_send", attrs={"server.address": "10.0.0.7"}), "kafka",
+             "kafka send: server.address/port ('10.0.0.7', '9092') (want ('demo-kafka', '9092'), the configured address)"),
+            (leg_regress("go", "kafka_process", attrs={"messaging.consumer.group.name": "demo-workers"}), "kafka",
+             "kafka process: messaging.consumer.group.name='demo-workers' (want 'demo-workers-go')"),
+            (leg_regress("go", "rabbitmq_process", attrs={"error.type": "x"}, status={"code": "STATUS_CODE_ERROR"}),
+             "rabbitmq", "rabbitmq process: status error (want unset)"),
+            (leg_regress("go", "kafka_process", attrs=SETTLE), "kafka",
+             "kafka process: otelhelper.messaging.settlement on a Kafka span"),
+            (leg_regress("go", "rabbitmq_process", attrs={verify.MQ_SETTLEMENT: "nack",
+                                                          verify.MQ_REQUEUE: "true"}), "rabbitmq",
+             "rabbitmq process: otelhelper.messaging.settlement='nack' otelhelper.messaging.requeue='true' "
+             "(want nack, false; MQ-D12)"),
+            (leg_regress("go", "rabbitmq_publish", attrs={"messaging.destination.name": "orders"}), "rabbitmq",
+             "rabbitmq send: messaging.destination.name='orders' (want 'demo.go.orders.rabbitmq' in it)"),
+            (leg_regress("go", "kafka_send", attrs={"messaging.kafka.message.key": "k"}), "kafka",
+             "kafka send: a message key attribute (MQ-D15: off by default)"),
+        ]
+        for data, system, problem in cases:
+            obs = self.spans_obs(data, system)
+            self.assertEqual(obs.state, "fail", problem)
+            self.assertIn(problem, obs.problems)
+        # A nacked span in an ok trace is fine (every tenth message).
+        self.assertEqual(self.spans_obs(leg_regress("go", "rabbitmq_process", attrs=SETTLE), "rabbitmq").state,
+                         "pass")
+
+    def test_nodata_error_and_one_shared_search(self) -> None:
+        b = FakeBackends()
+        self.assertEqual(verify.check_m_spans(b, make_run(), "go", "kafka", cache(b)).state, "nodata")
+        b.fail = "search"
+        self.assertEqual(verify.check_m_spans(b, make_run(), "go", "kafka", cache(b)).state, "error")
+        b, tid = leg_backends()
+        run = make_run()
+        c = cache(b)
+        verify.check_e_trace(b, run, "go", c)
+        for system in verify.MQ_SYSTEMS:
+            verify.check_m_spans(b, run, "go", system, c)
+        self.assertEqual(sum(1 for k, q in b.calls if k == "search" and 'name="demo.drive"' in q), 1)
+        b.traces[tid] = {"batches": []}
+        b2, _ = leg_backends()
+        b2.traces = {tid: {"batches": []}}
+        obs = verify.check_m_spans(b2, make_run(), "go", "kafka", cache(b2))
+        self.assertEqual((obs.state, obs.problems), ("fail", ["no ok trace fetchable"]))
+
+
+class CheckMNackTest(unittest.TestCase):
+    def nack_obs(self, data: dict | None, lang: str = "go") -> tuple[verify.Obs, FakeBackends]:
+        b = FakeBackends()
+        if data is not None:
+            tid = b.add_trace(data)
+            b.search.append(((f'span.{verify.MQ_SETTLEMENT}="nack"',), [{"traceID": tid}]))
+        return verify.check_m_nack(b, make_run(lang), lang, cache(b)), b
+
+    def test_pass_and_query(self) -> None:
+        for lang in verify.LANGS:
+            obs, b = self.nack_obs(leg_regress(lang, "rabbitmq_process", attrs=SETTLE), lang)
+            self.assertEqual(obs.state, "pass", (lang, obs.detail))
+            q = next(q for k, q in b.calls if k == "search")
+            self.assertIn('span.messaging.system.name="rabbitmq"', q)
+            self.assertIn(f'resource.service.name="demo-{lang}-worker"', q)
+
+    def test_failures_and_nodata(self) -> None:
+        obs, _ = self.nack_obs(leg_regress("go", "rabbitmq_process", attrs={**SETTLE, verify.MQ_REQUEUE: "true"}))
+        self.assertEqual(obs.state, "fail")
+        obs, _ = self.nack_obs(leg_regress("go", "rabbitmq_process", attrs={**SETTLE, "error.type": "nack"},
+                                           status={"code": "STATUS_CODE_ERROR"}))
+        self.assertIn("nacked process: status error (want unset)", obs.problems)
+        obs, _ = self.nack_obs(leg_regress("go", "rabbitmq_process", attrs={**SETTLE, verify.MQ_SETTLEMENT: "reject"}))
+        self.assertEqual(obs.state, "fail")
+        obs, _ = self.nack_obs(leg_regress("go", "rabbitmq_process", attrs=SETTLE, links=[]))
+        self.assertIn("nacked process: 0 links (want exactly 1)", obs.problems)
+        obs, _ = self.nack_obs(leg_fixture("go"))  # the hit has no nacked span
+        self.assertIn("no nacked process span in the fetched traces", obs.problems)
+        self.assertEqual(self.nack_obs(None)[0].state, "nodata")
+        b = FakeBackends()
+        b.fail = "search"
+        self.assertEqual(verify.check_m_nack(b, make_run(), "go", cache(b)).state, "error")
+
+
+def mq_series(lang: str, system: str, **override: str) -> list[dict]:
+    """Prometheus series (label sets) of the four MQ-D14 families of one language and system."""
+    dest = verify.mq_destination(lang, system)
+    host, port = verify.MQ_SERVER[system]
+    out = []
+    for fam, app, _ in verify.MQ_FAMILIES:
+        base = {"job": f"dev-otel-libs/demo-{lang}-{app}", "instance": f"inst-{lang}-{app}",
+                "otel_scope_name": verify.MQ_SCOPE[system], "messaging_system_name": system,
+                "messaging_operation_name": verify.MQ_SEND_OP[system] if app == "api" else "process",
+                "server_address": host, "server_port": port}
+        if system == "kafka":
+            base["messaging_destination_name"] = dest
+            if app == "worker":
+                base["messaging_consumer_group_name"] = verify.kafka_group(lang)
+        else:
+            base["messaging_destination_template"] = dest
+        base.update(override)
+        if fam in (verify.MQ_OP_DURATION, verify.MQ_PROCESS_DURATION):
+            for le in [*map(str, verify.MQ_BUCKETS), "+Inf"]:
+                out.append({**base, "__name__": f"{fam}_bucket", "le": le})
+            out += [{**base, "__name__": f"{fam}_count"}, {**base, "__name__": f"{fam}_sum"}]
+        else:
+            out.append({**base, "__name__": fam})
+    return out
+
+
+def mq_ranges(*families: str, value: float = 20.0) -> dict[str, list[dict]]:
+    out = {}
+    for fam in families:
+        metric = f"{fam}_count" if fam in (verify.MQ_OP_DURATION, verify.MQ_PROCESS_DURATION) else fam
+        out[metric + "{"] = [{"metric": {}, "values": [[WSTART + 30, "1"], [WEND, str(value)]]}]
+    return out
+
+
+class CheckMMetricsTest(unittest.TestCase):
+    FAMS = tuple(f for f, _, _ in verify.MQ_FAMILIES)
+
+    def obs(self, series: list[dict], system: str = "kafka", ranges: dict | None = None,
+            lang: str = "go") -> verify.Obs:
+        b = FakeBackends()
+        b.series = series
+        b.ranges = mq_ranges(*self.FAMS) if ranges is None else ranges
+        return verify.check_m_metrics(b, make_run(lang, instances=instances(lang)), lang, system)
+
+    def test_pass(self) -> None:
+        for lang in verify.LANGS:
+            for system in verify.MQ_SYSTEMS:
+                obs = self.obs(mq_series(lang, system), system, lang=lang)
+                self.assertEqual(obs.state, "pass", (lang, system, obs.detail))
+
+    def test_selector_is_per_system_and_non_error(self) -> None:
+        b = FakeBackends()
+        b.series = mq_series("go", "kafka")
+        seen = []
+        b.prom_query_range = lambda q, s, e, step: seen.append(q) or []
+        verify.check_m_metrics(b, make_run(instances=instances("go")), "go", "kafka")
+        # Every point is read; error points give the reported error_type share (review L5).
+        self.assertTrue(all('messaging_system_name="kafka"' in q and "error_type" not in q for q in seen))
+        self.assertEqual(len(seen), 4)
+
+    def test_problems(self) -> None:
+        cases = [
+            (self.obs(mq_series("go", "rabbitmq", messaging_destination_name="demo.go.orders.rabbitmq:order"),
+                      "rabbitmq"), "the composite destination name as a label"),
+            (self.obs([m for m in mq_series("go", "kafka") if m.get("le") != "7.5"]), "bucket bounds"),
+            (self.obs(mq_series("go", "kafka", messaging_consumer_group_name="demo-workers")),
+             "messaging_consumer_group_name='demo-workers'"),
+            (self.obs(mq_series("go", "kafka", messaging_destination_partition_id="0")), "unbounded labels"),
+            (self.obs(mq_series("go", "kafka", otel_scope_name="x")), "scope 'x'"),
+            (self.obs(mq_series("go", "kafka", server_address="10.0.0.1")), "server_address/port"),
+            (self.obs(mq_series("go", "kafka"), ranges=mq_ranges(verify.MQ_OP_DURATION, verify.MQ_SENT,
+                                                                 verify.MQ_PROCESS_DURATION)),
+             "messaging_client_consumed_messages_total: no non-error increase in the window"),
+            (self.obs([m for m in mq_series("go", "kafka") if not m["__name__"].startswith("messaging_process")]),
+             "messaging_process_duration_seconds: no series of demo-go-worker"),
+        ]
+        for obs, needle in cases:
+            self.assertEqual(obs.state, "fail", needle)
+            self.assertTrue(any(needle in p for p in obs.problems), (needle, obs.problems))
+
+    def test_other_system_series_are_ignored(self) -> None:
+        obs = self.obs(mq_series("go", "rabbitmq"), "kafka", ranges={})
+        self.assertEqual(obs.state, "nodata", obs.detail)
+
+    def test_nodata_and_errors(self) -> None:
+        b = FakeBackends()
+        self.assertEqual(verify.check_m_metrics(b, make_run(), "go", "kafka").state, "nodata")
+        self.assertEqual(verify.check_m_metrics(b, make_run(target_error="x"), "go", "kafka").state, "error")
+        b.fail = "series"
+        self.assertEqual(verify.check_m_metrics(b, make_run(instances=instances("go")), "go", "kafka").state,
+                         "error")
+
+
+class CheckMExemplarTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.b, self.tid = leg_backends()
+        self.run = make_run(instances=instances("go"), exemplar_storage=True)
+
+    def ex(self, system: str, send_role: str, proc_role: str, lang: str = "go") -> verify.Obs:
+        self.b.exemplars = [exemplar_series(f"inst-{lang}-api", (self.tid, leg_span_id(lang, send_role))),
+                            exemplar_series(f"inst-{lang}-worker", (self.tid, leg_span_id(lang, proc_role)))]
+        return verify.check_m_exemplar(self.b, self.run, lang, system, cache(self.b))
+
+    def test_pass_and_selectors(self) -> None:
+        obs = self.ex("kafka", "kafka_send", "kafka_process")
+        self.assertEqual(obs.state, "pass", obs.detail)
+        qs = [q for k, q in self.b.calls if k == "exemplars"]
+        self.assertTrue(qs[0].startswith("messaging_client_operation_duration_seconds_bucket{"))
+        self.assertTrue(qs[1].startswith("messaging_process_duration_seconds_bucket{"))
+        self.assertTrue(all('messaging_system_name="kafka"' in q for q in qs))
+        self.assertEqual(self.ex("rabbitmq", "rabbitmq_publish", "rabbitmq_process").state, "pass")
+
+    def test_wrong_span_fails(self) -> None:
+        obs = self.ex("rabbitmq", "kafka_send", "rabbitmq_process")
+        self.assertEqual(obs.state, "fail")
+        self.assertIn("not the rabbitmq producer span of demo-go-api", obs.detail)
+        redis = next(s.span_id for s in leg_spans("go") if s.name == "send demo:go:orders")
+        self.b.exemplars = [exemplar_series("inst-go-api", (self.tid, redis))]
+        self.assertEqual(verify.check_m_exemplar(self.b, self.run, "go", "kafka", cache(self.b)).state, "fail")
+        self.b.exemplars = [exemplar_series("inst-go-api", (self.tid, "00000000deadbeef"))]
+        obs = verify.check_m_exemplar(self.b, self.run, "go", "kafka", cache(self.b))
+        self.assertIn("do not resolve after one retry", obs.detail)
+
+    def test_node_na_is_strict(self) -> None:
+        run = make_run("node", instances=instances("node"), exemplar_storage=True)
+        b = FakeBackends()
+        b.series = [{"__name__": "messaging_process_duration_seconds_bucket"}]
+        obs = verify.check_m_exemplar(b, run, "node", "kafka", cache(b))
+        self.assertEqual(report().cell("node", "m.kafka.exemplar", obs), "NA")
+        b.series = []
+        obs = verify.check_m_exemplar(b, run, "node", "kafka", cache(b))
+        self.assertEqual(report().cell("node", "m.kafka.exemplar", obs), "FAIL")  # requires_series
+        b2, tid = leg_backends("node")
+        b2.exemplars = [exemplar_series("inst-node-api", (tid, leg_span_id("node", "kafka_send")))]
+        obs = verify.check_m_exemplar(b2, run, "node", "kafka", cache(b2))
+        self.assertEqual(report().cell("node", "m.kafka.exemplar", obs), "UNEXPECTED")
+
+    def test_blocked_and_errors(self) -> None:
+        self.assertEqual(verify.check_m_exemplar(self.b, make_run(exemplar_storage=False, instances=instances("go")),
+                                                 "go", "kafka", cache(self.b)).state, "blocked")
+        self.assertEqual(verify.check_m_exemplar(self.b, make_run(flags_error="x"), "go", "kafka",
+                                                 cache(self.b)).state, "blocked")
+        self.assertEqual(verify.check_m_exemplar(self.b, make_run(exemplar_storage=True), "go", "kafka",
+                                                 cache(self.b)).state, "nodata")
+        self.b.fail = "exemplars"
+        self.assertEqual(verify.check_m_exemplar(self.b, self.run, "go", "kafka", cache(self.b)).state, "error")
+
+
+def gauge_vec(lang: str, value: str, queue: str | None = None) -> list[dict]:
+    return [{"metric": {"__name__": "otelhelper_rabbitmq_queue_messages", "instance": f"inst-{lang}-worker",
+                        verify.GAUGE_QUEUE_LABEL: queue or verify.mq_dlq(lang)}, "value": [WEND, value]}]
+
+
+class CheckMGaugeTest(unittest.TestCase):
+    def gauge(self, vec: list[dict], broker: int | None = WEND - 2000, app: int | None = WEND - 1200,
+              lang: str = "go") -> verify.Obs:
+        b = FakeBackends()
+        b.prom_vec.append(("otelhelper_rabbitmq_queue_messages", vec))
+        run = make_run(lang, instances=instances(lang))
+        if broker is not None:
+            run.backing_starts["demo-rabbitmq"] = broker
+        if app is not None:
+            run.lang_latest[lang] = app
+        return verify.check_m_gauge(b, run, lang)
+
+    def test_full_after_eighteen_minutes(self) -> None:
+        obs = self.gauge(gauge_vec("go", "10"))
+        self.assertEqual(obs.state, "pass", obs.detail)
+        self.assertIn("demo.go.orders.rabbitmq.dlq gauge 10; broker and run 1200s old", obs.detail)
+        self.assertEqual(self.gauge(gauge_vec("go", "7")).state, "fail")
+        # Review L1: 18 min (1080 s) is the boundary; at 15 min a run may still be filling.
+        self.assertEqual(verify.GAUGE_FULL_AFTER, 1080)
+        self.assertEqual(self.gauge(gauge_vec("go", "7"), app=WEND - 1080).state, "fail")
+        self.assertEqual(self.gauge(gauge_vec("go", "7"), app=WEND - 1000).state, "pass")
+
+    def test_duplicate_series_keep_the_max(self) -> None:
+        # Review L2: a re-registered gauge gives two series for one queue.
+        obs = self.gauge(gauge_vec("go", "4") + gauge_vec("go", "10"))
+        self.assertEqual(obs.state, "pass", obs.detail)
+        self.assertIn("2 series for demo.go.orders.rabbitmq.dlq, the max kept", obs.detail)
+
+    def test_young_broker_or_run_reads_zero_to_ten(self) -> None:
+        self.assertEqual(self.gauge(gauge_vec("go", "7"), app=WEND - 600).state, "pass")
+        self.assertEqual(self.gauge(gauge_vec("go", "0"), broker=WEND - 300).state, "pass")  # a replaced broker
+        self.assertEqual(self.gauge(gauge_vec("go", "11"), app=WEND - 600).state, "fail")
+        self.assertEqual(self.gauge(gauge_vec("go", "7.5"), app=WEND - 600).state, "fail")
+        obs = self.gauge(gauge_vec("go", "4"), broker=None)
+        self.assertEqual(obs.state, "pass")
+        self.assertIn("start of demo-rabbitmq unknown", obs.detail)
+
+    def test_queues_and_nodata(self) -> None:
+        obs = self.gauge(gauge_vec("go", "10") + gauge_vec("go", "3", "demo.go.orders.rabbitmq"))
+        self.assertIn("points for other queues ['demo.go.orders.rabbitmq'] (want the dead-letter queue only)",
+                      obs.problems)
+        obs = self.gauge(gauge_vec("go", "3", "demo.go.orders.rabbitmq"))
+        self.assertIn("no point for demo.go.orders.rabbitmq.dlq", obs.problems)
+        self.assertEqual(self.gauge([]).state, "nodata")
+        b = FakeBackends()
+        self.assertEqual(verify.check_m_gauge(b, make_run(), "go").state, "nodata")
+        self.assertEqual(verify.check_m_gauge(b, make_run(target_error="x"), "go").state, "error")
+        b.fail = "prom"
+        self.assertEqual(verify.check_m_gauge(b, make_run(instances=instances("go")), "go").state, "error")
+
+
+class LegEdgeAndDbTest(unittest.TestCase):
+    """e.edges' three-hop threshold and per-hop Tempo proof; e.edge.db's two nodes."""
+
+    def edges(self, *rows, search=None) -> FakeBackends:
+        b = CheckETest().edges(*rows)
+        if search is not None:
+            b.search = search + b.search
+        return b
+
+    def test_three_hop_threshold(self) -> None:
+        self.assertAlmostEqual(verify.MESSAGING_EDGE_SHARE, 2.4)
+        base = [("demo-go-worker", "demo-go-api", "", "false", 126), ("demo-go-api", "demo-go-backend", "", "false", 126)]
+        for value, state in ((302, "fail"), (303, "pass")):  # 2.4 x 126 ok orders = 302.4
+            b = self.edges(*base, ("demo-go-api", "demo-go-worker", "messaging_system", "false", value))
+            self.assertEqual(verify.check_e_edges(b, make_run(), "go", report())["e.edges"].state, state, value)
+        q = [q for k, q in b.calls if k == "search"]
+        self.assertEqual([x.split("span.messaging.system.name=")[1].split(" ")[0] for x in q],
+                         ['"redis"', '"kafka"', '"rabbitmq"'])
+
+    def test_one_stalled_hop_fails_e_edges(self) -> None:
+        # The Kafka hop stalls: two hops keep the shared edge at 2 per ok order and Tempo has
+        # no linked Kafka CONSUMER span.
+        base = [("demo-go-worker", "demo-go-api", "", "false", 126), ("demo-go-api", "demo-go-backend", "", "false", 126),
+                ("demo-go-api", "demo-go-worker", "messaging_system", "false", 252)]
+        b = self.edges(*base, search=[(('"kafka"', "link:spanID != nil"), [])])
+        obs = verify.check_e_edges(b, make_run(), "go", report())["e.edges"]
+        self.assertEqual(obs.state, "fail")
+        self.assertIn("no kafka CONSUMER span with a link in Tempo", obs.problems)
+        self.assertIn("messaging edge 252.0 < 2.4 x 126.0 expected ok orders (3 hops)", obs.problems)
+        self.assertIn("redis=120 (0.95 per ok order) kafka=0 (0.00 per ok order) rabbitmq=120 (0.95 per ok order)",
+                      obs.detail)
+
+    def test_each_hop_needs_its_own_share(self) -> None:
+        # Review MEDIUM-2: the aggregate passes (378 >= 302.4) while the Kafka hop lost half.
+        base = [("demo-go-worker", "demo-go-api", "", "false", 126), ("demo-go-api", "demo-go-backend", "", "false", 126),
+                ("demo-go-api", "demo-go-worker", "messaging_system", "false", 378)]
+        b = self.edges(*base, search=[(('"kafka"', "link:spanID != nil"), [{"traceID": "a"}] * 63)])
+        obs = verify.check_e_edges(b, make_run(), "go", report())["e.edges"]
+        self.assertEqual(obs.problems, ["kafka linked CONSUMER traces 63 < 0.8 x 126.0 expected ok orders"])
+        b = self.edges(*base, search=[(('"kafka"', "link:spanID != nil"), [{"traceID": "a"}] * 101)])
+        self.assertEqual(verify.check_e_edges(b, make_run(), "go", report())["e.edges"].state, "pass")
+
+    def test_a_mongo_edge_alone_fails_e_edge_db(self) -> None:
+        mongo = ("demo-go-backend", "demo_mongo_go", "database", "false", 250)
+        pg = ("demo-go-backend", "demo_go", "database", "false", 300)
+        obs = verify.check_e_edges(self.edges(mongo), make_run(), "go", report())["e.edge.db"]
+        self.assertEqual(obs.state, "fail")
+        self.assertEqual(obs.problems, ["no connection_type=database edge to the PostgreSQL node demo_go"])
+        obs = verify.check_e_edges(self.edges(pg), make_run(), "go", report())["e.edge.db"]
+        self.assertEqual(obs.problems, ["no connection_type=database edge to the MongoDB node demo_mongo_go"])
+        obs = verify.check_e_edges(self.edges(pg, mongo), make_run(), "go", report())["e.edge.db"]
+        self.assertEqual(obs.state, "pass", obs.detail)
+        self.assertIn("backend -> demo_go connection_type=database 300.0, backend -> demo_mongo_go "
+                      "connection_type=database 250.0", obs.detail)
+        # Another language's node or a virtual node does not count.
+        obs = verify.check_e_edges(self.edges(pg, ("demo-go-backend", "demo_mongo_node", "database", "false", 9),
+                                              ("demo-go-backend", "mongodb", "virtual_node", "false", 9)),
+                                   make_run(), "go", report())["e.edge.db"]
+        self.assertEqual(obs.state, "fail")
+
+
+class LegExemplarDbTest(unittest.TestCase):
+    """b.db_client and b.mongo_client: selector and exemplar span by db_system_name (MG-D10)."""
+
+    def setUp(self) -> None:
+        self.b, self.tid = leg_backends()
+        self.run = make_run(instances=instances("go"), exemplar_storage=True)
+        spans = leg_spans("go")
+        self.pg = next(s.span_id for s in spans if s.name == "INSERT orders")
+        self.mongo = leg_span_id("go", "mongo_update")
+
+    def b_obs(self, cell: str, sid: str, lang: str = "go") -> verify.Obs:
+        self.b.exemplars = [exemplar_series(f"inst-{lang}-backend", (self.tid, sid))]
+        return verify.check_b(self.b, self.run, lang, cell, cache(self.b))
+
+    def test_selectors(self) -> None:
+        self.b_obs("b.db_client", self.pg)
+        self.b_obs("b.mongo_client", self.mongo)
+        qs = [q for k, q in self.b.calls if k == "exemplars"]
+        self.assertIn('db_system_name="postgresql"', qs[0])
+        self.assertIn('db_system_name="mongodb"', qs[1])
+        self.assertEqual(list(verify.EXEMPLAR_CELLS)[:4], ["b.http_server", "b.rpc_server", "b.db_client",
+                                                           "b.mongo_client"])
+
+    def test_exemplar_span_system(self) -> None:
+        self.assertEqual(self.b_obs("b.db_client", self.pg).state, "pass")
+        self.assertEqual(self.b_obs("b.mongo_client", self.mongo).state, "pass")
+        obs = self.b_obs("b.db_client", self.mongo)
+        self.assertEqual(obs.problems, ["1 of 1 resolved exemplar spans are not a DB CLIENT span of postgresql "
+                                        "(db.system.name or db.system)"])
+        obs = self.b_obs("b.mongo_client", self.pg)
+        self.assertEqual(obs.state, "fail")
+        self.assertIn("must be a mongodb DB CLIENT span", obs.detail)
+
+    def test_node_mongo_cell_is_na_with_series(self) -> None:
+        e = verify.load_expected()
+        self.assertEqual(e["node"]["b.mongo_client"]["expect"], "n/a:upstream-no-sdk-exemplars")
+        self.assertTrue(e["node"]["b.mongo_client"]["requires_series"])
+
+
+class LegExpectedAndPreflightTest(unittest.TestCase):
+    def test_expected_cells(self) -> None:
+        e = verify.load_expected()
+        self.assertEqual(json.loads(verify.EXPECTED_JSON.read_text())["cells"], list(verify.DEMO_CELLS))
+        for lang in verify.LANGS:
+            for cell in (*verify.MQ_CELLS, "b.mongo_client"):
+                want = ("n/a:upstream-no-sdk-exemplars" if lang == "node"
+                        and (cell.endswith(".exemplar") or cell == "b.mongo_client") else "pass")
+                self.assertEqual(e[lang][cell]["expect"], want, (lang, cell))
+                self.assertEqual(e[lang][cell]["requires_series"], want != "pass", (lang, cell))
+
+    def test_backing_pods_and_starts(self) -> None:
+        self.assertEqual(verify.BACKING_PODS, "demo-postgres-.*|demo-redis-.*|demo-kafka-.*|demo-rabbitmq-.*|"
+                                              "demo-mongo-.*")
+        backing = {"items": [
+            {"metadata": {"name": "demo-rabbitmq-6c9f7-x2k4p"}, "status": {
+                "startTime": "1970-01-01T00:00:10Z",
+                "containerStatuses": [{"state": {"running": {"startedAt": "1970-01-01T00:10:00Z"}}}]}},
+            {"metadata": {"name": "demo-kafka-5d4-abcde"}, "status": {"startTime": "1970-01-01T00:00:20Z"}},
+            {"metadata": {"name": "demo-go-api-5f-abc"}, "status": {"startTime": "1970-01-01T00:00:30Z"}}]}
+        apps = pods_json(("demo-go-api-5f-abc", "1970-01-01T00:00:30Z"), ("demo-go-worker-5f-abc", "1970-01-01T00:01:00Z"))
+
+        def kubectl(ctx, args):
+            return backing if "app.kubernetes.io/name in" in args[-1] else apps
+        out = io.StringIO()
+        run = make_run(window_start=1000)
+        verify.demo_preflight(FakeBackends(), "k8s01", run, report(out), kubectl=kubectl)
+        self.assertEqual(run.backing_starts, {"demo-rabbitmq": 600, "demo-kafka": 20})
+        self.assertEqual(run.lang_latest, {"go": 60})
+        self.assertIn("preflight backing services (youngest pod start): demo-kafka=20 demo-rabbitmq=600; "
+                      "none found for ['demo-postgres', 'demo-redis', 'demo-mongo']", out.getvalue())
+
+        def broken(ctx, args):
+            if "app.kubernetes.io/name in" in args[-1]:
+                raise verify.QueryError("forbidden")
+            return apps
+        run = make_run(window_start=1000)
+        verify.demo_preflight(FakeBackends(), "k8s01", run, report(out := io.StringIO()), kubectl=broken)
+        self.assertEqual(run.backing_error, "forbidden")
+        self.assertIn("preflight backing pods unreadable: forbidden", out.getvalue())
+
+    def test_driver_reports_every_leg_cell(self) -> None:
+        b = FakeBackends()
+        rep = report()
+        verify.verify_demo(b, "k8s01", make_run(), rep, cache=cache(b), kubectl=lambda c, a: {"items": []})
+        for cell in (*verify.MQ_CELLS, "b.mongo_client"):
+            self.assertEqual(rep.cells[("go", cell)], "FAIL", cell)  # empty backends: no data is FAIL
+        names = list(verify.DEMO_CELLS)
+        self.assertLess(names.index("e.edge.db"), names.index("m.kafka.spans"))
+        self.assertLess(names.index("m.rabbitmq.gauge"), names.index("g.secret"))
+
+
+
+class LegReviewFixesTest(unittest.TestCase):
+    """Independent observability review of MX20 (2026-12-16): MEDIUM-1, L3, L5."""
+
+    def spans_obs(self, datas: list[dict], system: str = "kafka") -> verify.Obs:
+        b = FakeBackends()
+        hits = []
+        for i, data in enumerate(datas):
+            data = copy.deepcopy(data)
+            tid = f"{i + 1:032x}"
+            for batch in data["batches"]:
+                for group in batch["scopeSpans"]:
+                    for span in group["spans"]:
+                        span["traceId"] = _b64(tid)
+                        for link in span.get("links") or []:
+                            link["traceId"] = _b64(tid)
+            b.traces[tid] = data
+            hits.append({"traceID": tid, "startTimeUnixNano": str((WEND - 60) * 10**9)})
+        b.search.append((('name="demo.drive"',), hits))
+        return verify.check_m_spans(b, make_run(), "go", system, cache(b))
+
+    def without(self, *roles: str) -> dict:
+        data = leg_fixture("go")
+        gone = {_b64(leg_span_id("go", r)) for r in roles}
+        for batch in data["batches"]:
+            for group in batch["scopeSpans"]:
+                group["spans"] = [x for x in group["spans"] if x["spanId"] not in gone]
+        return data
+
+    def redelivered(self) -> dict:
+        data = leg_fixture("go")
+        for batch in data["batches"]:
+            for group in batch["scopeSpans"]:
+                twin = [copy.deepcopy(x) for x in group["spans"]
+                        if x["spanId"] == _b64(leg_span_id("go", "kafka_process"))]
+                for x in twin:
+                    x["spanId"] = _b64("00000000000000aa")
+                group["spans"] += twin
+        return data
+
+    def test_one_incomplete_hop_of_five_is_tolerated(self) -> None:
+        good = leg_fixture("go")
+        obs = self.spans_obs([good] * 4 + [self.without("kafka_process")])
+        self.assertEqual(obs.state, "pass", obs.detail)
+        self.assertIn("4 complete kafka hops, 1 incomplete", obs.detail)
+        self.assertIn("tolerated: kafka: 0 process spans in an ok trace (want 1)", obs.detail)
+        obs = self.spans_obs([good] * 4 + [self.redelivered()])  # a redelivery: two process spans
+        self.assertEqual(obs.state, "pass", obs.detail)
+        self.assertIn("kafka: 2 process spans", obs.detail)
+
+    def test_two_incomplete_or_none_complete_fail(self) -> None:
+        good, bad = leg_fixture("go"), self.without("kafka_send", "kafka_process")
+        obs = self.spans_obs([good] * 3 + [bad] * 2)
+        self.assertEqual(obs.state, "fail")
+        self.assertEqual(obs.problems[0], "2 of 5 ok traces lack a complete kafka hop (at most 1, and one complete)")
+        self.assertEqual(self.spans_obs([bad]).state, "fail")
+
+    def test_a_shape_problem_in_one_trace_fails(self) -> None:
+        tid = _b64(trace_hex(leg_fixture("go")))
+        send = {"traceId": tid, "spanId": _b64(leg_span_id("go", "kafka_send"))}
+        obs = self.spans_obs([leg_fixture("go")] * 4 + [leg_regress("go", "kafka_process", links=[send, send])])
+        self.assertEqual(obs.state, "fail")
+        self.assertEqual(obs.problems, ["kafka process: 2 links (want exactly 1)"])
+
+    def test_rabbitmq_process_destination_is_the_full_composite(self) -> None:
+        for wrong in ("demo.go.orders.rabbitmq", "demo.go.orders.rabbitmq:order",
+                      "x:demo.go.orders.rabbitmq:order:demo.go.orders.rabbitmq"):
+            obs = self.spans_obs([leg_regress("go", "rabbitmq_process", attrs={"messaging.destination.name": wrong})],
+                                 "rabbitmq")
+            self.assertIn(f"rabbitmq process: messaging.destination.name={wrong!r} "
+                          "(want 'demo.go.orders.rabbitmq:order:demo.go.orders.rabbitmq')", obs.problems)
+
+    def test_metrics_detail_reports_the_error_share(self) -> None:
+        b = FakeBackends()
+        b.series = mq_series("go", "kafka")
+        b.ranges = mq_ranges(*CheckMMetricsTest.FAMS)
+        b.ranges[verify.MQ_SENT + "{"] = [
+            {"metric": {}, "values": [[WSTART + 30, "1"], [WEND, "19"]]},
+            {"metric": {"error_type": "MESSAGE_TOO_LARGE"}, "values": [[WSTART + 30, "1"], [WEND, "2"]]}]
+        obs = verify.check_m_metrics(b, make_run(instances=instances("go")), "go", "kafka")
+        self.assertEqual(obs.state, "pass", obs.detail)
+        self.assertIn("client_sent_messages_total=0.10", obs.detail)
+        self.assertIn("error_type share", obs.detail)
 
 
 if __name__ == "__main__":

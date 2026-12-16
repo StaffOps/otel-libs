@@ -25,6 +25,13 @@ VERSION = "6d6dc21"  # the demo image tag of the committed fixtures (test_verify
 
 
 def fixture(lang: str, scen: str) -> dict:
+    """The recorded trace; for ok the MX20 leg fixture (the recorded ok trace plus the demo
+    leg's synthetic spans, test_verify_demo.build_leg_fixture) until k8s01 re-records it."""
+    name = f"tempo-{lang}-ok-leg.json" if scen == "ok" else f"tempo-{lang}-{scen}.json"
+    return json.loads((FIXTURES / name).read_text())
+
+
+def recorded(lang: str, scen: str) -> dict:
     return json.loads((FIXTURES / f"tempo-{lang}-{scen}.json").read_text())
 
 
@@ -213,6 +220,22 @@ class RecordTest(unittest.TestCase):
                 contextlib.redirect_stderr(err):
             self.assertEqual(demofixtures.main_record(None, args(service_version=None), 10_000), 2)
         self.assertIn("demo-tag.sh: boom", err.getvalue())
+
+    def test_required_spans_of_ok_name_the_demo_leg(self):
+        # MX20 (messaging MQ-D25 items 3-5, MongoDB MG-D10).
+        want = {("demo-go-api", "send demo.go.orders.kafka"), ("demo-go-worker", "process demo.go.orders.kafka"),
+                ("demo-go-api", "demo.outbox.relay"), ("demo-go-api", "publish demo.go.orders.rabbitmq"),
+                ("demo-go-worker", "process demo.go.orders.rabbitmq"), ("demo-go-backend", "update orders"),
+                ("demo-go-backend", "find orders")}
+        self.assertLessEqual(want, demofixtures.required_spans("go", "ok"))
+        for scen in ("business_error", "db_error", "unhandled"):
+            self.assertFalse(want & demofixtures.required_spans("go", scen), scen)
+
+    def test_record_refuses_an_ok_trace_of_before_the_leg(self):
+        src = FakeTempo()
+        src.traces[src.ids["ok"]] = recorded("go", "ok")  # images without the leg
+        with self.assertRaisesRegex(demofixtures.RecordError, "ok: trace .* lacks .*send demo.go.orders.kafka"):
+            demofixtures.record(guard(src), "go", "r", 0, 10)
 
     def test_every_recorded_fixture_holds_its_required_span_set(self):
         for lang in verify.LANGS:
