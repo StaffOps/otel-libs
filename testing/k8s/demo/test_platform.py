@@ -342,6 +342,152 @@ class Pods(unittest.TestCase):
         self.assertEqual(sp.config_value("a:\n  max_stale: 30m # x\n", "max_stale"), "30m")
 
 
+class Backing(unittest.TestCase):
+    """MQ-D25 items 6 and 7: the backing services' pods, their restarts between
+    two reads, and the restart rule."""
+
+    def pod(self, name: str, start: float, restarts: int = 0, running_at: float | None = None,
+            ns: str = sp.APP_NS, deleting: bool = False, phase: str = "Running") -> dict:
+        state = {"running": {"startedAt": sp.iso(running_at)}} if running_at is not None else {"waiting": {}}
+        meta = {"name": name, "namespace": ns}
+        if deleting:
+            meta["deletionTimestamp"] = sp.iso(start + 1)
+        return {"metadata": meta, "status": {"phase": phase, "startTime": sp.iso(start), "containerStatuses": [
+            {"name": "c", "restartCount": restarts, "state": state},
+            {"name": "init-sidecar", "restartCount": 1, "state": {"running": {"startedAt": sp.iso(start)}}}]}}
+
+    def test_list_is_separate_from_the_roll_list(self):
+        self.assertEqual(sp.BACKING_SERVICES, ("demo-postgres", "demo-redis", "demo-kafka", "demo-rabbitmq",
+                                               "demo-mongo"))
+        roles = {role for _ns, _rx, role in sp.ROLL_LIST}
+        rxs = [rx for _ns, rx, _role in sp.ROLL_LIST]
+        for service in sp.BACKING_SERVICES:
+            self.assertNotIn(service, roles)
+            self.assertFalse(any(re.fullmatch(rx, f"{service}-7d9f8b6c4-x2k9p") for rx in rxs))
+        self.assertEqual(sp.BACKING_RECOVERY_S, 600)
+
+    def test_backing_pods(self):
+        pods = [self.pod("demo-kafka-7d9f8b6c4-x2k9p", NOW - 900, 2, NOW - 300),
+                self.pod("demo-postgres-5c8655459f-tfv76", NOW - DAY, 0, NOW - DAY),
+                # Terminating, another namespace, a lookalike Deployment, a demo app pod: none count
+                self.pod("demo-redis-6d5f7b8c9-abcde", NOW - DAY, deleting=True),
+                self.pod("demo-mongo-6d5f7b8c9-abcde", NOW - DAY, ns="monitoring"),
+                self.pod("demo-redis-cache-6d5f7b8c9-abcde", NOW - DAY),
+                self.pod("demo-redis-abcde", NOW - DAY),
+                self.pod("demo-go-api-1a2b3c-x9y8z", NOW - DAY)]
+        got = sp.backing_pods(pods)
+        self.assertEqual(sorted(got), ["demo-kafka", "demo-postgres"])  # absent services are not keys
+        self.assertEqual(got["demo-kafka"], {"pod": "demo-kafka-7d9f8b6c4-x2k9p", "start": NOW - 900,
+                                             "restarts": 3, "started_at": NOW - 300, "phase": "Running",
+                                             "containers": {"c": {"restarts": 2, "started_at": NOW - 300},
+                                                            "init-sidecar": {"restarts": 1, "started_at": NOW - 900}}})
+        self.assertEqual(sp.backing_pods([]), {})
+
+    def test_recreate_keeps_the_youngest(self):
+        pods = [self.pod("demo-rabbitmq-7d9f8b6c4-aaaaa", NOW - DAY, 0, NOW - DAY),
+                self.pod("demo-rabbitmq-7d9f8b6c4-bbbbb", NOW - 30, phase="Pending")]
+        got = sp.backing_pods(pods)["demo-rabbitmq"]
+        self.assertEqual((got["pod"], got["phase"], got["started_at"]),
+                         ("demo-rabbitmq-7d9f8b6c4-bbbbb", "Pending", NOW - 30))
+        self.assertEqual(got["others"], ["demo-rabbitmq-7d9f8b6c4-aaaaa"])
+
+    def test_restarts_between_reads(self):
+        base = {"demo-kafka": {"pod": "demo-kafka-7d9f8b6c4-x2k9p", "start": NOW - DAY, "restarts": 0,
+                               "started_at": NOW - DAY, "phase": "Running"},
+                "demo-redis": {"pod": "demo-redis-6d5f7b8c9-abcde", "start": NOW - DAY, "restarts": 1,
+                               "started_at": NOW - DAY, "phase": "Running"}}
+        self.assertEqual(sp.backing_restarts(None, base, NOW), [])  # the first read
+        self.assertEqual(sp.backing_restarts(base, base, NOW), [])
+        replaced = {**base, "demo-kafka": {**base["demo-kafka"], "pod": "demo-kafka-7d9f8b6c4-newpd", "start": NOW - 40}}
+        [ev] = sp.backing_restarts(base, replaced, NOW)
+        self.assertEqual((ev["service"], ev["how"], ev["at"], ev["pod"]),
+                         ("demo-kafka", "replaced", NOW - 40, "demo-kafka-7d9f8b6c4-newpd"))
+        no_start = {**base, "demo-kafka": {**replaced["demo-kafka"], "start": None}}
+        self.assertEqual(sp.backing_restarts(base, no_start, NOW)[0]["at"], NOW)
+        restarted = {**base, "demo-redis": {**base["demo-redis"], "restarts": 2, "started_at": NOW - 20}}
+        [ev] = sp.backing_restarts(base, restarted, NOW)
+        self.assertEqual((ev["service"], ev["how"], ev["at"]), ("demo-redis", "restarted", NOW - 20))
+        self.assertIn("restartCount 1 -> 2", ev["detail"])
+        crashing = {**base, "demo-redis": {**base["demo-redis"], "restarts": 2, "started_at": None}}
+        self.assertEqual(sp.backing_restarts(base, crashing, NOW)[0]["at"], NOW)
+        gone = {"demo-redis": base["demo-redis"]}
+        [ev] = sp.backing_restarts(base, gone, NOW)
+        self.assertEqual((ev["service"], ev["how"], ev["at"], ev["pod"]),
+                         ("demo-kafka", "gone", NOW, "demo-kafka-7d9f8b6c4-x2k9p"))
+        # gone across reads: reported once; its return is a replacement
+        carried = sp.backing_carry(base, gone)
+        self.assertTrue(carried["demo-kafka"]["gone"])
+        self.assertEqual(sp.backing_restarts(carried, gone, NOW + 60), [])
+        [ev] = sp.backing_restarts(sp.backing_carry(carried, gone), replaced, NOW + 120)
+        self.assertEqual((ev["how"], ev["at"]), ("replaced", NOW - 40))
+        # a service never seen before (deployed mid-run) is not a restart
+        self.assertEqual(sp.backing_restarts({}, base, NOW), [])
+
+    def test_multi_container_restart_takes_that_containers_start(self):
+        """Review MEDIUM-1: the youngest start may be another container's; a
+        restarted container that is not running gives the read time."""
+        before = sp.backing_pods([self.pod("demo-kafka-7d9f8b6c4-x2k9p", NOW - DAY, 0, NOW - DAY)])
+        side = [{"name": "c", "restartCount": 0, "state": {"running": {"startedAt": sp.iso(NOW - 10)}}},
+                {"name": "init-sidecar", "restartCount": 2, "state": {"running": {"startedAt": sp.iso(NOW - 50)}}}]
+        p = self.pod("demo-kafka-7d9f8b6c4-x2k9p", NOW - DAY)
+        p["status"]["containerStatuses"] = side
+        [ev] = sp.backing_restarts(before, sp.backing_pods([p]), NOW, since=NOW - 60)
+        self.assertEqual((ev["how"], ev["at"], ev["since"]), ("restarted", NOW - 50, NOW - 60))
+        side[1]["state"] = {"waiting": {"reason": "CrashLoopBackOff"}}
+        [ev] = sp.backing_restarts(before, sp.backing_pods([p]), NOW)
+        self.assertEqual(ev["at"], NOW)
+
+    def test_first_read_judges_the_window_start(self):
+        """Review HIGH: the run's first read reports a pod or container started
+        after the window start; absent services are carried as gone, so their
+        arrival is an event; a demo never deployed gives none."""
+        now = sp.backing_pods([self.pod("demo-kafka-7d9f8b6c4-x2k9p", NOW - 30, 0, NOW - 30),
+                               self.pod("demo-redis-6d5f7b8c9-abcde", NOW - DAY, 3, NOW - 20)])
+        evs = sp.backing_restarts(None, now, NOW, window_start=NOW - 60)
+        self.assertEqual([(e["service"], e["how"], e["at"], e["since"]) for e in evs],
+                         [("demo-redis", "restarted", NOW - 20, NOW - 60), ("demo-kafka", "replaced", NOW - 30, NOW - 60)])
+        self.assertEqual(sp.backing_restarts(None, now, NOW, window_start=NOW), [])
+        carried = sp.backing_carry(None, now)
+        self.assertTrue(carried["demo-mongo"]["gone"])
+        back = {**now, **sp.backing_pods([self.pod("demo-mongo-7d9f8b6c4-mongo", NOW + 5, 0, NOW + 5)])}
+        [ev] = sp.backing_restarts(carried, back, NOW + 60)
+        self.assertEqual((ev["service"], ev["how"]), ("demo-mongo", "replaced"))
+        self.assertEqual(sp.backing_restarts(sp.backing_carry(None, {}), {}, NOW), [])
+
+    def test_rule_before_the_window(self):
+        ev = [{"service": "demo-kafka", "at": NOW - 700, "how": "replaced", "pod": "p", "detail": "d"}]
+        self.assertEqual(sp.backing_rule(ev, loaded=True, window_start=NOW)[0], "finding")
+        self.assertEqual(sp.backing_rule(ev, loaded=True, window_start=NOW - 200)[0], "breach")
+
+    def test_rule(self):
+        self.assertEqual(sp.backing_rule([], loaded=True)[0], "ok")
+        self.assertEqual(sp.backing_rule([], loaded=False)[0], "ok")
+        ev = [{"service": "demo-kafka", "at": NOW - 40, "how": "replaced", "pod": "p", "detail": "pod a -> p"}]
+        state, detail = sp.backing_rule(ev, loaded=False)
+        self.assertEqual(state, "finding")
+        self.assertIn(f"demo-kafka replaced at {sp.iso(NOW - 40)}", detail)
+        self.assertIn("within 10 min", detail)
+        self.assertIn("verify.py soak passive", detail)
+        state, detail = sp.backing_rule(ev, loaded=True)
+        self.assertEqual(state, "breach")
+        self.assertIn("the window is invalid (MQ-D25 item 6)", detail)
+
+    def test_platform_snapshot_records_them_info_only(self):
+        for extra, want in (([], {}), ([pod_obj(sp.APP_NS, "demo-kafka-7d9f8b6c4-x2k9p", NOW - DAY, annotated=False)],
+                                       {"demo-kafka": {"pod": "demo-kafka-7d9f8b6c4-x2k9p", "start": sp.iso(NOW - DAY),
+                                                       "restarts": 0, "started_at": sp.iso(NOW - DAY),
+                                                       "phase": "Running", "containers": {"7d9f8b6c4": {
+                                                           "restarts": 0, "started_at": NOW - DAY}}}})):
+            r = healthy_reader()
+            r.pods += extra
+            with tempfile.TemporaryDirectory() as tmp:
+                code, text = run(r, Path(tmp))
+                snap = json.loads((Path(tmp) / "snapshot.json").read_text())
+            self.assertEqual(code, 0, text)  # the demo absent never fails the platform read
+            self.assertEqual(snap["backing"], want)
+            self.assertNotIn("backing services", snap["items"])
+
+
 # ── an end-to-end run against fake cluster answers ──
 
 def pod_obj(ns: str, name: str, started: float, annotated: bool = True, image: str = "img:1") -> dict:

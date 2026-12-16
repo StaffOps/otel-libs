@@ -95,6 +95,17 @@ ROLL_LIST = (
     ("istio-system", r"istio-cni-node-[a-z0-9]+", "istio-cni-node"),
     ("istio-system", r"istiod-[a-z0-9]+-[a-z0-9]+", "istiod"),
 )
+# The demo's backing services (MQ-D25 item 6): Deployments with strategy
+# Recreate and emptyDir. A separate list, NOT in ROLL_LIST: each ROLL_LIST
+# role must match a Running pod, so ``verify.py platform`` would fail whenever
+# the demo is not deployed. Their restarts are judged by ``backing_rule``.
+BACKING_SERVICES = ("demo-postgres", "demo-redis", "demo-kafka", "demo-rabbitmq", "demo-mongo")
+# Recovery bound after a backing-service restart in a passive window (K8a):
+# every hop of that service sends and processes again within it. Fixed before
+# A66 (MQ-D25 item 6); MX19 measures the recovery. The bound is judged on the
+# gateway's span metrics, so it includes the pipeline delay (batch, export,
+# gateway flush and its 30 s scrape: about a minute), not the broker alone.
+BACKING_RECOVERY_S = 600
 # Other pods whose versions are recorded (not in the roll list).
 VERSION_ONLY = (
     ("opentelemetry", r"otel-logs-collector-[a-z0-9]+", "logs-collector"),
@@ -615,6 +626,153 @@ def demo_ready(pod: dict, now: float, settle: float) -> tuple[bool, str]:
         if started is None or now - started < settle:
             return False, f"container {c['name']} started within {int(settle)}s"
     return True, f"Ready since {iso(since)}"
+
+
+# ── backing services (MQ-D25 items 6 and 7) ──
+
+
+def _backing_rx(service: str) -> re.Pattern:
+    # A Deployment pod: <service>-<pod-template-hash>-<5 char suffix>. Bounded
+    # segments, so demo-redis never matches a pod of a "demo-redis-foo" Deployment.
+    return re.compile(rf"{re.escape(service)}-[a-z0-9]{{5,10}}-[a-z0-9]{{5}}")
+
+
+def backing_pods(pods: list[dict]) -> dict[str, dict]:
+    """The backing services' pods (MQ-D25 item 7) from ``kubectl get pods -A``
+    items: per service of BACKING_SERVICES with a non-Terminating Deployment pod
+    in APP_NS, {"pod", "start" (``status.startTime``, epoch), "restarts" (the sum
+    of the containers' ``restartCount``), "started_at" (the youngest running
+    container's ``startedAt``, epoch, or None when none runs), "phase"}. A
+    service without such a pod is absent from the dict (the demo not deployed,
+    or the pod gone). Several such pods (a Recreate in progress) keep the
+    youngest by start; the others are named under "others"."""
+    out: dict[str, dict] = {}
+    for service in BACKING_SERVICES:
+        rx = _backing_rx(service)
+        found = [p for p in pods if (p.get("metadata") or {}).get("namespace") == APP_NS
+                 and rx.fullmatch((p.get("metadata") or {}).get("name", "")) and not terminating(p)]
+        if not found:
+            continue
+        found.sort(key=lambda p: parse_ts((p.get("status") or {}).get("startTime")) or float("-inf"))
+        p = found[-1]
+        status = p.get("status") or {}
+        states = container_states(p)
+        started = [t for t in (parse_ts(c.get("startedAt")) for c in states) if t is not None]
+        entry = {"pod": p["metadata"]["name"], "start": parse_ts(status.get("startTime")),
+                 "restarts": sum(int(c.get("restartCount") or 0) for c in states),
+                 "started_at": max(started) if started else None, "phase": status.get("phase"),
+                 # per container (review MEDIUM-1): the start of the one that restarted
+                 "containers": {c["name"]: {"restarts": int(c.get("restartCount") or 0),
+                                            "started_at": parse_ts(c.get("startedAt"))} for c in states}}
+        if len(found) > 1:
+            entry["others"] = [q["metadata"]["name"] for q in found[:-1]]
+        out[service] = entry
+    return out
+
+
+def _restarted_at(before: dict, cur: dict, at: float) -> float:
+    """The start of the container whose ``restartCount`` rose (review MEDIUM-1:
+    in a multi-container pod the youngest start may be another container's);
+    the read time when that container is not running now, or when the read
+    has no per-container data."""
+    old = before.get("containers") or {}
+    for name, c in (cur.get("containers") or {}).items():
+        if c["restarts"] > int((old.get(name) or {}).get("restarts") or 0):
+            return c["started_at"] if c["started_at"] is not None else at
+    return cur["started_at"] if cur.get("started_at") is not None and not cur.get("containers") else at
+
+
+def backing_restarts(previous: dict | None, now: dict, at: float, *, since: float | None = None,
+                     window_start: float | None = None) -> list[dict]:
+    """The backing-service restarts between two consecutive reads of
+    ``backing_pods`` (MQ-D25 item 6), one event per service: {"service", "at"
+    (epoch), "how", "pod", "detail", "since"}. ``how`` is "replaced" (another
+    pod; at = the new pod's start, else ``at``), "restarted" (the restart count
+    of a container rose; at = that container's start, else ``at``) or "gone"
+    (present before, absent now; at = ``at``). ``since`` is the previous read's
+    time, the last time the old state was seen (review MEDIUM-3): the hop check
+    starts the restart's exemption there. A ``previous`` entry marked {"gone":
+    True} (``backing_carry``) is not reported gone again; its service coming
+    back is "replaced". A service absent from ``previous`` altogether (never
+    seen) gives none.
+
+    ``previous`` None is the run's first read (review HIGH): a pod that started,
+    or a container that restarted, after ``window_start`` is an event (since =
+    ``window_start``); without ``window_start`` none."""
+    events = []
+    if previous is None:
+        if window_start is None:
+            return []
+        for service in BACKING_SERVICES:
+            cur = now.get(service)
+            if cur is None:
+                continue
+            if cur["start"] is not None and cur["start"] > window_start:
+                events.append({"service": service, "at": cur["start"], "how": "replaced", "pod": cur["pod"],
+                               "since": window_start, "detail": f"pod {cur['pod']} started after the window start"})
+                continue
+            late = [(n, c) for n, c in (cur.get("containers") or {}).items()
+                    if c["restarts"] > 0 and c["started_at"] is not None and c["started_at"] > window_start]
+            if late:
+                events.append({"service": service, "at": max(c["started_at"] for _, c in late), "how": "restarted",
+                               "pod": cur["pod"], "since": window_start,
+                               "detail": f"container {late[0][0]} restarted after the window start"})
+        return events
+    for service in BACKING_SERVICES:
+        before, cur = previous.get(service), now.get(service)
+        if before is None:
+            continue
+        if cur is None:
+            if not before.get("gone"):
+                events.append({"service": service, "at": at, "how": "gone", "pod": before.get("pod"),
+                               "since": since, "detail": f"pod {before.get('pod')} gone"})
+            continue
+        if before.get("gone") or cur["pod"] != before.get("pod"):
+            events.append({"service": service, "at": cur["start"] if cur["start"] is not None else at,
+                           "how": "replaced", "pod": cur["pod"], "since": since,
+                           "detail": f"pod {before.get('pod')} -> {cur['pod']} ({cur['phase']})"})
+        elif cur["restarts"] > int(before.get("restarts") or 0):
+            events.append({"service": service, "at": _restarted_at(before, cur, at), "how": "restarted",
+                           "pod": cur["pod"], "since": since,
+                           "detail": f"restartCount {before.get('restarts')} -> {cur['restarts']}"})
+    return events
+
+
+def backing_carry(previous: dict | None, now: dict) -> dict:
+    """The state the next ``backing_restarts`` compares with: this read, plus
+    every service of ``previous`` absent now, marked {"gone": True}, so that a
+    service gone across several reads is reported once and its return is a
+    replacement. On the first read (``previous`` None) every backing service
+    absent now is marked gone too, so that its later arrival is an event
+    (review HIGH); a demo never deployed then gives no event at all."""
+    if previous is None:
+        carried = {s: {"pod": None, "gone": True} for s in BACKING_SERVICES if s not in now}
+    else:
+        carried = {s: {**v, "gone": True} for s, v in previous.items() if s not in now}
+    return {**carried, **now}
+
+
+def backing_rule(events: list[dict], *, loaded: bool, window_start: float | None = None) -> tuple[str, str]:
+    """MQ-D25 item 6 on one read's ``backing_restarts`` events: (state,
+    detail). None: "ok". In a passive window (``loaded`` False, K8a) a restart
+    is a "finding": the window stays valid only when every hop of that service
+    sends and processes again within BACKING_RECOVERY_S, judged afterwards by
+    the hop check of ``verify.py soak passive`` (item 7). In a loaded window
+    (K-cal, K8b, K-shut, a quiesce) it is a "breach": the window is invalid —
+    unless every event is older than ``window_start`` - BACKING_RECOVERY_S (a
+    restart between two windows that had recovered before this one began, seen
+    at its first read): then a "finding"."""
+    if not events:
+        return "ok", f"no restart of {len(BACKING_SERVICES)} backing services"
+    if loaded and window_start is not None and all(e["at"] < window_start - BACKING_RECOVERY_S for e in events):
+        what = "; ".join(f"{e['service']} {e['how']} at {iso(e['at'])} ({e['detail']})" for e in events)
+        return "finding", f"{what}; before the window and its recovery time, the window stays valid"
+    what = "; ".join(f"{e['service']} {e['how']} at {iso(e['at'])} ({e['detail']})" for e in events)
+    if loaded:
+        return "breach", f"{what}; the window is invalid (MQ-D25 item 6)"
+    return "finding", (f"{what}; the window stays valid only if every hop of that service sends and processes "
+                       f"again within {BACKING_RECOVERY_S // 60} min, judged by the `verify.py soak passive` "
+                       f"hop check (MQ-D25 item 6)")
 
 
 # ── small text helpers ──
@@ -1276,6 +1434,12 @@ def main_platform(b: verify.Backends, args, now: float, reader: Reader | None = 
     vr = _safe(rep, "versions", snapshot_versions, r, pods, rep) or ({}, [])
     snap["versions"], snap["roll_list"] = vr
     snap["node"] = _safe(rep, "node", snapshot_node, r, pods_obj, rep)
+    # Info only (MQ-D25 item 7): the demo may not be deployed, so never a check.
+    backing = backing_pods(pods)
+    snap["backing"] = {k: {**v, "start": iso(v["start"]), "started_at": iso(v["started_at"])}
+                       for k, v in backing.items()}
+    rep.info("backing services", ", ".join(f"{k} {v['pod']} restarts {v['restarts']}" for k, v in backing.items())
+             or "none present (demo not deployed)")
     nss = _safe(rep, "namespaces", r.kget, ["namespaces", *MESH_NAMESPACES]) or {"items": []}
     labels = {(n.get("metadata") or {}).get("name"): ((n.get("metadata") or {}).get("labels") or {}).get(
         "istio.io/dataplane-mode") for n in nss.get("items") or []}

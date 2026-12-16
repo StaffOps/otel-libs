@@ -62,18 +62,37 @@ def series(metric: dict, pts) -> dict:
 class Sim:
     """Cumulative copy and gateway counters fed by simulated k6 runs."""
 
-    def __init__(self, langs, t0: float, drain: dict[str, float] | None = None):
+    def __init__(self, langs, t0: float, drain: dict | None = None):
+        """``drain``: msg/s caps keyed by language (every hop) or (language, hop)."""
         self.langs = tuple(langs)
         self.copy = {s: [(t0 - 100, 0.0)] for lang in langs for s in cal.lang_services(lang)}
         self.gw = {}
         for lang in langs:
-            for key in ((f"demo-{lang}-api", "SPAN_KIND_SERVER", "POST /orders"),
-                        (f"demo-{lang}-api", "SPAN_KIND_PRODUCER", f"send demo:{lang}:orders"),
-                        (f"demo-{lang}-worker", "SPAN_KIND_CONSUMER", f"process demo:{lang}:orders")):
-                self.gw[key] = [(t0 - 100, 0.0)]
+            self.gw[(f"demo-{lang}-api", "SPAN_KIND_SERVER", "POST /orders")] = [(t0 - 100, 0.0)]
+            for hop in soakcount.HOPS:
+                self.gw[self.send_key(lang, hop)] = [(t0 - 100, 0.0)]
+                self.gw[self.proc_key(lang, hop)] = [(t0 - 100, 0.0)]
         self.drain = drain or {}
-        self.backlog = {lang: 0.0 for lang in langs}
+        self.backlog = {(lang, hop): 0.0 for lang in langs for hop in soakcount.HOPS}
         self.extra: dict[str, float] = {}   # svc -> extra spans added on the next run (non-integral k)
+
+    @staticmethod
+    def send_key(lang: str, hop: str) -> tuple[str, str, str]:
+        return f"demo-{lang}-api", "SPAN_KIND_PRODUCER", soakcount.HOP_SPANS[hop][0].format(lang=lang)
+
+    @staticmethod
+    def proc_key(lang: str, hop: str) -> tuple[str, str, str]:
+        return f"demo-{lang}-worker", "SPAN_KIND_CONSUMER", soakcount.HOP_SPANS[hop][1].format(lang=lang)
+
+    def _consume(self, lang: str, start: float, end: float) -> dict[str, int]:
+        done = {}
+        for hop in soakcount.HOPS:
+            cap = self.drain.get((lang, hop), self.drain.get(lang))
+            left = self.backlog[(lang, hop)]
+            done[hop] = left if cap is None else min(left, math.floor(cap * (end - start)))
+            self.backlog[(lang, hop)] -= done[hop]
+            self._add(self.gw, self.proc_key(lang, hop), end, done[hop])
+        return done
 
     def _add(self, store, key, t, inc):
         store[key].append((t, store[key][-1][1] + inc))
@@ -93,19 +112,16 @@ class Sim:
                 cell = (mixl[i % len(mixl)], clsl[(i // len(mixl)) % len(clsl)])
                 per[cell] = per.get(cell, 0) + 1
             ok = sum(n for (s, _), n in per.items() if s == "ok")
-            self.backlog[lang] += ok
-            cap = self.drain.get(lang)
-            done = self.backlog[lang] if cap is None else min(self.backlog[lang], math.floor(cap * (end - start)))
-            self.backlog[lang] -= done
+            for hop in soakcount.HOPS:
+                self.backlog[(lang, hop)] += ok
+                self._add(self.gw, self.send_key(lang, hop), end, ok)
+            done = self._consume(lang, start, end)["redis"]
             for app in ("api", "backend"):
                 svc = f"demo-{lang}-{app}"
                 self._add(self.copy, svc, end, sum(K[app][s] * n for (s, _), n in per.items())
                           + self.extra.pop(svc, 0))
             self._add(self.copy, f"demo-{lang}-worker", end, 2 * done + self.extra.pop(f"demo-{lang}-worker", 0))
             self._add(self.gw, (f"demo-{lang}-api", "SPAN_KIND_SERVER", "POST /orders"), end, sum(per.values()))
-            self._add(self.gw, (f"demo-{lang}-api", "SPAN_KIND_PRODUCER", f"send demo:{lang}:orders"), end, ok)
-            self._add(self.gw, (f"demo-{lang}-worker", "SPAN_KIND_CONSUMER", f"process demo:{lang}:orders"),
-                      end, done)
             for (scen, cls), n in per.items():
                 c = {"lang": lang, "route": "orders", "scen": scen, "class": cls}
                 metrics[k6script.threshold_key(c, "expected")] = {"values": {"count": n}}
@@ -117,12 +133,8 @@ class Sim:
 
     def drain_more(self, start: float, end: float) -> None:
         for lang in self.langs:
-            cap = self.drain.get(lang)
-            done = self.backlog[lang] if cap is None else min(self.backlog[lang], math.floor(cap * (end - start)))
-            self.backlog[lang] -= done
+            done = self._consume(lang, start, end)["redis"]
             self._add(self.copy, f"demo-{lang}-worker", end, 2 * done)
-            self._add(self.gw, (f"demo-{lang}-worker", "SPAN_KIND_CONSUMER", f"process demo:{lang}:orders"),
-                      end, done)
 
     def copy_series(self, t2: float) -> list[dict]:
         return [series({"service_name": s, "service_instance_id": "i1", "pod": f"{s}-p"},
@@ -441,7 +453,7 @@ class Driver(unittest.TestCase):
         def late(plan, start, end):
             out = orig(plan, start, end)
             if plan.duration_s == 60 and plan.rate == 10:  # three consumer spans arrive after t2
-                key = ("demo-python-worker", "SPAN_KIND_CONSUMER", "process demo:python:orders")
+                key = sim.proc_key("python", "redis")
                 t, v = sim.gw[key][-1]
                 sim.gw[key][-1] = (t, v - 3)
             return out
@@ -449,8 +461,10 @@ class Driver(unittest.TestCase):
         self.assertEqual(c.run(NOW), 0, self.lines)
         out = self.out("soak-cal.json")
         step = out["driver"]["steps"][-1]["drain"]["python"]
-        self.assertEqual((step["send"] - step["process"], step["saturated"], step["drain_msg_per_s"]),
+        redis = step["hops"]["redis"]
+        self.assertEqual((redis["send"] - redis["process"], redis["saturated"], redis["drain_msg_per_s"]),
                          (3.0, False, None))
+        self.assertEqual((step["saturated"], step["drain_msg_per_s"]), (False, None))
         self.assertEqual(out["driver"]["drain"]["python"]["state"], "unmeasured")
         self.assertNotIn("rate_cap", out)
 
@@ -534,11 +548,61 @@ class Driver(unittest.TestCase):
         self.assertGreater(dw["waited_s"], 0)
         self.assertEqual(len(dw["reads"]), int(dw["waited_s"] // 60))   # code review L3
         self.assertIn("python", dw["reads"][0]["read"])
-        self.assertEqual(dw["drained"], sim.backlog["python"] == 0)
+        self.assertEqual(set(dw["backlog"]["python"]), set(soakcount.HOPS))
+        self.assertEqual(dw["drained"], all(sim.backlog[("python", h)] <= cal.SATURATION_MIN_MSGS
+                                            for h in soakcount.HOPS))
         self.assertTrue(any(w.startswith("cal-d") for w in ops.windows))
         c, ops, _ = self.drive(small_plan(drain_wait_s=600), drain={"python": 0.05}, invalid={"cal-d0"})
         c.run(NOW)
         self.assertEqual(self.out("soak-cal.json")["driver"]["drain_wait"]["stopped"], "platform: mesh (y)")
+
+    def test_rate_cap_from_the_slowest_hop(self):
+        """MX21: every ok request puts one message on each hop; a language's drain
+        rate is its slowest hop's, so the K8b rate cap comes from that hop."""
+        c, _, _ = self.drive(drain={("python", "kafka"): 1.0, ("python", "rabbitmq"): 0.5})
+        self.assertEqual(c.run(NOW), 2, self.lines)
+        out, inp = self.out("soak-cal.json"), self.out("kcal-input.json")
+        d = out["driver"]["drain"]["python"]
+        self.assertEqual((d["state"], d["slowest_hop"]), ("measured", "rabbitmq"))
+        self.assertEqual(d["hops"]["redis"]["state"], "unmeasured")
+        self.assertLess(d["msg_per_s"], d["hops"]["kafka"]["msg_per_s"])
+        self.assertEqual(inp["drain"], {"python": d["msg_per_s"]})
+        step = next(s for s in out["driver"]["steps"] if s["drain"]["python"]["saturated"])
+        self.assertEqual(step["drain"]["python"]["slowest_hop"], "rabbitmq")
+        self.assertTrue(any("slowest hop rabbitmq" in x for x in self.lines))
+        # floor(slowest / ok share 0.5) caps the K8b rate.
+        self.assertEqual(out["driver"]["k8b_rate"], min(5, int(d["msg_per_s"] / 0.5)))
+
+    def test_drain_summary_per_hop(self):
+        steps = [{"duration_s": 100, "drain": {"go": {"hops": {
+                     "redis": {"send": 200, "drain_msg_per_s": None},
+                     "kafka": {"send": 200, "drain_msg_per_s": 1.5},
+                     "rabbitmq": {"send": 0, "drain_msg_per_s": None}}}}},
+                 {"duration_s": 100, "drain": {"go": {"hops": {
+                     "redis": {"send": 400, "drain_msg_per_s": None},
+                     "kafka": {"send": 400, "drain_msg_per_s": 1.2},
+                     "rabbitmq": {"send": 0, "drain_msg_per_s": None}}},
+                     "python": {"hops": {h: {"send": 300, "drain_msg_per_s": None} for h in soakcount.HOPS}}}}]
+        d = cal.drain_summary(steps, ("go", "python"))
+        self.assertEqual((d["go"]["state"], d["go"]["msg_per_s"], d["go"]["slowest_hop"]), ("measured", 1.2, "kafka"))
+        self.assertEqual(d["go"]["hops_without_send"], ["rabbitmq"])   # also when measured (review LOW)
+        self.assertEqual(d["go"]["hops"]["rabbitmq"], {"state": "unmeasured", "at_least_msg_per_s": None})
+        self.assertEqual((d["python"]["state"], d["python"]["at_least_msg_per_s"]), ("unmeasured", 3.0))
+        steps[1]["drain"]["python"]["hops"]["kafka"]["send"] = 100
+        self.assertEqual(cal.drain_summary(steps, ("python",))["python"]["at_least_msg_per_s"], 1.0)  # the lowest hop
+        quiet = [{"duration_s": 100, "drain": {"go": {"hops": {"redis": {"send": 50, "drain_msg_per_s": None},
+                                                                "kafka": {"send": 0, "drain_msg_per_s": None}}}}}]
+        self.assertEqual(cal.drain_summary(quiet, ("go",))["go"]["hops_without_send"], ["kafka"])
+
+    def test_drain_wait_waits_for_every_hop(self):
+        """A backlog left only on one hop keeps the drain wait going."""
+        plan = small_plan(drain_wait_s=600)
+        c, ops, sim = self.drive(plan, drain={("python", "kafka"): 0.05})
+        c.run(NOW)
+        dw = self.out("soak-cal.json")["driver"]["drain_wait"]
+        self.assertGreater(dw["waited_s"], 0)
+        self.assertEqual(dw["backlog"]["python"]["redis"], 0)
+        self.assertGreater(dw["reads"][0]["read"]["python"]["hops"]["kafka"]["backlog"], 0)
 
     def test_worker_drive_inside_aborts_before_any_k6(self):
         c, ops, _ = self.drive(small_plan(worker_interval_s=4000))

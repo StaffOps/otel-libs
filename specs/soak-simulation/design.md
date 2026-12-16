@@ -1418,6 +1418,43 @@ or the report-only counts show a loss pattern the fixed families do not.
 (tasks.md), sign the gap as covered again, and re-run only that window.
 **Alternatives**: r6.1 as ruled on 2026-11-20 (cost above); a passive window
 only (no loss accounting under load or failure).
+> *Added 2026-12-16 (messaging [MQ-D25](../messaging-instrumentation/design.md) items 6 and 7, MongoDB
+> [MG-D10](../mongodb-instrumentation/design.md) "K8a"; task MX21). The K8a rules for the messaging and
+> MongoDB demo legs, copied here as the soak's own record:*
+> - **Hourly hop check** (`verify.py soak passive`, `soakcount.hop_check`): per language and hop —
+>   `redis` (`send` / `process demo:<lang>:orders`), `kafka` (PRODUCER `send demo.<lang>.orders.kafka`,
+>   CONSUMER `process demo.<lang>.orders.kafka`), `rabbitmq` (PRODUCER `publish demo.<lang>.orders.rabbitmq`,
+>   CONSUMER `process demo.<lang>.orders.rabbitmq`) — every judged hour (`coverage_bins`) has send > 0 and
+>   process > 0; over the judged span, sends without error equal processes (any status: a nacked message
+>   is Unset) within the sends of 2 min at each end of each compared span. MongoDB: CLIENT `update orders`
+>   and `find orders` on `demo-<lang>-backend`, every judged hour > 0, each without error equal to the
+>   Redis sends without error within the same margin. A dead hop no longer hides behind the others of its
+>   service (`coverage()` summed per service; the `gate` action now also checks each hop's growth).
+> - **Source**: the gateway's `traces_span_metrics_calls_total` by `service_name`, `span_kind`,
+>   `span_name`, `status_code`, with the K-D19 series rules (the copy metric has no family label). A
+>   gateway restart in the judged span invalidates the window (K-D12).
+> - **Backing services**: `demo-postgres`, `demo-redis`, `demo-kafka`, `demo-rabbitmq`, `demo-mongo`, a
+>   list of their own, not in `ROLL_LIST` (each roll-list role must match a Running pod, so
+>   `verify.py platform` would fail whenever the demo is not deployed). The guard reads their pods'
+>   `startTime` and `restartCount` at each read and records each restart or replacement in `guard.jsonl`.
+> - **Restart rule** (owner, 2026-12-07): in K8a a backing restart is a **finding**; the window stays valid
+>   when every hop of that service sends and processes again within **10 min** of the restart (PostgreSQL:
+>   `demo.order.process` Unset again; MongoDB: `update` and `find` without error) and the application
+>   rules (S-D5) pass, else it fails. From the restart to the recovery the equality does not apply
+>   (`emptyDir` loses messages, a redelivery adds one); the hour still needs both counts above 0. In
+>   K-cal, K8b and K-shut (every loaded window) a backing restart makes the window **invalid** (a guard
+>   breach), unless it came before the window by more than the 10 min. The guard's backing state carries
+>   across windows, so a restart between two windows is judged at the next one's first read; the run's
+>   first read reports pods started after the window start, and a service absent then that arrives
+>   later is an event. The exemption starts at the last read that saw the old pod. The 10 min are judged
+>   on the gateway's span metrics, so they include the pipeline delay (about a minute). They are fixed
+>   before A66, never after a failure; MX19 measures the recovery.
+> - **K-cal and K8b**: the drain check is one send/process pair per hop, the comparison on spans, never
+>   on broker lag; the K-cal drain rate of a language is its slowest hop's, so the K8b rate cap comes
+>   from the slowest hop. PRODUCER and CONSUMER spans are fixed families (K-D19): every earlier K-cal value
+>   is void; `demo.outbox.relay` and the MongoDB CLIENT spans are not fixed and stay report-only in K8b.
+> - **SR10**: span names are compared with `demo:<lang>:` and `demo.<lang>.` replaced.
+> - **Runs before the leg** are judged with `--hops redis,postgres`.
 
 ### K-D18 — Mesh and platform guard: a broken mesh invalidates, never fails
 **Choice**: the guard of SR15 "Mesh and platform guard (r6.2)" — ztunnel's

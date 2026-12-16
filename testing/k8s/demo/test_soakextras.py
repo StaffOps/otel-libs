@@ -1129,6 +1129,23 @@ class Parity(unittest.TestCase):
         self.assertIn("Go and Python spans", only["candidate"])   # matched on the name
         self.assertNotIn(("span", "send demo:<lang>:orders"), by)
 
+    def test_span_names_of_the_messaging_leg_are_normalized(self):
+        """MX21: the Kafka topic and the RabbitMQ exchange and queue carry the
+        language as ``demo.<lang>.`` (MQ-D25 item 1); an equal leg in four
+        languages is one span item, not four FAILs."""
+        self.assertEqual(sx.norm_span_name("send demo.go.orders.kafka", "go"), "send demo.<lang>.orders.kafka")
+        self.assertEqual(sx.norm_span_name("publish demo.dotnet.orders.rabbitmq", "dotnet"),
+                         "publish demo.<lang>.orders.rabbitmq")
+        self.assertEqual(sx.norm_span_name("process demo:node:orders", "node"), "process demo:<lang>:orders")
+        self.assertEqual(sx.norm_span_name("process demo.go.orders.kafka", "python"), "process demo.go.orders.kafka")
+        self.assertEqual(sx.norm_span_name("demo.order.process", "go"), "demo.order.process")   # no language
+        tser = [{"labels": [{"key": "resource.service.name", "value": {"stringValue": f"demo-{lg}-worker"}},
+                            {"key": "name", "value": {"stringValue": f"process demo.{lg}.orders.rabbitmq"}},
+                            {"key": "kind", "value": {"stringValue": "SPAN_KIND_CONSUMER"}}]} for lg in verify.LANGS]
+        spans = sx.span_sets(tser, {})
+        self.assertEqual({lg: spans["worker"][lg] for lg in verify.LANGS},
+                         {lg: {("process demo.<lang>.orders.rabbitmq", "consumer")} for lg in verify.LANGS})
+
     def test_parity_check(self):
         src = FakeSources()
         src.series_ans = series_of("orders_total", ["go"]) + series_of("m", verify.LANGS)
@@ -1138,6 +1155,7 @@ class Parity(unittest.TestCase):
         self.assertIn("spans unmeasured", out["reason"])
         self.assertEqual(out["units_report_only"], {"orders_total": ["1", "By"]})
         self.assertIn("demo:go:", out["normalization"])
+        self.assertIn("demo.<lang>.", out["normalization"])
         self.assertIn("global per metric name", out["traffic_rule"])      # K11 review LOW-5
         self.assertTrue(q[0].startswith("series "))
         src.series_ans = series_of("m", verify.LANGS)

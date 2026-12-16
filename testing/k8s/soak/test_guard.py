@@ -243,6 +243,109 @@ class WindowRead(unittest.TestCase):
         self.assertTrue(any(q.endswith(f"[{width}s]") for q in r.queries), r.queries[:5])
 
 
+def backing_pod(name: str, started: float) -> dict:
+    pod = tp.pod_obj(sp.APP_NS, name, started)
+    pod["metadata"]["annotations"] = {}  # the fixture's ambient guard counts are not under test here
+    return pod
+
+
+class BackingRestarts(unittest.TestCase):
+    """MQ-D25 item 6: a backing-service restart between two window reads is a
+    finding in a passive window and a breach in a loaded one."""
+
+    def reader(self) -> tp.FakeReader:
+        r = soak_reader(healthy())
+        r.pods += [backing_pod("demo-kafka-7d9f8b6c4-x2k9p", NOW - tp.DAY),
+                   backing_pod("demo-postgres-5c8655459f-tfv76", NOW - tp.DAY)]
+        return r
+
+    def item(self, read: guard.GuardRead) -> guard.Item:
+        [item] = [i for i in read.items if i.name == guard.BACKING_ITEM]
+        return item
+
+    def test_replaced_kafka_pod(self):
+        for loaded, want in ((False, "finding"), (True, "breach")):
+            r, roll = self.reader(), guard.RollState()
+            first = guard.window_read(r, guard.GuardConfig(), roll, NOW, loaded=loaded)
+            self.assertEqual(self.item(first).state, "ok")
+            self.assertIn("first read", self.item(first).detail)
+            rec = first.as_json()
+            self.assertEqual(sorted(rec["backing"]), ["demo-kafka", "demo-postgres"])
+            self.assertEqual(rec["backing"]["demo-kafka"]["pod"], "demo-kafka-7d9f8b6c4-x2k9p")
+            self.assertNotIn("backing_restarts", rec)
+            same = guard.window_read(r, guard.GuardConfig(), roll, NOW + 60, loaded=loaded)
+            self.assertEqual(self.item(same).state, "ok")
+            r.pods = [p for p in r.pods if not p["metadata"]["name"].startswith("demo-kafka")]
+            r.pods.append(backing_pod("demo-kafka-7d9f8b6c4-newpd", NOW + 90))
+            read = guard.window_read(r, guard.GuardConfig(), roll, NOW + 120, loaded=loaded)
+            self.assertEqual(self.item(read).state, want)
+            self.assertIn("demo-kafka replaced", self.item(read).detail)
+            rec = json.loads(json.dumps(read.as_json()))
+            self.assertEqual(rec["backing_restarts"], [{
+                "service": "demo-kafka", "at": NOW + 90, "how": "replaced", "pod": "demo-kafka-7d9f8b6c4-newpd",
+                "since": NOW + 60,   # the previous read: the exemption starts there (review MEDIUM-3)
+                "detail": "pod demo-kafka-7d9f8b6c4-x2k9p -> demo-kafka-7d9f8b6c4-newpd (Running)"}])
+            self.assertEqual(set(rec["backing"]["demo-kafka"]),
+                             {"pod", "start", "restarts", "started_at", "phase", "containers"})
+            self.assertEqual(rec["backing"]["demo-kafka"]["start"], NOW + 90)
+            if loaded:
+                self.assertIn(guard.BACKING_ITEM, read.reason())
+            else:
+                self.assertEqual(read.breaches, [], rec)
+                self.assertIn(guard.BACKING_ITEM, [i.name for i in read.findings])
+
+    def test_entry_read_records_without_judging(self):
+        read = guard.entry_read(self.reader(), guard.GuardConfig(), NOW)
+        self.assertNotIn(guard.BACKING_ITEM, states(read))
+        self.assertEqual(read.breaches, [], read.as_json())
+        self.assertEqual(sorted(read.as_json()["backing"]), ["demo-kafka", "demo-postgres"])
+        self.assertNotIn("backing_restarts", read.as_json())
+
+    def test_demo_absent_is_ok(self):
+        r, roll = soak_reader(healthy()), guard.RollState()
+        for at in (NOW, NOW + 60):
+            read = guard.window_read(r, guard.GuardConfig(), roll, at, loaded=True)
+            self.assertEqual(self.item(read).state, "ok")
+            self.assertEqual(read.as_json()["backing"], {})
+
+    def test_restart_between_windows_is_judged_at_the_next_first_read(self):
+        """Review HIGH: the backing state carries across windows (the loop hands it
+        to the next RollState); the run's first read judges pods started after
+        the window start; a service absent at the first read that comes is an event."""
+        r = self.reader()
+        roll = guard.RollState()
+        guard.window_read(r, guard.GuardConfig(), roll, NOW, loaded=False)
+        r.pods = [p for p in r.pods if not p["metadata"]["name"].startswith("demo-kafka")]
+        r.pods.append(backing_pod("demo-kafka-7d9f8b6c4-newpd", NOW + 300))
+        nxt = guard.RollState()
+        nxt.backing, nxt.backing_at, nxt.window_start = roll.backing, roll.backing_at, NOW + 600
+        read = guard.window_read(r, guard.GuardConfig(), nxt, NOW + 660, loaded=True)
+        self.assertEqual(self.item(read).state, "breach")   # inside the recovery time before the window
+        self.assertEqual(read.backing_restarts[0]["since"], NOW)
+        late = guard.RollState()
+        late.backing, late.backing_at, late.window_start = roll.backing, roll.backing_at, NOW + 2000
+        self.assertEqual(self.item(guard.window_read(r, guard.GuardConfig(), late, NOW + 2060,
+                                                     loaded=True)).state, "finding")   # recovered before
+        first = guard.RollState(window_start=NOW + 100)
+        read = guard.window_read(r, guard.GuardConfig(), first, NOW + 400, loaded=False)
+        self.assertEqual((self.item(read).state, read.backing_restarts[0]["service"]), ("finding", "demo-kafka"))
+        r.pods.append(backing_pod("demo-mongo-7d9f8b6c4-mongo", NOW - tp.DAY))   # absent at the first read
+        read = guard.window_read(r, guard.GuardConfig(), first, NOW + 460, loaded=False)
+        self.assertEqual([e["service"] for e in read.backing_restarts], ["demo-mongo"])
+
+    def test_loop_carries_the_backing_state(self):
+        import inspect
+        import soak
+        src = inspect.getsource(soak.Loop.window)
+        self.assertIn("roll.backing, roll.backing_at = getattr(self, \"backing_state\"", src)
+        self.assertIn("self.backing_state = (roll.backing, roll.backing_at)", src)
+
+    def test_blind_pod_list_has_no_backing(self):
+        read = guard.window_read(Blind(), guard.GuardConfig(), guard.RollState(), NOW, loaded=True)
+        self.assertNotIn(guard.BACKING_ITEM, states(read))
+        self.assertNotIn("backing", read.as_json())
+
+
 class Retried(tp.FakeReader):
     """K1's fake reader whose first Prometheus look-up needed one transport retry."""
 

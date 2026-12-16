@@ -988,6 +988,10 @@ class Loop:
                     res.reason = f"entry gate: {h.name}: {h.detail}; not started"
                     return self._finish(res)
         roll = guard.RollState(exempt_copy_rolls, *exempt_window)
+        # Review HIGH (MX21): the backing services' last read carries across windows,
+        # so a restart between two windows is judged at the next window's first read.
+        roll.backing, roll.backing_at = getattr(self, "backing_state", (None, None))
+        roll.window_start = self.clock()
         try:
             load = start_load() if start_load else None
         except Exception as exc:  # noqa: BLE001 — review L6: the window record is written
@@ -1035,6 +1039,7 @@ class Loop:
                 self.sleep(max(0.0, self.interval - (self.clock() - iteration_start)))
             else:
                 self._wait(iteration_start + self.interval, tick)
+        self.backing_state = (roll.backing, roll.backing_at)
         return self._finish(res)
 
     def _finish(self, res: WindowResult) -> WindowResult:
@@ -1212,7 +1217,7 @@ def _seed_state(run: str, tag: str = "dryrun0") -> dict:
             objects.append(obj("Deployment", f"demo-{lang}-{app}", {**demo, "otel-libs/lang": lang}, spec=spec))
         for app in ("api", "backend"):
             objects.append(obj("Service", f"demo-{lang}-{app}", {**demo, "otel-libs/lang": lang}))
-    for name in ("demo-postgres", "demo-redis"):
+    for name in guard.sp.BACKING_SERVICES:  # MQ-D25 item 6: the five backing services
         objects += [obj("Deployment", name, demo), obj("Service", name, demo)]
     objects += [obj("Deployment", "soak-agent", copy), obj("Service", "soak-agent", copy),
                 obj("ConfigMap", "soak-agent", copy),

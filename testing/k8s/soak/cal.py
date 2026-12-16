@@ -41,11 +41,14 @@ followed by a quiesce; a step is clean when its window and quiesce are valid
 (every guard and sentinel, read as a loaded window) and the k6 summary has
 ``dropped_iterations`` = 0 (k6 omits the metric when it drops none). The
 steps stop at the first unclean one. Loaded rate = the highest clean step
-minus one step. Drain: per language the PRODUCER ``send demo:<lang>:orders``
-and CONSUMER ``process demo:<lang>:orders`` gateway counts per step; while a
-backlog is left at a boundary the worker was saturated and its drain rate is
-the consumed count over the step's span; a worker that kept up at every step
-has no measured drain rate (``unmeasured``, with the lower bound it reached).
+minus one step. Drain: per language and hop (``soakcount.HOPS``: Redis, Kafka,
+RabbitMQ; messaging MQ-D25 "Tools to change", MX21) the PRODUCER send and
+CONSUMER process gateway counts per step (``soakcount.HOP_SPANS``); while a
+backlog of a hop is left at a boundary that hop's consumer was saturated and its
+drain rate is the consumed count over the step's span; a hop that kept up at
+every step has no measured drain rate (``unmeasured``, with the lower bound it
+reached). A language's drain rate is its slowest hop's (every ``ok`` request
+puts one message on each hop), so the rate cap comes from the slowest hop.
 """
 
 from __future__ import annotations
@@ -117,6 +120,7 @@ class CalPlan:
     interval_s: int = GUARD_INTERVAL_S
     mix: dict[str, int] = field(default_factory=lambda: dict(CAL_MIX))
     classes: dict[str, int] = field(default_factory=lambda: dict(CAL_CLASSES))
+    hops: tuple[str, ...] = soakcount.HOPS
 
     def validate(self) -> None:
         if self.rate < 1 or self.n < 2 * self.rate or self.n % self.rate:
@@ -191,6 +195,7 @@ class CalPlan:
     def as_json(self) -> dict:
         out = asdict(self)
         out["langs"], out["steps"], out["repeats"] = list(self.langs), list(self.steps), REPEATS
+        out["hops"] = list(self.hops)
         return out
 
     def describe(self, run: str) -> list[str]:
@@ -389,21 +394,49 @@ def loaded_rate(steps: list[dict]) -> int | None:
 
 
 def drain_summary(steps: list[dict], langs) -> dict[str, dict]:
-    """lang -> measured drain (the lowest saturated estimate) or unmeasured."""
+    """lang -> measured drain or unmeasured, from the slowest hop (MX21): per hop
+    the lowest saturated estimate over the steps; the language's rate is the
+    lowest measured hop rate. A language with no measured hop is unmeasured, its
+    lower bound the lowest of its hops' highest send rates (hops that sent)."""
     out = {}
     for lang in langs:
-        sat = [s["drain"][lang]["drain_msg_per_s"] for s in steps
-               if (s.get("drain") or {}).get(lang, {}).get("drain_msg_per_s") is not None]
-        if sat:
-            out[lang] = {"state": "measured", "msg_per_s": round(min(sat), 3),
+        reads = [(s, (s.get("drain") or {}).get(lang)) for s in steps]
+        reads = [(s, r) for s, r in reads if isinstance(r, dict)]
+        hops: dict[str, dict] = {}
+        for s, r in reads:
+            per = r.get("hops") or {"redis": r}   # a step read before MX21: one Redis hop
+            for hop, h in per.items():
+                cur = hops.setdefault(hop, {"sat": [], "reached": []})
+                if h.get("drain_msg_per_s") is not None:
+                    cur["sat"].append(h["drain_msg_per_s"])
+                if s.get("duration_s") and h.get("send"):
+                    cur["reached"].append(h["send"] / s["duration_s"])
+        per_hop = {}
+        for hop, cur in hops.items():
+            if cur["sat"]:
+                per_hop[hop] = {"state": "measured", "msg_per_s": round(min(cur["sat"]), 3)}
+            else:
+                per_hop[hop] = {"state": "unmeasured",
+                                "at_least_msg_per_s": round(max(cur["reached"]), 3) if cur["reached"] else None}
+        measured = {h: v["msg_per_s"] for h, v in per_hop.items() if v["state"] == "measured"}
+        silent = sorted(h for h, v in per_hop.items() if v["state"] == "unmeasured" and v["at_least_msg_per_s"] is None)
+        if measured:
+            slowest = min(measured, key=measured.get)
+            out[lang] = {"state": "measured", "msg_per_s": measured[slowest],
                          "basis": "consumed / step span while a backlog was left at the boundary"}
+            if len(per_hop) > 1:
+                out[lang].update(slowest_hop=slowest, hops=per_hop)
         else:
-            reached = [s["drain"][lang]["send"] / s["duration_s"] for s in steps
-                       if (s.get("drain") or {}).get(lang) and s.get("duration_s")]
+            lows = [v["at_least_msg_per_s"] for v in per_hop.values()
+                    if v["state"] == "unmeasured" and v["at_least_msg_per_s"] is not None]
             out[lang] = {"state": "unmeasured",
                          "reason": "the worker kept up at every step (no backlog at a boundary)"
-                         if reached else "no drain read",
-                         "at_least_msg_per_s": round(max(reached), 3) if reached else None}
+                         if lows else "no drain read",
+                         "at_least_msg_per_s": min(lows) if lows else None}
+            if len(per_hop) > 1:
+                out[lang]["hops"] = per_hop
+        if silent and (measured or lows):   # a hop that never sent, in both branches (MX21 review LOW)
+            out[lang]["hops_without_send"] = silent
     return out
 
 
@@ -540,7 +573,7 @@ class Calibrator:
 
     # phase B ---------------------------------------------------------------
     def phase_b(self, boundary: float) -> None:
-        backlog = {lang: 0.0 for lang in self.langs}
+        backlog = {lang: {hop: 0.0 for hop in self.plan.hops} for lang in self.langs}
         for j, rate in enumerate(self.plan.steps):
             window = f"cal-b{j}-{rate}"
             res, summary, why = self._k6(window, self.plan.step_plan(rate))
@@ -566,38 +599,53 @@ class Calibrator:
                 break
         self.driver["drain_wait"] = self._drain_wait(boundary, backlog)
 
-    def _drain(self, t1: float, t2: float, started: float | None, backlog: dict[str, float]) -> dict | None:
+    def _drain(self, t1: float, t2: float, started: float | None,
+               backlog: dict[str, dict[str, float]]) -> dict | None:
+        """lang -> {hops: hop -> the step's send, process and backlog}, plus the
+        language's saturation and drain rate from its slowest saturated hop."""
         try:
             fams = soakcount.gateway_families(self.ops.gateway_series(t1, t2), t1, t2)
         except Exception as exc:  # noqa: BLE001
             return {"error": f"gateway read failed: {exc}"}
-        dc = soakcount.drain_check(fams, self.langs)
+        hops = tuple(self.plan.hops)
+        dc = soakcount.drain_check(fams, self.langs, hops=hops)
         out = {}
         span = t2 - (started if started is not None else t1)
         for lang in self.langs:
-            send, proc = dc[lang]["send"], dc[lang]["process"]
-            proc_hi = dc[lang].get("process_hi", proc)
-            backlog[lang] += send - proc
-            sat = saturated(send, proc_hi)
-            rec = {"send": send, "process": proc, "process_hi": proc_hi, "backlog": backlog[lang],
-                   "saturated": sat, "drain_msg_per_s": None}
-            if sat and span > 0:
-                rec["drain_msg_per_s"] = round(proc / span, 3)
-            out[lang] = rec
+            per = {}
+            for hop in hops:
+                h = dc[lang]["hops"][hop]
+                send, proc = h["send"], h["process"]
+                proc_hi = h.get("process_hi", proc)
+                left = backlog.setdefault(lang, {}).get(hop, 0.0) + send - proc
+                backlog[lang][hop] = left
+                sat = saturated(send, proc_hi)
+                rec = {"send": send, "process": proc, "process_hi": proc_hi, "backlog": left,
+                       "saturated": sat, "drain_msg_per_s": None}
+                if sat and span > 0:
+                    rec["drain_msg_per_s"] = round(proc / span, 3)
+                per[hop] = rec
+            rates = {hop: r["drain_msg_per_s"] for hop, r in per.items() if r["drain_msg_per_s"] is not None}
+            slowest = min(rates, key=rates.get) if rates else None
+            out[lang] = {"hops": per, "saturated": any(r["saturated"] for r in per.values()),
+                         "drain_msg_per_s": rates[slowest] if slowest else None, "slowest_hop": slowest}
         return out
 
-    def _drain_wait(self, boundary: float, backlog: dict[str, float]) -> dict:
+    def _drain_wait(self, boundary: float, backlog: dict[str, dict[str, float]]) -> dict:
+        """Quiesces until no hop of any language has a backlog above
+        ``SATURATION_MIN_MSGS``, at most ``drain_wait_s``."""
         waited, reads = 0.0, []
-        left = lambda: any(v > SATURATION_MIN_MSGS for v in backlog.values())  # noqa: E731
+        left = lambda: any(v > SATURATION_MIN_MSGS for per in backlog.values() for v in per.values())  # noqa: E731
+        copy = lambda: {lang: dict(per) for lang, per in backlog.items()}  # noqa: E731
         while left() and waited < self.plan.drain_wait_s:
             qres, why = self._quiet(f"cal-d{int(waited)}")
             if why:
-                return {"waited_s": waited, "backlog": dict(backlog), "stopped": why, "reads": reads}
+                return {"waited_s": waited, "backlog": copy(), "stopped": why, "reads": reads}
             reads.append({"t1": sp.iso(boundary), "t2": sp.iso(qres.end),
                           "read": self._drain(boundary, qres.end, None, backlog)})
             waited += qres.end - boundary
             boundary = qres.end
-        return {"waited_s": waited, "backlog": dict(backlog), "drained": not left(), "reads": reads}
+        return {"waited_s": waited, "backlog": copy(), "drained": not left(), "reads": reads}
 
     # the whole run ---------------------------------------------------------
     def _write_cal(self, rate: int | None = None, drain: dict | None = None) -> dict:
@@ -643,8 +691,11 @@ class Calibrator:
                      f" (dropped_iterations {s['dropped_iterations']}, noanswer {s['noanswer']}"
                      f"{', ' + s['invalid'] if s['invalid'] else ''})")
         for lang, v in drain.items():
-            self.log(f"cal: drain {lang}: " + (f"{v['msg_per_s']} msg/s" if v["state"] == "measured"
-                                               else f"unmeasured ({v['reason']}; >= {v['at_least_msg_per_s']})"))
+            self.log(f"cal: drain {lang}: " + (f"{v['msg_per_s']} msg/s"
+                                               + (f" (slowest hop {v['slowest_hop']})" if v.get("slowest_hop") else "")
+                                               if v["state"] == "measured"
+                                               else f"unmeasured ({v['reason']}; >= {v['at_least_msg_per_s']})")
+                     + (f"; no send on {', '.join(v['hops_without_send'])}" if v.get("hops_without_send") else ""))
         self.log(f"cal: loaded rate {loaded if loaded is not None else 'none (fewer than two clean steps)'}"
                  + (f"; rate cap {json.dumps(cal['rate_cap'], sort_keys=True)}" if cal.get("rate_cap") else "")
                  + f"; K8b rate {rate} (per language {json.dumps(per, sort_keys=True)})")

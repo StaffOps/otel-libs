@@ -1088,7 +1088,11 @@ def orphan_check(guard: TempoGuard, records: list[dict], langs, t1: float, t2: f
 
 
 def norm_span_name(name: str, lang: str) -> str:
-    return name.replace(f"demo:{lang}:", "demo:<lang>:")
+    """The span name with the language taken out: the Redis stream ``demo:<lang>:``
+    and, since the messaging leg (MQ-D25 item 1, MX21), the Kafka topic and the
+    RabbitMQ exchange and queue ``demo.<lang>.`` (``send demo.go.orders.kafka`` ->
+    ``send demo.<lang>.orders.kafka``)."""
+    return name.replace(f"demo:{lang}:", "demo:<lang>:").replace(f"demo.{lang}.", "demo.<lang>.")
 
 
 def gap_rows(paths=(GAPS_DOC, GAPS_README)) -> list[dict]:
@@ -1552,7 +1556,8 @@ def parity_check(src: Sources, guard: TempoGuard, langs, t1: float, t2: float, t
                             "gauge by one exporter is a gauge for every language"),
            "gauges": sorted(gauges),
            "normalization": ("per app role; span names demo:go:, demo:python:, demo:node:, demo:dotnet: -> "
-                             "demo:<lang>:; metric names and label keys as stored")}
+                             "demo:<lang>: and demo.go., demo.python., demo.node., demo.dotnet. -> demo.<lang>.; "
+                             "metric names and label keys as stored")}
     if accept_proposed:
         out["preview"] = ("--sr10-accept-proposed: proposed allowlist entries pass; the verdict is PREVIEW, never "
                           "PASS, and extras never exits 0")

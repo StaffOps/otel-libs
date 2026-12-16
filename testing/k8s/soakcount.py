@@ -10,12 +10,16 @@ committed ``specs/soak-simulation/reports/<run>.md``):
            ``container_threads``, Go goroutines, the .NET thread pool, the FDs of
            the ``exec`` sweep (``guard.jsonl``, all four languages); restarts 0;
            Python ``process_unix_file_descriptor_count`` as a cross-check;
-           Node.js runtime state ``n/a`` (AG12). ``--gate`` is the coverage gate
-           (span metrics flowing per demo job, runtime coverage >= 95 %).
+           Node.js runtime state ``n/a`` (AG12); the hourly hop check per language
+           and hop (Redis, Kafka, RabbitMQ, MongoDB; PostgreSQL restarts) with the
+           backing-service restart rule (messaging MQ-D25 items 6 and 7, MX21).
+           ``gate`` is the coverage gate (span metrics flowing per demo job and
+           per hop, runtime coverage >= 95 %).
   count    K8b: the fixed-family count per service from the copy's
            ``otel_libs_soak_fixed_spans_total`` (primary, copy sentinels) and the
            gateway ``traces_span_metrics_calls_total`` per family (cross-check,
-           shared sentinels), against the k6 cells x the K-cal k; the drain check.
+           shared sentinels), against the k6 cells x the K-cal k; the drain check
+           per language and hop.
   shut     K-shut: the old ``service_instance_id``'s fixed count in its bound,
            exit within grace (``--input``: ``soak.py shut``'s shut-input.json).
   identity K3 on the nonce roll (judged) and the K-shut roll (report-only):
@@ -123,6 +127,34 @@ GATEWAY_SCRAPE_S = 30
 # checkpoint": SDK batch delay + export timeout + agent batch timeout, plus the
 # copy and gateway scrapes); initial value, `unmeasured` (K-cal, K8b).
 QUIESCE_S = 120.0
+
+# The demo's message hops per language (messaging MQ-D25 items 1 and 7, MX21): PRODUCER
+# send and CONSUMER process span names, and the backing service each hop depends on.
+# Kafka sends are ``send {topic}``, RabbitMQ sends ``publish {exchange}`` (MQ-D6); the
+# RabbitMQ process destination is the queue, named like the exchange.
+HOPS = ("redis", "kafka", "rabbitmq")
+HOP_SPANS = {
+    "redis": ("send demo:{lang}:orders", "process demo:{lang}:orders"),
+    "kafka": ("send demo.{lang}.orders.kafka", "process demo.{lang}.orders.kafka"),
+    "rabbitmq": ("publish demo.{lang}.orders.rabbitmq", "process demo.{lang}.orders.rabbitmq"),
+}
+# The MongoDB leg (MG-D10): CLIENT spans of the backend, checked hourly like a hop and
+# compared with the Redis sends (both happen once per ``ok`` order).
+MONGO_OPS = ("update orders", "find orders")
+HOP_SERVICE = {"redis": "demo-redis", "kafka": "demo-kafka", "rabbitmq": "demo-rabbitmq", "mongo": "demo-mongo",
+               "postgres": "demo-postgres"}
+HOP_CHOICES = (*HOPS, "mongo", "postgres")
+HOP_MARGIN_S = 120.0      # MQ-D25 item 7: the messages of 2 min at each end of a compared span
+HOP_RECOVERY_S = float(sp.BACKING_RECOVERY_S)   # MQ-D25 item 6: 10 min, fixed before A66
+HOP_KINDS_RE = "SPAN_KIND_(PRODUCER|CONSUMER|CLIENT)"
+STATUS_ERROR = "STATUS_CODE_ERROR"
+STATUS_UNSET = "STATUS_CODE_UNSET"
+
+
+def hop_families(lang: str, hop: str) -> tuple[str, str]:
+    """(send family, process family) of one hop, as ``fixed_family`` names them."""
+    send, proc = HOP_SPANS[hop]
+    return f"producer:{send.format(lang=lang)}", f"consumer:{proc.format(lang=lang)}"
 # The workers' DEMO_INTERVAL_SECONDS in a K8b window (``count --worker-interval``).
 DEFAULT_WORKER_INTERVAL_S = 10800.0
 
@@ -152,8 +184,10 @@ def measured_scrape(series: list[dict], default: float, min_steps: int = 10) -> 
 
 
 def count_series(values: list, t1: float, t2: float, expiry: float,
-                 scrape: float) -> tuple[float, float, list[str]]:
+                 scrape: float, steps: list | None = None) -> tuple[float, float, list[str]]:
     """(lower, upper, events): the count of one cumulative series over (t1, t2].
+    ``steps``, when given, receives (sample time, lower increment) of every
+    sample that added to the lower count (the hourly hop check, MX21).
 
     Baseline: the last sample at or before t1 (the read reaches ``expiry`` +
     margin before t1). No baseline: the series was born in the window, or came
@@ -184,10 +218,13 @@ def count_series(values: list, t1: float, t2: float, expiry: float,
     else:
         events.append("first sample inside the window: adds its value")
         lo = hi = inside[0][1]
+        if steps is not None and lo:
+            steps.append((inside[0][0], lo))
         prev_t, prev = inside[0]
         changed_at = prev_t
         inside = inside[1:]
     for t, v in inside:
+        before_lo = lo
         gap = t - prev_t
         aged = t - changed_at >= expiry - scrape
         # A flat sample (v == prev) is never an expiry or an ambiguity: an idle
@@ -206,6 +243,8 @@ def count_series(values: list, t1: float, t2: float, expiry: float,
             lo, hi = lo + (v - prev), hi + (v - prev)
             if v != prev:
                 changed_at = t
+        if steps is not None and lo != before_lo:
+            steps.append((t, lo - before_lo))
         prev_t, prev = t, v
     return lo, hi, events
 
@@ -408,16 +447,22 @@ def _key(m: dict) -> tuple:
     return tuple(sorted((k, v) for k, v in m.items() if k != "__name__"))
 
 
-def gateway_restart(pods: list[dict], uptime: list[dict], t1: float, t2: float) -> tuple[bool, str]:
+def gateway_restart(pods: list[dict], uptime: list[dict], t1: float, t2: float, *,
+                    after_window_ok: bool = False) -> tuple[bool, str]:
     """The gateway-restart detector: every gateway container ``startedAt`` <= t1
     (a restart sets a new one, a rollout a new pod) and ``otelcol_process_uptime``
-    grew without a drop over [t1, t2]."""
+    grew without a drop over [t1, t2]. With ``after_window_ok`` (``passive``, read
+    long after its window: MX21 review MEDIUM-2) a ``startedAt`` after t2 is a
+    restart after the window and is left to the uptime series, which drops at a
+    restart inside it."""
     entry = sp.roll_entry(pods, "opentelemetry", r"otel-gateway-collector-[a-z0-9]+-[a-z0-9]+", "gateway")
     if not entry["pods"]:
         return False, "no Running gateway pod"
     for p in entry["pods"]:
         for c in p["containers"]:
             started = sp.parse_ts(c.get("startedAt"))
+            if after_window_ok and started is not None and started > t2:
+                continue
             if started is None or started > t1:
                 return False, f"{p['name']}/{c['name']} started {c.get('startedAt')} after t1"
     for s in uptime:
@@ -557,28 +602,38 @@ def window_problems(workers: dict[str, dict], live: dict[str, dict], t1: float, 
     return out
 
 
-def drain_check(fams: dict[str, dict[str, float]], langs, cells: dict[str, dict[str, int]] | None = None) -> dict[str, dict]:
-    """Per language: PRODUCER ``send demo:<lang>:orders`` = CONSUMER ``process
-    demo:<lang>:orders``. With no send and no process the verdict is NA only when
-    no ``ok`` request was answered; otherwise FAIL (no vacuous pass, review M3)."""
+def drain_check(fams: dict[str, dict[str, float]], langs, cells: dict[str, dict[str, int]] | None = None,
+                hops=HOPS) -> dict[str, dict]:
+    """Per language and hop (MQ-D25 "Tools to change", MX21): PRODUCER send =
+    CONSUMER process of that hop (``HOP_SPANS``); the comparison stays on spans,
+    never on broker lag. With no send and no process a hop is NA only when no
+    ``ok`` request was answered; otherwise FAIL (no vacuous pass, review M3), so
+    one stalled hop fails its language next to healthy ones. The language verdict
+    is FAIL when a hop fails, NA when every hop is NA, else PASS."""
     out = {}
     for lang in langs:
-        send = sum(float(f.get(f"producer:send demo:{lang}:orders", 0.0)) for f in fams.values())
-        proc = sum(float(f.get(f"consumer:process demo:{lang}:orders", 0.0)) for f in fams.values())
-        send_hi = sum(upper(f.get(f"producer:send demo:{lang}:orders", 0.0)) for f in fams.values())
-        proc_hi = sum(upper(f.get(f"consumer:process demo:{lang}:orders", 0.0)) for f in fams.values())
         ok_answered = sum(n["expected"] + n["unexpected"] for c, n in (cells or {}).items()
                           if cell_tags(c).get("lang") == lang and cell_tags(c).get("scen") == "ok")
-        # With ambiguous reappearances each side is an interval: equal when they overlap.
-        if send_hi < proc or proc_hi < send:
-            verdict = "FAIL"
-        elif send_hi > 0:
-            verdict = "PASS"
-        else:
-            verdict = "FAIL" if ok_answered else "NA"
-        out[lang] = {"send": send, "process": proc, "ok_answered": ok_answered, "verdict": verdict}
-        if send_hi != send or proc_hi != proc:
-            out[lang].update(send_hi=send_hi, process_hi=proc_hi, ambiguous=True)
+        per = {}
+        for hop in hops:
+            sf, pf = hop_families(lang, hop)
+            send = sum(float(f.get(sf, 0.0)) for f in fams.values())
+            proc = sum(float(f.get(pf, 0.0)) for f in fams.values())
+            send_hi = sum(upper(f.get(sf, 0.0)) for f in fams.values())
+            proc_hi = sum(upper(f.get(pf, 0.0)) for f in fams.values())
+            # With ambiguous reappearances each side is an interval: equal when they overlap.
+            if send_hi < proc or proc_hi < send:
+                verdict = "FAIL"
+            elif send_hi > 0:
+                verdict = "PASS"
+            else:
+                verdict = "FAIL" if ok_answered else "NA"
+            per[hop] = {"send": send, "process": proc, "verdict": verdict}
+            if send_hi != send or proc_hi != proc:
+                per[hop].update(send_hi=send_hi, process_hi=proc_hi, ambiguous=True)
+        verdicts = [v["verdict"] for v in per.values()]
+        out[lang] = {"ok_answered": ok_answered, "hops": per,
+                     "verdict": "FAIL" if "FAIL" in verdicts else "NA" if all(v == "NA" for v in verdicts) else "PASS"}
     return out
 
 
@@ -1236,11 +1291,15 @@ def _container_verdict(rules: dict, judged_rules: list[str], cov: dict | None, c
             "NODATA" if any(rules[k]["verdict"] == "NODATA" for k in judged_rules) else "PASS"), gaps
 
 
-def coverage(r: sp.Reader, at: float, lookback: int, langs, interval: int = EXPORT_INTERVAL_S) -> dict:
+def coverage(r: sp.Reader, at: float, lookback: int, langs, interval: int = EXPORT_INTERVAL_S,
+             hops=HOP_CHOICES) -> dict:
     """The K8a coverage gate over [at - lookback, at]: span metrics grow for every
-    demo job, and >= 95 % of the expected export intervals carry a sample of each
-    judged runtime series per process (Node.js: none, AG12)."""
-    out: dict = {"span_metrics": {}, "runtime": {}, "queries": []}
+    demo job and, per language, for the send and the process span of every hop
+    and the MongoDB ``update`` / ``find`` spans (MQ-D25 item 7: a per-service sum
+    hides a dead hop behind the others); and >= 95 % of the expected export
+    intervals carry a sample of each judged runtime series per process (Node.js:
+    none, AG12)."""
+    out: dict = {"span_metrics": {}, "hops": {}, "runtime": {}, "queries": []}
     start = at - lookback
     q = (f"sum by (cluster, service_name) (increase("
          f"{sp.sel(SPAN_METRIC, {'service_name': ('=~', sp.DEMO_SERVICE_RE)})}[{lookback}s]))")
@@ -1249,6 +1308,29 @@ def coverage(r: sp.Reader, at: float, lookback: int, langs, interval: int = EXPO
              for s in sp.cluster_only(r.prom(q, at))}
     for svc in sp.demo_services(langs):
         out["span_metrics"][svc] = "PASS" if grown.get(svc, 0) > 0 else "FAIL"
+    if any(h in HOPS or h == "mongo" for h in hops):
+        qh = (f"sum by (cluster, service_name, span_kind, span_name) (increase("
+              f"{sp.sel(SPAN_METRIC, {'service_name': ('=~', sp.DEMO_SERVICE_RE), 'span_kind': ('=~', HOP_KINDS_RE)})}"
+              f"[{lookback}s]))")
+        out["queries"].append(qh)
+        by_name: dict[tuple[str, str], float] = {}
+        for s in sp.cluster_only(r.prom(qh, at)):
+            m = s.get("metric") or {}
+            fam = fixed_family(m.get("span_kind", ""), m.get("span_name", "")) or \
+                f"client:{m.get('span_name', '')}"
+            key = (service_lang(m.get("service_name", "")), fam)
+            by_name[key] = by_name.get(key, 0.0) + float(s["value"][1])
+        for lang in langs:
+            for hop in hops:
+                if hop in HOPS:
+                    fams = hop_families(lang, hop)
+                elif hop == "mongo":
+                    fams = tuple(f"client:{op}" for op in MONGO_OPS)
+                else:
+                    continue
+                low = [f for f in fams if by_name.get((lang, f), 0.0) <= 0]
+                out["hops"][f"{lang}:{hop}"] = {"verdict": "FAIL" if low else "PASS",
+                                               **({"not_grown": low} if low else {})}
     want = lookback / interval
     for rule, metric, matchers, rlangs, keys in (*PASSIVE_METRICS[3:], CROSSCHECK):
         if not any(lang in rlangs for lang in langs):
@@ -1272,10 +1354,253 @@ def coverage(r: sp.Reader, at: float, lookback: int, langs, interval: int = EXPO
     for lang in langs:
         if not RUNTIME_RULES.get(lang):
             out["runtime"][f"{lang}:runtime"] = {"verdict": "n/a", "reason": "AG12"}
-    vals = list(out["span_metrics"].values()) + [v["verdict"] for v in out["runtime"].values()]
+    vals = (list(out["span_metrics"].values()) + [v["verdict"] for v in out["hops"].values()]
+            + [v["verdict"] for v in out["runtime"].values()])
     out["verdict"] = "PASS" if all(v in ("PASS", "n/a") for v in vals) else "FAIL"
     out["window"] = [sp.iso(start), sp.iso(at)]
     return out
+
+
+# ── the hourly hop check of K8a (messaging MQ-D25 items 6 and 7, MongoDB MG-D10; MX21) ──
+
+
+def backing_restarts(guard_jsonl: Path) -> list[dict]:
+    """The backing-service restart events the guard recorded at its reads
+    (``backing_restarts`` of each ``guard.jsonl`` record: service, at, how, pod),
+    in time order, one per (service, at)."""
+    out: dict[tuple[str, float], dict] = {}
+    if not guard_jsonl.exists():
+        return []
+    for line in guard_jsonl.read_text().splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        for ev in rec.get("backing_restarts") or []:
+            if not isinstance(ev, dict) or ev.get("service") not in HOP_SERVICE.values() or ev.get("at") is None:
+                continue
+            out.setdefault((ev["service"], float(ev["at"])), {**ev, "at": float(ev["at"])})
+    return sorted(out.values(), key=lambda e: (e["at"], e["service"]))
+
+
+def _hop_counters(lang: str, hops) -> dict[tuple[str, str, str], tuple[str, str | None]]:
+    """(service, span kind or "*", span name) -> (counter, the status kept): a
+    send counts without error, a process with any status (a nacked message is
+    Unset, MQ-D12), MongoDB ``update`` / ``find`` without error, PostgreSQL's
+    recovery signal ``demo.order.process`` Unset (MQ-D25 item 6)."""
+    want: dict[tuple[str, str, str], tuple[str, str | None]] = {}
+    for hop in HOPS:
+        if hop in hops or "mongo" in hops and hop == "redis":
+            send, proc = (x.format(lang=lang) for x in HOP_SPANS[hop])
+            want[(f"demo-{lang}-api", "SPAN_KIND_PRODUCER", send)] = (f"{hop}:send", "!error")
+            want[(f"demo-{lang}-worker", "SPAN_KIND_CONSUMER", proc)] = (f"{hop}:process", None)
+    if "mongo" in hops:
+        for op in MONGO_OPS:
+            want[(f"demo-{lang}-backend", "SPAN_KIND_CLIENT", op)] = (f"mongo:{op.split()[0]}", "!error")
+    if "postgres" in hops:
+        want[(f"demo-{lang}-backend", "*", DEMO_SCOPE[1])] = ("postgres:process", STATUS_UNSET)
+    return want
+
+
+def hop_steps(series: list[dict], lang: str, hops, t1: float, t2: float,
+              expiry: float = GATEWAY_EXPIRY_S) -> dict[str, list[tuple[float, float]]]:
+    """counter -> sorted (sample time, increment) over (t1, t2] of one language,
+    from raw gateway ``traces_span_metrics_calls_total`` series with K-count's
+    series rules (K-D19: the copy metric has no family label, so the gateway is
+    the source; summed over every other label)."""
+    series = sp.cluster_only(series)
+    scrape = measured_scrape(series, GATEWAY_SCRAPE_S)
+    want = _hop_counters(lang, hops)
+    out: dict[str, list[tuple[float, float]]] = {c: [] for c, _ in want.values()}
+    for s in series:
+        m = s.get("metric") or {}
+        key = (m.get("service_name", ""), m.get("span_kind", ""), m.get("span_name", ""))
+        hit = want.get(key) or want.get((key[0], "*", key[2]))
+        if hit is None:
+            continue
+        counter, status = hit
+        code = m.get("status_code", "")
+        if status == "!error" and code == STATUS_ERROR or status not in (None, "!error") and code != status:
+            continue
+        count_series(s.get("values") or [], t1, t2, expiry, scrape, out[counter])
+    return {c: sorted(v) for c, v in out.items()}
+
+
+def _sum_in(steps: list[tuple[float, float]], a: float, b: float) -> float:
+    return sum(inc for t, inc in steps if a < t <= b)
+
+
+def _recovery(counters: list[list[tuple[float, float]]], at: float, until: float) -> float | None:
+    """The first time after ``at`` by which every counter grew again, or None."""
+    firsts = []
+    for steps in counters:
+        first = next((t for t, inc in steps if at < t <= until and inc > 0), None)
+        if first is None:
+            return None
+        firsts.append(first)
+    return max(firsts)
+
+
+def _segments(start: float, end: float, exempt: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """[start, end] without the exempt intervals."""
+    out, cur = [], start
+    for a, b in sorted(exempt):
+        if a > cur:
+            out.append((cur, min(a, end)))
+        cur = max(cur, b)
+        if cur >= end:
+            break
+    if cur < end:
+        out.append((cur, end))
+    return [(a, b) for a, b in out if b > a]
+
+
+def _restart_rows(events: list[dict], counters: list[list[tuple[float, float]]], start: float, end: float,
+                  recovery_s: float) -> tuple[list[dict], list[tuple[float, float]]]:
+    """Per restart of the hop's own service: its recovery (every counter grew
+    again) and verdict (within ``recovery_s``), and the exempt interval from the
+    restart to the recovery (to ``end`` when it never recovered)."""
+    rows, exempt = [], []
+    for ev in events:
+        at = float(ev["at"])
+        if at > end or at < start - recovery_s:
+            continue
+        rec = _recovery(counters, at, end)
+        row = {"service": ev["service"], "at": sp.iso(at), "how": ev.get("how"), "pod": ev.get("pod"),
+               "recovered_at": sp.iso(rec) if rec is not None else None,
+               "seconds": round(rec - at, 1) if rec is not None else None}
+        row["verdict"] = "PASS" if rec is not None and rec - at <= recovery_s else "FAIL"
+        if row["verdict"] == "FAIL":
+            row["reason"] = (f"no send and process again within {recovery_s:g} s of the restart (MQ-D25 item 6)"
+                             if rec is not None else "never sent and processed again in the judged span")
+        rows.append(row)
+        # The exemption starts at the last read that saw the old state (``since``, the
+        # previous guard read): the outage may begin before the new pod's start (MEDIUM-3).
+        since = ev.get("since")
+        exempt.append((min(at, float(since)) if since is not None else at, rec if rec is not None else end))
+    return rows, exempt
+
+
+def _equal_rows(a_steps: list, b_steps: list, ref_steps: list, segments: list[tuple[float, float]],
+                margin_s: float) -> list[dict]:
+    """Per compared segment: a = b within the reference's messages of ``margin_s``
+    at each end (MQ-D25 item 7)."""
+    rows = []
+    for a, b in segments:
+        x, y = _sum_in(a_steps, a, b), _sum_in(b_steps, a, b)
+        margin = _sum_in(ref_steps, a, min(b, a + margin_s)) + _sum_in(ref_steps, max(a, b - margin_s), b)
+        rows.append({"from": sp.iso(a), "to": sp.iso(b), "a": x, "b": y, "margin": margin,
+                     "verdict": "PASS" if abs(x - y) <= margin else "FAIL"})
+    return rows
+
+
+def _hour_rows(counters: dict[str, list], start: float, end: float) -> tuple[list[dict], list[int]]:
+    _full, _rem, bins = coverage_bins(start, end)
+    rows, low, a = [], [], start
+    for i, width in enumerate(bins):
+        b = a + width
+        row = {c: _sum_in(steps, a, b) for c, steps in counters.items()}
+        rows.append(row)
+        if any(v <= 0 for v in row.values()):
+            low.append(i)
+        a = b
+    return rows, low
+
+
+def hop_check(series: list[dict], start: float, end: float, langs, restarts: list[dict] | None = None, *,
+              hops=HOP_CHOICES, gateway: tuple[bool, str] = (True, ""), expiry: float = GATEWAY_EXPIRY_S,
+              recovery_s: float = HOP_RECOVERY_S, margin_s: float = HOP_MARGIN_S) -> dict:
+    """The hourly K8a check per language and hop (MQ-D25 item 7; MongoDB MG-D10)
+    over the judged span [start, end], from the gateway's raw span-metric series:
+      - every judged hour (``coverage_bins``) has send > 0 and process > 0
+        (MongoDB: ``update`` > 0 and ``find`` > 0);
+      - over the judged span, sends without error equal processes (MongoDB: each
+        of ``update`` and ``find`` without error equals the Redis sends without
+        error) within the sends of ``margin_s`` at each end;
+      - a recorded restart of the hop's own backing service (``restarts``, the
+        guard's events; MongoDB also ``demo-redis``) suspends the equality from
+        the restart to the recovery, when every counter of the hop grew again;
+        the recovery must come within ``recovery_s`` (item 6), else the hop FAILs;
+      - ``postgres``: no hourly count; each ``demo-postgres`` restart must see
+        ``demo.order.process`` Unset again within ``recovery_s``.
+    A gateway restart (``gateway`` = (False, why)) invalidates the window (K-D12).
+    Only the lower count of each series is used (``count_series`` steps): an
+    ambiguous expiry-or-update reappearance adds at most one series value on a
+    gateway expiry of 5 min, which the demo's steady traffic never reaches on
+    these spans, and the hourly rule only asks for counts above 0."""
+    restarts = restarts or []
+    out: dict = {"window": [sp.iso(start), sp.iso(end)], "langs": {}, "recovery_s": recovery_s,
+                 "margin_s": margin_s, "restarts": [{**e, "at": sp.iso(float(e["at"]))} for e in restarts]}
+
+    def of(svc: str) -> list[dict]:
+        return [e for e in restarts if e.get("service") == svc]
+
+    for lang in langs:
+        steps = hop_steps(series, lang, hops, start - recovery_s, end, expiry)
+        per: dict[str, dict] = {}
+        exempt_of: dict[str, list[tuple[float, float]]] = {}
+        for hop in HOPS:
+            if hop not in hops and not (hop == "redis" and "mongo" in hops):
+                continue
+            send, proc = steps[f"{hop}:send"], steps[f"{hop}:process"]
+            rrows, exempt = _restart_rows(of(HOP_SERVICE[hop]), [send, proc], start, end, recovery_s)
+            exempt_of[hop] = exempt
+            if hop not in hops:
+                continue
+            hours, low = _hour_rows({"send": send, "process": proc}, start, end)
+            eq = _equal_rows(send, proc, send, _segments(start, end, exempt), margin_s)
+            entry = {"send": _sum_in(send, start, end), "process": _sum_in(proc, start, end), "hours": hours,
+                     "low_hours": low, "equality": eq, "restarts": rrows}
+            fails = ([f"hours without send or process: {low}"] if low else []) + \
+                [f"restart at {x['at']}: {x['reason']}" for x in rrows if x["verdict"] == "FAIL"] + \
+                [f"send {x['a']:g} != process {x['b']:g} beyond the margin {x['margin']:g} ({x['from']}..{x['to']})"
+                 for x in eq if x["verdict"] == "FAIL"]
+            entry.update(verdict="FAIL" if fails else "PASS", **({"reasons": fails} if fails else {}))
+            per[hop] = entry
+        if "mongo" in hops:
+            upd, fnd, ref = steps["mongo:update"], steps["mongo:find"], steps["redis:send"]
+            rrows, exempt = _restart_rows(of(HOP_SERVICE["mongo"]), [upd, fnd], start, end, recovery_s)
+            hours, low = _hour_rows({"update": upd, "find": fnd}, start, end)
+            segs = _segments(start, end, exempt + exempt_of.get("redis", []))
+            eq_u = _equal_rows(upd, ref, ref, segs, margin_s)
+            eq_f = _equal_rows(fnd, ref, ref, segs, margin_s)
+            entry = {"update": _sum_in(upd, start, end), "find": _sum_in(fnd, start, end),
+                     "redis_send": _sum_in(ref, start, end), "hours": hours, "low_hours": low,
+                     "equality": {"update": eq_u, "find": eq_f}, "restarts": rrows}
+            fails = ([f"hours without update or find: {low}"] if low else []) + \
+                [f"restart at {x['at']}: {x['reason']}" for x in rrows if x["verdict"] == "FAIL"] + \
+                [f"{op} {x['a']:g} != Redis sends {x['b']:g} beyond the margin {x['margin']:g} "
+                 f"({x['from']}..{x['to']})" for op, rows in (("update", eq_u), ("find", eq_f))
+                 for x in rows if x["verdict"] == "FAIL"]
+            entry.update(verdict="FAIL" if fails else "PASS", **({"reasons": fails} if fails else {}))
+            per["mongo"] = entry
+        if "postgres" in hops:
+            rrows, _ = _restart_rows(of(HOP_SERVICE["postgres"]), [steps["postgres:process"]], start, end,
+                                     recovery_s)
+            bad = [f"restart at {x['at']}: {x['reason']}" for x in rrows if x["verdict"] == "FAIL"]
+            per["postgres"] = {"restarts": rrows, "verdict": "FAIL" if bad else "PASS" if rrows else "n/a",
+                               **({"reasons": bad} if bad else {}),
+                               **({} if rrows else {"reason": "no demo-postgres restart"})}
+        verdicts = [v["verdict"] for v in per.values()]
+        out["langs"][lang] = {"hops": per, "verdict": "FAIL" if "FAIL" in verdicts else "PASS"}
+    ok, why = gateway
+    if not ok:
+        out["invalid"] = f"gateway restart: {why} (K-D12)"
+        for v in out["langs"].values():
+            v["measured"], v["verdict"] = v["verdict"], "INVALID"
+    verdicts = [v["verdict"] for v in out["langs"].values()]
+    out["verdict"] = "INVALID" if not ok else "FAIL" if "FAIL" in verdicts else "PASS"
+    return out
+
+
+def hop_series_read(r: sp.Reader, start: float, end: float,
+                    recovery_s: float = HOP_RECOVERY_S) -> tuple[str, list[dict]]:
+    """The raw gateway read of the hop check: the hop, MongoDB and
+    ``demo.order.process`` series of the demo services, back to before the
+    earliest restart whose recovery reaches into the judged span."""
+    names = "(send|publish|process) demo[.:].+|(update|find) orders|" + re.escape(DEMO_SCOPE[1])
+    return raw_read(r, SPAN_METRIC, {"service_name": ("=~", sp.DEMO_SERVICE_RE), "span_name": ("=~", names)},
+                    start - recovery_s, end, GATEWAY_EXPIRY_S)
 
 
 # ── the FD sweep (owner ruling K0e-2; the named exec of SR15 "Checker") ──
@@ -1434,9 +1759,23 @@ def rows_for(name: str, data: dict) -> dict:
                 if v.get("verdict") == REPORT_ONLY_VERDICT:
                     vals = f"{vals}; report-only by ruling: {v.get('report_only_ruling')}".lstrip("; ")
                 rows.append((f"{cid} {rule}", v["verdict"], vals))
+        hop = data.get("hops") or {}
+        if hop.get("invalid"):
+            findings.append(f"hop check: {hop['invalid']}")
+        for lang, lv in sorted((hop.get("langs") or {}).items()):
+            for name_, h in lv["hops"].items():
+                counts = ", ".join(f"{k} {_fmt(h[k])}" for k in ("send", "process", "update", "find", "redis_send")
+                                   if h.get(k) is not None)
+                restarts_ = len(h.get("restarts") or [])
+                rows.append((f"hop {lang} {name_}", lv["verdict"] if lv["verdict"] == "INVALID" else h["verdict"],
+                             "; ".join(x for x in (counts, f"{restarts_} restart(s)" if restarts_ else "",
+                                                   "; ".join(h.get("reasons") or []) or h.get("reason", "")) if x)))
     elif name == "gate":
         for svc, v in sorted((data.get("span_metrics") or {}).items()):
             rows.append((f"span metrics {svc}", v, ""))
+        for key, v in sorted((data.get("hops") or {}).items()):
+            rows.append((f"hop {key}", v["verdict"], f"not grown: {', '.join(v['not_grown'])}"
+                         if v.get("not_grown") else ""))
         for key, v in sorted((data.get("runtime") or {}).items()):
             rows.append((f"runtime {key}", v["verdict"], f"share {v.get('share', v.get('reason', ''))}"))
     elif name == "count":
@@ -1451,7 +1790,12 @@ def rows_for(name: str, data: dict) -> dict:
                 rows.append((f"{svc} gateway {fam}", g["verdict"],
                              f"counted {_cnt(g)} in [{_fmt(g.get('lo', '-'))}, {_fmt(g.get('hi', '-'))}]"))
         for lang, v in sorted((data.get("drain") or {}).items()):
-            rows.append((f"drain {lang}", v["verdict"], f"send {_fmt(v['send'])}, process {_fmt(v['process'])}"))
+            if "hops" not in v:   # a soak-count.json written before MX21 (one Redis hop)
+                rows.append((f"drain {lang}", v["verdict"], f"send {_fmt(v['send'])}, process {_fmt(v['process'])}"))
+                continue
+            for hop, h in v["hops"].items():
+                rows.append((f"drain {lang} {hop}", h["verdict"],
+                             f"send {_fmt(h['send'])}, process {_fmt(h['process'])}"))
     elif name == "shut":
         for api, v in sorted((data.get("apis") or {}).items()):
             rows.append((f"{api} {v['service_instance_id']}", v["verdict"],
@@ -1747,9 +2091,11 @@ def main_soak(b: verify.Backends, args, now: float, reader: sp.Reader | None = N
     try:
         if args.action == "passive":
             data = action_passive(r, args, langs, d)
-            ok = all(c["verdict"] == "PASS" for c in data["containers"].values())
+            ok = all(c["verdict"] == "PASS" for c in data["containers"].values()) and \
+                data["hops"]["verdict"] == "PASS"
         elif args.action == "gate":
-            data = coverage(r, now, args.lookback, langs, args.export_interval)
+            data = coverage(r, now, args.lookback, langs, args.export_interval,
+                            tuple(getattr(args, "hops", None) or HOP_CHOICES))
             ok = data["verdict"] == "PASS"
         elif args.action == "count":
             data = action_count(r, args, langs)
@@ -1799,9 +2145,19 @@ def action_passive(r: sp.Reader, args, langs, d: Path) -> dict:
     fds = fd_points(d / "guard.jsonl")
     cov, cq = passive_coverage(r, judged[0], judged[1], fds, langs, args.export_interval,
                                fd_reads(d / "guard.jsonl"))
+    hops = tuple(getattr(args, "hops", None) or HOP_CHOICES)
+    hq, hseries = hop_series_read(r, judged[0], judged[1])
+    # The gateway pods are read now; a container started after the judged span is left
+    # to otelcol_process_uptime, which drops at a restart inside it (review MEDIUM-2).
+    pods = verify.kubectl_json(r.context, ["pods", "-n", "opentelemetry"]).get("items") or []
+    upt = sp.cluster_only(r.prom(f"{sp.sel('otelcol_process_uptime', {'job': sp.GATEWAY_JOB})}"
+                                 f"[{int(judged[1] - judged[0])}s]", judged[1]))
+    hop = hop_check(hseries, judged[0], judged[1], langs, backing_restarts(d / "guard.jsonl"), hops=hops,
+                    gateway=gateway_restart(pods, upt, judged[0], judged[1], after_window_ok=True))
     out = {"window": f"warm-up {sp.iso(start)}..{sp.iso(judged[0])}, judged {sp.iso(judged[0])}..{sp.iso(judged[1])}",
            "containers": passive_verdicts(series, fds, rest, judged, langs, cov, report_only, ruling),
-           "queries": queries + cq + [rq],
+           "hops": hop,
+           "queries": queries + cq + [rq, hq],
            "fd_source": "guard.jsonl exec sweep (ls -1 /proc/1/fd, lines counted)"}
     if report_only:
         out["report_only"] = {"rules": sorted(report_only), "ruling": ruling,
@@ -1855,10 +2211,11 @@ def action_count(r: sp.Reader, args, langs) -> dict:
                              interval=args.worker_interval, langs=langs,
                              when="at t2" if at_t2 else "now")
     verdicts = count_verdicts(copy, fams, cells, kcal, gates, services, window)
-    drain = drain_check(fams, langs, cells)
+    drain = drain_check(fams, langs, cells, tuple(h for h in getattr(args, "hops", HOPS) if h in HOPS))
     for lang, v in drain.items():
         if not gates["shared"]["clean"] or window.get(lang):
-            drain[lang] = {**v, "verdict": "UNQUALIFIED"}
+            drain[lang] = {**v, "verdict": "UNQUALIFIED",
+                           "hops": {h: {**x, "verdict": "UNQUALIFIED"} for h, x in v["hops"].items()}}
     findings = [f"{s}: unset service_instance_id in the window" for s, c in copy.items() if c.unset]
     findings += [f"{s}: unset service_instance_id outside the window" for s, c in copy.items()
                  if c.unset_outside and not c.unset]
@@ -1988,6 +2345,17 @@ def _walk(obj):
         yield obj
 
 
+def _hop_list(text: str) -> tuple[str, ...]:
+    """``--hops``: a comma list of ``HOP_CHOICES``."""
+    hops = tuple(h.strip() for h in text.split(",") if h.strip())
+    bad = [h for h in hops if h not in HOP_CHOICES]
+    if bad or not hops:
+        raise ValueError(f"--hops: unknown {bad or 'empty list'}; choices {', '.join(HOP_CHOICES)}")
+    if not any(h in HOPS for h in hops):   # MX21 review LOW: the drain and gate need a message hop
+        raise ValueError(f"--hops: at least one message hop ({', '.join(HOPS)})")
+    return hops
+
+
 def add_parser(sub) -> None:
     """The ``soak`` sub-command of verify.py."""
     p = sub.add_parser("soak", help="soak K-count: passive, count, shut, cal and report verdicts (read-only)")
@@ -2004,6 +2372,9 @@ def add_parser(sub) -> None:
     p.add_argument("--warmup", type=verify._duration, default=verify._duration("12h"))
     p.add_argument("--judged", type=verify._duration, default=verify._duration("18h"))
     p.add_argument("--lookback", type=verify._duration, default=verify._duration("30m"), help="gate lookback")
+    p.add_argument("--hops", type=_hop_list, default=HOP_CHOICES, metavar="LIST",
+                   help="passive / gate / count: comma list of the demo hops judged (" + ", ".join(HOP_CHOICES)
+                        + "; default all, MQ-D25 item 7; a run before the messaging leg: redis,postgres)")
     p.add_argument("--export-interval", type=int, default=EXPORT_INTERVAL_S,
                    help=f"gate: the apps' metric export interval in s (default {EXPORT_INTERVAL_S}, demo.sh)")
     p.add_argument("--t1", type=float, help="count: window start (epoch s)")

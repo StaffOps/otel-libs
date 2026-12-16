@@ -6309,6 +6309,13 @@ Unsupported instrumentation versions, task A10 (P18):
   fails. `e.edges` needs 2.4 messaging edges per `ok` order and 0.8 linked traces per order on each hop;
   `e.edge.db` needs both the PostgreSQL and the MongoDB node; the `ok` trace has 20 items; five backing pods.
   Fixtures `tempo-<lang>-ok-leg.json` are built from the spec until the first recorded run replaces them.
+- **Soak tools for the messaging and MongoDB demo legs (messaging MX21, code part, 2026-12-16; the K-cal dry run on
+  k8s01 is still open).** Hourly K8a hop check per language (Redis, Kafka, RabbitMQ, MongoDB) from the gateway span
+  metrics: every judged hour sends and processes, sends without error equal processes within 2 min at each end; a
+  backing-service restart suspends the equality until the hop recovers, within 10 min (a finding in K8a, invalid in
+  K-cal, K8b and K-shut); a gateway restart makes the window INVALID. Per-hop coverage gate and drain check; K-cal
+  drain per hop with the K8b rate capped by the slowest hop; backing-pod restarts read by the guard across windows;
+  `norm_span_name` also normalizes `demo.<lang>.`; `--hops redis,postgres` for runs before the leg.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

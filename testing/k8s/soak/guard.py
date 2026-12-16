@@ -30,6 +30,10 @@ the hook (M7); ``window_read`` runs K1's guard every 60 s over twice the
 interval without (g) and (h) (K0e M2), compares every roll-list pod with the
 previous read — presence, ``restartCount``, a running container (M8) — and
 exempts the requested copy rolls inside their time bound (K0e M1, review L5).
+Every read also records the demo's backing-service pods (``backing``, MQ-D25
+item 7) from the same pod list; a window read compares them with the previous
+read and judges a restart by ``soakplatform.backing_rule`` (item 6): a finding
+in a passive window, a breach in a loaded one (``backing_restarts``).
 """
 
 from __future__ import annotations
@@ -106,6 +110,10 @@ class GuardRead:
     items: list[Item]
     retries: int = 0        # look-ups repeated after a transport failure in this read
     retry_error: str = ""   # the last such failure ("" without retries)
+    # MQ-D25 item 7: this read's ``soakplatform.backing_pods`` (None when the
+    # pod list was not read) and the restarts since the previous read.
+    backing: dict | None = None
+    backing_restarts: list[dict] = field(default_factory=list)
 
     @property
     def blind(self) -> bool:
@@ -132,6 +140,10 @@ class GuardRead:
                "items": [{"name": i.name, "state": i.state, "detail": i.detail} for i in self.items]}
         if self.retries:
             out["retry_error"] = self.retry_error
+        if self.backing is not None:
+            out["backing"] = self.backing
+        if self.backing_restarts:
+            out["backing_restarts"] = self.backing_restarts
         return out
 
 
@@ -139,12 +151,13 @@ def _retry_mark(r: sp.Reader) -> int:
     return getattr(r, "retries", 0)
 
 
-def _read(r: sp.Reader, mark: int, at: float, items: list[Item]) -> GuardRead:
+def _read(r: sp.Reader, mark: int, at: float, items: list[Item], backing: dict | None = None,
+          restarts: list[dict] | None = None) -> GuardRead:
     """The GuardRead with the reader's transport retries since ``mark``: a
     retried look-up that then answered is judged on its answer; one that never
     answered is blind as before (correction 2026-11-24 to SR15 Orchestration)."""
     n = _retry_mark(r) - mark
-    return GuardRead(at, items, n, getattr(r, "retry_error", "") if n else "")
+    return GuardRead(at, items, n, getattr(r, "retry_error", "") if n else "", backing, restarts or [])
 
 
 class QuietReport(sp.PlatformReport):
@@ -221,6 +234,13 @@ class RollState:
     exempt_until: float = 0.0
     exempted: set[str] = field(default_factory=set)
     previous: dict[str, dict[str, int]] | None = None
+    # The backing services of the previous read (``soakplatform.backing_carry``)
+    # and its time; the loop carries both across windows (review HIGH), so None
+    # only before the run's first read, which then judges the pods started after
+    # ``window_start`` (MQ-D25 item 6).
+    backing: dict | None = None
+    backing_at: float | None = None
+    window_start: float | None = None
 
     def exempt_open(self, at: float) -> bool:
         return self.exempt_copy_rolls > 0 and self.exempt_from <= at <= self.exempt_until
@@ -255,15 +275,17 @@ def _compare_roll(now: dict[str, dict[str, int]], roll: RollState, at: float) ->
 
 
 def _platform(r: sp.Reader, cfg: GuardConfig, at: float, lookback: int, *, expect_copy: bool,
-              roll: RollState | None = None) -> tuple[list[Item], dict, list, list]:
+              roll: RollState | None = None) -> tuple[list[Item], dict, list, list, dict | None]:
     """``soakplatform.guard`` over ``lookback``; returns (items, its out dict,
-    sentinel verdicts, report-only failing edges)."""
+    sentinel verdicts, report-only failing edges, the backing services'
+    pods from the same pod list or None when it was not read)."""
     rep = QuietReport()
     try:
         pods = r.kget(["pods", "-A"]).get("items") or []
     except ReadError as exc:
-        return [Item("pods", "blind", str(exc))], {}, [], []
+        return [Item("pods", "blind", str(exc))], {}, [], [], None
     entries = [sp.roll_entry(pods, ns, rx, role) for ns, rx, role in sp.ROLL_LIST]
+    backing = sp.backing_pods(pods)
     items = []
     for e in entries:
         if e["pods"]:
@@ -283,16 +305,17 @@ def _platform(r: sp.Reader, cfg: GuardConfig, at: float, lookback: int, *, expec
                           langs=cfg.langs, skip_a=True)
         out = sp.guard(r, rep, opts, at, pods, entries, sent, edges[0])
     except ReadError as exc:
-        return items + rep.collected + [Item("guard", "blind", str(exc))], {}, [], []
+        return items + rep.collected + [Item("guard", "blind", str(exc))], {}, [], [], backing
     if others:
         items.append(Item("guard (b) other edges", "finding",
                           "; ".join(f"{e['source_workload_namespace']}/{e['source_workload']} -> "
                                     f"{e['destination_workload_namespace']}/{e['destination_workload']} "
                                     f"+{e['increase']:g}" for e in others[:5])))
-    return items + rep.collected, out, sent, others
+    return items + rep.collected, out, sent, others, backing
 
 
 A_ITEM = "guard (a) ztunnel proxies"
+BACKING_ITEM = "backing services restart"
 
 
 def scoped(items: list[Item]) -> list[Item]:
@@ -317,9 +340,10 @@ def entry_read(r: sp.Reader, cfg: GuardConfig, at: float, *, expect_copy: bool =
     for the callers and no longer used."""
     mark = _retry_mark(r)
     roll = RollState()
-    items, _, _, _ = _platform(r, cfg, at, cfg.lookback_s, expect_copy=expect_copy, roll=roll)
+    items, _, _, _, backing = _platform(r, cfg, at, cfg.lookback_s, expect_copy=expect_copy, roll=roll)
     items = scoped([i for i in items if not i.name.startswith(("guard (h)", "guard (d) roll list vs previous"))])
-    return _read(r, mark, at, floors(r, cfg, at) + items)
+    # The backing pods are recorded (the first read of the run: no restart is judged here).
+    return _read(r, mark, at, floors(r, cfg, at) + items, backing)
 
 
 def _scoped_sentinels(sent: list, loaded: bool) -> list[Item]:
@@ -344,9 +368,23 @@ def window_lookback(cfg: GuardConfig) -> int:
 
 
 def window_read(r: sp.Reader, cfg: GuardConfig, roll: RollState, at: float, *, loaded: bool) -> GuardRead:
-    """The read inside a window, every ``interval_s`` (guard (a) not read)."""
+    """The read inside a window, every ``interval_s`` (guard (a) not read).
+    The backing services are compared with the previous read: a restart is a
+    finding when ``loaded`` is False (K8a) and a breach otherwise (MQ-D25 item
+    6). The previous read may be the last one of the previous window (the loop
+    carries ``roll.backing``); the run's first read judges the pods started
+    after ``roll.window_start``."""
     mark = _retry_mark(r)
-    items, out, sent, _ = _platform(r, cfg, at, window_lookback(cfg), expect_copy=False, roll=roll)
+    items, out, sent, _, backing = _platform(r, cfg, at, window_lookback(cfg), expect_copy=False, roll=roll)
+    events = []
+    if backing is not None:  # a blind pod list is already a blind core item
+        events = sp.backing_restarts(roll.backing, backing, at, since=roll.backing_at,
+                                     window_start=roll.window_start)
+        state, detail = sp.backing_rule(events, loaded=loaded, window_start=roll.window_start)
+        if roll.backing is None and not events:
+            detail = f"first read: {len(backing)} of {len(sp.BACKING_SERVICES)} backing services present"
+        items.append(Item(BACKING_ITEM, state, detail))
+        roll.backing, roll.backing_at = sp.backing_carry(roll.backing, backing), at
     kept = []
     for item in scoped(items):
         if item.name.startswith(("guard (g)", "guard (h)", "gate sentinels")):
@@ -356,7 +394,7 @@ def window_read(r: sp.Reader, cfg: GuardConfig, roll: RollState, at: float, *, l
         kept.append(item)
     if sent:
         kept += _scoped_sentinels(sent, loaded)
-    return _read(r, mark, at, floors(r, cfg, at) + kept)
+    return _read(r, mark, at, floors(r, cfg, at) + kept, backing, events)
 
 
 def _exempt(item: Item, young: list[str], roll: RollState, at: float) -> Item:

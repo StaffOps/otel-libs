@@ -368,10 +368,10 @@ class CountVerdicts(unittest.TestCase):
     def test_drain_with_ambiguous_sides(self):
         fams = {"demo-go-api": {"producer:send demo:go:orders": sc.Counted(6, 8)},
                 "demo-go-worker": {"consumer:process demo:go:orders": sc.Counted(7, 7)}}
-        out = sc.drain_check(fams, ["go"])["go"]
-        self.assertEqual((out["verdict"], out["ambiguous"]), ("PASS", True))
+        out = sc.drain_check(fams, ["go"], hops=("redis",))["go"]
+        self.assertEqual((out["verdict"], out["hops"]["redis"]["ambiguous"]), ("PASS", True))
         fams["demo-go-worker"]["consumer:process demo:go:orders"] = sc.Counted(9, 9)
-        self.assertEqual(sc.drain_check(fams, ["go"])["go"]["verdict"], "FAIL")
+        self.assertEqual(sc.drain_check(fams, ["go"], hops=("redis",))["go"]["verdict"], "FAIL")
 
     def test_per_instance_breakdown(self):
         self.assertEqual(self.copy["demo-go-api"].instances, {"c32245f7-8517-423c-accb-b8d72ed6d80e": 90.0})
@@ -381,11 +381,39 @@ class CountVerdicts(unittest.TestCase):
 class Drain(unittest.TestCase):
     def test_send_equals_process(self):
         fams = sc.gateway_families(FIX["gateway"], 0, 60)
-        out = sc.drain_check(fams, ["go", "python"])
-        self.assertEqual((out["go"]["send"], out["go"]["process"], out["go"]["verdict"]), (7.0, 7.0, "PASS"))
+        out = sc.drain_check(fams, ["go", "python"], hops=("redis",))
+        redis = out["go"]["hops"]["redis"]
+        self.assertEqual((redis["send"], redis["process"], out["go"]["verdict"]), (7.0, 7.0, "PASS"))
         self.assertEqual(out["python"]["verdict"], "NA")
         fams["demo-go-worker"]["consumer:process demo:go:orders"] = 6.0
-        self.assertEqual(sc.drain_check(fams, ["go"])["go"]["verdict"], "FAIL")
+        self.assertEqual(sc.drain_check(fams, ["go"], hops=("redis",))["go"]["verdict"], "FAIL")
+
+    def test_one_stalled_hop_fails_next_to_two_healthy(self):
+        """MX21 (MQ-D25 "Tools to change"): one send/process pair per hop; a stalled
+        Kafka consumer fails the language although Redis and RabbitMQ balance."""
+        fams = {"demo-go-api": {}, "demo-go-worker": {}}
+        for hop in sc.HOPS:
+            send, proc = sc.hop_families("go", hop)
+            fams["demo-go-api"][send] = 20.0
+            fams["demo-go-worker"][proc] = 3.0 if hop == "kafka" else 20.0
+        self.assertEqual(sc.hop_families("go", "rabbitmq"),
+                         ("producer:publish demo.go.orders.rabbitmq", "consumer:process demo.go.orders.rabbitmq"))
+        out = sc.drain_check(fams, ["go"])["go"]
+        self.assertEqual({h: v["verdict"] for h, v in out["hops"].items()},
+                         {"redis": "PASS", "kafka": "FAIL", "rabbitmq": "PASS"})
+        self.assertEqual(out["verdict"], "FAIL")
+        # a hop with no span at all while ok requests were answered is FAIL, not NA
+        del fams["demo-go-api"]["producer:publish demo.go.orders.rabbitmq"]
+        del fams["demo-go-worker"]["consumer:process demo.go.orders.rabbitmq"]
+        fams["demo-go-worker"]["consumer:process demo.go.orders.kafka"] = 20.0
+        cells = sc.cell_table(k6_counts({CELL_OK: (5, 0, 0)}))
+        out = sc.drain_check(fams, ["go"], cells)["go"]
+        self.assertEqual((out["hops"]["rabbitmq"]["verdict"], out["verdict"]), ("FAIL", "FAIL"))
+        self.assertEqual(sc.drain_check(fams, ["go"], {})["go"]["hops"]["rabbitmq"]["verdict"], "NA")
+        rows = sc.rows_for("count", {"drain": {"go": out}})["rows"]
+        self.assertIn(("drain go rabbitmq", "FAIL", "send 0, process 0"), rows)
+        old = sc.rows_for("count", {"drain": {"go": {"send": 7, "process": 7, "verdict": "PASS"}}})["rows"]
+        self.assertEqual(old, [("drain go", "PASS", "send 7, process 7")])   # a pre-MX21 soak-count.json
 
     def test_t1_go_rule(self):
         workers = {"go": {"startedAt": T0, "first_drive": None}, "python": {"first_drive": T0 + 50},
@@ -1064,6 +1092,238 @@ class Passive(unittest.TestCase):
         self.assertTrue(all('cluster="k8s01"' in q for q in out["queries"]))
 
 
+# ── the hourly hop check of K8a (MQ-D25 items 6 and 7, MG-D10; MX21) ──
+
+
+def hop_series(langs, start: float, end: float, *, step: float = 60.0, gaps: dict | None = None,
+               errors: dict | None = None) -> list[dict]:
+    """Gateway ``traces_span_metrics_calls_total`` series of the demo hops: one
+    span per ``step`` per counter from 15 min before ``start``. ``gaps``:
+    (service, span name) -> [(a, b)] with no span in [a, b); ``errors``:
+    (service, span name) -> spans per step of an extra ERROR series."""
+    out = []
+    for lang in langs:
+        keys = []
+        for hop in sc.HOPS:
+            send, proc = (x.format(lang=lang) for x in sc.HOP_SPANS[hop])
+            keys += [(f"demo-{lang}-api", "SPAN_KIND_PRODUCER", send), (f"demo-{lang}-worker", "SPAN_KIND_CONSUMER", proc)]
+        keys += [(f"demo-{lang}-backend", "SPAN_KIND_CLIENT", op) for op in sc.MONGO_OPS]
+        keys.append((f"demo-{lang}-backend", "SPAN_KIND_INTERNAL", "demo.order.process"))
+        for svc, kind, name in keys:
+            t, v, pts = start - 900, 0.0, []
+            while t <= end:
+                if not any(a <= t < b for a, b in (gaps or {}).get((svc, name), [])):
+                    v += 1
+                pts.append((t, v))
+                t += step
+            labels = {"service_name": svc, "span_kind": kind, "span_name": name, "service_version": "1"}
+            out.append(ser({**labels, "status_code": sc.STATUS_UNSET}, pts))
+            per = (errors or {}).get((svc, name))
+            if per:
+                out.append(ser({**labels, "status_code": sc.STATUS_ERROR},
+                               [(t, (i + 1) * per) for i, (t, _) in enumerate(pts)]))
+    return out
+
+
+class HopCheck(unittest.TestCase):
+    START = T0
+    END = T0 + 3 * H
+
+    def check(self, series, restarts=None, **kw):
+        return sc.hop_check(series, self.START, self.END, ["go"], restarts, **kw)
+
+    def test_healthy_hops_pass_every_hour(self):
+        out = self.check(hop_series(["go"], self.START, self.END))
+        self.assertEqual(out["verdict"], "PASS", out)
+        hops = out["langs"]["go"]["hops"]
+        self.assertEqual(set(hops), {"redis", "kafka", "rabbitmq", "mongo", "postgres"})
+        self.assertEqual(hops["kafka"]["hours"], [{"send": 60.0, "process": 60.0}] * 3)
+        self.assertEqual((hops["mongo"]["update"], hops["mongo"]["redis_send"]), (180.0, 180.0))
+        self.assertEqual(hops["postgres"]["verdict"], "n/a")
+        rows = sc.rows_for("passive", {"containers": {}, "hops": out})["rows"]
+        self.assertIn(("hop go kafka", "PASS", "send 180, process 180"), rows)
+
+    def test_one_stalled_hop_fails_next_to_two_healthy(self):
+        """MQ-D25 item 7: a dead hop no longer hides behind the others of its service."""
+        gaps = {("demo-go-worker", "process demo.go.orders.kafka"): [(self.START + 1.5 * H, self.END + 1)]}
+        out = self.check(hop_series(["go"], self.START, self.END, gaps=gaps))
+        hops = out["langs"]["go"]["hops"]
+        self.assertEqual({h: hops[h]["verdict"] for h in sc.HOPS}, {"redis": "PASS", "kafka": "FAIL", "rabbitmq": "PASS"})
+        self.assertEqual(hops["kafka"]["low_hours"], [2])
+        self.assertTrue(any("beyond the margin" in r for r in hops["kafka"]["reasons"]))
+        self.assertEqual((out["langs"]["go"]["verdict"], out["verdict"]), ("FAIL", "FAIL"))
+
+    def test_send_errors_are_left_out_and_the_margin_absorbs_the_ends(self):
+        gaps = {("demo-go-worker", "process demo:go:orders"): [(self.START + 30, self.START + 90)]}   # 1 late span
+        errors = {("demo-go-api", "publish demo.go.orders.rabbitmq"): 2}
+        out = self.check(hop_series(["go"], self.START, self.END, gaps=gaps, errors=errors))
+        hops = out["langs"]["go"]["hops"]
+        self.assertEqual((hops["redis"]["verdict"], hops["redis"]["equality"][0]["margin"]), ("PASS", 4.0))
+        self.assertEqual((hops["rabbitmq"]["send"], hops["rabbitmq"]["verdict"]), (180.0, "PASS"))
+
+    def test_recovered_restart_suspends_the_equality(self):
+        """MQ-D25 item 6 in K8a: a demo-kafka restart that recovers within 10 min is
+        a finding only; the messages lost meanwhile are not a FAIL. The same loss
+        without a recorded restart fails."""
+        at = self.START + H + 600
+        gaps = {("demo-go-worker", "process demo.go.orders.kafka"): [(at, at + 480)],
+                ("demo-go-api", "send demo.go.orders.kafka"): [(at, at + 120)]}
+        series = hop_series(["go"], self.START, self.END, gaps=gaps)
+        ev = [{"service": "demo-kafka", "at": at, "how": "replaced", "pod": "demo-kafka-5c9d8f7b6-abcde"}]
+        out = self.check(series, ev)
+        kafka = out["langs"]["go"]["hops"]["kafka"]
+        self.assertEqual(kafka["verdict"], "PASS", kafka)
+        self.assertEqual((kafka["restarts"][0]["verdict"], kafka["restarts"][0]["seconds"]), ("PASS", 480.0))
+        self.assertEqual(len(kafka["equality"]), 2)   # the span before the restart and after the recovery
+        self.assertEqual(out["langs"]["go"]["hops"]["redis"]["restarts"], [])   # not its service
+        self.assertEqual(self.check(series)["langs"]["go"]["hops"]["kafka"]["verdict"], "FAIL")
+
+    def test_restart_without_recovery_in_10_min_fails(self):
+        at = self.START + H
+        gaps = {(svc, f"{v} demo.go.orders.rabbitmq"): [(at, at + 900)]
+                for svc, v in (("demo-go-api", "publish"), ("demo-go-worker", "process"))}
+        ev = [{"service": "demo-rabbitmq", "at": at, "how": "restarted"}]
+        rmq = self.check(hop_series(["go"], self.START, self.END, gaps=gaps), ev)["langs"]["go"]["hops"]["rabbitmq"]
+        self.assertEqual((rmq["verdict"], rmq["restarts"][0]["verdict"], rmq["restarts"][0]["seconds"]),
+                         ("FAIL", "FAIL", 900.0))
+        self.assertIn("within 600 s", rmq["reasons"][0])
+        never = {(svc, f"{v} demo.go.orders.rabbitmq"): [(at, self.END + 1)]
+                 for svc, v in (("demo-go-api", "publish"), ("demo-go-worker", "process"))}
+        rmq = self.check(hop_series(["go"], self.START, self.END, gaps=never), ev)["langs"]["go"]["hops"]["rabbitmq"]
+        self.assertEqual(rmq["restarts"][0]["reason"], "never sent and processed again in the judged span")
+        self.assertIn(1, rmq["low_hours"])
+
+    def test_mongo_hourly_and_against_the_redis_sends(self):
+        gaps = {("demo-go-backend", "find orders"): [(self.START + 2 * H, self.END + 1)]}
+        mongo = self.check(hop_series(["go"], self.START, self.END, gaps=gaps))["langs"]["go"]["hops"]["mongo"]
+        self.assertEqual((mongo["verdict"], mongo["low_hours"]), ("FAIL", [2]))
+        at = self.START + H
+        gaps = {("demo-go-backend", op): [(at, at + 420)] for op in sc.MONGO_OPS}
+        ev = [{"service": "demo-mongo", "at": at, "how": "replaced"}]
+        series = hop_series(["go"], self.START, self.END, gaps=gaps)
+        mongo = self.check(series, ev)["langs"]["go"]["hops"]["mongo"]
+        self.assertEqual((mongo["verdict"], mongo["restarts"][0]["seconds"]), ("PASS", 420.0), mongo)
+        self.assertEqual(self.check(series)["langs"]["go"]["hops"]["mongo"]["verdict"], "FAIL")
+        only = self.check(series, ev, hops=("mongo",))["langs"]["go"]["hops"]
+        self.assertEqual(set(only), {"mongo"})   # the Redis sends are read as the reference only
+
+    def test_postgres_restart_recovery(self):
+        at = self.START + H
+        key = ("demo-go-backend", "demo.order.process")
+        ev = [{"service": "demo-postgres", "at": at, "how": "replaced"}]
+        pg = self.check(hop_series(["go"], self.START, self.END, gaps={key: [(at, at + 300)]}), ev)
+        self.assertEqual(pg["langs"]["go"]["hops"]["postgres"]["verdict"], "PASS")
+        pg = self.check(hop_series(["go"], self.START, self.END, gaps={key: [(at, at + 1200)]}), ev)
+        self.assertEqual((pg["langs"]["go"]["hops"]["postgres"]["verdict"], pg["verdict"]), ("FAIL", "FAIL"))
+
+    def test_gateway_restart_invalidates(self):
+        out = self.check(hop_series(["go"], self.START, self.END), gateway=(False, "pod started after t1"))
+        self.assertEqual((out["verdict"], out["langs"]["go"]["verdict"], out["langs"]["go"]["measured"]),
+                         ("INVALID", "INVALID", "PASS"))
+        rows = sc.rows_for("passive", {"containers": {}, "hops": out})
+        self.assertTrue(all(v == "INVALID" for _, v, _ in rows["rows"]))
+        self.assertIn("gateway restart", rows["findings"][0])
+
+    def test_restart_events_from_guard_jsonl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "guard.jsonl"
+            self.assertEqual(sc.backing_restarts(path), [])
+            ev = {"service": "demo-kafka", "at": T0 + 5, "how": "replaced", "pod": "demo-kafka-1-x"}
+            path.write_text("\n".join([
+                json.dumps({"window": "k8a", "backing_restarts": [ev]}),
+                json.dumps({"window": "k8a", "backing_restarts": [ev]}),          # the next read again
+                json.dumps({"backing_restarts": [{"service": "other", "at": T0}, {"service": "demo-mongo"}]}),
+                "not json",
+                json.dumps({"backing_restarts": [{**ev, "service": "demo-redis", "at": T0 + 1}]}),
+            ]))
+            out = sc.backing_restarts(path)
+        self.assertEqual([(e["service"], e["at"]) for e in out], [("demo-redis", T0 + 1), ("demo-kafka", T0 + 5)])
+
+    def test_hop_series_read_selects_the_hop_spans(self):
+        r = FakeReader()
+        r.raw[sc.SPAN_METRIC] = hop_series(["go"], self.START, self.END)
+        q, series = sc.hop_series_read(r, self.START, self.END)
+        self.assertIn('cluster="k8s01"', q)
+        self.assertIn(r'demo\\.order\\.process', q)
+        self.assertTrue(re.search(r"\[(\d+)s\]$", q))
+        self.assertEqual(self.check(series)["verdict"], "PASS")
+
+    def test_coverage_gate_per_hop(self):
+        r = FakeReader()
+        r.instant = [("span_kind, span_name", [
+                         inst({"service_name": "demo-go-api", "span_kind": "SPAN_KIND_PRODUCER", "span_name": n}, 5)
+                         for n in ("send demo:go:orders", "send demo.go.orders.kafka", "publish demo.go.orders.rabbitmq")]
+                     + [inst({"service_name": "demo-go-worker", "span_kind": "SPAN_KIND_CONSUMER", "span_name": n}, 5)
+                        for n in ("process demo:go:orders", "process demo.go.orders.rabbitmq")]
+                     + [inst({"service_name": "demo-go-backend", "span_kind": "SPAN_KIND_CLIENT", "span_name": op}, 5)
+                        for op in sc.MONGO_OPS]),
+                     ("increase", [inst({"service_name": s}, 10) for s in sp.demo_services(["go"])])]
+        out = sc.coverage(r, T0, 1800, ["go"], interval=30)
+        self.assertEqual(out["hops"]["go:kafka"], {"verdict": "FAIL", "not_grown": ["consumer:process demo.go.orders.kafka"]})
+        self.assertEqual({k: v["verdict"] for k, v in out["hops"].items() if k != "go:kafka"},
+                         {"go:redis": "PASS", "go:rabbitmq": "PASS", "go:mongo": "PASS"})
+        self.assertEqual(out["verdict"], "FAIL")
+        self.assertIn(("hop go:kafka", "FAIL", "not grown: consumer:process demo.go.orders.kafka"),
+                      sc.rows_for("gate", out)["rows"])
+        self.assertEqual(sc.coverage(r, T0, 1800, ["go"], interval=30, hops=("redis",))["hops"],
+                         {"go:redis": {"verdict": "PASS"}})
+
+    def test_fixed_families_of_the_leg(self):
+        """MQ-D25 "Tools to change": PRODUCER and CONSUMER spans are fixed families
+        (K-D19), so K-cal measures new k values; the outbox relay and the MongoDB
+        CLIENT spans are not, and stay report-only in K8b."""
+        self.assertEqual(sc.fixed_family("SPAN_KIND_PRODUCER", "publish demo.go.orders.rabbitmq"),
+                         "producer:publish demo.go.orders.rabbitmq")
+        self.assertEqual(sc.fixed_family("SPAN_KIND_CONSUMER", "process demo.go.orders.kafka"),
+                         "consumer:process demo.go.orders.kafka")
+        self.assertIsNone(sc.fixed_family("SPAN_KIND_INTERNAL", "demo.outbox.relay"))
+        self.assertIsNone(sc.fixed_family("SPAN_KIND_CLIENT", "update orders"))
+        self.assertIsNone(sc.fixed_family("SPAN_KIND_CLIENT", "find orders"))
+
+    def test_both_sides_stopped_over_an_hour_fail_by_the_hours_only(self):
+        """Review LOW: send and process both stop for more than an hour with no
+        restart: the equality still holds; only the hourly rule catches it."""
+        gaps = {(svc, f"{v} demo.go.orders.kafka"): [(self.START + 0.9 * H, self.START + 2.1 * H)]
+                for svc, v in (("demo-go-api", "send"), ("demo-go-worker", "process"))}
+        kafka = self.check(hop_series(["go"], self.START, self.END, gaps=gaps))["langs"]["go"]["hops"]["kafka"]
+        self.assertEqual((kafka["verdict"], kafka["low_hours"]), ("FAIL", [1]))
+        self.assertTrue(all(x["verdict"] == "PASS" for x in kafka["equality"]))
+        self.assertEqual(kafka["reasons"], ["hours without send or process: [1]"])
+
+    def test_exemption_starts_at_the_previous_read(self):
+        """Review MEDIUM-3: the broker went down before the new pod started; the
+        loss between the last read that saw the old pod and the new pod's start
+        is exempt too."""
+        down, at = self.START + H, self.START + H + 420
+        gaps = {("demo-go-worker", "process demo.go.orders.kafka"): [(down, at + 60)]}
+        series = hop_series(["go"], self.START, self.END, gaps=gaps)
+        ev = {"service": "demo-kafka", "at": at, "how": "replaced"}
+        self.assertEqual(self.check(series, [ev])["langs"]["go"]["hops"]["kafka"]["verdict"], "FAIL")
+        kafka = self.check(series, [{**ev, "since": down - 30}])["langs"]["go"]["hops"]["kafka"]
+        self.assertEqual((kafka["verdict"], kafka["restarts"][0]["seconds"]), ("PASS", 60.0), kafka)
+
+    def test_gateway_started_after_the_window_is_left_to_the_uptime(self):
+        """Review MEDIUM-2: passive runs long after its window; a gateway pod
+        started after t2 does not invalidate it, an uptime drop inside does."""
+        def pod(started):
+            return {"metadata": {"namespace": "opentelemetry", "name": "otel-gateway-collector-7cc44695b6-7pj59"},
+                    "status": {"phase": "Running", "containerStatuses": [
+                        {"name": "otc-container", "restartCount": 0, "state": {"running": {"startedAt": started}}}]}}
+        up = [ser({"job": sp.GATEWAY_JOB}, [(T0 + 10, 100), (T0 + 40, 130)])]
+        later = [pod(sp.iso(T0 + 600))]
+        self.assertFalse(sc.gateway_restart(later, up, T0, T0 + 60)[0])                       # count: conservative
+        self.assertTrue(sc.gateway_restart(later, up, T0, T0 + 60, after_window_ok=True)[0])
+        drop = [ser({"job": sp.GATEWAY_JOB}, [(T0 + 10, 100), (T0 + 40, 5)])]
+        self.assertFalse(sc.gateway_restart(later, drop, T0, T0 + 60, after_window_ok=True)[0])
+        self.assertFalse(sc.gateway_restart([pod(sp.iso(T0 + 30))], up, T0, T0 + 60, after_window_ok=True)[0])
+
+    def test_hops_option(self):
+        self.assertEqual(sc._hop_list("redis, postgres"), ("redis", "postgres"))
+        for bad in ("", "redis,nats", "mongo,postgres"):
+            with self.assertRaises(ValueError):
+                sc._hop_list(bad)
+
+
 # ── FD sweep ──
 
 
@@ -1516,6 +1776,18 @@ def k6_log(counts: dict[str, int]) -> str:
     return "noise\nSOAK_SUMMARY_BEGIN\n" + json.dumps(summary) + "\nSOAK_SUMMARY_END\n"
 
 
+def add_hop_reads(r: FakeReader, judged: tuple[float, float], langs=("go",)) -> mock._patch:
+    """The passive action's hop check reads: healthy hop series, the gateway
+    uptime, and a gateway pod older than the judged span (kubectl patched)."""
+    r.raw[sc.SPAN_METRIC] = hop_series(list(langs), judged[0], judged[1], step=300)
+    r.raw["otelcol_process_uptime"] = [ser({"job": sp.GATEWAY_JOB}, [(judged[0] + i * 600, 100 + i * 600)
+                                                                   for i in range(int((judged[1] - judged[0]) / 600) + 1)])]
+    gw = {"metadata": {"namespace": "opentelemetry", "name": "otel-gateway-collector-7cc44695b6-7pj59"},
+          "status": {"phase": "Running", "containerStatuses": [
+              {"name": "otc-container", "restartCount": 0, "state": {"running": {"startedAt": sp.iso(judged[0] - H)}}}]}}
+    return mock.patch.object(verify, "kubectl_json", return_value={"items": [gw]})
+
+
 class Cli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1706,9 +1978,28 @@ class Cli(unittest.TestCase):
             for i in range(1080):
                 fh.write(json.dumps({"fd": {"at": judged[0] + i * 60, "containers": {
                     f"go-{a}": {"fds": 20} for a in verify.DEMO_APPS}}}) + "\n")
-        rc, out = self.run_soak(["--langs", "go", "soak", "passive", "--run", "r1", "--start", str(start)], reader=r)
+        with add_hop_reads(r, judged):
+            rc, out = self.run_soak(["--langs", "go", "soak", "passive", "--run", "r1", "--start", str(start)], reader=r)
         self.assertEqual(rc, 0, out)
         self.assertIn("PASS", out)
+        self.assertIn("hop go kafka", out)
+        data = json.loads((self.d / "soak-passive.json").read_text())
+        self.assertEqual(data["hops"]["verdict"], "PASS")
+        # one stalled hop fails the passive action although every container passes
+        (self.d / "soak-passive.json").unlink()
+        with add_hop_reads(r, judged):
+            r.raw[sc.SPAN_METRIC] = [x for x in r.raw[sc.SPAN_METRIC]
+                                     if x["metric"]["span_name"] != "process demo.go.orders.rabbitmq"]
+            rc, out = self.run_soak(["--langs", "go", "soak", "passive", "--run", "r1", "--start", str(start)], reader=r)
+        self.assertEqual(rc, 1, out)
+        self.assertRegex(out, r"FAIL +hop go rabbitmq")
+        # a run before the messaging leg judges its Redis hop only
+        (self.d / "soak-passive.json").unlink()
+        with add_hop_reads(r, judged):
+            rc, out = self.run_soak(["--langs", "go", "soak", "passive", "--run", "r1", "--start", str(start),
+                                     "--hops", "redis,postgres"], reader=r)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("hop go kafka", out)
         rc, out = self.run_soak(["--langs", "go", "soak", "gate", "--run", "r1"], reader=FakeReader())
         self.assertEqual(rc, 1)
 
@@ -1729,13 +2020,15 @@ class Cli(unittest.TestCase):
             rc, out = self.run_soak(base + extra, reader=FakeReader())   # no read: FakeReader has no answers
             self.assertEqual(rc, 2, out)
             self.assertIn(want, out)
-        rc, out = self.run_soak(base, reader=r)
+        with add_hop_reads(r, judged):
+            rc, out = self.run_soak(base, reader=r)
         self.assertEqual(rc, 1, out)
         failing = sorted(m.group(1) for m in re.finditer(r"^FAIL +go-worker (\w+):", out, re.M))
         self.assertIn("rss", failing)
         (self.d / "soak-passive.json").rename(self.d / "soak-passive.plain.json")
-        rc, out = self.run_soak(base + ["--report-only", ",".join(failing), "--ruling", "owner 2026-12-03: R"],
-                                reader=r)
+        with add_hop_reads(r, judged):
+            rc, out = self.run_soak(base + ["--report-only", ",".join(failing), "--ruling", "owner 2026-12-03: R"],
+                                    reader=r)
         self.assertEqual(rc, 0, out)
         self.assertIn(sc.REPORT_ONLY_VERDICT, out)
         data = json.loads((self.d / "soak-passive.json").read_text())
