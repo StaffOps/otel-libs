@@ -70,7 +70,7 @@ type kafkaConsumer interface {
 // a client can hold the id of a deleted topic (MQ-D25 item 2).
 type kafkaHop struct {
 	logger  *slog.Logger
-	declare func(context.Context) error
+	declare func(context.Context) (bool, error)
 	open    func() (kafkaConsumer, error)
 	// now is the clock (tests replace it); nil is time.Now.
 	now func() time.Time
@@ -88,7 +88,7 @@ func (k *kafkaHop) clock() time.Time {
 }
 
 func (k *kafkaHop) session(ctx context.Context) (bool, error) {
-	if err := k.declare(ctx); err != nil {
+	if _, err := k.declare(ctx); err != nil {
 		return false, err
 	}
 	c, err := k.open()
@@ -97,6 +97,7 @@ func (k *kafkaHop) session(ctx context.Context) (bool, error) {
 	}
 	defer func() { demokit.RunSteps(k.logger, c.CloseSteps()...) }()
 	unassignedSince := k.clock()
+	lastCheck := k.clock()
 	for {
 		recs, err := c.Poll(ctx)
 		for _, rec := range recs {
@@ -112,6 +113,19 @@ func (k *kafkaHop) session(ctx context.Context) (bool, error) {
 			return true, err
 		}
 		k.fetchError(err)
+		// A replaced broker loses the topic, and the group client may then
+		// report nothing: declare it again every KafkaTopicCheckEvery, and when
+		// this created it, build a new client (it holds the old topic's id).
+		if now := k.clock(); now.Sub(lastCheck) >= demokit.KafkaTopicCheckEvery {
+			lastCheck = now
+			created, derr := k.declare(ctx)
+			if derr != nil && ctx.Err() == nil {
+				k.fetchError(derr)
+			}
+			if created {
+				return true, errTopicRecreated
+			}
+		}
 		switch {
 		case c.Assigned():
 			unassignedSince = time.Time{}
@@ -123,7 +137,10 @@ func (k *kafkaHop) session(ctx context.Context) (bool, error) {
 	}
 }
 
-var errNoAssignment = &demokit.HopError{Type: "no-assignment"}
+var (
+	errNoAssignment   = &demokit.HopError{Type: "no-assignment"}
+	errTopicRecreated = &demokit.HopError{Type: "topic-recreated"}
+)
 
 // fetchError writes the rate-limited WARN of a fetch error; nil (a good
 // poll) resets the limit.

@@ -164,14 +164,14 @@ public sealed class WorkerMessagingTests : IDisposable
             switch (m.Name)
             {
                 case nameof(Confluent.Kafka.IConsumer<Ignore, string>.Consume):
-                    var token = (CancellationToken)args[0]!;
+                    // Consume(TimeSpan): the next scripted message or error, else nothing after a short wait.
                     if (_script.TryDequeue(out var next))
                     {
                         return next is Exception ex ? throw ex : next;
                     }
 
-                    token.WaitHandle.WaitOne();
-                    throw new OperationCanceledException(token);
+                    Thread.Sleep(2);
+                    return null;
                 case nameof(Confluent.Kafka.IConsumer<Ignore, string>.Commit) when args.Length == 0:
                     throw new KafkaException(new Error(ErrorCode.Local_NoOffset));
                 default:
@@ -201,11 +201,17 @@ public sealed class WorkerMessagingTests : IDisposable
         var declarations = 0;
         var clientsClosed = false;
         var logger = new RecordingLogger<KafkaOrderConsumer>();
-        var worker = new KafkaOrderConsumer(() => built.Dequeue().Client, _ =>
+        var worker = new KafkaOrderConsumer(tracker =>
+        {
+            // The group assigns the one partition at once.
+            tracker.Assigned(1);
+            return built.Dequeue().Client;
+        }, _ =>
         {
             Interlocked.Increment(ref declarations);
             return Task.CompletedTask;
-        }, logger, new RecordingLogger<TopologyKeeper>(), () => clientsClosed = true, TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(1));
+        }, logger, new RecordingLogger<TopologyKeeper>(), () => clientsClosed = true, TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(1),
+            pollTimeout: TimeSpan.FromMilliseconds(5));
 
         using var cts = new CancellationTokenSource();
         var run = Task.Run(() => worker.RunAsync(cts.Token));
@@ -214,8 +220,10 @@ public sealed class WorkerMessagingTests : IDisposable
         await run;
 
         await MessagingTests.Eventually(() => Volatile.Read(ref declarations) == 2, "declared again after the unknown topic");
-        Assert.Equal(["Subscribe", "Consume", "Commit 1", "Consume", "Close", "Dispose"], first.Calls);
-        Assert.Equal(["Subscribe", "Consume", "Consume", "Commit 2", "Consume", "Commit", "Close", "Dispose"], second.Calls);
+        // Consume polls are left out: their number depends on timing.
+        Assert.Equal(["Subscribe", "Commit 1", "Close", "Dispose"], first.Calls.Where(c => c != "Consume"));
+        Assert.Equal(["Subscribe", "Commit 2", "Commit", "Close", "Dispose"], second.Calls.Where(c => c != "Consume"));
+        Assert.DoesNotContain(logger.Entries, e => e.Message == "kafka consumer has no partition, built again");
         Assert.True(clientsClosed);
 
         var process = _spans.Stopped.Where(a => a.Kind == ActivityKind.Consumer).ToList();
@@ -233,11 +241,87 @@ public sealed class WorkerMessagingTests : IDisposable
         Assert.DoesNotContain(logger.Entries, e => e.Message == "shutdown step failed");
     }
 
+    /// <summary>A clock that moves forward by <see cref="Step"/> at every read.</summary>
+    private sealed class SteppingClock : TimeProvider
+    {
+        private long _ticks = new DateTimeOffset(2026, 12, 16, 22, 13, 37, TimeSpan.Zero).UtcTicks;
+
+        public TimeSpan Step { get; set; } = TimeSpan.FromSeconds(20);
+
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Add(ref _ticks, Step.Ticks), TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task Kafka_AConsumerWithoutPartitionsIsRebuiltAfterTheWindowWithOneWarn()
+    {
+        // The k8s01 recovery case: after the broker was replaced the rejoined consumer got no partition
+        // and never another one; no error, no span. Two such consumers, then one that gets the partition.
+        var stuck1 = new FakeKafkaConsumer();
+        var stuck2 = new FakeKafkaConsumer();
+        var healthy = new FakeKafkaConsumer(Consumed(7));
+        var built = new Queue<(FakeKafkaConsumer Consumer, int Partitions)>([(stuck1, 0), (stuck2, 0), (healthy, 1)]);
+        var declarations = 0;
+        var logger = new RecordingLogger<KafkaOrderConsumer>();
+        var worker = new KafkaOrderConsumer(tracker =>
+        {
+            var (consumer, partitions) = built.Dequeue();
+            tracker.Assigned(partitions);
+            return consumer.Client;
+        }, _ =>
+        {
+            Interlocked.Increment(ref declarations);
+            return Task.CompletedTask;
+        }, logger, new RecordingLogger<TopologyKeeper>(), retryDelay: TimeSpan.FromMilliseconds(5), declareBackoff: TimeSpan.FromMilliseconds(1),
+            clock: new SteppingClock(), pollTimeout: TimeSpan.FromMilliseconds(5));
+
+        using var cts = new CancellationTokenSource();
+        var run = Task.Run(() => worker.RunAsync(cts.Token));
+        await MessagingTests.Eventually(() => worker.Processed == 1, "processed after the rebuilds");
+        await cts.CancelAsync();
+        await run;
+
+        Assert.Equal(["Subscribe", "Close", "Dispose"], stuck1.Calls.Where(c => c != "Consume"));
+        Assert.Equal(["Subscribe", "Close", "Dispose"], stuck2.Calls.Where(c => c != "Consume"));
+        Assert.Equal(["Subscribe", "Commit 7", "Commit", "Close", "Dispose"], healthy.Calls.Where(c => c != "Consume"));
+        await MessagingTests.Eventually(() => Volatile.Read(ref declarations) >= 3, "the topic declared again at each rebuild");
+        var warning = Assert.Single(logger.Entries, e => e.Message == "kafka consumer has no partition, built again");
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Equal(60L, warning.Attributes["demo.window_seconds"]);
+    }
+
+    [Fact]
+    public void Tracker_CountsAssignedRevokedAndLostPartitions()
+    {
+        var clock = new SteppingClock { Step = TimeSpan.Zero };
+        var tracker = new AssignmentTracker(clock);
+        tracker.Reset();
+        Assert.True(tracker.UnassignedFor(TimeSpan.Zero));
+        Assert.False(tracker.UnassignedFor(TimeSpan.FromSeconds(1)));
+
+        tracker.Assigned(1);
+        Assert.Equal(1, tracker.Partitions);
+        Assert.False(tracker.UnassignedFor(TimeSpan.Zero));
+        tracker.Revoked(1);
+        Assert.Equal(0, tracker.Partitions);
+        tracker.Revoked(1); // nothing left to revoke
+        Assert.Equal(0, tracker.Partitions);
+
+        clock.Step = TimeSpan.FromSeconds(30);
+        Assert.False(tracker.UnassignedFor(TimeSpan.FromSeconds(60)));
+        Assert.True(tracker.UnassignedFor(TimeSpan.FromSeconds(60)));
+
+        tracker.Assigned(2);
+        tracker.Lost();
+        Assert.Equal(0, tracker.Partitions);
+        tracker.Assigned(-1); // ignored
+        Assert.Equal(0, tracker.Partitions);
+    }
+
     [Fact]
     public async Task Kafka_ACommitFailureIsAWarnAndTheLoopGoesOn()
     {
         var logger = new RecordingLogger<KafkaOrderConsumer>();
-        var worker = new KafkaOrderConsumer(() => throw new NotSupportedException(), _ => Task.CompletedTask, logger,
+        var worker = new KafkaOrderConsumer(_ => throw new NotSupportedException(), _ => Task.CompletedTask, logger,
             new RecordingLogger<TopologyKeeper>());
         var consumer = Fake<Confluent.Kafka.IConsumer<Ignore, string>>.Create((m, _) =>
             m.Name == nameof(Confluent.Kafka.IConsumer<Ignore, string>.Commit) ? throw new KafkaException(new Error(ErrorCode.Local_Transport)) : Loose.Default(m));

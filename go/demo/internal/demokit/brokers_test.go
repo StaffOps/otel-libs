@@ -172,21 +172,21 @@ func (r *fakeRequestor) Request(ctx context.Context, req kmsg.Request) (kmsg.Res
 
 func TestDeclareKafka(t *testing.T) {
 	ok := &fakeRequestor{}
-	if err := DeclareKafka(context.Background(), ok); err != nil {
-		t.Fatal(err)
+	if created, err := DeclareKafka(context.Background(), ok); err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
 	}
 	topic := ok.req.Topics[0]
 	if len(ok.req.Topics) != 1 || topic.Topic != KafkaTopic || topic.NumPartitions != 1 || topic.ReplicationFactor != 1 {
 		t.Errorf("request = %+v", ok.req.Topics)
 	}
-	if err := DeclareKafka(context.Background(), &fakeRequestor{code: kerr.TopicAlreadyExists.Code}); err != nil {
-		t.Errorf("already exists must be success: %v", err)
+	if created, err := DeclareKafka(context.Background(), &fakeRequestor{code: kerr.TopicAlreadyExists.Code}); err != nil || created {
+		t.Errorf("already exists must be success, not created: %v %v", created, err)
 	}
-	if err := DeclareKafka(context.Background(), &fakeRequestor{code: kerr.InvalidReplicationFactor.Code}); !errors.Is(err, kerr.InvalidReplicationFactor) {
+	if _, err := DeclareKafka(context.Background(), &fakeRequestor{code: kerr.InvalidReplicationFactor.Code}); !errors.Is(err, kerr.InvalidReplicationFactor) {
 		t.Errorf("err = %v", err)
 	}
 	down := errors.New("dial tcp: connection refused")
-	if err := DeclareKafka(context.Background(), &fakeRequestor{err: down}); !errors.Is(err, down) {
+	if _, err := DeclareKafka(context.Background(), &fakeRequestor{err: down}); !errors.Is(err, down) {
 		t.Errorf("err = %v", err)
 	}
 }

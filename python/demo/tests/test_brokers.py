@@ -448,6 +448,137 @@ def test_worker_warns_on_errors_and_failed_commits_and_keeps_going(caplog):
     assert worker.processed == 1
 
 
+class TP:
+    def __init__(self, offset=-1001):
+        self.topic, self.partition, self.offset = mb.KAFKA_TOPIC, 0, offset
+
+
+class HealthConsumer(FakeConsumer):
+    """A consumer that receives nothing; assignment, watermarks and position are scripted."""
+
+    def __init__(self, assignment, watermarks=(0, 0), position=-1001, polls=None, on_stop=None):
+        super().__init__([], lambda: None)
+        self._assignment, self._watermarks, self._position = assignment, watermarks, position
+        self.polls, self._limit, self._on_stop = 0, polls, on_stop
+        self.watermark_args = []
+
+    def poll(self, timeout):
+        self.polls += 1
+        if self._limit is not None and self.polls >= self._limit:
+            self._on_stop()
+        return None
+
+    def assignment(self):
+        return self._assignment() if callable(self._assignment) else self._assignment
+
+    def get_watermark_offsets(self, tp, timeout=None, cached=True):
+        self.watermark_args.append((timeout, cached))
+        if isinstance(self._watermarks, BaseException):
+            raise self._watermarks
+        return self._watermarks
+
+    def position(self, partitions):
+        return [TP(self._position)]
+
+
+def ticking(step=1.0):
+    now = [0.0]
+
+    def clock():
+        now[0] += step
+        return now[0]
+
+    return clock
+
+
+def health_worker(factory, admin=None):
+    return mb.KafkaWorker(factory, admin or FakeAdmin(), lambda f: None, new_topic=new_topic, poll_seconds=0.001,
+                          backoff=fast_backoff(), stall_seconds=60, check_every=10, clock=ticking(1.0))
+
+
+@pytest.mark.parametrize("first, reason", [
+    (dict(assignment=[]), "no-assignment"),  # rejoined the group but holds no partition
+    (dict(assignment=[TP()], watermarks=(0, 5), position=3), "stalled"),  # unread messages, nothing consumed
+    (dict(assignment=[TP()], watermarks=(0, 2), position=7), "stalled"),  # position past the end: recreated
+    (dict(assignment=[TP()], watermarks=(0, 4), position=-1001), "stalled"),  # never fetched, data waiting
+])
+def test_worker_rebuilds_a_consumer_that_holds_nothing_or_stalls(caplog, first, reason):
+    worker = None
+    made = []
+
+    def factory():
+        c = HealthConsumer(**first) if not made else HealthConsumer([TP()], (0, 0), 0, polls=3,
+                                                                   on_stop=lambda: worker.stop())
+        made.append(c)
+        return c
+
+    admin = FakeAdmin()
+    worker = health_worker(factory, admin)
+    worker.run()
+    assert worker.rebuild_reasons == [reason]
+    assert made[0].closed and made[0].commits == []  # closed without a commit, then rebuilt
+    assert len(admin.calls) == 2  # the topic is declared again before the new consumer
+    (warn,) = [r for r in caplog.records if r.getMessage().startswith("kafka consumer stalled")]
+    assert warn.__dict__["demo.reason"] == reason
+    if reason == "stalled":
+        assert made[0].watermark_args[0] == (mb.KAFKA_WATERMARK_TIMEOUT_SECONDS, False)
+    assert made[0].polls >= 50  # not before the stall time (60 s on the ticking clock)
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(assignment=[TP()], watermarks=(0, 5), position=5),  # idle at the end: healthy
+    dict(assignment=[TP()], watermarks=ConnectionError("broker away"), position=3),  # unknown: no rebuild
+])
+def test_worker_keeps_an_idle_or_unreadable_consumer(kwargs):
+    worker = None
+    consumer = HealthConsumer(**kwargs, polls=200, on_stop=lambda: worker.stop())
+    worker = health_worker(lambda: consumer)
+    worker.run()
+    assert worker.rebuilds == 0 and consumer.closed
+
+
+def test_worker_assignment_back_within_the_stall_time_is_not_a_rebuild():
+    worker = None
+    calls = [0]
+
+    def assignment():
+        calls[0] += 1
+        return [] if calls[0] % 4 else [TP(0)]  # lost for ~30 s at a time, then assigned again
+
+    consumer = HealthConsumer(assignment, (0, 0), 0, polls=300, on_stop=lambda: worker.stop())
+    worker = health_worker(lambda: consumer)
+    worker.run()
+    assert worker.rebuilds == 0
+
+
+def test_stall_rebuilds_warn_once_per_series(caplog):
+    worker = None
+    made = []
+
+    def factory():
+        c = HealthConsumer([]) if len(made) < 3 else HealthConsumer([TP(0)], polls=2, on_stop=lambda: worker.stop())
+        made.append(c)
+        return c
+
+    worker = health_worker(factory)
+    worker.run()
+    assert worker.rebuild_reasons == ["no-assignment"] * 3
+    assert len([r for r in caplog.records if r.getMessage().startswith("kafka consumer stalled")]) == 1
+
+
+def test_assignment_read_failure_is_not_a_rebuild():
+    worker = None
+
+    class Broken(HealthConsumer):
+        def assignment(self):
+            raise RuntimeError("closed")
+
+    consumer = Broken([], polls=150, on_stop=lambda: worker.stop())
+    worker = health_worker(lambda: consumer)
+    worker.run()
+    assert worker.rebuilds == 0
+
+
 def test_worker_handler_failure_is_a_warning_and_the_thread_goes_on(caplog):
     worker = None
 

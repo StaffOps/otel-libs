@@ -135,14 +135,14 @@ func TestKafkaSessionProcessesCommitsAndRebuildsAfterUnknownTopic(t *testing.T) 
 	declares, opens := 0, 0
 	k := &kafkaHop{
 		logger: logs.Logger(),
-		declare: func(context.Context) error {
+		declare: func(context.Context) (bool, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			declares++
 			if declares == 1 {
-				return errors.New("broker not up")
+				return false, errors.New("broker not up")
 			}
-			return nil
+			return false, nil
 		},
 		open: func() (kafkaConsumer, error) {
 			mu.Lock()
@@ -213,7 +213,7 @@ func TestKafkaShutdownFinishesTheCurrentRecordAndItsCommit(t *testing.T) {
 	c := &fakeKafka{inst: inst, polls: []kafkaPoll{{recs: []*kgo.Record{kafkaRecord(tp, "a"), kafkaRecord(tp, "b")}}}}
 	// SIGTERM arrives while the first record is processed.
 	wrapped := &cancelOnProcess{fakeKafka: c, cancel: cancel}
-	k := &kafkaHop{logger: (&demotest.Logs{}).Logger(), declare: func(context.Context) error { return nil },
+	k := &kafkaHop{logger: (&demotest.Logs{}).Logger(), declare: func(context.Context) (bool, error) { return false, nil },
 		open: func() (kafkaConsumer, error) { return wrapped, nil }}
 	established, err := k.session(ctx)
 	commits, closed := c.state()
@@ -245,7 +245,7 @@ func TestKafkaSessionRebuildsAfterAMinuteWithoutAssignment(t *testing.T) {
 		return clock
 	}
 	c := &fakeKafka{unassigned: true, empty: true}
-	k := &kafkaHop{logger: (&demotest.Logs{}).Logger(), now: now, declare: func(context.Context) error { return nil },
+	k := &kafkaHop{logger: (&demotest.Logs{}).Logger(), now: now, declare: func(context.Context) (bool, error) { return false, nil },
 		open: func() (kafkaConsumer, error) { return c, nil }}
 	established, err := k.session(context.Background())
 	if !established || !errors.Is(err, errNoAssignment) {
@@ -279,6 +279,69 @@ func (c *countPolls) Poll(ctx context.Context) ([]*kgo.Record, error) {
 	return c.fakeKafka.Poll(ctx)
 }
 
+func TestKafkaTopicMissingAfterBrokerLossIsDeclaredAndConsumed(t *testing.T) {
+	// The broker pod was replaced (emptyDir): the topic is gone, and the
+	// group client still believes it is assigned and reports nothing. The
+	// periodic declaration creates the topic, the client is rebuilt, and the
+	// new client consumes.
+	_, tp := producerContext(t)
+	provider, rec := testProviders()
+	inst, _ := otelkafka.New(otelkafka.WithTracerProvider(provider), otelkafka.WithMeterProvider(noop.NewMeterProvider()))
+	var mu sync.Mutex
+	clock := time.Unix(0, 0)
+	now := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		clock = clock.Add(5 * time.Second) // one bounded poll
+		return clock
+	}
+	stale := &fakeKafka{inst: inst, empty: true} // silent: no record, no error
+	fresh := &fakeKafka{inst: inst, polls: []kafkaPoll{{recs: []*kgo.Record{kafkaRecord(tp, `{"order_id":"ok-2","scenario":"ok"}`)}}}}
+	clients := []*fakeKafka{stale, fresh}
+	var declares []bool
+	opens := 0
+	missing := false
+	k := &kafkaHop{logger: (&demotest.Logs{}).Logger(), now: now,
+		declare: func(context.Context) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			created := missing
+			missing = false
+			declares = append(declares, created)
+			return created, nil
+		},
+		open: func() (kafkaConsumer, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			c := clients[opens]
+			opens++
+			if opens == 1 {
+				missing = true // the broker is replaced after the first client started
+			}
+			return c, nil
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		demokit.Supervise(ctx, k.logger, "kafka", demokit.Backoff{Initial: time.Millisecond, Max: time.Millisecond}, k.session)
+		close(done)
+	}()
+	waitUntil(t, func() bool { commits, _ := fresh.state(); return len(commits) == 1 })
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if opens != 2 || len(declares) != 3 || !declares[1] || declares[2] {
+		t.Errorf("opens=%d declares=%v (start, periodic check that created it, start of the new client)", opens, declares)
+	}
+	if _, closed := stale.state(); strings.Join(closed, ",") != "final commit,close" {
+		t.Errorf("the stale client is closed: %v", closed)
+	}
+	if len(rec.Ended()) != 1 {
+		t.Errorf("process spans = %d", len(rec.Ended()))
+	}
+}
+
 func TestKafkaFetchWarningsAreRateLimited(t *testing.T) {
 	logs := &demotest.Logs{}
 	clock := time.Unix(0, 0)
@@ -299,7 +362,7 @@ func TestKafkaFetchWarningsAreRateLimited(t *testing.T) {
 }
 
 func TestKafkaSessionOpenFailure(t *testing.T) {
-	k := &kafkaHop{logger: (&demotest.Logs{}).Logger(), declare: func(context.Context) error { return nil },
+	k := &kafkaHop{logger: (&demotest.Logs{}).Logger(), declare: func(context.Context) (bool, error) { return false, nil },
 		open: func() (kafkaConsumer, error) { return nil, errors.New("bad option") }}
 	if established, err := k.session(context.Background()); established || err == nil {
 		t.Errorf("established=%v err=%v", established, err)

@@ -236,10 +236,10 @@ func (s redisStream) Ack(ctx context.Context, id string) error {
 }
 
 // declareKafka creates the topic on a short-lived uninstrumented client.
-func declareKafka(ctx context.Context) error {
+func declareKafka(ctx context.Context) (bool, error) {
 	cl, err := kgo.NewClient(kgo.SeedBrokers(demokit.KafkaBootstrap()), kgo.ClientID(demokit.KafkaClientID("worker")))
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer cl.Close()
 	return demokit.DeclareKafka(ctx, cl)

@@ -127,20 +127,25 @@ func (a *api) relay(ctx context.Context, outbox func(context.Context, map[string
 }
 
 // kafkaHop is the api's Kafka producer: produce is ProduceSync on the
-// instrumented client; an unknown-topic error asks the declaration loop to
-// create the topic again (MQ-D25 item 2).
+// instrumented client. Any failed send, the bound's timeout included, asks
+// the declaration loop to declare the topic again (MQ-D25 item 2): with
+// broker auto-creation off, franz-go waits for the missing topic's metadata
+// until the context ends and never reports UNKNOWN_TOPIC_OR_PARTITION within
+// the 2 s bound. The loop also declares every KafkaTopicCheckEvery.
 type kafkaHop struct {
-	produce func(ctx context.Context, body []byte) error
-	again   chan struct{}
+	logger     *slog.Logger
+	produce    func(ctx context.Context, body []byte) error
+	again      chan struct{}
+	checkEvery time.Duration
 }
 
-func newKafkaHop(produce func(ctx context.Context, body []byte) error) *kafkaHop {
-	return &kafkaHop{produce: produce, again: make(chan struct{}, 1)}
+func newKafkaHop(logger *slog.Logger, produce func(ctx context.Context, body []byte) error) *kafkaHop {
+	return &kafkaHop{logger: logger, produce: produce, again: make(chan struct{}, 1), checkEvery: demokit.KafkaTopicCheckEvery}
 }
 
 func (k *kafkaHop) Send(ctx context.Context, body []byte) error {
 	err := k.produce(ctx, body)
-	if demokit.IsUnknownTopic(err) {
+	if err != nil {
 		select {
 		case k.again <- struct{}{}:
 		default:
@@ -150,23 +155,35 @@ func (k *kafkaHop) Send(ctx context.Context, body []byte) error {
 }
 
 // session is the Kafka declaration loop's session (demokit.Supervise):
-// declare, latch, then wait for an unknown-topic signal.
-func (k *kafkaHop) session(declare func(context.Context) error, ok func()) func(context.Context) (bool, error) {
+// declare, latch, then declare again after each failed send and every
+// checkEvery. A declaration that created the topic (it was missing) writes
+// one WARN; a failed one ends the session (Supervise retries with backoff).
+func (k *kafkaHop) session(declare func(context.Context) (bool, error), ok func()) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
-		if err := declare(ctx); err != nil {
+		if _, err := declare(ctx); err != nil {
 			return false, err
 		}
 		ok()
-		select {
-		case <-ctx.Done():
-			return true, nil
-		case <-k.again:
-			return true, errUnknownTopic
+		tick := time.NewTicker(k.checkEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return true, nil
+			case <-k.again:
+			case <-tick.C:
+			}
+			created, err := declare(ctx)
+			if err != nil {
+				return true, err
+			}
+			if created {
+				k.logger.Warn("kafka topic was missing: declared again", "messaging.system.name", "kafka",
+					"messaging.destination.name", demokit.KafkaTopic)
+			}
 		}
 	}
 }
-
-var errUnknownTopic = &demokit.HopError{Type: "unknown-topic"}
 
 // rabbitChannel is one RabbitMQ session: a confirm channel on its own
 // connection, with the topology declared.

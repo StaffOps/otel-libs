@@ -146,10 +146,16 @@ func DeclareRabbit(ch RabbitDeclarer) error {
 // KafkaDeclareTimeout bounds one topic declaration attempt.
 const KafkaDeclareTimeout = 10 * time.Second
 
+// KafkaTopicCheckEvery is how often the api and the worker declare the topic
+// again while they run: a replaced broker (emptyDir) loses its topics, and a
+// client waiting for the topic's metadata may report no error at all.
+const KafkaTopicCheckEvery = 30 * time.Second
+
 // DeclareKafka creates KafkaTopic (one partition, replication 1; broker auto
 // creation is off, MQ-D25 item 2), each attempt bounded by
-// KafkaDeclareTimeout. TOPIC_ALREADY_EXISTS is success.
-func DeclareKafka(ctx context.Context, r kmsg.Requestor) error {
+// KafkaDeclareTimeout. TOPIC_ALREADY_EXISTS is success; created is true when
+// this call created the topic (it was missing).
+func DeclareKafka(ctx context.Context, r kmsg.Requestor) (created bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, KafkaDeclareTimeout)
 	defer cancel()
 	req := kmsg.NewPtrCreateTopicsRequest()
@@ -161,14 +167,17 @@ func DeclareKafka(ctx context.Context, r kmsg.Requestor) error {
 	req.Topics = append(req.Topics, rt)
 	resp, err := req.RequestWith(ctx, r)
 	if err != nil {
-		return fmt.Errorf("create topic %s: %w", KafkaTopic, err)
+		return false, fmt.Errorf("create topic %s: %w", KafkaTopic, err)
 	}
 	for _, t := range resp.Topics {
-		if err := kerr.ErrorForCode(t.ErrorCode); err != nil && !errors.Is(err, kerr.TopicAlreadyExists) {
-			return fmt.Errorf("create topic %s: %w", t.Topic, err)
+		switch err := kerr.ErrorForCode(t.ErrorCode); {
+		case err == nil:
+			created = created || t.Topic == KafkaTopic
+		case !errors.Is(err, kerr.TopicAlreadyExists):
+			return false, fmt.Errorf("create topic %s: %w", t.Topic, err)
 		}
 	}
-	return nil
+	return created, nil
 }
 
 // IsUnknownTopic reports a Kafka unknown-topic or topic-id error: the topic

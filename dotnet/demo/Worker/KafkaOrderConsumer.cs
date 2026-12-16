@@ -10,8 +10,9 @@ namespace StaffOps.OtelLibs.Demo.Worker;
 /// (<c>OtelHelperConsumerBuilder</c>, group <c>demo-workers-dotnet</c>, from the earliest offset,
 /// auto-commit off) whose blocking <c>Consume</c> runs in its own task, outside any span. Each message
 /// is processed in the helper's CONSUMER span (<c>ProcessAsync</c>), then committed. The topic is
-/// declared first by its own loop; after an unknown-topic or topic-id error the loop declares again
-/// and the consumer is closed and built again. At stop the message in progress finishes with its
+/// declared first by its own loop; after an unknown-topic or topic-id error, or when the consumer has
+/// held no partition of the topic for <see cref="DefaultNoAssignmentWindow"/> (a replaced broker), the
+/// loop declares again and the consumer is closed and built again. At stop the message in progress finishes with its
 /// commit, then one more commit and the close, each within its own timeout.
 /// </summary>
 public sealed class KafkaOrderConsumer : BackgroundService
@@ -19,17 +20,28 @@ public sealed class KafkaOrderConsumer : BackgroundService
     /// <summary>The wait before a consumer is built again, and between two checks for the first declaration.</summary>
     public static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(1);
 
-    private readonly Func<IConsumer<Ignore, string>> _build;
+    /// <summary>A consumer that holds no partition of the topic this long is declared again and rebuilt.</summary>
+    public static readonly TimeSpan DefaultNoAssignmentWindow = TimeSpan.FromSeconds(60);
+
+    /// <summary>The wait of one <c>Consume</c> call; the stop and the assignment are checked between calls.</summary>
+    public static readonly TimeSpan DefaultPollTimeout = TimeSpan.FromMilliseconds(500);
+
+    private readonly Func<AssignmentTracker, IConsumer<Ignore, string>> _build;
     private readonly ILogger<KafkaOrderConsumer> _logger;
     private readonly Action? _closeClients;
     private readonly TimeSpan _retryDelay;
+    private readonly TimeSpan _noAssignmentWindow;
+    private readonly TimeSpan _pollTimeout;
+    private bool _unassignedSeries;
 
     /// <summary>
-    /// A consumer of the consumers <paramref name="build"/> makes, with the topic declared by
-    /// <paramref name="declare"/>; <paramref name="closeClients"/> closes the other clients at the end.
+    /// A consumer of the consumers <paramref name="build"/> makes (it wires their partition handlers to the
+    /// tracker it gets), with the topic declared by <paramref name="declare"/>; <paramref name="closeClients"/>
+    /// closes the other clients at the end. <paramref name="clock"/> times the no-assignment window.
     /// </summary>
-    public KafkaOrderConsumer(Func<IConsumer<Ignore, string>> build, Func<CancellationToken, Task> declare, ILogger<KafkaOrderConsumer> logger,
-        ILogger<TopologyKeeper> keeperLogger, Action? closeClients = null, TimeSpan? retryDelay = null, TimeSpan? declareBackoff = null)
+    public KafkaOrderConsumer(Func<AssignmentTracker, IConsumer<Ignore, string>> build, Func<CancellationToken, Task> declare,
+        ILogger<KafkaOrderConsumer> logger, ILogger<TopologyKeeper> keeperLogger, Action? closeClients = null, TimeSpan? retryDelay = null,
+        TimeSpan? declareBackoff = null, TimeProvider? clock = null, TimeSpan? noAssignmentWindow = null, TimeSpan? pollTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(build);
         ArgumentNullException.ThrowIfNull(logger);
@@ -37,8 +49,14 @@ public sealed class KafkaOrderConsumer : BackgroundService
         _logger = logger;
         _closeClients = closeClients;
         _retryDelay = retryDelay ?? DefaultRetryDelay;
+        _noAssignmentWindow = noAssignmentWindow ?? DefaultNoAssignmentWindow;
+        _pollTimeout = pollTimeout ?? DefaultPollTimeout;
+        Tracker = new AssignmentTracker(clock);
         Keeper = new TopologyKeeper("kafka", declare, keeperLogger, declareBackoff);
     }
+
+    /// <summary>The partitions of the topic the current consumer holds.</summary>
+    public AssignmentTracker Tracker { get; }
 
     /// <summary>The topic's declaration loop.</summary>
     public TopologyKeeper Keeper { get; }
@@ -54,7 +72,11 @@ public sealed class KafkaOrderConsumer : BackgroundService
     {
         ArgumentNullException.ThrowIfNull(settings);
         var admin = new AdminClientBuilder(settings.KafkaAdmin("worker")).Build();
-        return new KafkaOrderConsumer(() => new OtelHelperConsumerBuilder<Ignore, string>(settings.KafkaConsumer()).Build(),
+        return new KafkaOrderConsumer(tracker => new OtelHelperConsumerBuilder<Ignore, string>(settings.KafkaConsumer())
+                .SetPartitionsAssignedHandler((_, partitions) => tracker.Assigned(partitions.Count(p => p.Topic == MessagingNames.KafkaTopic)))
+                .SetPartitionsRevokedHandler((_, partitions) => tracker.Revoked(partitions.Count(p => p.Topic == MessagingNames.KafkaTopic)))
+                .SetPartitionsLostHandler((_, _) => tracker.Lost())
+                .Build(),
             ct => KafkaTopology.DeclareAsync(admin, ct), logger, keeperLogger, admin.Dispose);
     }
 
@@ -81,7 +103,8 @@ public sealed class KafkaOrderConsumer : BackgroundService
 
                 try
                 {
-                    consumer = _build();
+                    Tracker.Reset();
+                    consumer = _build(Tracker);
                     consumer.Subscribe(MessagingNames.KafkaTopic);
                     await ConsumeAsync(consumer, stoppingToken);
                 }
@@ -124,15 +147,37 @@ public sealed class KafkaOrderConsumer : BackgroundService
         }
     }
 
-    // Returns when the topic is unknown (the consumer must be built again); throws when stopping.
+    // Returns when the consumer must be built again (unknown topic, or no partition for the whole window);
+    // throws when stopping.
     private async Task ConsumeAsync(IConsumer<Ignore, string> consumer, CancellationToken stoppingToken)
     {
         while (true)
         {
+            stoppingToken.ThrowIfCancellationRequested();
+            if (Tracker.Partitions > 0)
+            {
+                _unassignedSeries = false;
+            }
+            else if (Tracker.UnassignedFor(_noAssignmentWindow))
+            {
+                // The group gave this consumer nothing for the whole window: the topic may be gone or have a new
+                // id the client does not see. Declare it and start from a new client; one WARN per series.
+                if (!_unassignedSeries)
+                {
+                    _unassignedSeries = true;
+                    DemoLog.Write(_logger, LogLevel.Warning, "kafka consumer has no partition, built again", null,
+                        ("messaging.destination.name", MessagingNames.KafkaTopic),
+                        ("demo.window_seconds", (long)_noAssignmentWindow.TotalSeconds));
+                }
+
+                Keeper.RequestRedeclare();
+                return;
+            }
+
             ConsumeResult<Ignore, string>? result;
             try
             {
-                result = consumer.Consume(stoppingToken);
+                result = consumer.Consume(_pollTimeout);
             }
             catch (ConsumeException ex) when (KafkaTopology.IsUnknownTopic(ex.Error))
             {

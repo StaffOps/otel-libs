@@ -44,7 +44,11 @@ shared contract (proto, schema, connection table) is in [`demo/`](../../demo/REA
   doubling to 10 s, one WARN when it starts failing and one INFO when it recovers.
   After an unknown-topic or topic-id error the Kafka consumer is closed and rebuilt, after a
   backoff that resets only once a message was consumed (one WARN per series). A failing
-  handler is one WARN and the consumer goes on. A RabbitMQ queue deleted while the
+  handler is one WARN and the consumer goes on. A recreated topic need not raise an error
+  (librdkafka can keep the deleted topic's id), so every 10 s the consumer thread also checks
+  what it holds: no partition for 60 s, or a partition with unread messages (or a position past
+  the end) and nothing consumed for 60 s, declares the topic and rebuilds the consumer
+  (WARN `kafka consumer stalled, ...`, `demo.reason` = `no-assignment` / `stalled`). A RabbitMQ queue deleted while the
   connection stays up (`basic.cancel`) is not noticed until the channel or connection is lost.
   The WARN `error.type` values are the helper's send-span names (`UNKNOWN_TOPIC_OR_PARTITION`,
   `_QUEUE_FULL`, `no-route`, `broker-nack`), plus `TimeoutError` at the bound.

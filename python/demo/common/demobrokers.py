@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
@@ -79,6 +80,12 @@ KAFKA_POLL_SECONDS = 0.1
 # The api waits for its poll thread at most one poll plus the flush plus this slack.
 KAFKA_JOIN_SLACK_SECONDS = 0.05
 KAFKA_CONSUMER_POLL_SECONDS = 0.5
+# Consumer health (MQ-D25 item 2, k8s01 recovery run): a consumer that holds no partition, or holds one with
+# unread messages (or a position past the end) and consumes nothing, for this long is rebuilt. Checked every
+# KAFKA_HEALTH_CHECK_SECONDS; each watermark read waits at most KAFKA_WATERMARK_TIMEOUT_SECONDS.
+KAFKA_STALL_SECONDS = 60.0
+KAFKA_HEALTH_CHECK_SECONDS = 10.0
+KAFKA_WATERMARK_TIMEOUT_SECONDS = 1.0
 # A message waits at most this long for its delivery report (librdkafka message.timeout.ms), so a send span
 # opened while the broker is away still ends with its outcome instead of after the 300 s default.
 KAFKA_MESSAGE_TIMEOUT_MS = 10_000
@@ -424,7 +431,12 @@ class KafkaWorker:
 
     def __init__(self, consumer_factory: Callable[[], Any], admin: Any, handle: Callable[[dict], None], *,
                  new_topic: Callable[[], Any] = _new_topic, poll_seconds: float = KAFKA_CONSUMER_POLL_SECONDS,
-                 backoff: Backoff | None = None) -> None:
+                 backoff: Backoff | None = None, stall_seconds: float = KAFKA_STALL_SECONDS,
+                 check_every: float = KAFKA_HEALTH_CHECK_SECONDS,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._stall_seconds = stall_seconds
+        self._check_every = check_every
+        self._clock = clock
         self._factory = consumer_factory
         self._admin = admin
         self._handle = handle
@@ -435,6 +447,7 @@ class KafkaWorker:
         self._thread: threading.Thread | None = None
         self.processed = 0
         self.rebuilds = 0
+        self.rebuild_reasons: list[str] = []
         self._rebuild_streak = _Streak("kafka consumer")
 
     @classmethod
@@ -491,12 +504,14 @@ class KafkaWorker:
                     self._close(consumer, commit=False)
                 self._stop.wait(self._backoff.next())
                 continue
-            rebuild = self._consume(consumer)
-            if rebuild:
+            reason = self._consume(consumer)
+            if reason is not None:
                 self.rebuilds += 1
+                self.rebuild_reasons.append(reason)
                 if not self._rebuild_streak.failing:
-                    logger.warning("kafka topic unknown, declaring it again",
-                                   extra={"messaging.destination.name": KAFKA_TOPIC})
+                    text = ("kafka topic unknown, declaring it again" if reason == "unknown-topic"
+                            else "kafka consumer stalled, declaring the topic and rebuilding it")
+                    logger.warning(text, extra={"messaging.destination.name": KAFKA_TOPIC, "demo.reason": reason})
                 self._rebuild_streak.failing = True  # one WARN per series of rebuilds
                 self._close(consumer, commit=False)
                 self._stop.wait(self._backoff.next())
@@ -504,9 +519,53 @@ class KafkaWorker:
             else:
                 self._close(consumer, commit=True)
 
-    def _consume(self, consumer: Any) -> bool:
-        """Poll until stopped; True when the consumer must be rebuilt (unknown topic)."""
+    def _health(self, consumer: Any, now: float, state: dict) -> str | None:
+        """Why the consumer must be rebuilt, or None (see KAFKA_STALL_SECONDS).
+
+        A recreated topic need not surface as an error: on k8s01 the consumer rejoined its group the second
+        the api recreated the topic, librdkafka logged "partition count changed from 1 to 0", and it then
+        consumed nothing, without an error (it can keep the deleted topic's id). So the thread also checks
+        what it holds: no assignment for the stall time, or an assignment with unread messages (position
+        behind the high watermark, or past it after a recreation) and nothing consumed for the stall time.
+        """
+        try:
+            assignment = list(consumer.assignment() or ())
+        except Exception:  # noqa: BLE001 - a closed or broken client: the next poll says more
+            return None
+        if not assignment:
+            if state["unassigned_since"] is None:
+                state["unassigned_since"] = now
+            elif now - state["unassigned_since"] >= self._stall_seconds:
+                return "no-assignment"
+            return None
+        state["unassigned_since"] = None
+        if now - state["progress_at"] < self._stall_seconds:
+            return None
+        for tp in assignment:
+            try:
+                low, high = consumer.get_watermark_offsets(tp, timeout=KAFKA_WATERMARK_TIMEOUT_SECONDS,
+                                                           cached=False)
+                (current,) = consumer.position([tp])
+                position = current.offset
+            except Exception:  # noqa: BLE001 - broker away: the poll loop and the declaration handle it
+                continue
+            behind = position < high if position >= 0 else high > low
+            if behind or position > high:
+                return "stalled"
+        return None
+
+    def _consume(self, consumer: Any) -> str | None:
+        """Poll until stopped; the reason to rebuild the consumer (``unknown-topic``, ``no-assignment``,
+        ``stalled``), or None when stopped."""
+        now = self._clock()
+        state = {"unassigned_since": None, "progress_at": now, "checked_at": now}
         while not self._stop.is_set():
+            now = self._clock()
+            if now - state["checked_at"] >= self._check_every:
+                state["checked_at"] = now
+                reason = self._health(consumer, now, state)
+                if reason is not None:
+                    return reason
             try:
                 message = consumer.poll(self._poll_seconds)
             except Exception as e:  # noqa: BLE001
@@ -519,10 +578,11 @@ class KafkaWorker:
             if error is not None:
                 code = _error_code(error)
                 if code in UNKNOWN_TOPIC_CODES:
-                    return True
+                    return "unknown-topic"
                 if code != KAFKA_PARTITION_EOF:
                     logger.warning("kafka consumer error", extra={"error.type": kafka_error_type(error)})
                 continue
+            state["progress_at"] = self._clock()
             fields = parse_body(message.value())
             try:
                 with consumer.process(message):  # the helper marks its span and writes the record
@@ -537,7 +597,7 @@ class KafkaWorker:
                 consumer.commit(message=message, asynchronous=False)
             except Exception as e:  # noqa: BLE001 - redelivered later, which the soak margin allows
                 logger.warning("kafka commit failed", extra={"error.type": dc.error_type(e)})
-        return False
+        return None
 
     @staticmethod
     def _close(consumer: Any, commit: bool) -> None:

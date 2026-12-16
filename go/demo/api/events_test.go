@@ -240,48 +240,123 @@ func TestHealthWaitsForTheFirstDeclarationThenLatches(t *testing.T) {
 	}
 }
 
-func TestKafkaHopRedeclaresAfterUnknownTopic(t *testing.T) {
+// countingDeclare is a topic declaration: the first call fails (broker not
+// up), later ones report created when missing is set.
+type countingDeclare struct {
+	mu      sync.Mutex
+	n       int
+	missing bool
+}
+
+func (d *countingDeclare) declare(context.Context) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.n++
+	if d.n == 1 {
+		return false, errors.New("broker not up") // start: retried
+	}
+	created := d.missing
+	d.missing = false
+	return created, nil
+}
+
+func (d *countingDeclare) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.n
+}
+
+func TestKafkaHopRedeclaresAfterAnySendFailure(t *testing.T) {
 	logs := &demotest.Logs{}
 	var mu sync.Mutex
-	declares := 0
-	produceErr := error(nil)
-	k := newKafkaHop(func(context.Context, []byte) error { return produceErr })
+	var produceErr error
+	k := newKafkaHop(logs.Logger(), func(context.Context, []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		return produceErr
+	})
+	k.checkEvery = time.Hour // only the failures trigger here
 	d := &declared{}
-	declareFn := func(context.Context) error {
-		mu.Lock()
-		defer mu.Unlock()
-		declares++
-		if declares == 1 {
-			return errors.New("broker not up") // start: retried
-		}
-		return nil
-	}
-	count := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return declares
-	}
+	decl := &countingDeclare{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		demokit.Supervise(ctx, logs.Logger(), "kafka", demokit.Backoff{Initial: time.Millisecond, Max: time.Millisecond}, k.session(declareFn, d.Kafka))
+		demokit.Supervise(ctx, logs.Logger(), "kafka", demokit.Backoff{Initial: time.Millisecond, Max: time.Millisecond}, k.session(decl.declare, d.Kafka))
 		close(done)
 	}()
-	waitFor(t, func() bool { return count() == 2 && d.kafka.Load() })
+	waitFor(t, func() bool { return decl.count() == 2 && d.kafka.Load() })
 	if err := k.Send(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	produceErr = kerr.UnknownTopicOrPartition
-	if err := k.Send(ctx, nil); !errors.Is(err, kerr.UnknownTopicOrPartition) {
+	time.Sleep(10 * time.Millisecond)
+	if decl.count() != 2 {
+		t.Errorf("a good send declares nothing: %d", decl.count())
+	}
+	// The broker was replaced and lost the topic: franz-go waits for its
+	// metadata until the 2 s bound, so the send fails with the deadline,
+	// never with UNKNOWN_TOPIC_OR_PARTITION. That still redeclares.
+	decl.mu.Lock()
+	decl.missing = true
+	decl.mu.Unlock()
+	mu.Lock()
+	produceErr = context.DeadlineExceeded
+	mu.Unlock()
+	if err := k.Send(ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v", err)
 	}
 	_ = k.Send(ctx, nil) // a second signal while one is pending is dropped
-	waitFor(t, func() bool { return count() >= 3 })
+	waitFor(t, func() bool { return decl.count() >= 3 })
+	mu.Lock()
+	produceErr = kerr.UnknownTopicOrPartition
+	mu.Unlock()
+	_ = k.Send(ctx, nil)
+	waitFor(t, func() bool { return decl.count() >= 4 })
 	cancel()
 	<-done
-	recs := logs.Records()
-	if len(recs) < 2 || recs[1].Attrs["error.type"] != "unknown-topic" {
-		t.Errorf("records = %+v", recs)
+	var missing int
+	for _, r := range logs.Records() {
+		if r.Message == "kafka topic was missing: declared again" {
+			missing++
+		}
+	}
+	if missing != 1 {
+		t.Errorf("records = %+v, want one WARN for the recreated topic", logs.Records())
+	}
+}
+
+func TestKafkaHopRedeclaresPeriodically(t *testing.T) {
+	k := newKafkaHop((&demotest.Logs{}).Logger(), func(context.Context, []byte) error { return nil })
+	if k.checkEvery != demokit.KafkaTopicCheckEvery {
+		t.Errorf("checkEvery = %v", k.checkEvery)
+	}
+	k.checkEvery = 5 * time.Millisecond
+	decl := &countingDeclare{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		demokit.Supervise(ctx, (&demotest.Logs{}).Logger(), "kafka", demokit.Backoff{Initial: time.Millisecond, Max: time.Millisecond},
+			k.session(decl.declare, func() {}))
+		close(done)
+	}()
+	// Without any send, the topic is declared again (a silent client).
+	waitFor(t, func() bool { return decl.count() >= 5 })
+	cancel()
+	<-done
+}
+
+func TestKafkaHopDeclarationFailureEndsTheSession(t *testing.T) {
+	k := newKafkaHop((&demotest.Logs{}).Logger(), func(context.Context, []byte) error { return nil })
+	k.checkEvery = time.Millisecond
+	calls := 0
+	established, err := k.session(func(context.Context) (bool, error) {
+		calls++
+		if calls == 2 {
+			return false, errors.New("broker down")
+		}
+		return false, nil
+	}, func() {})(context.Background())
+	if !established || err == nil {
+		t.Errorf("established=%v err=%v", established, err)
 	}
 }
 

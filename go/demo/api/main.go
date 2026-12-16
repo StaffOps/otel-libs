@@ -102,6 +102,11 @@ func run() error {
 		kgo.MetadataMaxAge(30 * time.Second),
 		// A send opened during an outage ends within 10 s (MX19 cross-language rule).
 		kgo.RecordDeliveryTimeout(10 * time.Second),
+		// Not idempotent: franz-go never fails an idempotent record once a
+		// request was sent (producer.go:592-596, v1.22.4), so after a broker
+		// replacement the records, their promises and the helper's send spans
+		// stayed open; without it the context or the delivery timeout ends them.
+		kgo.DisableIdempotentWrite(),
 	}, kafkaInst.ClientOpts()...)...)
 	if err != nil {
 		return fmt.Errorf("kafka client: %w", err)
@@ -110,7 +115,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("instrument rabbitmq: %w", err)
 	}
-	kafka := newKafkaHop(func(ctx context.Context, body []byte) error {
+	kafka := newKafkaHop(logger, func(ctx context.Context, body []byte) error {
 		return kcl.ProduceSync(ctx, &kgo.Record{Topic: demokit.KafkaTopic, Value: body}).FirstErr()
 	})
 	rabbit := &rabbitHop{logger: logger}
@@ -140,7 +145,7 @@ func run() error {
 	go func() {
 		defer loops.Done()
 		demokit.Supervise(brokersCtx, logger, "kafka", demokit.DefaultBackoff,
-			kafka.session(func(ctx context.Context) error { return demokit.DeclareKafka(ctx, kcl) }, decl.Kafka))
+			kafka.session(func(ctx context.Context) (bool, error) { return demokit.DeclareKafka(ctx, kcl) }, decl.Kafka))
 	}()
 	go func() {
 		defer loops.Done()
