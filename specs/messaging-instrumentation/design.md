@@ -1125,6 +1125,28 @@ without wrapping every client method.
 > `no-consumers`), read from pika `UnroutableError.messages[0].method.reply_code` (a blocking channel in confirm
 > mode) and aiormq `PublishError.message.delivery.reply_code` (aio-pika with `on_return_raises=True`). It is
 > checked before `broker-nack`. The other languages should use the same row; only Python has it today.
+>
+> **Corrected 2026-12-16 (owner ruling, MX22; found by the MX18 confirmation review).** Go and Node.js map the
+> `Basic.Return` row too, in `0.3.0`, so that all four languages end a returned mandatory publish's send span
+> ERROR with the reply-code name (312 → `no-route`, 313 → `no-consumers`, another code → `_OTHER`) on the
+> confirm paths. The broker sends `basic.return` before the `basic.ack` of the same message on the same channel
+> (RabbitMQ "Publisher confirms": an unroutable mandatory message is confirmed after the return), so:
+> - **Correlation key**: the send span's own span id, read from the `traceparent` header the helper injected
+>   (MQ6), in the returned message's headers. No header (propagation `none`, or an application that removed it)
+>   → no mapping, the span keeps the confirm result: a recorded limit, as in Python when the application does
+>   not enable returns.
+> - **Go** (`PublishWithDeferredConfirm`, mandatory only): the channel's confirm tracker (MQ-D24) also registers
+>   `NotifyReturn` with a buffered listener that its owner goroutine always drains (amqp091 sends returns with
+>   a blocking send in the channel's dispatch, before the ack: an undrained listener would stall the channel).
+>   An ack of a mandatory publish asks the owner, which reads every waiting return before it answers; a match
+>   ends the span with the return's code. `Publish` without confirms ends at the write, so a later return
+>   cannot change it (recorded, as for the other unconfirmed paths).
+> - **Node.js** (confirm channels): one `'return'` listener per channel (added once, never removed by the
+>   helper) marks the in-flight send of that span id; amqplib emits `return` before it runs the confirm
+>   callback, so the callback sees the mark. A plain channel's send ends at the write (recorded).
+> - **Parity**: a shared `amqp_message` case, a mandatory publish with confirms to an exchange with no
+>   binding, expects ERROR and `error.type=no-route` in all four languages (Python with
+>   `on_return_raises=True` / a blocking channel in confirm mode, .NET with tracking on).
 
 > **Corrected 2026-12-12 (MX7).** Python, read at CKPY v2.16.2 and v2.11.0: librdkafka's code -1
 > (`RD_KAFKA_RESP_ERR_UNKNOWN`) is the protocol's `UNKNOWN_SERVER_ERROR`; local errors are the codes below -1
