@@ -20,8 +20,17 @@ public sealed class KafkaOrderConsumer : BackgroundService
     /// <summary>The wait before a consumer is built again, and between two checks for the first declaration.</summary>
     public static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(1);
 
-    /// <summary>A consumer that holds no partition of the topic this long is declared again and rebuilt.</summary>
+    /// <summary>
+    /// A consumer that holds no partition of the topic this long, or that consumed nothing this long while an
+    /// assigned partition has data it has not read, is declared again and rebuilt.
+    /// </summary>
     public static readonly TimeSpan DefaultNoAssignmentWindow = TimeSpan.FromSeconds(60);
+
+    /// <summary>How often an idle consumer's positions are compared with the partitions' high watermarks.</summary>
+    public static readonly TimeSpan DefaultStallCheckInterval = TimeSpan.FromSeconds(10);
+
+    /// <summary>The timeout of one high-watermark query.</summary>
+    public static readonly TimeSpan WatermarkTimeout = MessagingShutdown.WorkerKafkaStallCheck;
 
     /// <summary>The wait of one <c>Consume</c> call; the stop and the assignment are checked between calls.</summary>
     public static readonly TimeSpan DefaultPollTimeout = MessagingShutdown.WorkerKafkaPoll;
@@ -32,7 +41,11 @@ public sealed class KafkaOrderConsumer : BackgroundService
     private readonly TimeSpan _retryDelay;
     private readonly TimeSpan _noAssignmentWindow;
     private readonly TimeSpan _pollTimeout;
-    private bool _unassignedSeries;
+    private readonly TimeSpan _stallCheckInterval;
+    private readonly TimeProvider _clock;
+    private bool _rebuildSeries;
+    private DateTimeOffset _lastConsumed;
+    private DateTimeOffset _lastStallCheck;
 
     /// <summary>
     /// A consumer of the consumers <paramref name="build"/> makes (it wires their partition handlers to the
@@ -41,7 +54,8 @@ public sealed class KafkaOrderConsumer : BackgroundService
     /// </summary>
     public KafkaOrderConsumer(Func<AssignmentTracker, IConsumer<Ignore, string>> build, Func<CancellationToken, Task> declare,
         ILogger<KafkaOrderConsumer> logger, ILogger<TopologyKeeper> keeperLogger, Action? closeClients = null, TimeSpan? retryDelay = null,
-        TimeSpan? declareBackoff = null, TimeProvider? clock = null, TimeSpan? noAssignmentWindow = null, TimeSpan? pollTimeout = null)
+        TimeSpan? declareBackoff = null, TimeProvider? clock = null, TimeSpan? noAssignmentWindow = null, TimeSpan? pollTimeout = null,
+        TimeSpan? stallCheckInterval = null)
     {
         ArgumentNullException.ThrowIfNull(build);
         ArgumentNullException.ThrowIfNull(logger);
@@ -51,7 +65,9 @@ public sealed class KafkaOrderConsumer : BackgroundService
         _retryDelay = retryDelay ?? DefaultRetryDelay;
         _noAssignmentWindow = noAssignmentWindow ?? DefaultNoAssignmentWindow;
         _pollTimeout = pollTimeout ?? DefaultPollTimeout;
-        Tracker = new AssignmentTracker(clock);
+        _stallCheckInterval = stallCheckInterval ?? DefaultStallCheckInterval;
+        _clock = clock ?? TimeProvider.System;
+        Tracker = new AssignmentTracker(_clock);
         Keeper = new TopologyKeeper("kafka", declare, keeperLogger, declareBackoff);
     }
 
@@ -76,6 +92,14 @@ public sealed class KafkaOrderConsumer : BackgroundService
                 .SetPartitionsAssignedHandler((_, partitions) => tracker.Assigned(partitions.Count(p => p.Topic == MessagingNames.KafkaTopic)))
                 .SetPartitionsRevokedHandler((_, partitions) => tracker.Revoked(partitions.Count(p => p.Topic == MessagingNames.KafkaTopic)))
                 .SetPartitionsLostHandler((_, _) => tracker.Lost())
+                // librdkafka reports a deleted or recreated topic here, not always through Consume.
+                .SetErrorHandler((_, error) =>
+                {
+                    if (KafkaTopology.IsUnknownTopic(error))
+                    {
+                        tracker.RequestRebuild();
+                    }
+                })
                 .Build(),
             ct => KafkaTopology.DeclareAsync(admin, ct), logger, keeperLogger, admin.Dispose);
     }
@@ -104,6 +128,7 @@ public sealed class KafkaOrderConsumer : BackgroundService
                 try
                 {
                     Tracker.Reset();
+                    _lastConsumed = _lastStallCheck = _clock.GetUtcNow();
                     consumer = _build(Tracker);
                     consumer.Subscribe(MessagingNames.KafkaTopic);
                     await ConsumeAsync(consumer, stoppingToken);
@@ -147,30 +172,15 @@ public sealed class KafkaOrderConsumer : BackgroundService
         }
     }
 
-    // Returns when the consumer must be built again (unknown topic, or no partition for the whole window);
-    // throws when stopping.
+    // Returns when the consumer must be built again; throws when stopping.
     private async Task ConsumeAsync(IConsumer<Ignore, string> consumer, CancellationToken stoppingToken)
     {
         while (true)
         {
             stoppingToken.ThrowIfCancellationRequested();
-            if (Tracker.Partitions > 0)
+            if (RebuildReason(consumer) is { } reason)
             {
-                _unassignedSeries = false;
-            }
-            else if (Tracker.UnassignedFor(_noAssignmentWindow))
-            {
-                // The group gave this consumer nothing for the whole window: the topic may be gone or have a new
-                // id the client does not see. Declare it and start from a new client; one WARN per series.
-                if (!_unassignedSeries)
-                {
-                    _unassignedSeries = true;
-                    DemoLog.Write(_logger, LogLevel.Warning, "kafka consumer has no partition, built again", null,
-                        ("messaging.destination.name", MessagingNames.KafkaTopic),
-                        ("demo.window_seconds", (long)_noAssignmentWindow.TotalSeconds));
-                }
-
-                Keeper.RequestRedeclare();
+                Rebuild(reason, null);
                 return;
             }
 
@@ -181,9 +191,7 @@ public sealed class KafkaOrderConsumer : BackgroundService
             }
             catch (ConsumeException ex) when (KafkaTopology.IsUnknownTopic(ex.Error))
             {
-                DemoLog.Write(_logger, LogLevel.Warning, "kafka topic unknown, consumer built again", ex,
-                    ("messaging.destination.name", MessagingNames.KafkaTopic));
-                Keeper.RequestRedeclare();
+                Rebuild("unknown-topic", ex);
                 return;
             }
             catch (ConsumeException ex)
@@ -198,8 +206,123 @@ public sealed class KafkaOrderConsumer : BackgroundService
                 continue;
             }
 
+            // Progress: a later stall starts a new series.
+            _lastConsumed = _clock.GetUtcNow();
+            _rebuildSeries = false;
             await HandleAsync(consumer, result);
         }
+    }
+
+    /// <summary>
+    /// Why the current consumer must be built again, or null: an unknown topic reported by the error handler
+    /// (<c>error</c>); no partition of the topic for the whole window (<c>no-partition</c>); nothing consumed for
+    /// the whole window while an assigned partition has data it has not read (<c>stalled</c>, checked at most
+    /// every <see cref="DefaultStallCheckInterval"/>).
+    /// </summary>
+    private string? RebuildReason(IConsumer<Ignore, string> consumer)
+    {
+        if (Tracker.TakeRebuildRequest())
+        {
+            return "error";
+        }
+
+        if (Tracker.Partitions == 0 && Tracker.UnassignedFor(_noAssignmentWindow))
+        {
+            return "no-partition";
+        }
+
+        var now = _clock.GetUtcNow();
+        if (now - _lastConsumed < _noAssignmentWindow || now - _lastStallCheck < _stallCheckInterval)
+        {
+            return null;
+        }
+
+        _lastStallCheck = now;
+        return HasUnreadData(consumer) ? "stalled" : null;
+    }
+
+    // One WARN per series of rebuilds (reset by the next consumed message); the topic is declared again.
+    private void Rebuild(string reason, Exception? exception)
+    {
+        if (!_rebuildSeries)
+        {
+            _rebuildSeries = true;
+            DemoLog.Write(_logger, LogLevel.Warning, "kafka consumer stalled, built again", exception,
+                ("messaging.destination.name", MessagingNames.KafkaTopic), ("demo.reason", reason),
+                ("demo.window_seconds", (long)_noAssignmentWindow.TotalSeconds));
+        }
+
+        Keeper.RequestRedeclare();
+    }
+
+    /// <summary>
+    /// True when an assigned partition of the topic has data the consumer is not reading
+    /// (<see cref="Unread"/>), or its watermarks name an unknown topic or partition. After a broker
+    /// replacement the client can keep a partition of the deleted topic: the group assignment is unchanged
+    /// (no revoked or lost callback, no error) but nothing is fetched from the recreated topic.
+    /// </summary>
+    public static bool HasUnreadData(IConsumer<Ignore, string> consumer)
+    {
+        ArgumentNullException.ThrowIfNull(consumer);
+        List<TopicPartition>? assignment;
+        try
+        {
+            assignment = consumer.Assignment;
+        }
+        catch (KafkaException)
+        {
+            return false;
+        }
+
+        foreach (var partition in assignment ?? new List<TopicPartition>())
+        {
+            if (partition.Topic != MessagingNames.KafkaTopic)
+            {
+                continue;
+            }
+
+            try
+            {
+                var watermarks = consumer.QueryWatermarkOffsets(partition, WatermarkTimeout);
+                if (watermarks is not null && Unread(consumer.Position(partition), watermarks))
+                {
+                    return true;
+                }
+            }
+            catch (KafkaException ex) when (KafkaTopology.IsUnknownTopic(ex.Error))
+            {
+                return true;
+            }
+            catch (KafkaException)
+            {
+                // Broker not reachable now: no decision; the next check tries again.
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// True when the consumer is not at the end of the partition: its position is behind the high watermark
+    /// (unread data), past it (the topic was recreated and starts again at 0), or unset while the partition
+    /// holds data.
+    /// </summary>
+    public static bool Unread(Offset position, WatermarkOffsets watermarks)
+    {
+        ArgumentNullException.ThrowIfNull(watermarks);
+        var high = watermarks.High;
+        if (high.IsSpecial)
+        {
+            return false;
+        }
+
+        if (position.IsSpecial)
+        {
+            var low = watermarks.Low.IsSpecial ? 0 : watermarks.Low.Value;
+            return high.Value > low;
+        }
+
+        return position.Value != high.Value;
     }
 
     /// <summary>Processes <paramref name="result"/> in the helper's CONSUMER span, then commits it.</summary>

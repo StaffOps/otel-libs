@@ -13,6 +13,13 @@ public sealed class AssignmentTracker(TimeProvider? clock = null)
     private readonly object _gate = new();
     private int _partitions;
     private DateTimeOffset _emptySince;
+    private int _rebuild;
+
+    /// <summary>Asks for a new consumer (the error handler saw an unknown topic or partition).</summary>
+    public void RequestRebuild() => Interlocked.Exchange(ref _rebuild, 1);
+
+    /// <summary>True once per <see cref="RequestRebuild"/>.</summary>
+    public bool TakeRebuildRequest() => Interlocked.Exchange(ref _rebuild, 0) == 1;
 
     /// <summary>The partitions held now.</summary>
     public int Partitions
@@ -26,9 +33,10 @@ public sealed class AssignmentTracker(TimeProvider? clock = null)
         }
     }
 
-    /// <summary>A new consumer: no partition yet, the window starts now.</summary>
+    /// <summary>A new consumer: no partition yet, the window starts now, no rebuild pending.</summary>
     public void Reset()
     {
+        Interlocked.Exchange(ref _rebuild, 0);
         lock (_gate)
         {
             _partitions = 0;

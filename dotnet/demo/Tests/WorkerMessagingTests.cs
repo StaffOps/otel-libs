@@ -14,6 +14,8 @@ using KafkaException = Confluent.Kafka.KafkaException;
 using ConsumeException = Confluent.Kafka.ConsumeException;
 using Partition = Confluent.Kafka.Partition;
 using Offset = Confluent.Kafka.Offset;
+using TopicPartition = Confluent.Kafka.TopicPartition;
+using WatermarkOffsets = Confluent.Kafka.WatermarkOffsets;
 
 namespace StaffOps.OtelLibs.Demo.Tests;
 
@@ -152,6 +154,18 @@ public sealed class WorkerMessagingTests : IDisposable
 
         public List<string> Calls { get; } = [];
 
+        /// <summary>The partitions <c>Assignment</c> returns (null: none).</summary>
+        public List<TopicPartition>? Assignment { get; init; }
+
+        /// <summary>What <c>Position</c> returns.</summary>
+        public Offset Position { get; init; } = Offset.Unset;
+
+        /// <summary>What <c>QueryWatermarkOffsets</c> returns, or throws.</summary>
+        public object? Watermarks { get; init; }
+
+        /// <summary>The calls without the polls and the stall-check reads (their number depends on timing).</summary>
+        public IEnumerable<string> Lifecycle => Calls.Where(c => c is not ("Consume" or "get_Assignment" or "Position" or "QueryWatermarkOffsets"));
+
         public Confluent.Kafka.IConsumer<Ignore, string> Client => Fake<Confluent.Kafka.IConsumer<Ignore, string>>.Create((m, args) =>
         {
             lock (Calls)
@@ -174,6 +188,12 @@ public sealed class WorkerMessagingTests : IDisposable
                     return null;
                 case nameof(Confluent.Kafka.IConsumer<Ignore, string>.Commit) when args.Length == 0:
                     throw new KafkaException(new Error(ErrorCode.Local_NoOffset));
+                case "get_Assignment":
+                    return Assignment;
+                case nameof(Confluent.Kafka.IConsumer<Ignore, string>.Position):
+                    return Position;
+                case nameof(Confluent.Kafka.IConsumer<Ignore, string>.QueryWatermarkOffsets):
+                    return Watermarks is Exception failure ? throw failure : Watermarks;
                 default:
                     return Loose.Default(m);
             }
@@ -221,9 +241,9 @@ public sealed class WorkerMessagingTests : IDisposable
 
         await MessagingTests.Eventually(() => Volatile.Read(ref declarations) == 2, "declared again after the unknown topic");
         // Consume polls are left out: their number depends on timing.
-        Assert.Equal(["Subscribe", "Commit 1", "Close", "Dispose"], first.Calls.Where(c => c != "Consume"));
-        Assert.Equal(["Subscribe", "Commit 2", "Commit", "Close", "Dispose"], second.Calls.Where(c => c != "Consume"));
-        Assert.DoesNotContain(logger.Entries, e => e.Message == "kafka consumer has no partition, built again");
+        Assert.Equal(["Subscribe", "Commit 1", "Close", "Dispose"], first.Lifecycle);
+        Assert.Equal(["Subscribe", "Commit 2", "Commit", "Close", "Dispose"], second.Lifecycle);
+        Assert.Single(logger.Entries, e => e.Message == "kafka consumer stalled, built again");
         Assert.True(clientsClosed);
 
         var process = _spans.Stopped.Where(a => a.Kind == ActivityKind.Consumer).ToList();
@@ -235,7 +255,7 @@ public sealed class WorkerMessagingTests : IDisposable
             Assert.Single(span.Links);
         });
         Assert.Equal(["ok-1", "ok-2"], logger.Entries.Where(e => e.Message == "order message processed").Select(e => (string?)e.Attributes["order.id"]));
-        Assert.Contains(logger.Entries, e => e.Message == "kafka topic unknown, consumer built again");
+        Assert.Equal("unknown-topic", logger.Entries.Single(e => e.Message == "kafka consumer stalled, built again").Attributes["demo.reason"]);
         Assert.Contains(logger.Entries, e => e.Message == "kafka consume failed");
         // Nothing to commit at stop is not a failure.
         Assert.DoesNotContain(logger.Entries, e => e.Message == "shutdown step failed");
@@ -280,13 +300,146 @@ public sealed class WorkerMessagingTests : IDisposable
         await cts.CancelAsync();
         await run;
 
-        Assert.Equal(["Subscribe", "Close", "Dispose"], stuck1.Calls.Where(c => c != "Consume"));
-        Assert.Equal(["Subscribe", "Close", "Dispose"], stuck2.Calls.Where(c => c != "Consume"));
-        Assert.Equal(["Subscribe", "Commit 7", "Commit", "Close", "Dispose"], healthy.Calls.Where(c => c != "Consume"));
+        Assert.Equal(["Subscribe", "Close", "Dispose"], stuck1.Lifecycle);
+        Assert.Equal(["Subscribe", "Close", "Dispose"], stuck2.Lifecycle);
+        Assert.Equal(["Subscribe", "Commit 7", "Commit", "Close", "Dispose"], healthy.Lifecycle);
         await MessagingTests.Eventually(() => Volatile.Read(ref declarations) >= 3, "the topic declared again at each rebuild");
-        var warning = Assert.Single(logger.Entries, e => e.Message == "kafka consumer has no partition, built again");
+        var warning = Assert.Single(logger.Entries, e => e.Message == "kafka consumer stalled, built again");
         Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Equal("no-partition", warning.Attributes["demo.reason"]);
         Assert.Equal(60L, warning.Attributes["demo.window_seconds"]);
+    }
+
+    private static readonly TopicPartition Partition0 = new(MessagingNames.KafkaTopic, new Partition(0));
+
+    [Fact]
+    public async Task Kafka_AnIdleConsumerWithUnreadDataIsRebuiltWithOneWarn()
+    {
+        // The k8s01 re-run: after the broker was replaced the consumer kept its partition (no revoked or lost
+        // callback, no error) but fetched nothing from the recreated topic, which holds new messages.
+        var stalled1 = new FakeKafkaConsumer
+        {
+            Assignment = [Partition0], Position = new Offset(5),
+            Watermarks = new WatermarkOffsets(new Offset(0), new Offset(9)),
+        };
+        var stalled2 = new FakeKafkaConsumer
+        {
+            // Past the high watermark: the topic was recreated and starts again at 0.
+            Assignment = [Partition0], Position = new Offset(40),
+            Watermarks = new WatermarkOffsets(new Offset(0), new Offset(3)),
+        };
+        // At the end of its partition after the message: the later stall checks find nothing unread, so it
+        // stays until the stop and gets the final commit.
+        var healthy = new FakeKafkaConsumer(Consumed(8))
+        {
+            Assignment = [Partition0], Position = new Offset(9),
+            Watermarks = new WatermarkOffsets(new Offset(0), new Offset(9)),
+        };
+        var built = new Queue<FakeKafkaConsumer>([stalled1, stalled2, healthy]);
+        var declarations = 0;
+        var logger = new RecordingLogger<KafkaOrderConsumer>();
+        var worker = new KafkaOrderConsumer(tracker =>
+        {
+            tracker.Assigned(1);
+            return built.Dequeue().Client;
+        }, _ =>
+        {
+            Interlocked.Increment(ref declarations);
+            return Task.CompletedTask;
+        }, logger, new RecordingLogger<TopologyKeeper>(), retryDelay: TimeSpan.FromMilliseconds(5), declareBackoff: TimeSpan.FromMilliseconds(1),
+            clock: new SteppingClock(), pollTimeout: TimeSpan.FromMilliseconds(5));
+
+        using var cts = new CancellationTokenSource();
+        var run = Task.Run(() => worker.RunAsync(cts.Token));
+        await MessagingTests.Eventually(() => worker.Processed == 1, "processed after the rebuilds");
+        await cts.CancelAsync();
+        await run;
+
+        Assert.Equal(["Subscribe", "Close", "Dispose"], stalled1.Lifecycle);
+        Assert.Equal(["Subscribe", "Close", "Dispose"], stalled2.Lifecycle);
+        Assert.Contains("QueryWatermarkOffsets", stalled1.Calls);
+        Assert.Equal(["Subscribe", "Commit 8", "Commit", "Close", "Dispose"], healthy.Lifecycle);
+        await MessagingTests.Eventually(() => Volatile.Read(ref declarations) >= 3, "the topic declared again at each rebuild");
+        var warning = Assert.Single(logger.Entries, e => e.Message == "kafka consumer stalled, built again");
+        Assert.Equal("stalled", warning.Attributes["demo.reason"]);
+    }
+
+    [Fact]
+    public async Task Kafka_AnUnknownTopicFromTheErrorHandlerRebuilds()
+    {
+        var first = new FakeKafkaConsumer();
+        var second = new FakeKafkaConsumer(Consumed(9));
+        var built = new Queue<FakeKafkaConsumer>([first, second]);
+        var logger = new RecordingLogger<KafkaOrderConsumer>();
+        var worker = new KafkaOrderConsumer(tracker =>
+        {
+            tracker.Assigned(1);
+            var next = built.Dequeue();
+            if (next == first)
+            {
+                // What the builder's error handler does for UNKNOWN_TOPIC_OR_PARTITION or _UNKNOWN_PARTITION.
+                tracker.RequestRebuild();
+            }
+
+            return next.Client;
+        }, _ => Task.CompletedTask, logger, new RecordingLogger<TopologyKeeper>(), retryDelay: TimeSpan.FromMilliseconds(5),
+            declareBackoff: TimeSpan.FromMilliseconds(1), pollTimeout: TimeSpan.FromMilliseconds(5));
+
+        using var cts = new CancellationTokenSource();
+        var run = Task.Run(() => worker.RunAsync(cts.Token));
+        await MessagingTests.Eventually(() => worker.Processed == 1, "processed after the rebuild");
+        await cts.CancelAsync();
+        await run;
+
+        Assert.Equal(["Subscribe", "Close", "Dispose"], first.Lifecycle);
+        Assert.Equal("error", Assert.Single(logger.Entries, e => e.Message == "kafka consumer stalled, built again").Attributes["demo.reason"]);
+    }
+
+    [Theory]
+    [InlineData(9, 0, 9, false)]     // at the end
+    [InlineData(5, 0, 9, true)]      // behind: unread data
+    [InlineData(40, 0, 3, true)]     // past: the topic was recreated
+    [InlineData(-1001, 0, 4, true)]  // unset while data exists
+    [InlineData(-1001, 0, 0, false)] // unset, empty partition
+    [InlineData(-1001, -1001, 2, true)]
+    [InlineData(5, 0, -1001, false)] // high unknown: no decision
+    public void Unread_ComparesThePositionWithTheHighWatermark(long position, long low, long high, bool unread) =>
+        Assert.Equal(unread, KafkaOrderConsumer.Unread(new Offset(position), new WatermarkOffsets(new Offset(low), new Offset(high))));
+
+    [Fact]
+    public void HasUnreadData_ReadsOnlyTheTopicsPartitionsAndTreatsAnUnknownTopicAsStalled()
+    {
+        Assert.False(KafkaOrderConsumer.HasUnreadData(new FakeKafkaConsumer().Client));
+        Assert.False(KafkaOrderConsumer.HasUnreadData(new FakeKafkaConsumer
+        {
+            Assignment = [new TopicPartition("other", new Partition(0))], Position = new Offset(1),
+            Watermarks = new WatermarkOffsets(new Offset(0), new Offset(9)),
+        }.Client));
+        Assert.True(KafkaOrderConsumer.HasUnreadData(new FakeKafkaConsumer
+        {
+            Assignment = [Partition0], Watermarks = new KafkaException(new Error(ErrorCode.UnknownTopicOrPart)),
+        }.Client));
+        Assert.False(KafkaOrderConsumer.HasUnreadData(new FakeKafkaConsumer
+        {
+            Assignment = [Partition0], Watermarks = new KafkaException(new Error(ErrorCode.Local_Transport)),
+        }.Client));
+        Assert.False(KafkaOrderConsumer.HasUnreadData(new FakeKafkaConsumer
+        {
+            Assignment = [Partition0], Position = new Offset(9), Watermarks = new WatermarkOffsets(new Offset(0), new Offset(9)),
+        }.Client));
+    }
+
+    [Fact]
+    public void Tracker_RebuildRequestIsTakenOnceAndClearedByReset()
+    {
+        var tracker = new AssignmentTracker();
+        Assert.False(tracker.TakeRebuildRequest());
+        tracker.RequestRebuild();
+        Assert.True(tracker.TakeRebuildRequest());
+        Assert.False(tracker.TakeRebuildRequest());
+        tracker.RequestRebuild();
+        tracker.Reset();
+        Assert.False(tracker.TakeRebuildRequest());
     }
 
     [Fact]

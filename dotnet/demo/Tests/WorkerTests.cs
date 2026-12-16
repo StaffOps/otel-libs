@@ -282,9 +282,11 @@ public class WorkerTests
         Driver.ConfigureHost(options);
         Assert.True(options.ServicesStopConcurrently);
         Assert.Equal(Driver.HostShutdownTimeout, options.ShutdownTimeout);
-        // The consumers' whole stop (the last Consume poll, then the steps) runs during the drive grace.
+        // The consumers' whole stop (the last Consume poll or watermark query, then the steps) runs during the drive grace.
         Assert.Equal(KafkaOrderConsumer.DefaultPollTimeout, MessagingShutdown.WorkerKafkaPoll);
-        Assert.Equal(MessagingShutdown.WorkerKafkaPoll + MessagingShutdown.Worker, MessagingShutdown.WorkerStop);
+        Assert.Equal(KafkaOrderConsumer.WatermarkTimeout, MessagingShutdown.WorkerKafkaStallCheck);
+        Assert.Equal(MessagingShutdown.WorkerKafkaPoll + MessagingShutdown.WorkerKafkaStallCheck + MessagingShutdown.Worker,
+            MessagingShutdown.WorkerStop);
         var concurrentStop = Driver.DriveGrace > MessagingShutdown.WorkerStop ? Driver.DriveGrace : MessagingShutdown.WorkerStop;
         Assert.True(concurrentStop < Driver.HostShutdownTimeout);
         // Worst case: the host's whole stop timeout, then the telemetry flush, below the pod grace.

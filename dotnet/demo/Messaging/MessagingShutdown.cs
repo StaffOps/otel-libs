@@ -31,6 +31,12 @@ public static class MessagingShutdown
     /// </summary>
     public static readonly TimeSpan WorkerKafkaPoll = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>
+    /// Worker: the timeout of the idle consumer's high-watermark query (one partition), on the consume
+    /// thread, so a stop can also wait this long before the steps below start (not a flush or close).
+    /// </summary>
+    public static readonly TimeSpan WorkerKafkaStallCheck = TimeSpan.FromSeconds(1);
+
     /// <summary>Worker: the Kafka consumer's last commit.</summary>
     public static readonly TimeSpan WorkerKafkaCommit = TimeSpan.FromMilliseconds(200);
 
@@ -52,8 +58,8 @@ public static class MessagingShutdown
     /// <summary>The api's steps together (each step as used by the api's stop).</summary>
     public static TimeSpan Api => ApiKafkaFlush + ApiKafkaClose + ApiRabbitChannelClose + ApiRabbitConnectionClose;
 
-    /// <summary>The worker's consumers' whole stop: the last poll, then the steps (concurrent with the drive grace).</summary>
-    public static TimeSpan WorkerStop => WorkerKafkaPoll + Worker;
+    /// <summary>The worker's consumers' whole stop: the last poll or watermark query, then the steps (concurrent with the drive grace).</summary>
+    public static TimeSpan WorkerStop => WorkerKafkaPoll + WorkerKafkaStallCheck + Worker;
 
     /// <summary>The worker's steps together (each step as used by the worker's two consumers).</summary>
     public static TimeSpan Worker => WorkerKafkaCommit + WorkerKafkaClose + WorkerKafkaAdminClose + WorkerRabbitCancel + WorkerRabbitChannelClose + WorkerRabbitConnectionClose;
