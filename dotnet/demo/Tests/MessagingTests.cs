@@ -1,10 +1,15 @@
-using Confluent.Kafka;
 using Confluent.Kafka.Admin;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using RabbitMQ.Client.Exceptions;
 using StaffOps.OtelLibs.Demo.Messaging;
+using Error = Confluent.Kafka.Error;
+using ErrorCode = Confluent.Kafka.ErrorCode;
+using KafkaException = Confluent.Kafka.KafkaException;
+using Acks = Confluent.Kafka.Acks;
+using AutoOffsetReset = Confluent.Kafka.AutoOffsetReset;
+using IAdminClient = Confluent.Kafka.IAdminClient;
 
 namespace StaffOps.OtelLibs.Demo.Tests;
 

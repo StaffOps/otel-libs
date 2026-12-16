@@ -305,7 +305,9 @@ func TestReturnAgainstBroker(t *testing.T) {
 	publish(exchange, "nowhere", false)
 	byDest := map[string][]tracetest.SpanStub{}
 	for _, s := range p.waitSpans(t, 3) {
-		d := attrsOf(s.Attributes)["messaging.destination.name"].(string)
+		// By template: the destination name of a named exchange is
+		// "{exchange}:{routing key}" (MQ5), the template is the exchange.
+		d := attrsOf(s.Attributes)["messaging.destination.template"].(string)
 		byDest[d] = append(byDest[d], s)
 	}
 	unbound := byDest[exchange]

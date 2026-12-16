@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using Confluent.Kafka;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
@@ -10,6 +9,10 @@ using StaffOps.OtelHelper.RabbitMQ;
 using StaffOps.OtelLibs.Demo.Api;
 using StaffOps.OtelLibs.Demo.Messaging;
 using StaffOps.OtelLibs.Demo.V1;
+using Null = Confluent.Kafka.Null;
+using Error = Confluent.Kafka.Error;
+using ErrorCode = Confluent.Kafka.ErrorCode;
+using KafkaException = Confluent.Kafka.KafkaException;
 
 namespace StaffOps.OtelLibs.Demo.Tests;
 
@@ -170,15 +173,15 @@ public sealed class ApiMessagingTests : IDisposable
     {
         var redeclared = 0;
         Exception? error = null;
-        var producer = Fake<IProducer<Null, string>>.Create((m, args) =>
+        var producer = Fake<Confluent.Kafka.IProducer<Null, string>>.Create((m, args) =>
         {
-            if (m.Name == nameof(IProducer<Null, string>.ProduceAsync))
+            if (m.Name == nameof(Confluent.Kafka.IProducer<Null, string>.ProduceAsync))
             {
                 Assert.Equal(MessagingNames.KafkaTopic, args[0]);
-                Assert.Equal("{}", ((Message<Null, string>)args[1]!).Value);
+                Assert.Equal("{}", ((Confluent.Kafka.Message<Null, string>)args[1]!).Value);
                 return error is null
-                    ? Task.FromResult(new DeliveryResult<Null, string>())
-                    : Task.FromException<DeliveryResult<Null, string>>(error);
+                    ? Task.FromResult(new Confluent.Kafka.DeliveryResult<Null, string>())
+                    : Task.FromException<Confluent.Kafka.DeliveryResult<Null, string>>(error);
             }
 
             return Loose.Default(m);
@@ -186,10 +189,10 @@ public sealed class ApiMessagingTests : IDisposable
         var sender = new KafkaOrderSender(producer, () => redeclared++);
 
         await sender.SendAsync("{}", CancellationToken.None);
-        error = new ProduceException<Null, string>(new Error(ErrorCode.UnknownTopicOrPart), new DeliveryResult<Null, string>());
-        await Assert.ThrowsAsync<ProduceException<Null, string>>(() => sender.SendAsync("{}", CancellationToken.None));
-        error = new ProduceException<Null, string>(new Error(ErrorCode.Local_MsgTimedOut), new DeliveryResult<Null, string>());
-        await Assert.ThrowsAsync<ProduceException<Null, string>>(() => sender.SendAsync("{}", CancellationToken.None));
+        error = new Confluent.Kafka.ProduceException<Null, string>(new Error(ErrorCode.UnknownTopicOrPart), new Confluent.Kafka.DeliveryResult<Null, string>());
+        await Assert.ThrowsAsync<Confluent.Kafka.ProduceException<Null, string>>(() => sender.SendAsync("{}", CancellationToken.None));
+        error = new Confluent.Kafka.ProduceException<Null, string>(new Error(ErrorCode.Local_MsgTimedOut), new Confluent.Kafka.DeliveryResult<Null, string>());
+        await Assert.ThrowsAsync<Confluent.Kafka.ProduceException<Null, string>>(() => sender.SendAsync("{}", CancellationToken.None));
         Assert.Equal(1, redeclared);
     }
 
@@ -329,11 +332,11 @@ public sealed class ApiMessagingTests : IDisposable
         Assert.Equal("_OTHER", SendErrorTypes.Of(new PublishReturnException(1, "r", "x", "order", 999, "?")));
         Assert.Equal("not-found", SendErrorTypes.Of(new AlreadyClosedException(new ShutdownEventArgs(ShutdownInitiator.Peer, 404, "NOT_FOUND"))));
         Assert.Equal("UNKNOWN_TOPIC_OR_PARTITION", SendErrorTypes.Of(
-            new ProduceException<Null, string>(new Error(ErrorCode.UnknownTopicOrPart), new DeliveryResult<Null, string>())));
+            new Confluent.Kafka.ProduceException<Null, string>(new Error(ErrorCode.UnknownTopicOrPart), new Confluent.Kafka.DeliveryResult<Null, string>())));
         Assert.Equal("_MSG_TIMED_OUT", SendErrorTypes.Of(new KafkaException(new Error(ErrorCode.Local_MsgTimedOut))));
         Assert.Equal("TimeoutException", SendErrorTypes.Of(new TimeoutException()));
         Assert.Equal("ProduceException", SendErrorTypes.ClassName(
-            new ProduceException<Null, string>(new Error(ErrorCode.NoError), new DeliveryResult<Null, string>())));
+            new Confluent.Kafka.ProduceException<Null, string>(new Error(ErrorCode.NoError), new Confluent.Kafka.DeliveryResult<Null, string>())));
     }
 
     [Fact]

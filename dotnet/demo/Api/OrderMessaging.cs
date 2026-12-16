@@ -1,9 +1,12 @@
 using System.Diagnostics;
 using System.Text;
-using Confluent.Kafka;
 using RabbitMQ.Client;
 using StaffOps.OtelHelper.RabbitMQ;
 using StaffOps.OtelLibs.Demo.Messaging;
+using Null = Confluent.Kafka.Null;
+using Error = Confluent.Kafka.Error;
+using KafkaException = Confluent.Kafka.KafkaException;
+using Acks = Confluent.Kafka.Acks;
 
 namespace StaffOps.OtelLibs.Demo.Api;
 
@@ -133,14 +136,14 @@ public sealed class OrderMessaging(IKafkaOrderSender kafka, IRabbitOrderPublishe
 /// The Kafka send through a helper producer (<c>OtelHelperProducerBuilder</c>, <c>ProduceAsync</c>,
 /// <c>Acks.All</c>). An unknown topic asks the declaration loop to declare again.
 /// </summary>
-public sealed class KafkaOrderSender(IProducer<Null, string> producer, Action requestRedeclare) : IKafkaOrderSender
+public sealed class KafkaOrderSender(Confluent.Kafka.IProducer<Null, string> producer, Action requestRedeclare) : IKafkaOrderSender
 {
     /// <inheritdoc />
     public async Task SendAsync(string payload, CancellationToken cancellationToken)
     {
         try
         {
-            await producer.ProduceAsync(MessagingNames.KafkaTopic, new Message<Null, string> { Value = payload }, cancellationToken);
+            await producer.ProduceAsync(MessagingNames.KafkaTopic, new Confluent.Kafka.Message<Null, string> { Value = payload }, cancellationToken);
         }
         catch (KafkaException ex) when (KafkaTopology.IsUnknownTopic(ex.Error))
         {

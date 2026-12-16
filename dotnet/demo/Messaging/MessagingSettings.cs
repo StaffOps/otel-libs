@@ -1,6 +1,10 @@
-using Confluent.Kafka;
 using RabbitMQ.Client;
 using StaffOps.OtelHelper.RabbitMQ;
+using Acks = Confluent.Kafka.Acks;
+using AutoOffsetReset = Confluent.Kafka.AutoOffsetReset;
+using ProducerConfig = Confluent.Kafka.ProducerConfig;
+using ConsumerConfig = Confluent.Kafka.ConsumerConfig;
+using AdminClientConfig = Confluent.Kafka.AdminClientConfig;
 
 namespace StaffOps.OtelLibs.Demo.Messaging;
 

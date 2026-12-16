@@ -1,13 +1,19 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Text;
-using Confluent.Kafka;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using StaffOps.OtelHelper.RabbitMQ;
 using StaffOps.OtelLibs.Demo.Messaging;
 using StaffOps.OtelLibs.Demo.Worker;
+using Ignore = Confluent.Kafka.Ignore;
+using Error = Confluent.Kafka.Error;
+using ErrorCode = Confluent.Kafka.ErrorCode;
+using KafkaException = Confluent.Kafka.KafkaException;
+using ConsumeException = Confluent.Kafka.ConsumeException;
+using Partition = Confluent.Kafka.Partition;
+using Offset = Confluent.Kafka.Offset;
 
 namespace StaffOps.OtelLibs.Demo.Tests;
 
@@ -146,18 +152,18 @@ public sealed class WorkerMessagingTests : IDisposable
 
         public List<string> Calls { get; } = [];
 
-        public IConsumer<Ignore, string> Client => Fake<IConsumer<Ignore, string>>.Create((m, args) =>
+        public Confluent.Kafka.IConsumer<Ignore, string> Client => Fake<Confluent.Kafka.IConsumer<Ignore, string>>.Create((m, args) =>
         {
             lock (Calls)
             {
-                Calls.Add(m.Name == nameof(IConsumer<Ignore, string>.Commit) && args.Length == 1
-                    ? $"Commit {((ConsumeResult<Ignore, string>)args[0]!).Offset.Value}"
+                Calls.Add(m.Name == nameof(Confluent.Kafka.IConsumer<Ignore, string>.Commit) && args.Length == 1
+                    ? $"Commit {((Confluent.Kafka.ConsumeResult<Ignore, string>)args[0]!).Offset.Value}"
                     : m.Name);
             }
 
             switch (m.Name)
             {
-                case nameof(IConsumer<Ignore, string>.Consume):
+                case nameof(Confluent.Kafka.IConsumer<Ignore, string>.Consume):
                     var token = (CancellationToken)args[0]!;
                     if (_script.TryDequeue(out var next))
                     {
@@ -166,7 +172,7 @@ public sealed class WorkerMessagingTests : IDisposable
 
                     token.WaitHandle.WaitOne();
                     throw new OperationCanceledException(token);
-                case nameof(IConsumer<Ignore, string>.Commit) when args.Length == 0:
+                case nameof(Confluent.Kafka.IConsumer<Ignore, string>.Commit) when args.Length == 0:
                     throw new KafkaException(new Error(ErrorCode.Local_NoOffset));
                 default:
                     return Loose.Default(m);
@@ -174,23 +180,23 @@ public sealed class WorkerMessagingTests : IDisposable
         });
     }
 
-    private static ConsumeResult<Ignore, string> Consumed(long offset) => new()
+    private static Confluent.Kafka.ConsumeResult<Ignore, string> Consumed(long offset) => new()
     {
         Topic = MessagingNames.KafkaTopic,
         Partition = new Partition(0),
         Offset = new Offset(offset),
-        Message = new Message<Ignore, string>
+        Message = new Confluent.Kafka.Message<Ignore, string>
         {
             Value = OrderPayload.Encode($"ok-{offset}", "ok"),
-            Headers = new Headers { { "traceparent", Encoding.UTF8.GetBytes(Traceparent) } },
+            Headers = new Confluent.Kafka.Headers { { "traceparent", Encoding.UTF8.GetBytes(Traceparent) } },
         },
     };
 
     [Fact]
     public async Task Kafka_ProcessesCommitsRebuildsAfterAnUnknownTopicAndClosesAtStop()
     {
-        var first = new FakeKafkaConsumer(Consumed(1), new ConsumeException(new ConsumeResult<byte[], byte[]>(), new Error(ErrorCode.UnknownTopicOrPart)));
-        var second = new FakeKafkaConsumer(new ConsumeException(new ConsumeResult<byte[], byte[]>(), new Error(ErrorCode.Local_Transport)), Consumed(2));
+        var first = new FakeKafkaConsumer(Consumed(1), new ConsumeException(new Confluent.Kafka.ConsumeResult<byte[], byte[]>(), new Error(ErrorCode.UnknownTopicOrPart)));
+        var second = new FakeKafkaConsumer(new ConsumeException(new Confluent.Kafka.ConsumeResult<byte[], byte[]>(), new Error(ErrorCode.Local_Transport)), Consumed(2));
         var built = new Queue<FakeKafkaConsumer>([first, second]);
         var declarations = 0;
         var clientsClosed = false;
@@ -233,8 +239,8 @@ public sealed class WorkerMessagingTests : IDisposable
         var logger = new RecordingLogger<KafkaOrderConsumer>();
         var worker = new KafkaOrderConsumer(() => throw new NotSupportedException(), _ => Task.CompletedTask, logger,
             new RecordingLogger<TopologyKeeper>());
-        var consumer = Fake<IConsumer<Ignore, string>>.Create((m, _) =>
-            m.Name == nameof(IConsumer<Ignore, string>.Commit) ? throw new KafkaException(new Error(ErrorCode.Local_Transport)) : Loose.Default(m));
+        var consumer = Fake<Confluent.Kafka.IConsumer<Ignore, string>>.Create((m, _) =>
+            m.Name == nameof(Confluent.Kafka.IConsumer<Ignore, string>.Commit) ? throw new KafkaException(new Error(ErrorCode.Local_Transport)) : Loose.Default(m));
 
         await worker.HandleAsync(consumer, Consumed(3));
 

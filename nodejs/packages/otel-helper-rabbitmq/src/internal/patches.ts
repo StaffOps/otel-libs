@@ -141,7 +141,7 @@ function markReturn(channel: object, message: unknown): void {
     const ids = returnedIds(message);
     if (ids === undefined) return;
     const entry = inFlightSends.get(channel)?.get(ids.spanId);
-    if (entry === undefined || entry.traceId !== ids.traceId) return;
+    if (entry?.traceId !== ids.traceId) return;
     entry.returned = amqpName(read(read(message, 'fields'), 'replyCode')) ?? OTHER;
   });
 }
