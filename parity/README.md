@@ -486,8 +486,9 @@ Python, Node.js and .NET jobs of `.github/workflows/ci.yml`.
   (`max.message.bytes=1024`), one partition each; consumer group `parity-group`; client id
   `parity-client`. RabbitMQ: direct exchange `parity.exchange`; queue `parity.queue` bound
   with routing key `parity.key`; queue `parity.reject` (`x-max-length=0`,
-  `x-overflow=reject-publish`); queue `parity.dlq`. Step 1 purges the queues the case uses.
-  *Added 2026-12-12 (MX6):* the exchange and the three queues are declared **durable**, not
+  `x-overflow=reject-publish`); queue `parity.dlq`; direct exchange `parity.unbound`, never
+  bound (*added 2026-12-16, MX22*). Step 1 purges the queues the case uses.
+  *Added 2026-12-12 (MX6):* the exchanges and the three queues are declared **durable**, not
   exclusive and not auto-delete, by every runner (the same flags, so a declare on a shared
   broker never answers `precondition-failed`). RabbitMQ 4 deprecates transient non-exclusive
   queues (deprecated feature `transient_nonexcl_queues`). The `queue: anonymous` /
@@ -530,6 +531,7 @@ Scenarios:
 | `broker_failure` | both | Kafka: send 2 KiB of random bytes, no compression, to `parity.small`, and await the result (code 10 `MESSAGE_TOO_LARGE`). RabbitMQ: on a channel with publisher confirms (Python a blocking channel, MQ-D24), publish to the default exchange with routing key `parity.reject` (a confirm nack). No process step |
 | `nack` | RabbitMQ | as `send_then_process`, but the handler nacks or rejects (`settlement`, default `nack`; `requeue`, default `false`) and returns normally |
 | `closed_channel` | RabbitMQ | *Added 2026-12-14 (MX14).* Open a second channel with the package's channel API, close it, then publish to `parity.exchange` with routing key `parity.key` on it through the package (the failure is expected: Go amqp091 `ErrClosed`, .NET `AlreadyClosedException`, Python pika `ChannelWrongStateError` / aio-pika a closed-channel error, Node.js amqplib `IllegalOperationError`); no process step |
+| `returned_message` | RabbitMQ | *Added 2026-12-16 (MX22).* On a channel with publisher confirms (Go `PublishWithDeferredConfirm` and wait for the confirm; Python a blocking channel in confirm mode, pika `UnroutableError` expected, or aio-pika on a channel opened with `on_return_raises=True`, aiormq `PublishError` expected; Node.js a confirm channel, wait for the callback; .NET a channel with publisher confirmation tracking, `PublishReturnException` expected), publish **mandatory** to `parity.unbound` with routing key `parity.key`; the broker returns the message (312) and then acks it. No process step |
 | `queue_depth` | RabbitMQ | publish three messages to `parity.dlq`, register the package's queue-depth gauge (MQ14) on `parity.dlq` (and on the missing queue `parity.missing` with `missing_queue`), collect the metrics once; no span is expected |
 
 Options and where they apply (a key outside its scenarios or kind is a fixture error):

@@ -1649,6 +1649,7 @@ def kind_kafka_message(case: dict) -> dict:
 _MQ_SCOPE = "StaffOps.OtelHelper.RabbitMQ"
 _MQ_EXCHANGE, _MQ_QUEUE, _MQ_KEY = "parity.exchange", "parity.queue", "parity.key"
 _MQ_REJECT, _MQ_DLQ, _MQ_MISSING, _MQ_TEMPORARY = "parity.reject", "parity.dlq", "parity.missing", "parity.temporary"
+_MQ_UNBOUND = "parity.unbound"  # a direct exchange never bound (MX22)
 _MQ_STORED_TP = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
 _MQ_STORED_SPAN = 0xB7AD6B7169203331
 _MQ_DECOY_TP = "00-11111111111111111111111111111111-2222222222222222-01"
@@ -1738,6 +1739,8 @@ def _mq_broker(uri: str, scenario: str) -> None:
 
         ensure(lambda c: c.exchange_declare(_MQ_EXCHANGE, exchange_type="direct", passive=True),
                lambda c: c.exchange_declare(_MQ_EXCHANGE, exchange_type="direct", durable=True))
+        ensure(lambda c: c.exchange_declare(_MQ_UNBOUND, exchange_type="direct", passive=True),
+               lambda c: c.exchange_declare(_MQ_UNBOUND, exchange_type="direct", durable=True))
         for name, arguments in ((_MQ_QUEUE, None), (_MQ_REJECT, {"x-max-length": 0, "x-overflow": "reject-publish"}),
                                 (_MQ_DLQ, None)):
             ensure(lambda c, n=name: c.queue_declare(n, passive=True),
@@ -1876,6 +1879,15 @@ def _mq_run_pika(state: dict, inp: dict, uri: str, helper) -> str | None:  # noq
                 except pika.exceptions.NackError:
                     return None
                 return "broker_failure: the publish was not nacked"
+            if scenario == "returned_message":
+                # A mandatory publish to an exchange with no binding (MX22) on a blocking channel in confirm mode:
+                # the broker returns the message (312) and pika raises UnroutableError.
+                channel.confirm_delivery()
+                try:
+                    channel.basic_publish(_MQ_UNBOUND, _MQ_KEY, body, properties, mandatory=True)
+                except pika.exceptions.UnroutableError:
+                    return None
+                return "returned_message: the publish was not returned"
             channel.basic_publish(exchange, key, body, properties)
         deliveries = channel.consume(queue, inactivity_timeout=_MQ_TIMEOUT_S)
         method, received, _ = next(deliveries)
@@ -1942,6 +1954,12 @@ async def _mq_run_aio(state: dict, inp: dict, uri: str, helper) -> str | None:  
                                    correlation_id="parity-correlation-id")
         scenario = inp.get("scenario")
         closed_exchange = None
+        returning_exchange = None
+        if scenario == "returned_message":
+            # A mandatory publish to an exchange with no binding (MX22): with on_return_raises=True aio-pika raises
+            # the return (aiormq PublishError).
+            returning = await connection.channel(on_return_raises=True)
+            returning_exchange = await returning.get_exchange(_MQ_UNBOUND, ensure=False)
         if scenario == "closed_channel":
             closed = await connection.channel()
             closed_exchange = await closed.get_exchange(exchange_name, ensure=False)
@@ -1961,6 +1979,14 @@ async def _mq_run_aio(state: dict, inp: dict, uri: str, helper) -> str | None:  
                 except aio_pika.exceptions.DeliveryError:
                     return None
                 return "broker_failure: the publish was not nacked"
+            if returning_exchange is not None:
+                try:
+                    await returning_exchange.publish(message, routing_key=_MQ_KEY, mandatory=True)
+                except Exception as exc:  # noqa: BLE001 - the return is the telemetry under test
+                    if type(exc).__name__ == "PublishError":
+                        return None
+                    return f"returned_message: {type(exc).__name__}"
+                return "returned_message: the publish was not returned"
             await exchange.publish(message, routing_key=key)
         iterator = queue.iterator()
         try:

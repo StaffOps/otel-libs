@@ -344,6 +344,7 @@ public class ParityHarnessTests
             (K, """{"scenario": "send_fire_and_forget", "no_ack": true}""", "{}"),
             (K, """{"scenario": "send_then_process", "tombstone": true}""", "{}"),
             (A, """{"scenario": "closed_channel"}""", "{}"),
+            (A, """{"scenario": "returned_message"}""", "{}"),
         })
         {
             var errs = ParityHarness.ValidateCase(Case(kind, input, expect));
@@ -357,6 +358,7 @@ public class ParityHarnessTests
             (K, """{"scenario": "nack"}""", "{}"),
             (A, """{"scenario": "send_fire_and_forget"}""", "{}"),
             (K, """{"scenario": "closed_channel"}""", "{}"),
+            (K, """{"scenario": "returned_message"}""", "{}"),
             (A, """{"scenario": "send_then_process", "tombstone": true}""", "{}"),
             (K, """{"scenario": "send_then_process", "no_ack": true}""", "{}"),
             (K, """{"scenario": "handler_failure", "tombstone": true}""", "{}"),

@@ -3456,6 +3456,14 @@ renamed span or a dropped metric.
 
 ### Go — detailed changes
 
+- **Fixed (Go): `ext/otelrabbitmq` maps a returned mandatory message (messaging task MX22, owner ruling
+  2026-12-16).** A mandatory message the broker returns (`Basic.Return`) now ends its `PublishWithDeferredConfirm`
+  send span ERROR at its confirm, with the reply code's name: `no-route` (312), `no-consumers` (313), else `_OTHER`,
+  as Python and .NET. The channel's confirm tracker registers its own `NotifyReturn` listener, always drained by its
+  goroutine; a return is matched by the span id and trace id of the message's `traceparent` header, so a return
+  without that header keeps the confirm's result. Precedence: a channel or connection close, then the return, then
+  `broker-nack`. `Publish` without confirms still ends at the write. Supersedes the 0.3.0 note that Go does not map
+  `Basic.Return`.
 - **Added (Go): `go/ext/otelkafka` (franz-go `kgo` v1.22.4; task MX5,
   2026-12-12; specs/messaging-instrumentation).**
   - `otelkafka.New(opts...)` returns one instrumentation per `kgo.Client`;
@@ -5596,6 +5604,12 @@ Unsupported instrumentation versions, task A10 (P18):
     thenable result.
   - Parity: the 18 Node.js `amqp_message` cases are `pass`. Tests run on
     amqplib 2.4.4; the install test checks the patch points on 2.2.1.
+- **Node.js: `@staffops/otel-helper-rabbitmq` maps a returned mandatory message (messaging task MX22, owner
+  ruling 2026-12-16).** On confirm channels, a mandatory publish the broker returns ends its send span ERROR with
+  `no-route` (312), `no-consumers` (313), else `_OTHER`, as the other languages. One `'return'` listener is added per
+  confirm channel that publishes a mandatory message (the application's own listeners still get every return); the
+  return is matched by the `traceparent` span id. A plain channel's send still ends at the write. Supersedes the
+  earlier note that `Basic.Return` is not mapped in Node.js.
 - **Node.js: `@staffops/otel-helper-mongo` (new opt-in package, task MT6,
   2026-12-10; specs/mongodb-instrumentation).** `mongoInstrumentation()` for
   the `mongodb` driver 7.0-7.10.
@@ -6274,6 +6288,9 @@ Unsupported instrumentation versions, task A10 (P18):
   first `nodejs/v*` publish of those names fails. `nodejs/ci/version.mjs` messages count the tarballs from its package
   list instead of saying "seven". `testing/verify.sh` builds and tests `ext/otelmongo/mongotest`,
   `ext/otelkafka/kafkatest` and `ext/otelrabbitmq/rabbitmqtest`, as CI does.
+- **Parity: `amqp.mandatory_return_no_route` (messaging MX22).** A mandatory publish with confirms to the
+  never-bound exchange `parity.unbound` (scenario `returned_message`) ends ERROR `no-route` in Go, Python (pika and
+  aio-pika with `on_return_raises=True`), Node.js and .NET; 512 cases.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

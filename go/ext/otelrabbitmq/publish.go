@@ -44,9 +44,16 @@ func (i *Instrumentation) Publish(ctx context.Context, ch *amqp.Channel, exchang
 // to a channel or connection close ends it with the close reason (for example
 // connection-forced, or channel-error when the application closed the channel)
 // as soon as the close is notified, with or without Config.Recovery, and no
-// confirm within WithConfirmTimeout ends it with confirm-timeout. The returned
-// DeferredConfirmation is the library's, untouched. On a channel not in
-// confirm mode (a nil DeferredConfirmation) the span ends at return.
+// confirm within WithConfirmTimeout ends it with confirm-timeout. A mandatory
+// message the broker returns (basic.return) ends ERROR with the reply code's
+// name, no-route (312) or no-consumers (313), else _OTHER, at its confirm:
+// the helper reads the span id in the returned message's traceparent header,
+// so a return without that header (propagation off, or removed by the
+// application) leaves the confirm's result. The helper registers its own
+// NotifyReturn listener on the channel; the application's listeners still
+// receive every return. The returned DeferredConfirmation is the library's,
+// untouched. On a channel not in confirm mode (a nil DeferredConfirmation) the
+// span ends at return, and a later return does not change it.
 func (i *Instrumentation) PublishWithDeferredConfirm(ctx context.Context, ch *amqp.Channel, exchange, key string, mandatory, immediate bool, msg amqp.Publishing, opts ...CallOption) (*amqp.DeferredConfirmation, error) {
 	if ch == nil {
 		return nil, errNilChannel
@@ -55,7 +62,7 @@ func (i *Instrumentation) PublishWithDeferredConfirm(ctx context.Context, ch *am
 		return nil, err
 	}
 	var dc *amqp.DeferredConfirmation
-	err := i.publishConfirm(ctx, ch, ch.NotifyClose, exchange, key, msg, opts, func(ctx context.Context, m amqp.Publishing) (confirmation, error) {
+	err := i.publishConfirm(ctx, ch, ch.NotifyClose, ch.NotifyReturn, mandatory, exchange, key, msg, opts, func(ctx context.Context, m amqp.Publishing) (confirmation, error) {
 		d, err := ch.PublishWithDeferredConfirmWithContext(ctx, exchange, key, mandatory, immediate, m)
 		dc = d
 		if d == nil {
@@ -75,8 +82,13 @@ type sendSpan struct {
 	template string
 	destName string
 	gen      uint64
-	once     sync.Once
-	ended    chan struct{}
+	// mandatory, id and traceID: a deferred-confirm publish whose message the
+	// broker can return, and the span's ids to match the return's traceparent.
+	mandatory bool
+	id        trace.SpanID
+	traceID   trace.TraceID
+	once      sync.Once
+	ended     chan struct{}
 }
 
 // startSend starts the send span of a publish and returns it with the message
@@ -230,12 +242,19 @@ type confirmation interface {
 }
 
 // publishConfirm runs a deferred-confirm publish on the channel key, whose
-// close listener notifyClose registers (design MQ-D24 "Go deferred confirms").
+// close and return listeners notifyClose and notifyReturn register (design
+// MQ-D24 "Go deferred confirms"; MQ-D11, MX22, for returns of a mandatory
+// publish).
 func (i *Instrumentation) publishConfirm(ctx context.Context, key any, notifyClose func(chan *amqp.Error) chan *amqp.Error,
+	notifyReturn func(chan amqp.Return) chan amqp.Return, mandatory bool,
 	exchange, rk string, msg amqp.Publishing, opts []CallOption,
 	do func(context.Context, amqp.Publishing) (confirmation, error)) (err error) {
-	t := trackerFor(key, notifyClose)
+	t := trackerFor(key, notifyClose, notifyReturn)
 	s, out := i.startSend(ctx, exchange, rk, msg, opts)
+	if mandatory {
+		sc := s.span.SpanContext()
+		s.mandatory, s.id, s.traceID = true, sc.SpanID(), sc.TraceID()
+	}
 	t.add(s)
 	ended := false
 	defer func() {

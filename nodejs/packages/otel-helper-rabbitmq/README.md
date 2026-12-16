@@ -177,9 +177,16 @@ Caveats:
   detected.
 - `suppressTracing()` (from `@opentelemetry/core`) turns a publish made in that
   context into a plain call: no span, no header, no point.
-- A mandatory message the broker returns (`Basic.Return`, 312 `no-route`) is
-  not mapped to the send span in Node.js, as in Go (Python maps it); the
-  confirm that follows is an ack.
+- A mandatory message the broker returns (`Basic.Return`) on a confirm channel
+  ends its send span ERROR at the confirm that follows with the reply code's
+  name: `no-route` (312), `no-consumers` (313), else `_OTHER` (MX22, as Go,
+  Python and .NET). The package adds one `'return'` listener to each confirm
+  channel that publishes a mandatory message (never removed; the application's
+  own listeners still receive every return) and matches the span id in the
+  returned message's `traceparent` header, so a return without that header
+  (propagators `none`, or a header the application removed) leaves the
+  confirm's result. On a plain channel the span ends at the write and a later
+  return does not change it.
 - The record of an unsampled delivery, or of a trace the gateway's tail sampler
   drops, points at a trace the backend does not keep.
 

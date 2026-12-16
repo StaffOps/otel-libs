@@ -31,6 +31,7 @@ internal static partial class CaseKinds
     private const string AmqpQueue = "parity.queue";
     private const string AmqpKey = "parity.key";
     private const string AmqpReject = "parity.reject";
+    private const string AmqpUnbound = "parity.unbound"; // a direct exchange never bound (MX22)
     private const string AmqpDlq = "parity.dlq";
     private const string AmqpMissing = "parity.missing";
     private const string AmqpTemporary = "parity.temporary";
@@ -470,6 +471,8 @@ internal static partial class CaseKinds
 
         await Ensure(ch => ch.ExchangeDeclarePassiveAsync(AmqpExchange),
             ch => ch.ExchangeDeclareAsync(AmqpExchange, ExchangeType.Direct, durable: true, autoDelete: false));
+        await Ensure(ch => ch.ExchangeDeclarePassiveAsync(AmqpUnbound),
+            ch => ch.ExchangeDeclareAsync(AmqpUnbound, ExchangeType.Direct, durable: true, autoDelete: false));
         foreach (var (name, arguments) in new (string, IDictionary<string, object?>?)[]
                  {
                      (AmqpQueue, null),
@@ -544,7 +547,8 @@ internal static partial class CaseKinds
         var input = s.Input;
         var scenario = (string?)input["scenario"] ?? "";
         var failure = scenario == "broker_failure";
-        var channel = await s.Connection.CreateOtelHelperChannelAsync(failure ? new CreateChannelOptions(true, true) : null);
+        var returned = scenario == "returned_message";
+        var channel = await s.Connection.CreateOtelHelperChannelAsync(failure || returned ? new CreateChannelOptions(true, true) : null);
         await using var channelScope = channel;
 
         var queue = AmqpQueue;
@@ -616,6 +620,22 @@ internal static partial class CaseKinds
                 }
 
                 return "broker_failure: the publish was not nacked";
+            }
+
+            if (returned)
+            {
+                // A mandatory publish to an exchange with no binding (MX22), tracking on: the broker returns the
+                // message (312) and the publish fails with PublishReturnException.
+                try
+                {
+                    await channel.PublishAsync(AmqpUnbound, AmqpKey, true, properties, body);
+                }
+                catch (PublishException)
+                {
+                    return "";
+                }
+
+                return "returned_message: the publish was not returned";
             }
 
             await channel.PublishAsync(exchange, key, false, properties, body);

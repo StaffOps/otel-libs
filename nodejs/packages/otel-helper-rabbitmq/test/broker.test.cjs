@@ -106,6 +106,29 @@ test('confirm channel: a broker nack is broker-nack; a confirm lost to a broker 
   assert.equal(rec.spans[1].status.code, SpanStatusCode.ERROR);
 });
 
+test('confirm channel: a mandatory publish to an exchange with no binding is returned, then acked: no-route (MX22)', { skip }, async (t) => {
+  const { rec, conn } = await connect(t);
+  const ch = await conn.createConfirmChannel();
+  ch.on('error', () => {});
+  const exchange = 'otelhelper.node.unbound';
+  await ch.assertExchange(exchange, 'direct', { durable: false, autoDelete: true });
+  t.after(() => ch.deleteExchange(exchange).catch(() => {}));
+  const returned = new Promise((resolve) => ch.once('return', (msg) => resolve(msg.fields.replyCode)));
+  const acked = await new Promise((resolve) => {
+    ch.publish(exchange, 'nowhere', Buffer.from('x'), { mandatory: true }, (err) => resolve(err));
+  });
+  assert.equal(acked, null, 'RabbitMQ acks a returned message');
+  assert.equal(await returned, 312, 'the application still receives the return');
+  const notMandatory = await new Promise((resolve) => {
+    ch.publish(exchange, 'nowhere', Buffer.from('x'), {}, (err) => resolve(err));
+  });
+  assert.equal(notMandatory, null);
+  assert.equal(rec.spans[0].attributes['error.type'], 'no-route');
+  assert.equal(rec.spans[0].status.code, SpanStatusCode.ERROR);
+  assert.equal(rec.spans[1].attributes['error.type'], undefined, 'a dropped non-mandatory message is a success');
+  assert.equal(rec.spans[1].status.code, SpanStatusCode.UNSET);
+});
+
 test('a handler failure in a process span: ERROR, one record in its context (MQ11, MQ12)', { skip }, async (t) => {
   const { rec, conn } = await connect(t);
   const ch = await conn.createChannel();

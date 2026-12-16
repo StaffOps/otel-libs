@@ -77,7 +77,14 @@
 // confirm lost to a close ends the span with the close reason as soon as the
 // close is notified, with or without Config.Recovery (never broker-nack); no
 // confirm within WithConfirmTimeout (default 30 s) is confirm-timeout, even if
-// the broker confirms later. A handler error or panic ends the process span
+// the broker confirms later. A mandatory message the broker returns
+// (basic.return) ends ERROR at its confirm with the reply code's name, no-route
+// (312) or no-consumers (313), else _OTHER: the helper registers its own
+// NotifyReturn listener on the channel and matches the span id in the returned
+// message's traceparent header (design MQ-D11, MX22). A return without that
+// header (propagation off, or removed by the application) leaves the confirm's
+// result; with Publish the span ends at the write and a later return does not
+// change it. A handler error or panic ends the process span
 // ERROR with error.type its D15 type (an ErrorType() string method wins) and
 // writes one ERROR log record in the span's context, sampled or not, with
 // exception.*, messaging.system.name, messaging.destination.name,
@@ -107,7 +114,10 @@
 // close notification then); each channel that uses deferred confirms has one
 // goroutine until the channel or its connection closes, which never happens on a
 // connection whose ConnectionRecovery gave up without cleanup; a confirm that
-// arrives after the timeout leaves an ERROR span for a message the broker took.
+// arrives after the timeout leaves an ERROR span for a message the broker took;
+// a return the helper's listener cannot take within amqp091's 5 s notify bound
+// (its buffer full and the tracker's goroutine held) is lost to the helper only,
+// and the span keeps the confirm's result.
 // Socket-level instrumentation (eBPF) that injects headers cannot be detected.
 //
 // Dependencies: this module requires the helper's core module

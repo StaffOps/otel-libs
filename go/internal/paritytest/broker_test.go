@@ -55,6 +55,7 @@ func TestParityMessagingSchema(t *testing.T) {
 		{k, `{"scenario": "send_fire_and_forget", "no_ack": true}`, `{}`},
 		{k, `{"scenario": "send_then_process", "tombstone": true}`, `{}`},
 		{a, `{"scenario": "closed_channel"}`, `{}`},
+		{a, `{"scenario": "returned_message"}`, `{}`},
 	}
 	for i, g := range good {
 		if errs := ValidateCase(messagingCase(t, g[0], g[1], g[2])); len(errs) != 0 {
@@ -67,6 +68,7 @@ func TestParityMessagingSchema(t *testing.T) {
 		{k, `{"scenario": "nack"}`, `{}`},
 		{a, `{"scenario": "send_fire_and_forget"}`, `{}`},
 		{k, `{"scenario": "closed_channel"}`, `{}`},
+		{k, `{"scenario": "returned_message"}`, `{}`},
 		{a, `{"scenario": "send_then_process", "tombstone": true}`, `{}`},
 		{k, `{"scenario": "send_then_process", "no_ack": true}`, `{}`},
 		{k, `{"scenario": "handler_failure", "tombstone": true}`, `{}`},

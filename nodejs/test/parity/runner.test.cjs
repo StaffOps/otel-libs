@@ -378,6 +378,7 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       [k, '{"scenario": "send_fire_and_forget", "no_ack": true}', '{}'],
       [k, '{"scenario": "send_then_process", "tombstone": true}', '{}'],
       [a, '{"scenario": "closed_channel"}', '{}'],
+      [a, '{"scenario": "returned_message"}', '{}'],
     ];
     for (const [kind, input, expect] of good) assert.deepEqual(validateCase(mq(kind, input, expect)), [], input + expect);
     const stp = '{"scenario": "send_then_process"}';
@@ -415,6 +416,7 @@ describe('parity harness (matcher and schema are test infrastructure)', () => {
       [k, stp, '{"record_count": -1}'],
       [k, stp, '{"span_names": "send"}'],
       [k, '{"scenario": "closed_channel"}', '{}'],
+      [k, '{"scenario": "returned_message"}', '{}'],
       [a, '{"scenario": "send_then_process", "tombstone": true}', '{}'],
       [k, '{"scenario": "send_then_process", "no_ack": true}', '{}'],
       [k, '{"scenario": "handler_failure", "tombstone": true}', '{}'],

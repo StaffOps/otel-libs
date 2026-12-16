@@ -509,7 +509,7 @@ func validateMongo(c Case) []string {
 var (
 	messagingScenarios = map[string][]string{
 		"kafka_message": {"send_then_process", "send_fire_and_forget", "outbox_relay", "handler_failure", "broker_failure"},
-		"amqp_message":  {"send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth", "closed_channel"},
+		"amqp_message":  {"send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth", "closed_channel", "returned_message"},
 	}
 	messagingInputEnums = map[string][]string{
 		"parent":         {"app", "none"},

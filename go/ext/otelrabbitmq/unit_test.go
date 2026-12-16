@@ -854,7 +854,7 @@ func TestDeferredConfirmOutcomes(t *testing.T) {
 
 	type fakeChannel struct{ name string }
 	publishOn := func(key *fakeChannel, listener chan *amqp.Error, conf confirmation, err error) error {
-		return i.publishConfirm(ctx, key, func(c chan *amqp.Error) chan *amqp.Error { return listener }, "ex", "rk", amqp.Publishing{}, nil,
+		return i.publishConfirm(ctx, key, func(c chan *amqp.Error) chan *amqp.Error { return listener }, nil, false, "ex", "rk", amqp.Publishing{}, nil,
 			func(context.Context, amqp.Publishing) (confirmation, error) { return conf, err })
 	}
 	errorTypes := func(n int) []string {
@@ -937,7 +937,7 @@ func TestDeferredConfirmOutcomes(t *testing.T) {
 	// The confirm timeout.
 	i2 := p.inst(t, WithConfirmTimeout(50*time.Millisecond))
 	l = make(chan *amqp.Error, 1)
-	_ = i2.publishConfirm(ctx, &fakeChannel{"d"}, func(c chan *amqp.Error) chan *amqp.Error { return l }, "ex", "", amqp.Publishing{}, nil,
+	_ = i2.publishConfirm(ctx, &fakeChannel{"d"}, func(c chan *amqp.Error) chan *amqp.Error { return l }, nil, false, "ex", "", amqp.Publishing{}, nil,
 		func(context.Context, amqp.Publishing) (confirmation, error) { return newFakeConfirmation(), nil })
 	if got := errorTypes(1); got[0] != "confirm-timeout" {
 		t.Errorf("timeout = %q", got)
@@ -973,7 +973,7 @@ func TestDeferredConfirmBusyOwner(t *testing.T) {
 	l := make(chan *amqp.Error, 1)
 	conf := newFakeConfirmation()
 	key := &struct{ n int }{1}
-	_ = i.publishConfirm(context.Background(), key, func(chan *amqp.Error) chan *amqp.Error { return l }, "ex", "", amqp.Publishing{}, nil,
+	_ = i.publishConfirm(context.Background(), key, func(chan *amqp.Error) chan *amqp.Error { return l }, nil, false, "ex", "", amqp.Publishing{}, nil,
 		func(context.Context, amqp.Publishing) (confirmation, error) { return conf, nil })
 	// Recovery-style close (the listener stays open), then the not-acked resolve.
 	l <- &amqp.Error{Code: amqp.ConnectionForced}
@@ -993,17 +993,17 @@ func TestTrackerAfterStop(t *testing.T) {
 	base := helperGoroutines.Load()
 	key := &struct{ n int }{2}
 	l := make(chan *amqp.Error, 1)
-	tr := trackerFor(key, func(chan *amqp.Error) chan *amqp.Error { return l })
-	if trackerFor(key, nil) != tr {
+	tr := trackerFor(key, func(chan *amqp.Error) chan *amqp.Error { return l }, nil)
+	if trackerFor(key, nil, nil) != tr {
 		t.Error("a running tracker was replaced")
 	}
 	close(l)
 	<-tr.done
-	if got := tr.classify(tr.gen); got != errorTypeChannelError {
+	if got := tr.classify(&sendSpan{gen: tr.gen}, false); got != errorTypeChannelError {
 		t.Errorf("classify after stop = %q", got)
 	}
 	goroutinesSettle(t, base)
-	tr2 := trackerFor(key, nil) // nil notify: a listener nobody writes
+	tr2 := trackerFor(key, nil, nil) // nil notify: a listener nobody writes
 	if tr2 == tr {
 		t.Error("a stopped tracker was reused")
 	}
@@ -1156,13 +1156,13 @@ func TestDeferredConfirmPublishPanics(t *testing.T) {
 				t.Errorf("recovered %v", r)
 			}
 		}()
-		_ = i.publishConfirm(context.Background(), key, func(chan *amqp.Error) chan *amqp.Error { return l }, "ex", "", amqp.Publishing{}, nil,
+		_ = i.publishConfirm(context.Background(), key, func(chan *amqp.Error) chan *amqp.Error { return l }, nil, false, "ex", "", amqp.Publishing{}, nil,
 			func(context.Context, amqp.Publishing) (confirmation, error) { panic("client bug") })
 	}()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = i.publishConfirm(context.Background(), key, func(chan *amqp.Error) chan *amqp.Error { return l }, "ex", "", amqp.Publishing{}, nil,
+		_ = i.publishConfirm(context.Background(), key, func(chan *amqp.Error) chan *amqp.Error { return l }, nil, false, "ex", "", amqp.Publishing{}, nil,
 			func(context.Context, amqp.Publishing) (confirmation, error) { runtimeGoexit(); return nil, nil })
 	}()
 	<-done
@@ -1170,7 +1170,7 @@ func TestDeferredConfirmPublishPanics(t *testing.T) {
 	if len(spans) != 2 || attrsOf(spans[0].Attributes)["error.type"] != "string" || spans[1].Status.Code != codes.Unset {
 		t.Errorf("spans = %v", spans)
 	}
-	tr := trackerFor(key, nil)
+	tr := trackerFor(key, nil, nil)
 	tr.mu.Lock()
 	open := len(tr.open)
 	tr.mu.Unlock()

@@ -92,7 +92,8 @@ const MG_FP_KEYS = new Set(['failCommands', 'errorLabels', 'writeConcernError', 
 // of the mongo_command ones.
 const MQ_SCENARIOS = {
   kafka_message: ['send_then_process', 'send_fire_and_forget', 'outbox_relay', 'handler_failure', 'broker_failure'],
-  amqp_message: ['send_then_process', 'outbox_relay', 'handler_failure', 'broker_failure', 'nack', 'queue_depth', 'closed_channel'],
+  amqp_message: ['send_then_process', 'outbox_relay', 'handler_failure', 'broker_failure', 'nack', 'queue_depth', 'closed_channel',
+    'returned_message'],
 };
 const MQ_INPUT_ENUMS = {
   parent: ['app', 'none'], process_parent: ['none', 'consumer'], handler_error: ['exception', 'cancelled'],

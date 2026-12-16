@@ -1,11 +1,14 @@
 package otelrabbitmq
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // The close-generation rule of design MQ-D24 "Go deferred confirms".
@@ -24,6 +27,20 @@ import (
 // reason and starts the next generation. A watcher goroutine per publish ends
 // its span on the confirm or on the confirm timeout; a not-acked confirm asks
 // the owner, which reads any waiting close notification before it answers.
+//
+// Returns (design MQ-D11 "Corrected 2026-12-16 (owner ruling, MX22)"): the
+// tracker also registers a NotifyReturn listener with a buffer of
+// returnBuffer, which the owner always drains. amqp091 hands a basic.return
+// to its listeners with a blocking send (up to 5 s per listener) on the
+// connection's reader goroutine, before it reads the frame that follows, so a
+// return reaches the listener before the ack of the same message resolves the
+// deferred confirmation. The owner marks the open mandatory span whose span
+// id is in the returned message's traceparent header; the ack of a mandatory
+// publish asks the owner, which reads every waiting return before it answers,
+// and a marked span ends ERROR with the reply code's name.
+
+// returnBuffer is the capacity of the tracker's NotifyReturn listener.
+const returnBuffer = 64
 
 // helperGoroutines counts the goroutines this package runs (trackers,
 // watchers, Consume forwarders, gauge readers), for the tests' "no goroutine
@@ -40,26 +57,30 @@ var (
 )
 
 type classifyRequest struct {
-	gen   uint64
+	span  *sendSpan
+	acked bool
 	reply chan string
 }
 
 type confirmTracker struct {
 	key      any
 	listener chan *amqp.Error
+	returns  chan amqp.Return // owned by the run goroutine once it started; nil when none
 	reqs     chan classifyRequest
 	done     chan struct{} // closed when the owner has exited
 
-	mu      sync.Mutex
-	gen     uint64
-	open    map[*sendSpan]struct{}
-	reasons map[uint64]string // the reason that ended each generation
-	closed  bool
+	mu       sync.Mutex
+	gen      uint64
+	open     map[*sendSpan]struct{}
+	ids      map[trace.SpanID]*sendSpan // the open mandatory spans, by span id
+	returned map[*sendSpan]string       // error.type of the open spans whose message came back
+	reasons  map[uint64]string          // the reason that ended each generation
+	closed   bool
 }
 
 // trackerFor returns the running tracker of the channel key, starting one
-// (and registering its close listener) when there is none.
-func trackerFor(key any, notifyClose func(chan *amqp.Error) chan *amqp.Error) *confirmTracker {
+// (and registering its close and return listeners) when there is none.
+func trackerFor(key any, notifyClose func(chan *amqp.Error) chan *amqp.Error, notifyReturn func(chan amqp.Return) chan amqp.Return) *confirmTracker {
 	trackersMu.Lock()
 	defer trackersMu.Unlock()
 	if t := trackers[key]; t != nil && !t.isClosed() {
@@ -70,6 +91,9 @@ func trackerFor(key any, notifyClose func(chan *amqp.Error) chan *amqp.Error) *c
 		l = notifyClose(l)
 	}
 	t := newConfirmTracker(key, l)
+	if notifyReturn != nil {
+		t.returns = notifyReturn(make(chan amqp.Return, returnBuffer))
+	}
 	trackers[key] = t
 	helperGoroutines.Add(1)
 	go t.run()
@@ -83,6 +107,8 @@ func newConfirmTracker(key any, listener chan *amqp.Error) *confirmTracker {
 		reqs:     make(chan classifyRequest),
 		done:     make(chan struct{}),
 		open:     map[*sendSpan]struct{}{},
+		ids:      map[trace.SpanID]*sendSpan{},
+		returned: map[*sendSpan]string{},
 		reasons:  map[uint64]string{},
 	}
 }
@@ -104,12 +130,24 @@ func (t *confirmTracker) add(s *sendSpan) {
 		return
 	}
 	t.open[s] = struct{}{}
+	if s.mandatory && s.id.IsValid() {
+		t.ids[s.id] = s
+	}
 }
 
 func (t *confirmTracker) remove(s *sendSpan) {
 	t.mu.Lock()
-	delete(t.open, s)
+	t.forgetLocked(s)
 	t.mu.Unlock()
+}
+
+// forgetLocked drops s from the tracker's maps; t.mu is held.
+func (t *confirmTracker) forgetLocked(s *sendSpan) {
+	delete(t.open, s)
+	delete(t.returned, s)
+	if t.ids[s.id] == s {
+		delete(t.ids, s.id)
+	}
 }
 
 // run is the owner goroutine.
@@ -125,9 +163,11 @@ func (t *confirmTracker) run() {
 			if !t.notify(e, ok) {
 				return
 			}
+		case r, ok := <-t.returns:
+			t.onReturn(r, ok)
 		case r := <-t.reqs:
 			open := t.drain()
-			r.reply <- t.answer(r.gen)
+			r.reply <- t.answer(r.span, r.acked)
 			if !open {
 				return
 			}
@@ -135,10 +175,17 @@ func (t *confirmTracker) run() {
 	}
 }
 
-// drain handles the notifications waiting in the listener; false when it was
-// closed.
+// drain handles the returns and the notifications waiting in the listeners;
+// false when the close listener was closed. Returns are read first: a return
+// always precedes the confirm of its message.
 func (t *confirmTracker) drain() bool {
 	for {
+		select {
+		case r, ok := <-t.returns:
+			t.onReturn(r, ok)
+			continue
+		default:
+		}
 		select {
 		case e, ok := <-t.listener:
 			if !t.notify(e, ok) {
@@ -148,6 +195,46 @@ func (t *confirmTracker) drain() bool {
 			return true
 		}
 	}
+}
+
+// onReturn marks the open mandatory span whose span id is in the returned
+// message's traceparent header (the helper injected it, MQ6) with the reply
+// code's error.type. A return without that header, or of a message the helper
+// did not send on this channel, is ignored. A closed listener is not read
+// again. Run by the owner goroutine only.
+func (t *confirmTracker) onReturn(r amqp.Return, ok bool) {
+	if !ok {
+		t.returns = nil
+		return
+	}
+	sc := returnedSpanContext(r.Headers)
+	if !sc.IsValid() {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if s := t.ids[sc.SpanID()]; s != nil && s.traceID == sc.TraceID() {
+		t.returned[s] = returnErrorType(r.ReplyCode)
+	}
+}
+
+// returnedSpanContext is the span context in the W3C traceparent header of a
+// returned message, whatever the global propagator is; invalid when absent.
+func returnedSpanContext(headers amqp.Table) trace.SpanContext {
+	if headers == nil {
+		return trace.SpanContext{}
+	}
+	ctx := propagation.TraceContext{}.Extract(context.Background(), tableCarrier(headers))
+	return trace.SpanContextFromContext(ctx)
+}
+
+// returnErrorType is error.type of a returned mandatory message: the AMQP name
+// of its reply code (312 no-route, 313 no-consumers), else _OTHER.
+func returnErrorType(code uint16) string {
+	if name := amqpReplyNames[int(code)]; name != "" {
+		return name
+	}
+	return errorTypeOther
 }
 
 // notify handles one listener event: a close (e set) ends the current
@@ -168,7 +255,7 @@ func (t *confirmTracker) notify(e *amqp.Error, ok bool) bool {
 	for s := range t.open {
 		if s.gen == t.gen {
 			ended = append(ended, s)
-			delete(t.open, s)
+			t.forgetLocked(s)
 		}
 	}
 	t.reasons[t.gen] = reason
@@ -194,26 +281,36 @@ func closeReason(e *amqp.Error) string {
 	return errorTypeOther
 }
 
-// answer classifies a not-acked confirm of generation gen: the reason that
-// ended the generation, else a broker nack.
-func (t *confirmTracker) answer(gen uint64) string {
+// answer classifies the resolved confirm of s. Not acked: the reason that
+// ended its generation, else the reply code of a return of its message, else
+// a broker nack. Acked: the reply code of a return of its message, else ""
+// (success).
+func (t *confirmTracker) answer(s *sendSpan, acked bool) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if r, ok := t.reasons[gen]; ok {
+	if !acked {
+		if r, ok := t.reasons[s.gen]; ok {
+			return r
+		}
+	}
+	if r, ok := t.returned[s]; ok {
 		return r
+	}
+	if acked {
+		return ""
 	}
 	return errorTypeBrokerNack
 }
 
-// classify asks the owner (which first reads any waiting notification) for the
-// error.type of a not-acked confirm of generation gen.
-func (t *confirmTracker) classify(gen uint64) string {
-	r := classifyRequest{gen: gen, reply: make(chan string, 1)}
+// classify asks the owner (which first reads any waiting return and close
+// notification) for the error.type of the resolved confirm of s.
+func (t *confirmTracker) classify(s *sendSpan, acked bool) string {
+	r := classifyRequest{span: s, acked: acked, reply: make(chan string, 1)}
 	select {
 	case t.reqs <- r:
 		return <-r.reply
 	case <-t.done:
-		return t.answer(gen)
+		return t.answer(s, acked)
 	}
 }
 
@@ -226,11 +323,12 @@ func (t *confirmTracker) watch(s *sendSpan, conf confirmation, timeout time.Dura
 	defer timer.Stop()
 	select {
 	case <-conf.Done():
-		if conf.Acked() {
+		acked := conf.Acked()
+		if acked && !s.mandatory {
 			s.finish(nil, "")
 			return
 		}
-		s.finish(nil, t.classify(s.gen))
+		s.finish(nil, t.classify(s, acked))
 	case <-timer.C:
 		s.finish(nil, errorTypeConfirmTimeout)
 	case <-s.ended:

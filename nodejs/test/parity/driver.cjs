@@ -1787,6 +1787,7 @@ const AM_EXCHANGE = 'parity.exchange';
 const AM_QUEUE = 'parity.queue';
 const AM_KEY = 'parity.key';
 const AM_REJECT = 'parity.reject';
+const AM_UNBOUND = 'parity.unbound'; // a direct exchange never bound (MX22)
 const AM_DLQ = 'parity.dlq';
 const AM_MISSING = 'parity.missing';
 const AM_TEMPORARY = 'parity.temporary';
@@ -1874,6 +1875,7 @@ async function amqpBroker(amqplib, uri, scenario) {
       }
     };
     await ensure((c) => c.checkExchange(AM_EXCHANGE), (c) => c.assertExchange(AM_EXCHANGE, 'direct', { durable: true }));
+    await ensure((c) => c.checkExchange(AM_UNBOUND), (c) => c.assertExchange(AM_UNBOUND, 'direct', { durable: true }));
     for (const [name, args] of [[AM_QUEUE, undefined], [AM_REJECT, { 'x-max-length': 0, 'x-overflow': 'reject-publish' }], [AM_DLQ, undefined]]) {
       await ensure((c) => c.checkQueue(name), (c) => c.assertQueue(name, { durable: true, exclusive: false, autoDelete: false, arguments: args }));
     }
@@ -1964,6 +1966,16 @@ async function amqpScenario(run, rabbitmq, conn) {
       confirm.sendToQueue(AM_REJECT, body, options, (e) => resolve(e));
     }));
     return err ? '' : 'broker_failure: the publish was not nacked';
+  }
+  if (input.scenario === 'returned_message') {
+    // A mandatory publish to an exchange with no binding (MX22): the broker returns the message (312), then acks it.
+    const confirm = await conn.createConfirmChannel();
+    confirm.on('error', () => undefined);
+    await amqpSendScopes(run, rabbitmq, () => new Promise((resolve) => {
+      confirm.publish(AM_UNBOUND, AM_KEY, body, { ...options, mandatory: true }, (e) => resolve(e));
+    }));
+    await ch.close().catch(() => undefined);
+    return '';
   }
   amqpSendScopes(run, rabbitmq, () => ch.publish(exchange, key, body, options));
   const msg = await amqpGet(ch, queue);

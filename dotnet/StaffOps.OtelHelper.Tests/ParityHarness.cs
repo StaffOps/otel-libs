@@ -163,7 +163,7 @@ internal static class ParityHarness
     private static readonly Dictionary<string, string[]> MqScenarios = new(StringComparer.Ordinal)
     {
         ["kafka_message"] = new[] { "send_then_process", "send_fire_and_forget", "outbox_relay", "handler_failure", "broker_failure" },
-        ["amqp_message"] = new[] { "send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth", "closed_channel" },
+        ["amqp_message"] = new[] { "send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth", "closed_channel", "returned_message" },
     };
 
     private static readonly Dictionary<string, string[]> MqInputEnums = new(StringComparer.Ordinal)

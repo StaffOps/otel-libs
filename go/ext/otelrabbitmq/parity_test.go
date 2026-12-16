@@ -50,6 +50,7 @@ const (
 	parityQueue      = "parity.queue"
 	parityKey        = "parity.key"
 	parityReject     = "parity.reject"
+	parityUnbound    = "parity.unbound" // a direct exchange never bound (MX22)
 	parityDLQ        = "parity.dlq"
 	parityMissing    = "parity.missing"
 	parityTemporary  = "parity.temporary"
@@ -293,6 +294,11 @@ func (r *amqpCaseRun) setupBroker(conn *amqp.Connection) string {
 		}, func(c *amqp.Channel) error {
 			return c.ExchangeDeclare(parityExchange, amqp.ExchangeDirect, true, false, false, false, nil)
 		}},
+		{func(c *amqp.Channel) error {
+			return c.ExchangeDeclarePassive(parityUnbound, amqp.ExchangeDirect, false, false, false, false, nil)
+		}, func(c *amqp.Channel) error {
+			return c.ExchangeDeclare(parityUnbound, amqp.ExchangeDirect, true, false, false, false, nil)
+		}},
 	}
 	for _, q := range []struct {
 		name string
@@ -438,6 +444,17 @@ func (r *amqpCaseRun) scenario(ctx context.Context) string {
 			<-dc.Done()
 		}
 		sendErr = err
+	} else if scenario == "returned_message" {
+		// A mandatory publish to an exchange with no binding (MX22): the
+		// broker returns the message (312), then acks it.
+		if err := ch.Confirm(false); err != nil {
+			return "confirm: " + err.Error()
+		}
+		dc, err := r.inst.PublishWithDeferredConfirm(sendCtx, ch, parityUnbound, parityKey, true, false, r.message(), r.callOptions()...)
+		if err == nil && dc != nil {
+			<-dc.Done()
+		}
+		sendErr = err
 	} else {
 		sendErr = r.inst.Publish(sendCtx, ch, exchange, key, false, false, r.message(), r.callOptions()...)
 	}
@@ -447,7 +464,7 @@ func (r *amqpCaseRun) scenario(ctx context.Context) string {
 	if sendErr != nil {
 		return "publish: " + sendErr.Error()
 	}
-	if scenario == "broker_failure" || scenario == "closed_channel" {
+	if scenario == "broker_failure" || scenario == "closed_channel" || scenario == "returned_message" {
 		return ""
 	}
 	return r.process(ch, queue, flags)

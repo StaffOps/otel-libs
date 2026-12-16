@@ -16159,6 +16159,59 @@
       }
     },
     {
+      "id": "amqp.mandatory_return_no_route",
+      "kind": "amqp_message",
+      "requirement": "MQ11",
+      "note": "MQ11, MQ-D11 (MX22, owner ruling 2026-12-16): a mandatory publish with publisher confirms to parity.unbound, a direct exchange with no binding: the broker returns the message (Basic.Return 312) and then acks it; the send span ends ERROR with error.type no-route in all four languages (Go and Node.js correlate the return by the span id of the injected traceparent; Python a blocking channel in confirm mode / aio-pika with on_return_raises=True; .NET publisher confirmation tracking on). A send failure writes no record.",
+      "env": {},
+      "code": {},
+      "input": {
+        "scenario": "returned_message"
+      },
+      "expect": {
+        "span_names": [
+          "publish parity.unbound"
+        ],
+        "spans": {
+          "0": {
+            "name": "publish parity.unbound",
+            "kind": "PRODUCER",
+            "status": "ERROR",
+            "status_description": "",
+            "server_address": "configured",
+            "event_names": [],
+            "attributes": {
+              "error.type": "no-route",
+              "messaging.destination.name": "parity.unbound:parity.key",
+              "messaging.destination.template": "parity.unbound",
+              "rabbitmq.destination.routing_key": "parity.key"
+            }
+          }
+        },
+        "record_count": 0,
+        "metrics": {
+          "messaging.client.sent.messages": {
+            "count": 1,
+            "series": {
+              "0": {
+                "attributes": {
+                  "error.type": "no-route",
+                  "messaging.destination.template": "parity.unbound"
+                },
+                "server_address": "configured"
+              }
+            }
+          }
+        }
+      },
+      "status": {
+        "go": "pass",
+        "python": "pass",
+        "dotnet": "pass",
+        "nodejs": "pass"
+      }
+    },
+    {
       "id": "amqp.default_exchange_queue_template",
       "kind": "amqp_message",
       "requirement": "MQ5",

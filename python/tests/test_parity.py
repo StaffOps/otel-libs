@@ -114,7 +114,7 @@ _MQ_SCENARIOS = {
     "kafka_message": ("send_then_process", "send_fire_and_forget", "outbox_relay", "handler_failure",
                       "broker_failure"),
     "amqp_message": ("send_then_process", "outbox_relay", "handler_failure", "broker_failure", "nack", "queue_depth",
-                     "closed_channel"),
+                     "closed_channel", "returned_message"),
 }
 _MQ_INPUT_ENUMS = {"parent": ("app", "none"), "process_parent": ("none", "consumer"),
                    "handler_error": ("exception", "cancelled"),
@@ -1001,6 +1001,7 @@ class TestHarness:
             ("kafka_message", {"scenario": "send_fire_and_forget", "no_ack": True}, {}),
             ("kafka_message", {"scenario": "send_then_process", "tombstone": True}, {}),
             ("amqp_message", {"scenario": "closed_channel"}, {}),
+            ("amqp_message", {"scenario": "returned_message"}, {}),
         ]
         for kind, inp, expect in good:
             assert check(kind, inp, expect) == [], (kind, inp, expect)
@@ -1039,6 +1040,7 @@ class TestHarness:
             ("kafka_message", stp, {"record_count": -1}),
             ("kafka_message", stp, {"span_names": "send"}),
             ("kafka_message", {"scenario": "closed_channel"}, {}),
+            ("kafka_message", {"scenario": "returned_message"}, {}),
             ("amqp_message", {**stp, "tombstone": True}, {}),
             ("kafka_message", {**stp, "no_ack": True}, {}),
             ("kafka_message", {"scenario": "handler_failure", "tombstone": True}, {}),
