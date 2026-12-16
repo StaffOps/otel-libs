@@ -55,6 +55,13 @@ type api struct {
 	redisHost string
 	redisPort int
 	ready     *readiness
+	// kafka and rabbit are the messaging hops of an ok order (MQ-D25 item 4);
+	// declared latches their first declaration (readiness, item 2).
+	kafka    sender
+	rabbit   sender
+	declared *declared
+	// eventsBound overrides the bound of the two sends (0: eventsBound).
+	eventsBound time.Duration
 }
 
 // readinessTTL is how long a readiness result is reused.
@@ -95,7 +102,7 @@ func (a *api) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /orders", otelhelper.NewHTTPHandler(recoverer(http.HandlerFunc(a.placeOrder)), "POST /orders"))
 	mux.Handle("GET /health", otelhelper.NewHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.ready != nil && !a.ready.Ready(r.Context()) {
+		if (a.declared != nil && !a.declared.Ready()) || (a.ready != nil && !a.ready.Ready(r.Context())) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
 			return
 		}
@@ -177,6 +184,9 @@ func (a *api) accept(ctx context.Context, w http.ResponseWriter, r *http.Request
 		return
 	}
 	a.publish(ctx, resp.GetOrderId(), req.Scenario)
+	if req.Scenario == demokit.ScenarioOK && a.kafka != nil && a.rabbit != nil {
+		a.sendEvents(ctx, resp.GetOrderId(), req.Scenario)
+	}
 	writeJSON(w, http.StatusCreated, map[string]string{"order_id": resp.GetOrderId(), "status": resp.GetStatus()})
 }
 

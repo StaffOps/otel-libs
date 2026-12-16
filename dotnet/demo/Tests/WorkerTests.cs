@@ -1,7 +1,10 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
+using StaffOps.OtelLibs.Demo.Messaging;
 using StaffOps.OtelLibs.Demo.Worker;
 
 namespace StaffOps.OtelLibs.Demo.Tests;
@@ -264,6 +267,67 @@ public class WorkerTests
         Assert.Equal(TimeSpan.FromSeconds(5), DemoHosting.FlushTimeout);
         Assert.True(Driver.DriveGrace + DemoHosting.FlushTimeout < TimeSpan.FromSeconds(15));
         Assert.Equal(32, Driver.MaxInFlight);
+
+        // Messaging leg (MQ-D25 item 5): the steps the worker's two consumers actually run, at most 1.5 s
+        // together, stop concurrently with the driver, so they overlap the drive grace.
+        Assert.Equal(TimeSpan.FromSeconds(1.5), MessagingShutdown.Budget);
+        var workerSteps = new[]
+        {
+            MessagingShutdown.WorkerKafkaCommit, MessagingShutdown.WorkerKafkaClose, MessagingShutdown.WorkerKafkaAdminClose,
+            MessagingShutdown.WorkerRabbitCancel, MessagingShutdown.WorkerRabbitChannelClose, MessagingShutdown.WorkerRabbitConnectionClose,
+        };
+        Assert.Equal(MessagingShutdown.Worker, TimeSpan.FromTicks(workerSteps.Sum(t => t.Ticks)));
+        Assert.True(MessagingShutdown.Worker <= MessagingShutdown.Budget);
+        var options = new HostOptions();
+        Driver.ConfigureHost(options);
+        Assert.True(options.ServicesStopConcurrently);
+        Assert.Equal(Driver.HostShutdownTimeout, options.ShutdownTimeout);
+        var concurrentStop = Driver.DriveGrace > MessagingShutdown.Worker ? Driver.DriveGrace : MessagingShutdown.Worker;
+        Assert.True(concurrentStop <= Driver.HostShutdownTimeout);
+        Assert.True(Driver.HostShutdownTimeout + DemoHosting.FlushTimeout < TimeSpan.FromSeconds(15));
+    }
+
+    [Fact]
+    public void ShutdownBudget_ApiAndBackendFitThePodGrace()
+    {
+        // The api's own term (MQ-D25 item 5): the steps it runs, at most 1.5 s, inside the server's stop
+        // timeout (8 s, not the host default of 30 s), then the telemetry flush, below the 15 s pod grace.
+        var apiSteps = new[]
+        {
+            MessagingShutdown.ApiKafkaFlush, MessagingShutdown.ApiKafkaClose,
+            MessagingShutdown.ApiRabbitChannelClose, MessagingShutdown.ApiRabbitConnectionClose,
+        };
+        Assert.Equal(MessagingShutdown.Api, TimeSpan.FromTicks(apiSteps.Sum(t => t.Ticks)));
+        Assert.True(MessagingShutdown.Api <= MessagingShutdown.Budget);
+        Assert.True(MessagingShutdown.ApiKafkaFlushCall < MessagingShutdown.ApiKafkaFlush);
+        Assert.Equal(TimeSpan.FromSeconds(8), DemoHosting.ServerShutdownTimeout);
+        Assert.True(MessagingShutdown.Api + StaffOps.OtelLibs.Demo.Api.OrderMessaging.DefaultBound <= DemoHosting.ServerShutdownTimeout);
+        Assert.True(DemoHosting.ServerShutdownTimeout + DemoHosting.FlushTimeout < TimeSpan.FromSeconds(15));
+        // Backend (MG-D10): the MongoDB client close has its own timeout inside the server's stop.
+        Assert.True(StaffOps.OtelLibs.Demo.Backend.MongoClientCloser.CloseTimeout < DemoHosting.ServerShutdownTimeout);
+    }
+
+    [Fact]
+    public async Task WorkerHost_StopsItsServicesConcurrently()
+    {
+        // Two services whose stop takes 400 ms each: together well under their sum, as the consumers'
+        // closes overlap the drive grace.
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.Configure<HostOptions>(Driver.ConfigureHost);
+        builder.Services.AddHostedService(_ => new SlowStop());
+        builder.Services.AddHostedService(_ => new SlowStop());
+        using var host = builder.Build();
+        await host.StartAsync();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await host.StopAsync();
+        Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(750), $"stopped in {watch.Elapsed}");
+    }
+
+    private sealed class SlowStop : IHostedService
+    {
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.Delay(400, CancellationToken.None);
     }
 
     private sealed class AsyncStubHandler(Func<HttpRequestMessage, int, Task<HttpResponseMessage>> respond, Action<CancellationToken>? onToken = null) : HttpMessageHandler

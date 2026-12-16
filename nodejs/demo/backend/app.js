@@ -5,11 +5,14 @@
 //   DEMO_GRPC_PORT (50051), DEMO_PG_HOST (demo-postgres, host[:port]),
 //   DEMO_PG_DB (demo_node), DEMO_PG_USER (demo_node), DEMO_PG_PASSWORD_FILE
 //   (required), DEMO_SCHEMA_FILE (default
-//   /etc/otel-libs-demo/schema.sql, baked into the image). Serves
+//   /etc/otel-libs-demo/schema.sql, baked into the image),
+//   DEMO_MONGO_URI (mongodb://demo-mongo:27017/?replicaSet=demo). Serves
 //   grpc.health.v1.Health next to demo.v1.OrderService.
+// An ok order is also written to and read from MongoDB, best effort under 1 s
+// (specs/mongodb-instrumentation MG-D10, lib/mongo.js).
 //
 // Loaded by main.js after setup(): every
-// instrumented library (pg and @grpc/grpc-js) is required here, after setup().
+// instrumented library (pg, mongodb and @grpc/grpc-js) is required here, after setup().
 'use strict';
 
 const { getMeter, getTracer, shutdown, withSpan } = require('@staffops/otel-helper');
@@ -26,14 +29,19 @@ const { ValueType } = require('@opentelemetry/api');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const pg = require('pg');
+const { MongoClient } = require('mongodb');
 
 const { loadOrderService, readSchema } = require('../lib/assets');
+const { runSteps } = require('../lib/bounds');
+const { mongoNames, mongoUri } = require('../lib/brokers');
 const { healthHandlers, healthServiceDefinition } = require('../lib/health');
 const { LANG, envOr, parseHostPort, portEnv, readSecretFile, runId } = require('../lib/config');
 const { DEMO_SCOPE, errorTypeOf } = require('../lib/failure');
 const { CODE } = require('../lib/grpc-status');
 const { createStopper, onStopSignals } = require('../lib/lifecycle');
 const { createDemoLogger } = require('../lib/logging');
+const { createMongoMirror, mongoClientOptions } = require('../lib/mongo');
+const { MONGO_CLOSE_MS, storeCloseStep } = require('../lib/shutdown-plan');
 const { createBackend } = require('./service');
 
 const env = process.env;
@@ -71,8 +79,14 @@ const pool = new pg.Pool({
 });
 pool.on('error', (err) => log.warn({ 'error.type': errorTypeOf(err) }, 'idle database connection failed'));
 
+// MongoDB (MG-D10): no credentials in the demo; the driver connects on first use, so a
+// MongoDB outage never blocks the start. The URI is never logged.
+const MONGO = mongoNames(LANG);
+const mongo = new MongoClient(mongoUri(env), mongoClientOptions('demo-node-backend'));
+const { mirror } = createMongoMirror({ collection: () => mongo.db(MONGO.database).collection(MONGO.collection), log });
+
 const backend = createBackend({
-  withSpan, tracer, pool, run: RUN, log, processed, duration, readSchema,
+  withSpan, tracer, pool, run: RUN, log, processed, duration, readSchema, mirror,
 });
 
 const OrderService = loadOrderService(grpc, protoLoader);
@@ -90,7 +104,10 @@ const { stop } = createStopper({
       server.tryShutdown(() => resolve());
       setTimeout(() => { server.forceShutdown(); resolve(); }, 4_000).unref();
     });
-    await pool.end().catch(() => {});
+    await runSteps([
+      storeCloseStep('postgres-pool-end', () => pool.end()),
+      { name: 'mongodb-close', timeoutMs: MONGO_CLOSE_MS, run: () => mongo.close() },
+    ], { log });
     await shutdown(5_000);
   },
 });

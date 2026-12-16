@@ -5,6 +5,7 @@
 !python/otel_helper/
 !python/demo/requirements.lock
 !python/demo/common/democommon.py
+!python/demo/common/demobrokers.py
 !python/demo/api/api.py
 !demo/proto/
 

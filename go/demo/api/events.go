@@ -1,0 +1,228 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/staffops/otel-libs/go/demo/internal/demokit"
+	"github.com/staffops/otel-libs/go/ext/otelrabbitmq"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// eventsBound is the one bound of the Kafka send and the RabbitMQ publish of
+// an ok order together (MQ-D25 item 4): at the bound or on a failure the
+// order is still answered 201.
+const eventsBound = 2 * time.Second
+
+// httpDrainTimeout bounds the HTTP server's drain at SIGTERM.
+const httpDrainTimeout = 4 * time.Second
+
+// storeContext and withOutbox are the RabbitMQ package's outbox functions
+// (variables so tests can observe the stored map).
+var (
+	storeContext = otelrabbitmq.StoreContext
+	withOutbox   = otelrabbitmq.WithOutbox
+)
+
+// Shutdown steps of the api's broker clients (MQ-D25 item 5), after the HTTP
+// server stopped: flush the Kafka producer, close it, close the RabbitMQ
+// channel, then its connection. Each has its own timeout, together at most
+// 1.5 s.
+const (
+	kafkaFlushTimeout         = 500 * time.Millisecond
+	kafkaCloseTimeout         = 500 * time.Millisecond
+	rabbitChannelCloseTimeout = 250 * time.Millisecond
+	rabbitConnCloseTimeout    = 250 * time.Millisecond
+	brokerCloseBudget         = kafkaFlushTimeout + kafkaCloseTimeout + rabbitChannelCloseTimeout + rabbitConnCloseTimeout
+	// loopsStopTimeout bounds the wait for the broker loops (the RabbitMQ
+	// session's own close steps included) before the Kafka close.
+	loopsStopTimeout = time.Second
+)
+
+// orderEvent is the message body of both hops.
+type orderEvent struct {
+	OrderID  string `json:"order_id"`
+	Scenario string `json:"scenario"`
+}
+
+// sender is one hop's publish (interfaces so the handler is testable
+// without brokers).
+type sender interface {
+	Send(ctx context.Context, body []byte) error
+}
+
+// declared latches the first successful declaration of each broker: the api
+// is ready only after both, and a later outage does not make it unready
+// (MQ-D25 item 2).
+type declared struct{ kafka, rabbit atomic.Bool }
+
+func (d *declared) Kafka()  { d.kafka.Store(true) }
+func (d *declared) Rabbit() { d.rabbit.Store(true) }
+
+// Ready reports whether both brokers were declared at least once.
+func (d *declared) Ready() bool { return d.kafka.Load() && d.rabbit.Load() }
+
+// sendEvents sends the order event of an ok order to Kafka and, through the
+// outbox, to RabbitMQ, both at once under eventsBound (MQ-D25 item 4). Each
+// hop that fails, or is still running at the bound, writes one WARN record in
+// the demo's scope; nothing is returned: the order is answered 201 anyway.
+func (a *api) sendEvents(ctx context.Context, orderID, scenario string) {
+	body, _ := json.Marshal(orderEvent{OrderID: orderID, Scenario: scenario})
+	// demo.order.accept stores its context like an outbox row would.
+	stored := storeContext(ctx)
+	bound := a.eventsBound
+	if bound <= 0 {
+		bound = eventsBound
+	}
+	bctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+
+	type result struct {
+		hop int
+		err error
+	}
+	hops := [2]string{"kafka", "rabbitmq"}
+	results := make(chan result, len(hops))
+	go func() { results <- result{0, a.kafka.Send(bctx, body)} }()
+	outbox := withOutbox // read here: the relay may outlive the bound
+	go func() { results <- result{1, a.relay(bctx, outbox, stored, body)} }()
+
+	var done [2]bool
+	for pending := len(hops); pending > 0; pending-- {
+		select {
+		case r := <-results:
+			done[r.hop] = true
+			if r.err != nil {
+				a.eventNotSent(ctx, hops[r.hop], r.err)
+			}
+		case <-bctx.Done():
+			for i, finished := range done {
+				if !finished {
+					a.eventNotSent(ctx, hops[i], context.DeadlineExceeded)
+				}
+			}
+			return
+		}
+	}
+}
+
+func (a *api) eventNotSent(ctx context.Context, system string, err error) {
+	a.logger.WarnContext(ctx, "order event not published", "messaging.system.name", system,
+		"error.type", demokit.ErrorType(err), "error", err.Error())
+}
+
+// relay is the outbox relay of the RabbitMQ hop (MQ-D25 item 4, MQ-D9): an
+// INTERNAL span demo.outbox.relay that publishes under the stored context, so
+// the send span is a child of demo.order.accept and links to the relay. It
+// propagates nothing: the helper's send span carries the failure.
+func (a *api) relay(ctx context.Context, outbox func(context.Context, map[string]string) context.Context,
+	stored map[string]string, body []byte) error {
+	ctx, span := a.tracer.Start(ctx, "demo.outbox.relay", trace.WithSpanKind(trace.SpanKindInternal))
+	defer span.End()
+	return a.rabbit.Send(outbox(ctx, stored), body)
+}
+
+// kafkaHop is the api's Kafka producer: produce is ProduceSync on the
+// instrumented client; an unknown-topic error asks the declaration loop to
+// create the topic again (MQ-D25 item 2).
+type kafkaHop struct {
+	produce func(ctx context.Context, body []byte) error
+	again   chan struct{}
+}
+
+func newKafkaHop(produce func(ctx context.Context, body []byte) error) *kafkaHop {
+	return &kafkaHop{produce: produce, again: make(chan struct{}, 1)}
+}
+
+func (k *kafkaHop) Send(ctx context.Context, body []byte) error {
+	err := k.produce(ctx, body)
+	if demokit.IsUnknownTopic(err) {
+		select {
+		case k.again <- struct{}{}:
+		default:
+		}
+	}
+	return err
+}
+
+// session is the Kafka declaration loop's session (demokit.Supervise):
+// declare, latch, then wait for an unknown-topic signal.
+func (k *kafkaHop) session(declare func(context.Context) error, ok func()) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		if err := declare(ctx); err != nil {
+			return false, err
+		}
+		ok()
+		select {
+		case <-ctx.Done():
+			return true, nil
+		case <-k.again:
+			return true, errUnknownTopic
+		}
+	}
+}
+
+var errUnknownTopic = &demokit.HopError{Type: "unknown-topic"}
+
+// rabbitChannel is one RabbitMQ session: a confirm channel on its own
+// connection, with the topology declared.
+type rabbitChannel interface {
+	Send(ctx context.Context, body []byte) error
+	// Done is closed when the channel or its connection is closed (a broker
+	// restart, or a 404 that closed the channel).
+	Done() <-chan struct{}
+	// CloseSteps closes the channel, then the connection (MX15 order).
+	CloseSteps() []demokit.Step
+}
+
+// rabbitHop publishes on the current session; between sessions a publish
+// fails with demokit.ErrNotConnected.
+type rabbitHop struct {
+	logger *slog.Logger
+	mu     sync.RWMutex
+	cur    rabbitChannel
+}
+
+func (h *rabbitHop) Send(ctx context.Context, body []byte) error {
+	h.mu.RLock()
+	cur := h.cur
+	h.mu.RUnlock()
+	if cur == nil {
+		return demokit.ErrNotConnected
+	}
+	return cur.Send(ctx, body)
+}
+
+func (h *rabbitHop) set(c rabbitChannel) {
+	h.mu.Lock()
+	h.cur = c
+	h.mu.Unlock()
+}
+
+// session is the RabbitMQ connection loop's session (demokit.Supervise):
+// open (dial, declare, confirm mode), latch, publish on it until it is
+// closed or ctx ends, then close it in its bounded steps. A reconnect
+// declares the topology again (MQ-D25 item 2).
+func (h *rabbitHop) session(open func(context.Context) (rabbitChannel, error), ok func()) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		c, err := open(ctx)
+		if err != nil {
+			return false, err
+		}
+		h.set(c)
+		ok()
+		var end error
+		select {
+		case <-ctx.Done():
+		case <-c.Done():
+			end = demokit.ErrChannelClosed
+		}
+		h.set(nil)
+		demokit.RunSteps(h.logger, c.CloseSteps()...)
+		return true, end
+	}
+}

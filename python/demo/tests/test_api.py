@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import grpc
 import pytest
 from fastapi.testclient import TestClient
 from opentelemetry.trace import SpanKind, StatusCode
 
 import api
+import demobrokers as mb
 import democommon as dc
 
 
@@ -73,7 +77,44 @@ class FakeHealth:
         return SimpleNamespace(status=self.status)
 
 
-def client_for(otel, stub=None, redis=None, health=None):
+class FakeKafka:
+    """The api's view of demobrokers.KafkaSender."""
+
+    def __init__(self, declared=True, error=None, hang=False):
+        self.declared = threading.Event()
+        if declared:
+            self.declared.set()
+        self.error, self.hang = error, hang
+        self.sent, self.closed = [], False
+
+    async def send(self, value):
+        self.sent.append(mb.parse_body(value))
+        if self.hang:
+            await asyncio.Event().wait()
+        if self.error is not None:
+            raise self.error
+
+    def close(self):
+        self.closed = True
+
+
+class FakeRabbit:
+    """The api's view of demobrokers.RabbitLink."""
+
+    def __init__(self, declared=True, error=None):
+        self.declared, self.error = declared, error
+        self.published, self.closed = [], False
+
+    async def publish(self, body):
+        self.published.append(mb.parse_body(body))
+        if self.error is not None:
+            raise self.error
+
+    async def close(self):
+        self.closed = True
+
+
+def client_for(otel, stub=None, redis=None, health=None, kafka=None, rabbit=None, send_bound=None):
     import demo_pb2
     from grpc_health.v1 import health_pb2
 
@@ -81,9 +122,13 @@ def client_for(otel, stub=None, redis=None, health=None):
     stub = stub or FakeStub()
 
     async def factory():
-        return api.Deps(redis=redis, stub=stub, request_cls=demo_pb2.PlaceOrderRequest,
+        deps = api.Deps(redis=redis, stub=stub, request_cls=demo_pb2.PlaceOrderRequest,
                         tracer=otel.tracer, run="r1", redis_host="demo-redis", redis_port=6379,
-                        health_stub=health, health_request=health_pb2.HealthCheckRequest)
+                        health_stub=health, health_request=health_pb2.HealthCheckRequest,
+                        kafka=kafka, rabbit=rabbit)
+        if send_bound is not None:
+            deps.send_bound = send_bound
+        return deps
 
     return TestClient(api.create_app(factory), raise_server_exceptions=False), redis, stub
 
@@ -257,10 +302,25 @@ def test_quote_for_is_deterministic():
 
 
 def test_deps_from_env_reads_the_password_file_and_creates_the_group(monkeypatch, tmp_path):
-    import asyncio
-
     pw = tmp_path / "redis-pw"
     pw.write_text("not-printed\n")
+    rpw = tmp_path / "rabbit-pw"
+    rpw.write_text("rabbit-secret\n")
+    monkeypatch.setenv("DEMO_RABBITMQ_PASSWORD_FILE", str(rpw))
+    monkeypatch.setenv("DEMO_RABBITMQ_HOST", "rmq.test")
+    monkeypatch.setenv("DEMO_RABBITMQ_PORT", "tcp://10.0.0.9:5672")  # a service-link variable: never read
+    monkeypatch.setattr(api, "kafka_from_env", lambda: None)
+    connectors = []
+
+    def fake_connector(settings):
+        connectors.append(settings)
+
+        async def connect():
+            raise ConnectionError("no broker in unit tests")
+
+        return connect
+
+    monkeypatch.setattr(mb, "rabbit_connector", fake_connector)
     monkeypatch.setenv("DEMO_REDIS_ADDR", "redis.test:6390")
     monkeypatch.setenv("DEMO_REDIS_PASSWORD_FILE", str(pw))
     monkeypatch.setenv("DEMO_BACKEND_ADDR", "backend.test:50051")
@@ -275,11 +335,152 @@ def test_deps_from_env_reads_the_password_file_and_creates_the_group(monkeypatch
     async def go():
         deps = await api.deps_from_env()
         try:
+            assert isinstance(deps.rabbit, mb.RabbitLink) and not deps.broker_task.done()
             return deps, deps.redis.connection_pool.connection_kwargs
         finally:
+            await api.close_brokers(deps)
             await deps.channel.close()
             await deps.redis.aclose()
 
     deps, kwargs = asyncio.run(go())
     assert (deps.redis_host, deps.redis_port, deps.run) == ("redis.test", 6390, "r9")
     assert kwargs["password"] == "not-printed" and groups == [deps.redis]
+    (settings,) = connectors
+    assert (settings.host, settings.port, settings.password) == ("rmq.test", 5672, "rabbit-secret")
+    assert deps.broker_task.done() and deps.kafka is None
+
+
+# ── Kafka and RabbitMQ hops (specs/messaging-instrumentation MQ-D25 items 2, 4) ──
+
+def test_ok_sends_to_both_brokers_and_lifespan_closes_them(otel):
+    kafka, rabbit = FakeKafka(), FakeRabbit()
+    client, _, _ = client_for(otel, kafka=kafka, rabbit=rabbit)
+    with client:
+        assert client.post("/orders", json=body("ok", "ok-4")).status_code == 201
+        assert client.post("/orders", json=body("business_error", "ord-3")).status_code == 201
+    want = [{"order_id": "ok-4", "scenario": "ok"}]
+    assert kafka.sent == want and rabbit.published == want  # the ok path only (the fake stub accepts both)
+    assert kafka.closed and rabbit.closed
+    (relay,) = otel.finished(mb.OUTBOX_RELAY_SPAN)
+    accept = otel.finished("demo.order.accept")[0]
+    assert relay.parent.span_id == accept.context.span_id and relay.kind is SpanKind.INTERNAL
+    assert not otel.records()
+
+
+def test_rejected_orders_send_nothing(otel):
+    kafka, rabbit = FakeKafka(), FakeRabbit()
+    client, _, _ = client_for(otel, stub=FakeStub(grpc.StatusCode.FAILED_PRECONDITION), kafka=kafka, rabbit=rabbit)
+    with client:
+        assert client.post("/orders", json=body("business_error", "ord-3")).status_code == 422
+    assert kafka.sent == [] and rabbit.published == [] and not otel.finished(mb.OUTBOX_RELAY_SPAN)
+
+
+def test_send_bound_failure_and_timeout_are_one_warn_each_and_still_201(otel):
+    kafka = FakeKafka(hang=True)
+    rabbit = FakeRabbit(error=ConnectionError("returned"))
+    client, _, _ = client_for(otel, kafka=kafka, rabbit=rabbit, send_bound=0.05)
+    with client:
+        r = client.post("/orders", json=body("ok"))
+    assert r.status_code == 201
+    (accept,) = otel.finished("demo.order.accept")
+    assert accept.status.status_code is StatusCode.UNSET
+    recs = [x for x in otel.records() if x.body == "order event not published"]
+    got = sorted((x.attributes["messaging.system.name"], x.attributes["error.type"]) for x in recs)
+    assert got == [("kafka", "TimeoutError"), ("rabbitmq", "ConnectionError")]
+    assert all(x.severity_number.value == 13 and x.span_id == accept.context.span_id for x in recs)
+
+
+def test_both_sends_share_one_bound(otel):
+    import time as _time
+
+    client, _, _ = client_for(otel, kafka=FakeKafka(hang=True), rabbit=FakeRabbit(), send_bound=0.2)
+    with client:
+        started = _time.monotonic()
+        assert client.post("/orders", json=body("ok")).status_code == 201
+        elapsed = _time.monotonic() - started
+    assert 0.2 <= elapsed < 1.5
+    recs = [x for x in otel.records() if x.body == "order event not published"]
+    assert [x.attributes["messaging.system.name"] for x in recs] == ["kafka"]
+
+
+def test_cancelled_request_cancels_its_sends(otel):
+    started = asyncio.Event()
+
+    class Hanging(FakeKafka):
+        async def send(self, value):
+            started.set()
+            await asyncio.Event().wait()
+
+    kafka = Hanging()
+    deps = api.Deps(redis=None, stub=None, request_cls=None, tracer=otel.tracer, run="r1", redis_host="h",
+                    redis_port=1, kafka=kafka)
+
+    async def go():
+        task = asyncio.create_task(api.send_to_brokers(deps, "ok-1", "ok"))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        others = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+        return others
+
+    assert asyncio.run(go()) == []  # the hop task was cancelled with the request
+
+
+def test_default_bound_is_two_seconds():
+    assert api.Deps.__dataclass_fields__["send_bound"].default == mb.SEND_BOUND_SECONDS == 2.0
+
+
+def test_health_waits_for_both_declarations_then_stays_latched(otel):
+    kafka, rabbit = FakeKafka(declared=False), FakeRabbit(declared=False)
+    client, _, _ = client_for(otel, health=FakeHealth(), kafka=kafka, rabbit=rabbit)
+    with client:
+        assert client.get("/health").status_code == 503
+        kafka.declared.set()
+        assert client.get("/health").status_code == 503
+        rabbit.declared = True
+        assert client.get("/health").status_code == 200
+        rabbit.exchange = None  # a later outage: the link keeps declared, the api stays ready
+        assert client.get("/health").status_code == 200
+
+
+def test_outbox_send_span_is_a_child_of_accept_and_links_to_the_relay(otel):
+    """MQ-D25 item 4 / MQ-D9 with the helper's real aio-pika send wrapper."""
+    pytest.importorskip("aio_pika")
+    from opentelemetry import propagate
+
+    from staffops_otel_helper.ext import rabbitmq
+
+    assert rabbitmq.instrument_rabbitmq(tracer_provider=otel.tracer_provider, meter_provider=otel.meter_provider)
+    try:
+        published = []
+
+        async def raw_publish(self, message, routing_key=None, **kwargs):
+            published.append((message, routing_key, kwargs))
+
+        class Exchange:
+            name = mb.RABBIT_EXCHANGE
+            channel = None
+            publish = rabbitmq._wrap_aio_publish(raw_publish)  # what instrument_rabbitmq puts on aio-pika's class
+
+        link = mb.RabbitLink(None)
+        link.exchange, link.declared = Exchange(), True
+        client, _, _ = client_for(otel, kafka=FakeKafka(), rabbit=link)
+        with client:
+            assert client.post("/orders", json=body("ok", "ok-5")).status_code == 201
+    finally:
+        rabbitmq._uninstrument()
+    (accept,) = otel.finished("demo.order.accept")
+    (relay,) = otel.finished(mb.OUTBOX_RELAY_SPAN)
+    (send,) = otel.finished(f"publish {mb.RABBIT_EXCHANGE}")
+    assert send.kind is SpanKind.PRODUCER
+    assert send.parent.span_id == accept.context.span_id  # child of the stored context
+    assert [lk.context.span_id for lk in send.links] == [relay.context.span_id]  # and a link to the relay
+    assert relay.parent.span_id == accept.context.span_id
+    ((message, routing_key, kwargs),) = published
+    assert routing_key == "order" and kwargs == {"mandatory": True}
+    assert mb.parse_body(message.body) == {"order_id": "ok-5", "scenario": "ok"}
+    from opentelemetry import trace as _trace
+
+    carried = _trace.get_current_span(propagate.extract(dict(message.headers))).get_span_context()
+    assert carried.span_id == send.context.span_id

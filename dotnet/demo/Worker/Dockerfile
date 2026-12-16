@@ -13,15 +13,21 @@ WORKDIR /src
 COPY dotnet/Directory.Build.props dotnet/Directory.Build.targets dotnet/
 COPY dotnet/StaffOps.OtelHelper/StaffOps.OtelHelper.csproj dotnet/StaffOps.OtelHelper/
 COPY dotnet/StaffOps.OtelHelper.Redis/StaffOps.OtelHelper.Redis.csproj dotnet/StaffOps.OtelHelper.Redis/
+COPY dotnet/StaffOps.OtelHelper.Kafka/StaffOps.OtelHelper.Kafka.csproj dotnet/StaffOps.OtelHelper.Kafka/
+COPY dotnet/StaffOps.OtelHelper.RabbitMQ/StaffOps.OtelHelper.RabbitMQ.csproj dotnet/StaffOps.OtelHelper.RabbitMQ/
 COPY dotnet/demo/Directory.Build.props dotnet/demo/
 COPY dotnet/demo/Common/Demo.Common.csproj dotnet/demo/Common/packages.lock.json dotnet/demo/Common/
+COPY dotnet/demo/Messaging/Demo.Messaging.csproj dotnet/demo/Messaging/packages.lock.json dotnet/demo/Messaging/
 COPY dotnet/demo/Worker/Demo.Worker.csproj dotnet/demo/Worker/packages.lock.json dotnet/demo/Worker/
 RUN dotnet restore dotnet/demo/Worker/Demo.Worker.csproj
 COPY demo/proto/ demo/proto/
 
 COPY dotnet/StaffOps.OtelHelper/ dotnet/StaffOps.OtelHelper/
 COPY dotnet/StaffOps.OtelHelper.Redis/ dotnet/StaffOps.OtelHelper.Redis/
+COPY dotnet/StaffOps.OtelHelper.Kafka/ dotnet/StaffOps.OtelHelper.Kafka/
+COPY dotnet/StaffOps.OtelHelper.RabbitMQ/ dotnet/StaffOps.OtelHelper.RabbitMQ/
 COPY dotnet/demo/Common/ dotnet/demo/Common/
+COPY dotnet/demo/Messaging/ dotnet/demo/Messaging/
 COPY dotnet/demo/Worker/ dotnet/demo/Worker/
 RUN dotnet publish dotnet/demo/Worker/Demo.Worker.csproj -c Release --no-restore -o /app
 

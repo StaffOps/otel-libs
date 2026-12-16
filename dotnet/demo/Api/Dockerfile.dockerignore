@@ -4,8 +4,11 @@
 !dotnet/Directory.Build.targets
 !dotnet/StaffOps.OtelHelper/
 !dotnet/StaffOps.OtelHelper.Redis/
+!dotnet/StaffOps.OtelHelper.Kafka/
+!dotnet/StaffOps.OtelHelper.RabbitMQ/
 !dotnet/demo/Directory.Build.props
 !dotnet/demo/Common/
+!dotnet/demo/Messaging/
 !dotnet/demo/Api/
 !demo/proto/
 **/bin/

@@ -8,7 +8,9 @@
 // Environment (besides the OTEL_* variables): DEMO_PG_HOST (host or
 // host:port, port 5432 by default), DEMO_PG_DB, DEMO_PG_USER,
 // DEMO_PG_PASSWORD_FILE (a mounted file, DE-D13), DEMO_GRPC_PORT (50051),
-// DEMO_SCHEMA_FILE (demo/sql/schema.sql in the image).
+// DEMO_SCHEMA_FILE (demo/sql/schema.sql in the image), DEMO_MONGO_URI
+// (mongodb://demo-mongo:27017/?replicaSet=demo; an ok order is also copied to
+// MongoDB through ext/otelmongo, specs/mongodb-instrumentation MG-D10).
 package main
 
 import (
@@ -28,13 +30,20 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	otelhelper "github.com/staffops/otel-libs/go"
 	"github.com/staffops/otel-libs/go/demo/internal/demokit"
+	"github.com/staffops/otel-libs/go/ext/otelmongo"
 	"github.com/staffops/otel-libs/go/ext/otelsql"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	demov1 "github.com/staffops/otel-libs/go/demo/gen/otellibs/demo/v1"
 )
+
+// mongoDisconnectTimeout bounds the MongoDB client close at exit, after the
+// gRPC server stopped and before the telemetry flush.
+const mongoDisconnectTimeout = time.Second
 
 // defaultSchemaFile is where the Dockerfile copies demo/sql/schema.sql.
 const defaultSchemaFile = "/etc/otel-libs-demo/schema.sql"
@@ -70,6 +79,18 @@ func run() error {
 		return err
 	}
 
+	// The driver connects lazily: a MongoDB that is down fails only the copy.
+	mc, err := otelmongo.Connect(ctx, demokit.MongoURI(), otelmongo.WithClientOptions(
+		options.Client().SetServerSelectionTimeout(mirrorBound).SetAppName("demo-"+demokit.Lang+"-backend")))
+	if err != nil {
+		return fmt.Errorf("mongodb client: %w", err)
+	}
+	defer func() {
+		dctx, cancel := context.WithTimeout(context.Background(), mongoDisconnectTimeout)
+		defer cancel()
+		_ = mc.Disconnect(dctx)
+	}()
+
 	ins, err := demokit.NewInstruments(otelhelper.GetMeter(demokit.TracerName))
 	if err != nil {
 		return fmt.Errorf("instruments: %w", err)
@@ -80,6 +101,7 @@ func run() error {
 		logger: logger,
 		ins:    ins,
 		run:    demokit.RunID(),
+		mirror: mongoMirror{coll: mc.Database(demokit.MongoDatabase).Collection(demokit.MongoCollection)},
 	}
 
 	port := demokit.EnvPort("DEMO_GRPC_PORT", 50051)
@@ -163,4 +185,23 @@ func applySchema(ctx context.Context, logger *slog.Logger, db *sql.DB, schema st
 		}
 	}
 	return fmt.Errorf("apply schema: %w", err)
+}
+
+// mongoMirror runs the copy on the instrumented collection: one update
+// span and one find span under demo.order.process.
+type mongoMirror struct{ coll *otelmongo.Collection }
+
+func (m mongoMirror) Upsert(ctx context.Context, o orderRow) error {
+	_, err := m.coll.UpdateOne(ctx, bson.D{{Key: "_id", Value: o.ID}},
+		bson.D{{Key: "$set", Value: bson.D{
+			{Key: "customer", Value: o.Customer},
+			{Key: "amount", Value: o.Amount},
+			{Key: "scenario", Value: o.Scenario},
+			{Key: "updated_at", Value: o.UpdatedAt},
+		}}}, options.UpdateOne().SetUpsert(true))
+	return err
+}
+
+func (m mongoMirror) Find(ctx context.Context, id string) error {
+	return m.coll.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Err()
 }

@@ -9,11 +9,21 @@ specs/demo-environment DE-D5…DE-D8. Two loops on one event loop:
 - consumer: every ``DEMO_POLL_SECONDS`` (2) ``XREADGROUP COUNT 10`` without
   ``BLOCK``; per message one CONSUMER span ``process demo:<lang>:orders`` whose
   parent is the extracted producer context and which links to it (DE-D6), with
-  the INFO record ``order event processed`` and the ``XACK`` inside it.
+  the INFO record ``order event processed`` and the ``XACK`` inside it;
+- Kafka consumer (its own thread) and RabbitMQ consumer (specs/messaging-instrumentation
+  MQ-D25 items 3, 5): process + commit; every tenth RabbitMQ message is nacked without
+  requeue (dead-lettered), the others acked; the gauge
+  ``otelhelper.rabbitmq.queue.messages`` watches the dead-letter queue.
+
+Shutdown (MQ-D25 item 5): the consumers stop during the drive grace, then the
+clients close (RabbitMQ channel before its connection, each call with its own
+timeout, together at most ``demobrokers.BROKER_CLOSE_BUDGET_SECONDS``), then the
+telemetry flush.
 
 Environment: ``DEMO_API_URL`` (``http://demo-python-api:8080``),
 ``DEMO_REDIS_ADDR`` (``demo-redis:6379``), ``DEMO_REDIS_PASSWORD_FILE``,
-``DEMO_INTERVAL_SECONDS``, ``DEMO_POLL_SECONDS``, plus the OTel variables.
+``DEMO_INTERVAL_SECONDS``, ``DEMO_POLL_SECONDS``, the broker variables of
+``demobrokers``, plus the OTel variables.
 """
 
 # staffops_otel_helper first: it must run before any opentelemetry import so unsupported
@@ -31,6 +41,7 @@ from opentelemetry import propagate, trace
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 from opentelemetry.trace import Link, SpanKind, Status, StatusCode, Tracer
 
+import demobrokers as mb
 import democommon as dc
 
 logger = logging.getLogger("demo.worker")
@@ -149,6 +160,23 @@ async def wait_for_api(http, api_url: str, stop: asyncio.Event, every: float = 1
     return False
 
 
+def handle_kafka_order(fields: dict) -> None:
+    """Runs inside the helper's Kafka process span (``consumer.process(msg)``)."""
+    logger.info("order event processed", extra={"order.id": fields["order_id"], "demo.scenario": fields["scenario"],
+                                                 "messaging.system.name": "kafka"})
+
+
+async def close_brokers(kafka: mb.KafkaWorker | None, rabbit: mb.RabbitLink | None, gauge) -> None:
+    """MQ-D25 item 5: the Kafka consumer's last commit and close (its own thread), the RabbitMQ channel,
+    then its connection, then the gauge's connection; each with its own timeout."""
+    if kafka is not None:
+        await asyncio.to_thread(kafka.join, mb.KAFKA_CONSUMER_CLOSE_SECONDS)
+    if rabbit is not None:
+        await rabbit.close()
+    if gauge is not None:
+        await asyncio.to_thread(mb.run_bounded, gauge.unregister, mb.QUEUE_DEPTH_UNREGISTER_SECONDS, "queue-depth")
+
+
 async def _guarded(step) -> None:
     try:
         await step()
@@ -239,6 +267,15 @@ async def run() -> None:  # pragma: no cover - process wiring, run by the image 
     async def consume() -> None:
         await poll_once(redis_client, tracer, consumer, host, port)
 
+    rabbit_settings = mb.rabbit_settings()
+    kafka = mb.KafkaWorker.from_env(mb.kafka_bootstrap(), handle_kafka_order)
+    rabbit = mb.RabbitLink(mb.rabbit_connector(rabbit_settings), on_message=mb.DeadLetterEvery())
+    gauge = mb.register_dlq_gauge(rabbit_settings)
+
+    async def stop_kafka_when_stopped() -> None:
+        await stop.wait()
+        kafka.stop()  # during the drive grace: the current message and its commit finish
+
     async with httpx.AsyncClient(timeout=10.0) as http:
         await dc.ensure_group(redis_client)
         logger.info("worker started", extra={"demo.interval_seconds": interval, "demo.poll_seconds": poll})
@@ -247,14 +284,22 @@ async def run() -> None:  # pragma: no cover - process wiring, run by the image 
             if await wait_for_api(http, api_url, stop):
                 await _every(interval, stop, drive, concurrent=True)
 
-        await asyncio.gather(drive_when_ready(), _every(poll, stop, consume))
+        kafka.start()
+        try:
+            await asyncio.gather(drive_when_ready(), _every(poll, stop, consume), rabbit.run(stop),
+                                 stop_kafka_when_stopped())
+        finally:
+            kafka.stop()
+            await close_brokers(kafka, rabbit, gauge)
     await redis_client.aclose()
 
 
 def main() -> None:  # pragma: no cover - process wiring, run by the image smoke
+    from staffops_otel_helper.ext.rabbitmq import instrument_rabbitmq
     from staffops_otel_helper.ext.redis import instrument_redis
 
     instrument_redis()  # before setup_telemetry(): the 0.3 extension mechanism
+    instrument_rabbitmq()  # before any connection or consumer (patches are per class)
     staffops_otel_helper.setup_telemetry()
     try:
         asyncio.run(run())

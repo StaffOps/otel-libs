@@ -1,7 +1,7 @@
 {
   "name": "otel-libs-demo-node",
   "private": true,
-  "description": "Node.js demo apps (worker -> api -> backend) of specs/demo-environment (DE3c). Not part of the npm workspace: the images install the helper packages packed from the local workspace over the published pins below.",
+  "description": "Node.js demo apps (worker -> api -> backend) of specs/demo-environment (DE3c). Not part of the npm workspace: the images install the helper packages packed from the local workspace over the published pins below. The -kafka, -rabbitmq and -mongo helpers (MQ-D25, MG-D10) are not published yet: they are optional peer dependencies (not locked, not fetched by npm ci) that the images install from the same tarballs.",
   "license": "Apache-2.0",
   "type": "commonjs",
   "engines": {
@@ -19,9 +19,28 @@
     "@staffops/otel-helper-pino": "0.3.0-rc.2",
     "@staffops/otel-helper-redis": "0.3.0-rc.2",
     "@staffops/otel-helper-sql": "0.3.0-rc.2",
+    "amqplib": "2.4.4",
     "express": "5.3.0",
+    "kafkajs": "2.2.4",
+    "mongodb": "7.10.0",
     "pg": "8.23.1",
     "pino": "10.4.0",
     "redis": "6.2.1"
+  },
+  "peerDependencies": {
+    "@staffops/otel-helper-kafka": "0.3.0-rc.2",
+    "@staffops/otel-helper-mongo": "0.3.0-rc.2",
+    "@staffops/otel-helper-rabbitmq": "0.3.0-rc.2"
+  },
+  "peerDependenciesMeta": {
+    "@staffops/otel-helper-kafka": {
+      "optional": true
+    },
+    "@staffops/otel-helper-mongo": {
+      "optional": true
+    },
+    "@staffops/otel-helper-rabbitmq": {
+      "optional": true
+    }
   }
 }

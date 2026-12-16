@@ -12,6 +12,9 @@ WORKDIR /src/go
 COPY go/go.mod go/go.sum ./
 COPY go/ext/otelsql/go.mod go/ext/otelsql/go.sum ./ext/otelsql/
 COPY go/ext/otelredis/go.mod go/ext/otelredis/go.sum ./ext/otelredis/
+COPY go/ext/otelkafka/go.mod go/ext/otelkafka/go.sum ./ext/otelkafka/
+COPY go/ext/otelrabbitmq/go.mod go/ext/otelrabbitmq/go.sum ./ext/otelrabbitmq/
+COPY go/ext/otelmongo/go.mod go/ext/otelmongo/go.sum ./ext/otelmongo/
 COPY go/demo/go.mod go/demo/go.sum ./demo/
 WORKDIR /src/go/demo
 RUN go mod download

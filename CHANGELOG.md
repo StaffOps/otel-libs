@@ -6316,6 +6316,17 @@ Unsupported instrumentation versions, task A10 (P18):
   K-cal, K8b and K-shut); a gateway restart makes the window INVALID. Per-hop coverage gate and drain check; K-cal
   drain per hop with the K8b rate capped by the slowest hop; backing-pod restarts read by the guard across windows;
   `norm_span_name` also normalizes `demo.<lang>.`; `--hops redis,postgres` for runs before the leg.
+- **Demo apps get the Kafka, RabbitMQ and MongoDB legs (messaging MX19, MongoDB MT11; code part, 2026-12-16; the
+  k8s01 run, the recovery measurement and the MongoDB dashboard panels are still open).** In Go, Python, Node.js and
+  .NET the api sends each `ok` order to Kafka and, through the outbox (`demo.outbox.relay`), to RabbitMQ (mandatory
+  publish with confirms, returns caught) under one 2 s bound; a failed hop is one WARN "order event not published"
+  with the same `error.type` as the helper's send span, and the order is still answered 201. The worker processes
+  both, commits each Kafka message, nacks every tenth RabbitMQ message into the dead-letter queue and registers its
+  depth gauge. The backend upserts and reads each `ok` order in MongoDB, best effort under 1 s. Both processes
+  declare their topology (durable) at start, after a reconnect and after a missing topic or queue; the api is ready
+  after its first declaration. Shutdown closes the broker clients with per-call timeouts (channels before
+  connections) inside the 15 s pod grace. `demo.sh` passes the broker settings and the RabbitMQ password file to the
+  apps and turns off service-link variables on the app pods. Lock files regenerated (Python, Node.js, .NET).
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

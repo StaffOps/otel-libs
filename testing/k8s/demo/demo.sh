@@ -979,18 +979,29 @@ app_env() {
     worker)
       defaults+=(DEMO_API_URL "http://demo-$lang-api:$http_port"
         DEMO_REDIS_ADDR "demo-redis:6379"
-        DEMO_REDIS_PASSWORD_FILE /run/secrets/demo-redis/password) ;;
+        DEMO_REDIS_PASSWORD_FILE /run/secrets/demo-redis/password
+        DEMO_KAFKA_BOOTSTRAP "demo-kafka:9092"
+        DEMO_RABBITMQ_HOST demo-rabbitmq
+        DEMO_RABBITMQ_PORT_AMQP 5672
+        DEMO_RABBITMQ_USER "$rabbitmq_user"
+        DEMO_RABBITMQ_PASSWORD_FILE /run/secrets/demo-rabbitmq/password) ;;
     api)
       defaults+=(DEMO_HTTP_PORT "$http_port"
         DEMO_BACKEND_ADDR "demo-$lang-backend:$grpc_port"
         DEMO_REDIS_ADDR "demo-redis:6379"
-        DEMO_REDIS_PASSWORD_FILE /run/secrets/demo-redis/password) ;;
+        DEMO_REDIS_PASSWORD_FILE /run/secrets/demo-redis/password
+        DEMO_KAFKA_BOOTSTRAP "demo-kafka:9092"
+        DEMO_RABBITMQ_HOST demo-rabbitmq
+        DEMO_RABBITMQ_PORT_AMQP 5672
+        DEMO_RABBITMQ_USER "$rabbitmq_user"
+        DEMO_RABBITMQ_PASSWORD_FILE /run/secrets/demo-rabbitmq/password) ;;
     backend)
       defaults+=(DEMO_GRPC_PORT "$grpc_port"
         DEMO_PG_HOST demo-postgres
         DEMO_PG_DB "demo_$lang"
         DEMO_PG_USER "demo_$lang"
-        DEMO_PG_PASSWORD_FILE /run/secrets/demo-postgres/password)
+        DEMO_PG_PASSWORD_FILE /run/secrets/demo-postgres/password
+        DEMO_MONGO_URI "mongodb://demo-mongo:27017/?replicaSet=$mongo_replset")
       # Without it the .NET gRPC server spans are not RPC-shaped (DE-D2).
       [ "$lang" != dotnet ] || defaults+=(OTEL_DOTNET_EXPERIMENTAL_ASPNETCORE_ENABLE_GRPC_INSTRUMENTATION true) ;;
   esac
@@ -1043,7 +1054,9 @@ YAML
 # password it uses, as a file (DE-D13 r3.3).
 app_secret_mount() {
   case "$2" in
-    worker|api) printf '            - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}\n' ;;
+    worker|api) printf '            - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}\n'
+                # MX19: the apps' RabbitMQ password (key `password` of demo-rabbitmq-auth, never the conf key).
+                printf '            - {name: rabbitmq-auth, mountPath: /run/secrets/demo-rabbitmq, readOnly: true}\n' ;;
     backend)    printf '            - {name: pg-auth, mountPath: /run/secrets/demo-postgres, readOnly: true}\n' ;;
   esac
 }
@@ -1054,6 +1067,12 @@ app_secret_volume() {
         - name: redis-auth
           secret:
             secretName: demo-redis-auth
+            defaultMode: 0440
+            items:
+              - {key: password, path: password}
+        - name: rabbitmq-auth
+          secret:
+            secretName: demo-rabbitmq-auth
             defaultMode: 0440
             items:
               - {key: password, path: password}
@@ -1097,6 +1116,8 @@ spec:
 $(app_labels '        ' "$name" "$lang")
     spec:
 $(pod_security "$uid" "$uid")
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: $app

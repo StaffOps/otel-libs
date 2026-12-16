@@ -156,3 +156,32 @@ internal sealed class FakeServerCallContext(CancellationToken cancellationToken 
 
     protected override Task WriteResponseHeadersAsyncCore(Metadata responseHeaders) => Task.CompletedTask;
 }
+
+/// <summary>Default answers for <see cref="Fake{T}"/> handlers: a completed task or value of the method's return type.</summary>
+internal static class Loose
+{
+    private static readonly MethodInfo FromResult = typeof(Task).GetMethod(nameof(Task.FromResult))!;
+
+    /// <summary>The default answer of <paramref name="method"/>.</summary>
+    public static object? Default(MethodInfo method)
+    {
+        var type = method.ReturnType;
+        if (type == typeof(void))
+        {
+            return null;
+        }
+
+        if (type == typeof(Task))
+        {
+            return Task.CompletedTask;
+        }
+
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Task<>))
+        {
+            var result = type.GetGenericArguments()[0];
+            return FromResult.MakeGenericMethod(result).Invoke(null, [result.IsValueType ? Activator.CreateInstance(result) : null]);
+        }
+
+        return type.IsValueType ? Activator.CreateInstance(type) : null;
+    }
+}

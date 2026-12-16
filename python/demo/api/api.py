@@ -6,11 +6,16 @@ and logged inside the span, then rethrown: the framework answers 500);
 otherwise the quote cache is read (miss → SET, TTL 30 s), the backend is
 called over ``grpc.aio`` and, for an ``ok`` order, one event is published to
 ``demo:<lang>:orders`` inside a PRODUCER span with the W3C context injected
-into the message fields (DE-D6).
+into the message fields (DE-D6). An ``ok`` order also goes to Kafka and, through
+the outbox (``demo.outbox.relay``), to RabbitMQ, both under one 2 s bound
+(specs/messaging-instrumentation MQ-D25 item 4); a failed or late send is one WARN
+and the answer stays 201. ``GET /health`` is 200 only after the first declaration of
+both brokers' topology (latched, MQ-D25 item 2).
 
 Environment: ``DEMO_HTTP_PORT`` (8080), ``DEMO_BACKEND_ADDR``
 (``demo-python-backend:50051``), ``DEMO_REDIS_ADDR`` (``demo-redis:6379``),
-``DEMO_REDIS_PASSWORD_FILE``, plus the OTel variables the helper reads.
+``DEMO_REDIS_PASSWORD_FILE``, the broker variables of ``demobrokers``, plus the
+OTel variables the helper reads.
 """
 
 # staffops_otel_helper first: it must run before any opentelemetry import so unsupported
@@ -34,6 +39,7 @@ from opentelemetry.instrumentation.utils import suppress_instrumentation
 from opentelemetry.trace import SpanKind, Status, StatusCode, Tracer
 from pydantic import BaseModel
 
+import demobrokers as mb
 import democommon as dc
 
 logger = logging.getLogger("demo.api")
@@ -69,6 +75,18 @@ class Deps:
     health_request: Any = None  # grpc_health.v1 HealthCheckRequest
     ready_checked_at: float = float("-inf")
     ready: bool = False
+    kafka: Any = None  # demobrokers.KafkaSender
+    rabbit: Any = None  # demobrokers.RabbitLink
+    send_bound: float = mb.SEND_BOUND_SECONDS
+    broker_stop: Any = None  # asyncio.Event of the RabbitMQ declaration loop
+    broker_task: Any = None
+
+
+def brokers_declared(deps: Deps) -> bool:
+    """True once both brokers' topology was declared; latched (MQ-D25 item 2)."""
+    kafka_ok = deps.kafka is None or deps.kafka.declared.is_set()
+    rabbit_ok = deps.rabbit is None or deps.rabbit.declared
+    return kafka_ok and rabbit_ok
 
 
 # Readiness (DE-D11 r3.6): each dependency check times out quickly; the answer is reused for ~1 s.
@@ -82,6 +100,8 @@ async def check_ready(deps: Deps) -> bool:
     Runs with instrumentation suppressed: probes every few seconds would
     otherwise make root Redis and gRPC client spans (noise in every check).
     """
+    if not brokers_declared(deps):
+        return False
     now = time.monotonic()
     if now - deps.ready_checked_at < READY_CACHE_SECONDS:
         return deps.ready
@@ -146,6 +166,56 @@ async def publish_order(deps: Deps, order_id: str, scenario: str) -> str:
         return entry_id
 
 
+async def send_kafka(deps: Deps, order_id: str, scenario: str) -> None:
+    await deps.kafka.send(mb.order_body(order_id, scenario))
+
+
+async def relay_rabbit(deps: Deps, stored: dict, order_id: str, scenario: str) -> None:
+    """The outbox relay (MQ-D25 item 4, MQ-D9): the send span is a child of the stored context
+    (``demo.order.accept``) and links to this span."""
+    from staffops_otel_helper.ext import rabbitmq
+
+    with deps.tracer.start_as_current_span(
+        mb.OUTBOX_RELAY_SPAN, kind=SpanKind.INTERNAL,
+        # Not the owning span: the send span has the failure, the WARN in send_to_brokers the record.
+        record_exception=False, set_status_on_exception=False,
+    ):
+        with rabbitmq.outbox(stored):  # reads the relay as the current span: inside the relay span
+            await deps.rabbit.publish(mb.order_body(order_id, scenario))
+
+
+async def send_to_brokers(deps: Deps, order_id: str, scenario: str) -> None:
+    """Kafka and the RabbitMQ outbox at the same time under one bound; each failure is one WARN."""
+    from staffops_otel_helper.ext import rabbitmq
+
+    hops: dict[asyncio.Task, str] = {}
+    if deps.kafka is not None:
+        hops[asyncio.create_task(send_kafka(deps, order_id, scenario))] = "kafka"
+    if deps.rabbit is not None:
+        stored = rabbitmq.store_context()  # demo.order.accept, the outbox row's context
+        hops[asyncio.create_task(relay_rabbit(deps, stored, order_id, scenario))] = "rabbitmq"
+    if not hops:
+        return
+    try:
+        _, pending = await asyncio.wait(hops, timeout=deps.send_bound)
+    finally:
+        # Also when the request itself is cancelled: no send outlives it.
+        late = [task for task in hops if not task.done()]
+        for task in late:
+            task.cancel()
+        if late:
+            await asyncio.wait(late)
+    for task in hops:  # in creation order: kafka, then rabbitmq
+        if task in pending:
+            error = "TimeoutError"
+        elif task.exception() is not None:
+            error = mb.send_error_type(hops[task], task.exception())
+        else:
+            continue
+        logger.warning("order event not published",
+                       extra={"messaging.system.name": hops[task], "error.type": error})
+
+
 async def accept_order(deps: Deps, body: OrderBody) -> tuple[int, dict]:
     """The work of ``POST /orders`` inside ``demo.order.accept``; returns (status, payload)."""
     # The owning span of the unhandled scenario (DE-D8): the helper's traced marks it when
@@ -182,7 +252,29 @@ async def accept_order(deps: Deps, body: OrderBody) -> tuple[int, dict]:
                 await publish_order(deps, reply.order_id, body.scenario)
             except Exception as e:  # noqa: BLE001 - the order is stored; the event is best effort
                 logger.warning("order event not published", extra={"error.type": type(e).__name__})
+            await send_to_brokers(deps, reply.order_id, body.scenario)
         return 201, {"order_id": reply.order_id, "status": reply.status, "quote": quote}
+
+
+def start_brokers(deps: Deps) -> None:
+    """Start the declaration loops (and the Kafka poll thread)."""
+    if deps.kafka is not None:
+        deps.kafka.start()
+    if deps.rabbit is not None:
+        deps.broker_stop = asyncio.Event()
+        deps.broker_task = asyncio.create_task(deps.rabbit.run(deps.broker_stop))
+
+
+async def close_brokers(deps: Deps) -> None:
+    if deps.kafka is not None:
+        # The poll thread flushes (at most KAFKA_FLUSH_TIMEOUT_SECONDS) and exits; not on the event loop.
+        await asyncio.to_thread(deps.kafka.close)
+    if deps.rabbit is not None:
+        if deps.broker_stop is not None:
+            deps.broker_stop.set()
+        if deps.broker_task is not None:
+            await mb.await_bounded(deps.broker_task, mb.RABBIT_CANCEL_SECONDS, "rabbitmq-loop")
+        await deps.rabbit.close()
 
 
 def create_app(deps_factory=None) -> FastAPI:
@@ -195,6 +287,9 @@ def create_app(deps_factory=None) -> FastAPI:
         try:
             yield
         finally:
+            # MQ-D25 item 5: the server has stopped; flush the producer, then close the clients
+            # (RabbitMQ channel before its connection), each call with its own timeout.
+            await close_brokers(deps)
             if deps.channel is not None:
                 await deps.channel.close()
             close = getattr(deps.redis, "aclose", None)
@@ -235,19 +330,28 @@ async def deps_from_env() -> Deps:
     client = aioredis.Redis(host=host, port=port, password=password)
     await dc.ensure_group(client)
     channel = grpc.aio.insecure_channel(os.environ.get("DEMO_BACKEND_ADDR", f"demo-{dc.LANG}-backend:50051"))
-    return Deps(redis=client, stub=demo_pb2_grpc.OrderServiceStub(channel),
+    deps = Deps(redis=client, stub=demo_pb2_grpc.OrderServiceStub(channel),
                 request_cls=demo_pb2.PlaceOrderRequest,
                 tracer=staffops_otel_helper.get_tracer(dc.SCOPE), run=dc.run_id(),
                 redis_host=host, redis_port=port, channel=channel,
                 health_stub=health_pb2_grpc.HealthStub(channel),
-                health_request=health_pb2.HealthCheckRequest)
+                health_request=health_pb2.HealthCheckRequest,
+                kafka=kafka_from_env(), rabbit=mb.RabbitLink(mb.rabbit_connector(mb.rabbit_settings())))
+    start_brokers(deps)
+    return deps
+
+
+def kafka_from_env() -> Any:  # pragma: no cover - needs confluent-kafka
+    return mb.KafkaSender.from_env(mb.kafka_bootstrap())
 
 
 def main() -> None:  # pragma: no cover - process wiring, run by the image smoke
     import uvicorn
+    from staffops_otel_helper.ext.rabbitmq import instrument_rabbitmq
     from staffops_otel_helper.ext.redis import instrument_redis
 
     instrument_redis()  # before setup_telemetry(): the 0.3 extension mechanism
+    instrument_rabbitmq()  # before any connection (patches are per class); Kafka wraps its own producer
     staffops_otel_helper.setup_telemetry()
     app = create_app()
     staffops_otel_helper.instrument_fastapi(app)  # idempotent; the class was imported before setup

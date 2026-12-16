@@ -30,7 +30,7 @@ RUN mkdir -p /app \
 # instrumentation has nothing to turn on (and nothing to warn about).
 RUN pip uninstall -y -q sqlalchemy greenlet psycopg psycopg-binary opentelemetry-instrumentation-sqlalchemy \
  && pip check
-COPY python/demo/common/democommon.py python/demo/worker/worker.py /app/
+COPY python/demo/common/democommon.py python/demo/common/demobrokers.py python/demo/worker/worker.py /app/
 
 # Bytecode at build time: the container may run with a read-only root filesystem.
 RUN python -m compileall -q /opt/venv /app

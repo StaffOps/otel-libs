@@ -22,7 +22,8 @@ function unary(fn) {
 
 /**
  * @param {object} deps
- *   `{ withSpan, tracer, pool, run, log, processed, duration, readSchema, pause = sleep, schemaAttempts = 30 }`
+ *   `{ withSpan, tracer, pool, run, log, processed, duration, readSchema, mirror?(row, request), pause = sleep, schemaAttempts = 30 }`
+ *   (`mirror`: the MongoDB leg of lib/mongo.js, MG-D10)
  */
 function createBackend(deps) {
   const { pool, log, readSchema, pause = sleep, schemaAttempts = 30 } = deps;
@@ -34,8 +35,8 @@ function createBackend(deps) {
 
   /** PlaceOrder in the owning span demo.order.process (lib/place-order.js, DE-D8, DE-D9). */
   function placeOrder(request) {
-    const { withSpan, tracer, run, processed, duration } = deps;
-    return placeOrderInSpan({ withSpan, tracer, db, run, log, processed, duration }, request);
+    const { withSpan, tracer, run, processed, duration, mirror } = deps;
+    return placeOrderInSpan({ withSpan, tracer, db, run, log, processed, duration, mirror }, request);
   }
 
   async function getOrder(request) {

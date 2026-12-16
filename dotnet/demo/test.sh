@@ -12,7 +12,8 @@ set -eu
 mkdir -p /work
 cd /repo
 for d in dotnet/Directory.Build.props dotnet/Directory.Build.targets dotnet/StaffOps.OtelHelper \
-         dotnet/StaffOps.OtelHelper.Sql dotnet/StaffOps.OtelHelper.Redis dotnet/demo demo/proto demo/sql; do
+         dotnet/StaffOps.OtelHelper.Sql dotnet/StaffOps.OtelHelper.Redis \
+         dotnet/StaffOps.OtelHelper.Kafka dotnet/StaffOps.OtelHelper.RabbitMQ dotnet/StaffOps.OtelHelper.Mongo dotnet/demo demo/proto demo/sql; do
   tar --exclude=bin --exclude=obj -cf - "$d" | tar -xf - -C /work
 done
 cd /work

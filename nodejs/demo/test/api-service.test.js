@@ -159,3 +159,39 @@ test('bad requests: 400 for an invalid body, the parser status for malformed JSO
   assert.deepEqual(await h.call('POST', '/orders', undefined, '{not json'), { status: 400, body: { detail: 'Bad Request' } });
   assert.deepEqual(await h.call('GET', '/nope'), { status: 404, body: { detail: 'Not Found' } });
 });
+
+test('POST /orders ok: the Kafka and RabbitMQ hops run once, after the Redis publish, with the order', async () => {
+  const published = [];
+  let h;
+  h = await harness({
+    publishOrderEvents: async (order) => {
+      published.push({ order, afterXAdd: h.redisCalls.some((c) => c[0] === 'xAdd') });
+      return [{ system: 'kafka', ok: true }, { system: 'rabbitmq', ok: true }];
+    },
+  });
+  assert.equal((await h.call('POST', '/orders', ORDER)).status, 201);
+  assert.deepEqual(published, [{ order: ORDER, afterXAdd: true }]);
+});
+
+test('POST /orders ok: hops that report failures still answer 201', async () => {
+  const h = await harness({ publishOrderEvents: async () => [{ system: 'kafka', ok: false }, { system: 'rabbitmq', ok: false }] });
+  assert.deepEqual(await h.call('POST', '/orders', ORDER), { status: 201, body: { order_id: 'ok-1', status: 'processed' } });
+});
+
+test('POST /orders: no Kafka or RabbitMQ hop for a scenario other than ok, nor for a backend failure', async () => {
+  let calls = 0;
+  const h = await harness({ publishOrderEvents: async () => { calls += 1; } });
+  assert.equal((await h.call('POST', '/orders', { ...ORDER, scenario: 'business_error', order_id: 'ord-3' })).status, 201);
+  const failing = await harness({ publishOrderEvents: async () => { calls += 1; }, placeOrder: async () => ({ code: 6 }) });
+  assert.notEqual((await failing.call('POST', '/orders', ORDER)).status, 201);
+  assert.equal(calls, 0);
+});
+
+test('GET /health: 503 until the messaging topology was declared once', async () => {
+  let messaging = false;
+  const h = await harness({ isMessagingReady: () => messaging });
+  h.setListening(true);
+  assert.deepEqual(await h.call('GET', '/health'), { status: 503, body: { status: 'starting' } });
+  messaging = true;
+  assert.deepEqual(await h.call('GET', '/health'), { status: 200, body: { status: 'ok' } });
+});

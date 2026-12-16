@@ -5,23 +5,37 @@
 // Settings from the environment only:
 //   DEMO_API_URL (base URL, http://demo-node-api:8080), DEMO_REDIS_ADDR
 //   (demo-redis:6379),
-//   DEMO_REDIS_PASSWORD_FILE, DEMO_INTERVAL_SECONDS (5), DEMO_POLL_SECONDS (2).
+//   DEMO_REDIS_PASSWORD_FILE, DEMO_INTERVAL_SECONDS (5), DEMO_POLL_SECONDS (2),
+//   DEMO_KAFKA_BOOTSTRAP (demo-kafka:9092), DEMO_RABBITMQ_HOST (demo-rabbitmq),
+//   DEMO_RABBITMQ_PORT_AMQP (5672), DEMO_RABBITMQ_USER (demo),
+//   DEMO_RABBITMQ_PASSWORD_FILE (required).
+// It also consumes the Kafka and RabbitMQ hops of the api (specs/messaging-instrumentation
+// MQ-D25 item 5: Kafka process + commit; RabbitMQ every tenth message nacked into the
+// dead-letter queue, whose depth gauge it registers).
 //
 // Loaded by main.js after setup(): every
-// instrumented library (redis; fetch's undici) is required here, after setup().
+// instrumented library (redis, kafkajs, amqplib; fetch's undici) is required here, after setup().
 'use strict';
 
 const { getTracer, shutdown, startRootSpan } = require('@staffops/otel-helper');
 
 const os = require('node:os');
 const { createClient } = require('redis');
+const kafkajs = require('kafkajs');
+const amqplib = require('amqplib');
+const { registerQueueDepth } = require('@staffops/otel-helper-rabbitmq');
 
+const { runSteps, settleWithin } = require('../lib/bounds');
+const { RABBIT_SOCKET_OPTIONS, kafkaBrokers, kafkaClientId, kafkaNames, rabbitConnectOptions, rabbitNames } = require('../lib/brokers');
 const { LANG, envOr, parseHostPort, readSecretFile, secondsEnv } = require('../lib/config');
 const { DEMO_SCOPE, errorTypeOf } = require('../lib/failure');
 const { createStopper, onStopSignals } = require('../lib/lifecycle');
 const { createDemoLogger } = require('../lib/logging');
+const { createKafkaConsumer } = require('../lib/kafka');
 const { streamKey } = require('../lib/messaging');
-const { FLUSH_TIMEOUT_MS, createWorker } = require('./service');
+const { createRabbitConsumer, createRabbitSession } = require('../lib/rabbitmq');
+const { storeCloseStep, workerCloseSteps } = require('../lib/shutdown-plan');
+const { DRIVE_GRACE_MS, FLUSH_TIMEOUT_MS, createOrderEventHandlers, createWorker } = require('./service');
 
 const env = process.env;
 const log = createDemoLogger('demo-node-worker');
@@ -48,17 +62,58 @@ const worker = createWorker({
   pollMs: secondsEnv(env, 'DEMO_POLL_SECONDS', 2) * 1000,
 });
 
-// Shutdown budget: drives in flight at most 8 s, then the flush at most 5 s (pod grace 15 s).
+const handlers = createOrderEventHandlers(log);
+
+// Kafka (MQ-D25 items 1-3, 5): group demo-workers-node, client.id demo-node-worker, eachMessage
+// (the package's process span) with a commit after each message; no auto topic creation.
+const KAFKA = kafkaNames(LANG);
+const kafka = new kafkajs.Kafka({ clientId: kafkaClientId(LANG, 'worker'), brokers: kafkaBrokers(env), logLevel: kafkajs.logLevel.NOTHING });
+const kafkaConsumer = createKafkaConsumer({
+  createConsumer: () => kafka.consumer({ groupId: KAFKA.group, allowAutoTopicCreation: false }),
+  admin: () => kafka.admin(),
+  topic: KAFKA.topic,
+  log,
+  handle: handlers.kafka,
+});
+
+// RabbitMQ (MQ-D25 items 1-3, 5): topology declared on every new channel; every tenth message
+// nacked without requeue (dead-lettered); the dead-letter queue depth gauge on each connection.
+const RABBIT = rabbitNames(LANG);
+const rabbitOptions = rabbitConnectOptions(env);
+const rabbitConsumer = createRabbitConsumer({ names: RABBIT, handle: handlers.rabbitmq, registerQueueDepth, log });
+const rabbitSession = createRabbitSession({
+  connect: () => amqplib.connect(rabbitOptions, RABBIT_SOCKET_OPTIONS),
+  confirm: false,
+  names: RABBIT,
+  log,
+  onOpen: rabbitConsumer.onOpen,
+});
+
+// Shutdown budget (pod grace 15 s): the consumers stop during the drive grace (7.5 s; the
+// final Kafka commit, then the current message and its commit finish), the flush and close
+// calls take at most 1.5 s together (channels before connections, MQ-D25 item 5), the Redis
+// close 0.3 s, then the telemetry flush 5 s.
 const { stop } = createStopper({
   drain: async () => {
-    await worker.stop();
-    await redis.close().catch(() => {});
+    rabbitSession.stop();
+    await Promise.all([
+      worker.stop(DRIVE_GRACE_MS),
+      settleWithin(() => kafkaConsumer.stop(), DRIVE_GRACE_MS),
+      settleWithin(() => rabbitConsumer.stop(), DRIVE_GRACE_MS),
+    ]);
+    await runSteps([
+      ...workerCloseSteps({ kafkaConsumer, rabbitConsumer, rabbitSession }),
+      storeCloseStep('redis-close', () => redis.close()),
+    ], { log });
     await shutdown(FLUSH_TIMEOUT_MS);
   },
 });
 onStopSignals(stop);
 
 async function main() {
+  // Both consumers start in the background (declaration loops with backoff, MQ-D25 item 2).
+  void kafkaConsumer.start();
+  void rabbitSession.start();
   await redis.connect();
   await worker.ensureGroup();
   log.info({ 'messaging.destination.name': STREAM }, 'demo worker started');

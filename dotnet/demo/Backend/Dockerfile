@@ -13,6 +13,7 @@ WORKDIR /src
 COPY dotnet/Directory.Build.props dotnet/Directory.Build.targets dotnet/
 COPY dotnet/StaffOps.OtelHelper/StaffOps.OtelHelper.csproj dotnet/StaffOps.OtelHelper/
 COPY dotnet/StaffOps.OtelHelper.Sql/StaffOps.OtelHelper.Sql.csproj dotnet/StaffOps.OtelHelper.Sql/
+COPY dotnet/StaffOps.OtelHelper.Mongo/StaffOps.OtelHelper.Mongo.csproj dotnet/StaffOps.OtelHelper.Mongo/
 COPY dotnet/demo/Directory.Build.props dotnet/demo/
 COPY dotnet/demo/Common/Demo.Common.csproj dotnet/demo/Common/packages.lock.json dotnet/demo/Common/
 COPY dotnet/demo/Backend/Demo.Backend.csproj dotnet/demo/Backend/packages.lock.json dotnet/demo/Backend/
@@ -21,6 +22,7 @@ COPY demo/proto/ demo/proto/
 COPY demo/sql/ demo/sql/
 COPY dotnet/StaffOps.OtelHelper/ dotnet/StaffOps.OtelHelper/
 COPY dotnet/StaffOps.OtelHelper.Sql/ dotnet/StaffOps.OtelHelper.Sql/
+COPY dotnet/StaffOps.OtelHelper.Mongo/ dotnet/StaffOps.OtelHelper.Mongo/
 COPY dotnet/demo/Common/ dotnet/demo/Common/
 COPY dotnet/demo/Backend/ dotnet/demo/Backend/
 RUN dotnet publish dotnet/demo/Backend/Demo.Backend.csproj -c Release --no-restore -o /app

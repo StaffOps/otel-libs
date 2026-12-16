@@ -703,6 +703,8 @@ spec:
         fsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: worker
@@ -725,6 +727,16 @@ spec:
               value: "demo-redis:6379"
             - name: DEMO_REDIS_PASSWORD_FILE
               value: "/run/secrets/demo-redis/password"
+            - name: DEMO_KAFKA_BOOTSTRAP
+              value: "demo-kafka:9092"
+            - name: DEMO_RABBITMQ_HOST
+              value: "demo-rabbitmq"
+            - name: DEMO_RABBITMQ_PORT_AMQP
+              value: "5672"
+            - name: DEMO_RABBITMQ_USER
+              value: "demo"
+            - name: DEMO_RABBITMQ_PASSWORD_FILE
+              value: "/run/secrets/demo-rabbitmq/password"
 
           resources:
             requests: {cpu: 5m, memory: 32Mi}
@@ -737,12 +749,19 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}
+            - {name: rabbitmq-auth, mountPath: /run/secrets/demo-rabbitmq, readOnly: true}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         - name: redis-auth
           secret:
             secretName: demo-redis-auth
+            defaultMode: 0440
+            items:
+              - {key: password, path: password}
+        - name: rabbitmq-auth
+          secret:
+            secretName: demo-rabbitmq-auth
             defaultMode: 0440
             items:
               - {key: password, path: password}
@@ -782,6 +801,8 @@ spec:
         fsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: api
@@ -806,6 +827,16 @@ spec:
               value: "demo-redis:6379"
             - name: DEMO_REDIS_PASSWORD_FILE
               value: "/run/secrets/demo-redis/password"
+            - name: DEMO_KAFKA_BOOTSTRAP
+              value: "demo-kafka:9092"
+            - name: DEMO_RABBITMQ_HOST
+              value: "demo-rabbitmq"
+            - name: DEMO_RABBITMQ_PORT_AMQP
+              value: "5672"
+            - name: DEMO_RABBITMQ_USER
+              value: "demo"
+            - name: DEMO_RABBITMQ_PASSWORD_FILE
+              value: "/run/secrets/demo-rabbitmq/password"
           ports:
             - name: http
               containerPort: 8080
@@ -831,12 +862,19 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}
+            - {name: rabbitmq-auth, mountPath: /run/secrets/demo-rabbitmq, readOnly: true}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         - name: redis-auth
           secret:
             secretName: demo-redis-auth
+            defaultMode: 0440
+            items:
+              - {key: password, path: password}
+        - name: rabbitmq-auth
+          secret:
+            secretName: demo-rabbitmq-auth
             defaultMode: 0440
             items:
               - {key: password, path: password}
@@ -896,6 +934,8 @@ spec:
         fsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: backend
@@ -922,6 +962,8 @@ spec:
               value: "demo_go"
             - name: DEMO_PG_PASSWORD_FILE
               value: "/run/secrets/demo-postgres/password"
+            - name: DEMO_MONGO_URI
+              value: "mongodb://demo-mongo:27017/?replicaSet=demo"
           ports:
             - name: grpc
               containerPort: 50051
@@ -1012,6 +1054,8 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: worker
@@ -1034,6 +1078,16 @@ spec:
               value: "demo-redis:6379"
             - name: DEMO_REDIS_PASSWORD_FILE
               value: "/run/secrets/demo-redis/password"
+            - name: DEMO_KAFKA_BOOTSTRAP
+              value: "demo-kafka:9092"
+            - name: DEMO_RABBITMQ_HOST
+              value: "demo-rabbitmq"
+            - name: DEMO_RABBITMQ_PORT_AMQP
+              value: "5672"
+            - name: DEMO_RABBITMQ_USER
+              value: "demo"
+            - name: DEMO_RABBITMQ_PASSWORD_FILE
+              value: "/run/secrets/demo-rabbitmq/password"
 
           resources:
             requests: {cpu: 15m, memory: 96Mi}
@@ -1046,12 +1100,19 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}
+            - {name: rabbitmq-auth, mountPath: /run/secrets/demo-rabbitmq, readOnly: true}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         - name: redis-auth
           secret:
             secretName: demo-redis-auth
+            defaultMode: 0440
+            items:
+              - {key: password, path: password}
+        - name: rabbitmq-auth
+          secret:
+            secretName: demo-rabbitmq-auth
             defaultMode: 0440
             items:
               - {key: password, path: password}
@@ -1091,6 +1152,8 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: api
@@ -1115,6 +1178,16 @@ spec:
               value: "demo-redis:6379"
             - name: DEMO_REDIS_PASSWORD_FILE
               value: "/run/secrets/demo-redis/password"
+            - name: DEMO_KAFKA_BOOTSTRAP
+              value: "demo-kafka:9092"
+            - name: DEMO_RABBITMQ_HOST
+              value: "demo-rabbitmq"
+            - name: DEMO_RABBITMQ_PORT_AMQP
+              value: "5672"
+            - name: DEMO_RABBITMQ_USER
+              value: "demo"
+            - name: DEMO_RABBITMQ_PASSWORD_FILE
+              value: "/run/secrets/demo-rabbitmq/password"
           ports:
             - name: http
               containerPort: 8080
@@ -1140,12 +1213,19 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}
+            - {name: rabbitmq-auth, mountPath: /run/secrets/demo-rabbitmq, readOnly: true}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         - name: redis-auth
           secret:
             secretName: demo-redis-auth
+            defaultMode: 0440
+            items:
+              - {key: password, path: password}
+        - name: rabbitmq-auth
+          secret:
+            secretName: demo-rabbitmq-auth
             defaultMode: 0440
             items:
               - {key: password, path: password}
@@ -1205,6 +1285,8 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: backend
@@ -1231,6 +1313,8 @@ spec:
               value: "demo_python"
             - name: DEMO_PG_PASSWORD_FILE
               value: "/run/secrets/demo-postgres/password"
+            - name: DEMO_MONGO_URI
+              value: "mongodb://demo-mongo:27017/?replicaSet=demo"
           ports:
             - name: grpc
               containerPort: 50051
@@ -1321,6 +1405,8 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: worker
@@ -1343,6 +1429,16 @@ spec:
               value: "demo-redis:6379"
             - name: DEMO_REDIS_PASSWORD_FILE
               value: "/run/secrets/demo-redis/password"
+            - name: DEMO_KAFKA_BOOTSTRAP
+              value: "demo-kafka:9092"
+            - name: DEMO_RABBITMQ_HOST
+              value: "demo-rabbitmq"
+            - name: DEMO_RABBITMQ_PORT_AMQP
+              value: "5672"
+            - name: DEMO_RABBITMQ_USER
+              value: "demo"
+            - name: DEMO_RABBITMQ_PASSWORD_FILE
+              value: "/run/secrets/demo-rabbitmq/password"
 
           resources:
             requests: {cpu: 10m, memory: 64Mi}
@@ -1355,12 +1451,19 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}
+            - {name: rabbitmq-auth, mountPath: /run/secrets/demo-rabbitmq, readOnly: true}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         - name: redis-auth
           secret:
             secretName: demo-redis-auth
+            defaultMode: 0440
+            items:
+              - {key: password, path: password}
+        - name: rabbitmq-auth
+          secret:
+            secretName: demo-rabbitmq-auth
             defaultMode: 0440
             items:
               - {key: password, path: password}
@@ -1400,6 +1503,8 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: api
@@ -1424,6 +1529,16 @@ spec:
               value: "demo-redis:6379"
             - name: DEMO_REDIS_PASSWORD_FILE
               value: "/run/secrets/demo-redis/password"
+            - name: DEMO_KAFKA_BOOTSTRAP
+              value: "demo-kafka:9092"
+            - name: DEMO_RABBITMQ_HOST
+              value: "demo-rabbitmq"
+            - name: DEMO_RABBITMQ_PORT_AMQP
+              value: "5672"
+            - name: DEMO_RABBITMQ_USER
+              value: "demo"
+            - name: DEMO_RABBITMQ_PASSWORD_FILE
+              value: "/run/secrets/demo-rabbitmq/password"
           ports:
             - name: http
               containerPort: 8080
@@ -1449,12 +1564,19 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}
+            - {name: rabbitmq-auth, mountPath: /run/secrets/demo-rabbitmq, readOnly: true}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         - name: redis-auth
           secret:
             secretName: demo-redis-auth
+            defaultMode: 0440
+            items:
+              - {key: password, path: password}
+        - name: rabbitmq-auth
+          secret:
+            secretName: demo-rabbitmq-auth
             defaultMode: 0440
             items:
               - {key: password, path: password}
@@ -1514,6 +1636,8 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: backend
@@ -1540,6 +1664,8 @@ spec:
               value: "demo_node"
             - name: DEMO_PG_PASSWORD_FILE
               value: "/run/secrets/demo-postgres/password"
+            - name: DEMO_MONGO_URI
+              value: "mongodb://demo-mongo:27017/?replicaSet=demo"
           ports:
             - name: grpc
               containerPort: 50051
@@ -1630,6 +1756,8 @@ spec:
         fsGroup: 1654
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: worker
@@ -1652,6 +1780,16 @@ spec:
               value: "demo-redis:6379"
             - name: DEMO_REDIS_PASSWORD_FILE
               value: "/run/secrets/demo-redis/password"
+            - name: DEMO_KAFKA_BOOTSTRAP
+              value: "demo-kafka:9092"
+            - name: DEMO_RABBITMQ_HOST
+              value: "demo-rabbitmq"
+            - name: DEMO_RABBITMQ_PORT_AMQP
+              value: "5672"
+            - name: DEMO_RABBITMQ_USER
+              value: "demo"
+            - name: DEMO_RABBITMQ_PASSWORD_FILE
+              value: "/run/secrets/demo-rabbitmq/password"
 
           resources:
             requests: {cpu: 20m, memory: 128Mi}
@@ -1664,12 +1802,19 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}
+            - {name: rabbitmq-auth, mountPath: /run/secrets/demo-rabbitmq, readOnly: true}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         - name: redis-auth
           secret:
             secretName: demo-redis-auth
+            defaultMode: 0440
+            items:
+              - {key: password, path: password}
+        - name: rabbitmq-auth
+          secret:
+            secretName: demo-rabbitmq-auth
             defaultMode: 0440
             items:
               - {key: password, path: password}
@@ -1709,6 +1854,8 @@ spec:
         fsGroup: 1654
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: api
@@ -1733,6 +1880,16 @@ spec:
               value: "demo-redis:6379"
             - name: DEMO_REDIS_PASSWORD_FILE
               value: "/run/secrets/demo-redis/password"
+            - name: DEMO_KAFKA_BOOTSTRAP
+              value: "demo-kafka:9092"
+            - name: DEMO_RABBITMQ_HOST
+              value: "demo-rabbitmq"
+            - name: DEMO_RABBITMQ_PORT_AMQP
+              value: "5672"
+            - name: DEMO_RABBITMQ_USER
+              value: "demo"
+            - name: DEMO_RABBITMQ_PASSWORD_FILE
+              value: "/run/secrets/demo-rabbitmq/password"
           ports:
             - name: http
               containerPort: 8080
@@ -1758,12 +1915,19 @@ spec:
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: redis-auth, mountPath: /run/secrets/demo-redis, readOnly: true}
+            - {name: rabbitmq-auth, mountPath: /run/secrets/demo-rabbitmq, readOnly: true}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         - name: redis-auth
           secret:
             secretName: demo-redis-auth
+            defaultMode: 0440
+            items:
+              - {key: password, path: password}
+        - name: rabbitmq-auth
+          secret:
+            secretName: demo-rabbitmq-auth
             defaultMode: 0440
             items:
               - {key: password, path: password}
@@ -1823,6 +1987,8 @@ spec:
         fsGroup: 1654
         seccompProfile:
           type: RuntimeDefault
+      # The broker Services would inject DEMO_KAFKA_PORT and other service-link variables (MX19).
+      enableServiceLinks: false
       terminationGracePeriodSeconds: 15
       containers:
         - name: backend
@@ -1849,6 +2015,8 @@ spec:
               value: "demo_dotnet"
             - name: DEMO_PG_PASSWORD_FILE
               value: "/run/secrets/demo-postgres/password"
+            - name: DEMO_MONGO_URI
+              value: "mongodb://demo-mongo:27017/?replicaSet=demo"
             - name: OTEL_DOTNET_EXPERIMENTAL_ASPNETCORE_ENABLE_GRPC_INSTRUMENTATION
               value: "true"
           ports:

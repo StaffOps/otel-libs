@@ -7,9 +7,12 @@ namespace StaffOps.OtelLibs.Demo.Api;
 /// <summary>
 /// Readiness of the api for <c>GET /health</c> (DE-D11 r3.6): Redis connected and the backend's
 /// <c>grpc.health.v1</c> answering SERVING within <see cref="Timeout"/>. The answer is cached for
-/// <see cref="CacheFor"/>, and the backend check is untraced (<see cref="QuietTracing"/>).
+/// <see cref="CacheFor"/>, and the backend check is untraced (<see cref="QuietTracing"/>). With
+/// <paramref name="messagingReady"/>, also the first declaration of the Kafka and RabbitMQ topology
+/// (messaging design MQ-D25 item 2; latched, so a later broker outage does not make the api unready).
 /// </summary>
-public sealed class ApiHealth(IConnectionMultiplexer redis, Health.HealthClient backend, TimeProvider? clock = null)
+public sealed class ApiHealth(IConnectionMultiplexer redis, Health.HealthClient backend, TimeProvider? clock = null,
+    Func<bool>? messagingReady = null)
 {
     /// <summary>How long one answer is reused.</summary>
     public static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(1);
@@ -33,7 +36,7 @@ public sealed class ApiHealth(IConnectionMultiplexer redis, Health.HealthClient 
                 return last.Ready;
             }
 
-            var ready = redis.IsConnected && await BackendServingAsync(cancellationToken);
+            var ready = (messagingReady?.Invoke() ?? true) && redis.IsConnected && await BackendServingAsync(cancellationToken);
             _last = (ready, now);
             return ready;
         }

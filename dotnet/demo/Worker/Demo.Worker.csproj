@@ -3,6 +3,8 @@
        (specs/demo-environment DE-D5, DE-D6, DE-D7, DE-D8). -->
   <ItemGroup>
     <ProjectReference Include="..\Common\Demo.Common.csproj" />
+    <!-- Kafka and RabbitMQ leg (messaging design MQ-D25, MX19). -->
+    <ProjectReference Include="..\Messaging\Demo.Messaging.csproj" />
     <ProjectReference Include="..\..\StaffOps.OtelHelper.Redis\StaffOps.OtelHelper.Redis.csproj" />
   </ItemGroup>
 </Project>

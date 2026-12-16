@@ -2,11 +2,16 @@
 // DE-D6, DE-D8): HTTP server of POST /orders, Redis quote cache client
 // (ext/otelredis), gRPC client of demo.v1.OrderService and producer of the
 // order event on the Redis stream demo:go:orders, with the W3C context
-// injected into the message fields.
+// injected into the message fields. For an ok order it also sends the event
+// to Kafka (ext/otelkafka) and, through the outbox relay, to RabbitMQ
+// (ext/otelrabbitmq), specs/messaging-instrumentation MQ-D25.
 //
 // Environment (besides the OTEL_* variables): DEMO_HTTP_PORT (8080),
 // DEMO_BACKEND_ADDR (demo-go-backend:50051), DEMO_REDIS_ADDR
-// (demo-redis:6379), DEMO_REDIS_PASSWORD_FILE (a mounted file, DE-D13).
+// (demo-redis:6379), DEMO_REDIS_PASSWORD_FILE (a mounted file, DE-D13),
+// DEMO_KAFKA_BOOTSTRAP (demo-kafka:9092), DEMO_RABBITMQ_HOST (demo-rabbitmq),
+// DEMO_RABBITMQ_PORT_AMQP (5672), DEMO_RABBITMQ_USER (demo),
+// DEMO_RABBITMQ_PASSWORD_FILE (a mounted file).
 package main
 
 import (
@@ -18,14 +23,19 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
+	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
 	otelhelper "github.com/staffops/otel-libs/go"
 	"github.com/staffops/otel-libs/go/demo/internal/demokit"
+	"github.com/staffops/otel-libs/go/ext/otelkafka"
+	"github.com/staffops/otel-libs/go/ext/otelrabbitmq"
 	"github.com/staffops/otel-libs/go/ext/otelredis"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -77,6 +87,35 @@ func run() error {
 	}
 	defer func() { _ = conn.Close() }()
 
+	rabbitCfg, err := demokit.LoadRabbitConfig()
+	if err != nil {
+		return err
+	}
+	kafkaInst, err := otelkafka.New()
+	if err != nil {
+		return fmt.Errorf("instrument kafka: %w", err)
+	}
+	kcl, err := kgo.NewClient(append([]kgo.Opt{
+		kgo.SeedBrokers(demokit.KafkaBootstrap()),
+		kgo.ClientID(demokit.KafkaClientID("api")),
+		kgo.RequiredAcks(kgo.AllISRAcks()),
+		kgo.MetadataMaxAge(30 * time.Second),
+		// A send opened during an outage ends within 10 s (MX19 cross-language rule).
+		kgo.RecordDeliveryTimeout(10 * time.Second),
+	}, kafkaInst.ClientOpts()...)...)
+	if err != nil {
+		return fmt.Errorf("kafka client: %w", err)
+	}
+	rmq, err := otelrabbitmq.New(otelrabbitmq.WithServerAddress(rabbitCfg.Host, rabbitCfg.Port))
+	if err != nil {
+		return fmt.Errorf("instrument rabbitmq: %w", err)
+	}
+	kafka := newKafkaHop(func(ctx context.Context, body []byte) error {
+		return kcl.ProduceSync(ctx, &kgo.Record{Topic: demokit.KafkaTopic, Value: body}).FirstErr()
+	})
+	rabbit := &rabbitHop{logger: logger}
+	decl := &declared{}
+
 	host, port := demokit.HostPort(redisAddr, 6379)
 	a := &api{
 		logger:    logger,
@@ -88,7 +127,26 @@ func run() error {
 		redisHost: host,
 		redisPort: port,
 		ready:     newReadiness(readyCheck(rdb, healthpb.NewHealthClient(conn))),
+		kafka:     kafka,
+		rabbit:    rabbit,
+		declared:  decl,
 	}
+
+	// The broker loops outlive the HTTP drain: requests in flight still send.
+	brokersCtx, stopBrokers := context.WithCancel(context.Background())
+	defer stopBrokers()
+	var loops sync.WaitGroup
+	loops.Add(2)
+	go func() {
+		defer loops.Done()
+		demokit.Supervise(brokersCtx, logger, "kafka", demokit.DefaultBackoff,
+			kafka.session(func(ctx context.Context) error { return demokit.DeclareKafka(ctx, kcl) }, decl.Kafka))
+	}()
+	go func() {
+		defer loops.Done()
+		demokit.Supervise(brokersCtx, logger, "rabbitmq", demokit.DefaultBackoff,
+			rabbit.session(func(ctx context.Context) (rabbitChannel, error) { return openRabbit(ctx, rabbitCfg, rmq) }, decl.Rabbit))
+	}()
 
 	srv := &http.Server{
 		Addr:              ":" + strconv.Itoa(demokit.EnvPort("DEMO_HTTP_PORT", 8080)),
@@ -107,10 +165,93 @@ func run() error {
 			runErr = nil
 		}
 	}
-	drainCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	drainCtx, cancel := context.WithTimeout(context.Background(), httpDrainTimeout)
 	defer cancel()
 	_ = srv.Shutdown(drainCtx)
+	// MQ-D25 item 5: server stopped; flush the Kafka producer; stop the broker
+	// loops (the RabbitMQ session closes its channel, then its connection),
+	// waiting for them at most loopsStopTimeout; close the Kafka client; the
+	// telemetry flush (deferred) comes last.
+	demokit.RunSteps(logger, demokit.Step{Name: "kafka flush", Timeout: kafkaFlushTimeout, Run: kcl.Flush})
+	stopBrokers()
+	if !demokit.WaitWithin(&loops, loopsStopTimeout) {
+		logger.Warn("broker loops still running at shutdown", "demo.timeout_seconds", loopsStopTimeout.Seconds())
+	}
+	demokit.RunSteps(logger,
+		demokit.Step{Name: "kafka close", Timeout: kafkaCloseTimeout, Run: func(context.Context) error { kcl.Close(); return nil }})
 	return runErr
+}
+
+// rabbitSession is the api's RabbitMQ session: its own connection and one
+// confirm channel with the topology declared and a return listener.
+type rabbitSession struct {
+	rmq     *otelrabbitmq.Instrumentation
+	conn    *amqp.Connection
+	ch      *amqp.Channel
+	returns *demokit.ReturnTracker
+	done    chan struct{}
+}
+
+// openRabbit dials (5 s bound) and opens the session; when ctx ends during
+// the open the connection is closed, so a call blocked on a broker that does
+// not answer returns at once.
+func openRabbit(ctx context.Context, cfg demokit.RabbitConfig, rmq *otelrabbitmq.Instrumentation) (rabbitChannel, error) {
+	conn, err := amqp.DialConfig(cfg.URL(), cfg.Config())
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	ch, err := conn.Channel()
+	if err == nil {
+		err = demokit.DeclareRabbit(ch)
+	}
+	if err == nil {
+		err = ch.Confirm(false)
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	s := &rabbitSession{rmq: rmq, conn: conn, ch: ch, returns: demokit.NewReturnTracker(), done: make(chan struct{})}
+	ch.NotifyReturn(s.returns.Chan())
+	connClosed := conn.NotifyClose(make(chan *amqp.Error, 1))
+	chClosed := ch.NotifyClose(make(chan *amqp.Error, 1))
+	go s.returns.Run(s.done)
+	go func() {
+		select {
+		case <-connClosed:
+		case <-chClosed:
+		}
+		close(s.done)
+	}()
+	return s, nil
+}
+
+// Send publishes mandatory with a fresh message id and waits for the
+// confirmation; a return of that id makes it a failure (MQ-D25 item 2).
+func (s *rabbitSession) Send(ctx context.Context, body []byte) error {
+	id := demokit.NewMessageID()
+	dc, err := s.rmq.PublishWithDeferredConfirm(ctx, s.ch, demokit.RabbitExchange, demokit.RabbitRoutingKey, true, false,
+		amqp.Publishing{ContentType: "application/json", DeliveryMode: amqp.Persistent, MessageId: id, Body: body})
+	if err != nil {
+		return err
+	}
+	acked, waitErr := dc.WaitContext(ctx)
+	code, returned := s.returns.Returned(id)
+	// amqp091 resolves pending confirmations as not acked when the channel or
+	// connection closes: that is a closed channel, not a broker nack.
+	closed := s.ch.IsClosed() || s.conn.IsClosed()
+	return demokit.PublishOutcome(acked, closed, waitErr, code, returned)
+}
+
+func (s *rabbitSession) Done() <-chan struct{} { return s.done }
+
+func (s *rabbitSession) CloseSteps() []demokit.Step {
+	return []demokit.Step{
+		{Name: "rabbitmq channel close", Timeout: rabbitChannelCloseTimeout, Run: func(context.Context) error { return demokit.CloseAMQP(s.ch.Close) }},
+		{Name: "rabbitmq connection close", Timeout: rabbitConnCloseTimeout, Run: func(context.Context) error { return demokit.CloseAMQP(s.conn.Close) }},
+	}
 }
 
 // readyCheck reports whether Redis answers PING and the backend's

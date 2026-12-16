@@ -5,11 +5,16 @@ specs/demo-environment DE-D2…DE-D9. ``PlaceOrder`` runs in the demo span
 ``business_error`` breaks the amount rule (``OrderRejectedError``), ``db_error``
 inserts ``dup-<run>`` and the schema's trigger raises SQLSTATE 23505
 (``OrderExistsError``). The two custom metrics are recorded inside that span so
-they carry ``trace_based`` exemplars.
+they carry ``trace_based`` exemplars. After PostgreSQL, an ``ok`` order is
+mirrored to MongoDB (specs/mongodb-instrumentation MG-D10): one ``update_one`` with
+upsert and one ``find_one`` on the same ``_id``, best effort under one 1 s bound (also
+the driver's server-selection timeout); a failure is one WARN and the order still
+succeeds, ``demo.order.process`` Unset.
 
 Environment: ``DEMO_GRPC_PORT`` (50051), ``DEMO_PG_HOST`` (``host[:port]``),
 ``DEMO_PG_DB``, ``DEMO_PG_USER``, ``DEMO_PG_PASSWORD_FILE``, ``DEMO_SCHEMA_FILE``
-(``/etc/otel-libs-demo/schema.sql``, baked into the image), plus the OTel variables the helper reads.
+(``/etc/otel-libs-demo/schema.sql``, baked into the image), ``DEMO_MONGO_URI``
+(``mongodb://demo-mongo:27017/?replicaSet=demo``), plus the OTel variables the helper reads.
 """
 
 # staffops_otel_helper first: it must run before any opentelemetry import so unsupported
@@ -17,11 +22,12 @@ Environment: ``DEMO_GRPC_PORT`` (50051), ``DEMO_PG_HOST`` (``host[:port]``),
 import staffops_otel_helper  # isort: skip
 
 import asyncio
+import datetime
 import logging
 import os
 import signal
 import time
-from typing import Protocol
+from typing import Any, Callable, ContextManager, Protocol
 
 import grpc
 from opentelemetry import trace
@@ -45,6 +51,14 @@ INSERT_SQL = (
 # DE-D7 r3.4: the schema path every language bakes into its backend image.
 SCHEMA_FILE_DEFAULT = "/etc/otel-libs-demo/schema.sql"
 SELECT_SQL = "SELECT id, customer, amount, scenario, updated_at FROM orders WHERE id = %(id)s"
+
+# MongoDB leg (MG-D10): a database name different from PostgreSQL's demo_<lang> (the Collector names a
+# database node by db.namespace), collection orders, _id = the PostgreSQL order id.
+MONGO_DATABASE = f"demo_mongo_{dc.LANG}"
+MONGO_COLLECTION = "orders"
+MONGO_URI_DEFAULT = "mongodb://demo-mongo:27017/?replicaSet=demo"
+MONGO_BOUND_SECONDS = 1.0
+MONGO_CLOSE_SECONDS = 1.0
 
 
 class DuplicateOrder(Exception):
@@ -95,11 +109,63 @@ class SqlRepository:
                 "scenario": row[3] or "", "updated_at": row[4].isoformat() if row[4] else ""}
 
 
+def _pymongo_timeout(seconds: float) -> ContextManager:
+    import pymongo
+
+    return pymongo.timeout(seconds)
+
+
+class MongoMirror:
+    """The MongoDB leg of an ``ok`` order (MG-D10), best effort.
+
+    ``update_one`` (upsert) and ``find_one`` on the same ``_id`` share one bound
+    (``pymongo.timeout``, client-side operation timeout); the client's server-selection
+    timeout is the same 1 s. Any failure is one WARN record; it never reaches the caller.
+    The helper's package writes its own ERROR record on the failed CLIENT span (MG5).
+    """
+
+    def __init__(self, collection: Any, bound: float = MONGO_BOUND_SECONDS,
+                 timeout: Callable[[float], ContextManager] = _pymongo_timeout) -> None:
+        self._collection = collection
+        self._bound = bound
+        self._timeout = timeout
+
+    def mirror(self, order_id: str, customer: str, amount: float, scenario: str) -> bool:
+        """Upsert and read back; True when both succeeded and the document was found."""
+        try:
+            with self._timeout(self._bound):
+                self._collection.update_one(
+                    {"_id": order_id},
+                    {"$set": {"customer": customer, "amount": amount, "scenario": scenario,
+                              "updated_at": datetime.datetime.now(datetime.timezone.utc)}},
+                    upsert=True)
+                found = self._collection.find_one({"_id": order_id})
+        except Exception as e:  # noqa: BLE001 - best effort: the order is stored in PostgreSQL
+            logger.warning("order not mirrored to MongoDB", extra={"error.type": dc.error_type(e),
+                                                                   "order.id": order_id})
+            return False
+        if found is None:
+            logger.warning("order not mirrored to MongoDB", extra={"error.type": "not_found", "order.id": order_id})
+            return False
+        return True
+
+
+def mongo_client_from_env() -> Any:  # pragma: no cover - process wiring, run by the image smoke
+    """The pymongo client of the leg; server selection, connect and socket bounded by the 1 s of MG-D10."""
+    import pymongo
+
+    ms = int(MONGO_BOUND_SECONDS * 1000)
+    return pymongo.MongoClient(os.environ.get("DEMO_MONGO_URI", "").strip() or MONGO_URI_DEFAULT,
+                               serverSelectionTimeoutMS=ms, connectTimeoutMS=ms, appname=f"demo-{dc.LANG}-backend")
+
+
 class OrderLogic:
     """The backend's handling of one order inside ``demo.order.process`` (DR3, DR4)."""
 
-    def __init__(self, repo: Repository, tracer: Tracer, meter: Meter, run: str) -> None:
+    def __init__(self, repo: Repository, tracer: Tracer, meter: Meter, run: str,
+                 mongo: MongoMirror | None = None) -> None:
         self._repo = repo
+        self._mongo = mongo
         self._tracer = tracer
         self._run = run
         self._processed = meter.create_counter(
@@ -150,6 +216,8 @@ class OrderLogic:
         self._repo.upsert(order_id, customer, amount, scenario)
         if self._repo.get(order_id) is None:  # read back, as DE-D4 asks
             raise RuntimeError("upserted order not found")
+        if self._mongo is not None and scenario == dc.OK:
+            self._mongo.mirror(order_id, customer, amount, scenario)  # after PostgreSQL, best effort (MG-D10)
         return order_id
 
 
@@ -184,6 +252,30 @@ def build_servicer(logic: OrderLogic, repo: Repository):
             return demo_pb2.Order(**row)
 
     return OrderService()
+
+
+def close_bounded(close: Callable[[], Any], timeout: float) -> bool:
+    """Run ``close`` in a daemon thread for at most ``timeout`` s; an overrun is abandoned with one WARN."""
+    import threading
+
+    failure: list[BaseException] = []
+
+    def target() -> None:
+        try:
+            close()
+        except BaseException as e:  # noqa: BLE001 - reported below
+            failure.append(e)
+
+    thread = threading.Thread(target=target, name="close-mongo", daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive() or failure:
+        extra = {"demo.step": "mongo-close"}
+        if failure:
+            extra["error.type"] = dc.error_type(failure[0])
+        logger.warning("shutdown step abandoned" if thread.is_alive() else "shutdown step failed", extra=extra)
+        return False
+    return True
 
 
 def create_engine_from_env():
@@ -243,8 +335,10 @@ async def serve() -> None:  # pragma: no cover - process wiring, run by the imag
     await asyncio.to_thread(apply_schema, engine, schema)
 
     repo = SqlRepository(engine)
+    mongo_client = mongo_client_from_env()
+    mongo = MongoMirror(mongo_client[MONGO_DATABASE][MONGO_COLLECTION])
     logic = OrderLogic(repo, staffops_otel_helper.get_tracer(dc.SCOPE),
-                       staffops_otel_helper.get_meter(dc.SCOPE), dc.run_id())
+                       staffops_otel_helper.get_meter(dc.SCOPE), dc.run_id(), mongo)
     server = grpc.aio.server()
     demo_pb2_grpc.add_OrderServiceServicer_to_server(build_servicer(logic, repo), server)
     health_servicer = health.HealthServicer()
@@ -263,13 +357,16 @@ async def serve() -> None:  # pragma: no cover - process wiring, run by the imag
     await stop.wait()
     await server.stop(grace=4)
     engine.dispose()
+    await asyncio.to_thread(close_bounded, mongo_client.close, MONGO_CLOSE_SECONDS)
 
 
 def main() -> None:  # pragma: no cover - process wiring, run by the image smoke
+    from staffops_otel_helper.ext.mongo import instrument_mongo
     from staffops_otel_helper.ext.sql import instrument_sql
 
     # Extensions before setup_telemetry(): the one 0.3 mechanism (no implicit-SQL warning).
     instrument_sql()
+    instrument_mongo()  # before the client is built (its command listener is copied in then)
     staffops_otel_helper.setup_telemetry()
     try:
         asyncio.run(serve())

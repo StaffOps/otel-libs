@@ -10,6 +10,7 @@ import pytest
 from opentelemetry import propagate
 from opentelemetry.trace import SpanKind, StatusCode
 
+import demobrokers as mb
 import democommon as dc
 import worker
 
@@ -231,8 +232,11 @@ def test_every_concurrent_skips_ticks_at_the_in_flight_cap(caplog):
 
 def test_shutdown_budget_fits_the_pod_grace():
     # demo.sh sets terminationGracePeriodSeconds: 15 on the app pods (testing/k8s/demo/test_demo_apps.py).
+    # MQ-D25 item 5: the consumers stop during the drive grace; flush + close of the broker clients
+    # get BROKER_CLOSE_BUDGET_SECONDS (1.5) after it, then the telemetry flush.
     assert worker.DRIVE_GRACE_SECONDS == 8.0
-    assert worker.DRIVE_GRACE_SECONDS + worker.FLUSH_TIMEOUT_MS / 1000 < 15
+    assert mb.BROKER_CLOSE_BUDGET_SECONDS == 1.5
+    assert worker.DRIVE_GRACE_SECONDS + mb.BROKER_CLOSE_BUDGET_SECONDS + worker.FLUSH_TIMEOUT_MS / 1000 <= 15
     assert worker.MAX_IN_FLIGHT == 32
 
 
@@ -387,3 +391,42 @@ def test_wait_for_api_returns_false_when_stopped():
             return await worker.wait_for_api(http, "http://api", stop)
 
     assert asyncio.run(go()) is False
+
+
+# ── Kafka and RabbitMQ consumers (specs/messaging-instrumentation MQ-D25 items 3, 5) ──
+
+def test_kafka_handler_logs_inside_the_current_span(otel):
+    with otel.tracer.start_as_current_span("process demo.python.orders.kafka") as span:
+        worker.handle_kafka_order({"order_id": "ok-3", "scenario": "ok"})
+    (rec,) = otel.records()
+    assert rec.body == "order event processed" and rec.span_id == span.get_span_context().span_id
+    assert rec.attributes["order.id"] == "ok-3" and rec.attributes["messaging.system.name"] == "kafka"
+
+
+def test_close_brokers_order_and_timeouts(monkeypatch):
+    calls = []
+
+    class Kafka:
+        def join(self, timeout):
+            calls.append(("kafka-join", timeout))
+
+    class Rabbit:
+        async def close(self):
+            calls.append(("rabbit-close",))
+
+    class Gauge:
+        def unregister(self):
+            calls.append(("gauge-unregister",))
+
+    bounded = []
+    real = mb.run_bounded
+
+    def spy(fn, timeout, what):
+        bounded.append((timeout, what))
+        return real(fn, timeout, what)
+
+    monkeypatch.setattr(mb, "run_bounded", spy)
+    asyncio.run(worker.close_brokers(Kafka(), Rabbit(), Gauge()))
+    assert calls == [("kafka-join", mb.KAFKA_CONSUMER_CLOSE_SECONDS), ("rabbit-close",), ("gauge-unregister",)]
+    assert bounded == [(mb.QUEUE_DEPTH_UNREGISTER_SECONDS, "queue-depth")]
+    asyncio.run(worker.close_brokers(None, None, None))  # nothing started: nothing to close

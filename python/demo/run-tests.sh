@@ -18,7 +18,7 @@ docker run --rm ${DOCKER_RUN_OPTS:-} --platform linux/amd64 -e PIP_DISABLE_PIP_V
     pip check
     cd /repo/python/demo
     python -m pytest -q -p no:cacheprovider tests \
-      --cov=democommon --cov=worker --cov=api --cov=backend \
+      --cov=democommon --cov=demobrokers --cov=worker --cov=api --cov=backend \
       --cov-report=term-missing --cov-fail-under=90 \
       -o cache_dir=/tmp/pytest-cache --cov-config=/dev/null
   '

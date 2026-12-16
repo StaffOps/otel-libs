@@ -21,11 +21,14 @@ const STREAM_MAXLEN = 1000;
 /**
  * @param {object} deps
  *   `{ withSpan, tracer, log, redis, lang, stream, redisAddr: {host, port}, run,
- *      placeOrder(order) -> Promise<{reply} | {code}>, isBackendServing() -> Promise<boolean> }`
+ *      placeOrder(order) -> Promise<{reply} | {code}>, isBackendServing() -> Promise<boolean>,
+ *      publishOrderEvents?(order) -> Promise (the Kafka and RabbitMQ hops, lib/order-events.js),
+ *      isMessagingReady?() -> boolean (both topologies declared once, latched) }`
  * @returns {{ app: import('express').Express, setListening(value: boolean): void }}
  */
 function createApi(deps) {
   const { withSpan, tracer, log, redis, lang, stream, redisAddr, run, placeOrder, isBackendServing } = deps;
+  const { publishOrderEvents, isMessagingReady = () => true } = deps;
   let listening = false;
 
   /**
@@ -90,6 +93,8 @@ function createApi(deps) {
         return { status, body: { detail: http.STATUS_CODES[status] } };
       }
       await publish(order);
+      // The Kafka and RabbitMQ hops (MQ-D25 item 4): ok only, bounded, never fail the order.
+      if (order.scenario === 'ok' && publishOrderEvents !== undefined) await publishOrderEvents(order);
       return { status: 201, body: { order_id: placed.reply.order_id, status: placed.reply.status } };
     }, { tracer, attributes: { 'demo.scenario': order.scenario, 'order.id': order.order_id } });
   }
@@ -97,10 +102,11 @@ function createApi(deps) {
   const app = express();
   app.use(express.json({ limit: '16kb' }));
 
-  // 200 only when the listener is up, Redis is connected and the backend's
-  // grpc.health.v1 answers SERVING; else 503 (DE-D7 r3.5, DE-D11 r3.6).
+  // 200 only when the listener is up, Redis is connected, the messaging topology
+  // was declared once (latched, MQ-D25 item 2) and the backend's grpc.health.v1
+  // answers SERVING; else 503 (DE-D7 r3.5, DE-D11 r3.6).
   app.get('/health', async (_req, res) => {
-    const ready = listening && redis.isReady && (await isBackendServing());
+    const ready = listening && redis.isReady && isMessagingReady() && (await isBackendServing());
     res.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'starting' });
   });
 

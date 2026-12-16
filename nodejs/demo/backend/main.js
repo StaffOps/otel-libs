@@ -5,8 +5,9 @@
 'use strict';
 
 const { setup } = require('@staffops/otel-helper');
+const { mongoInstrumentation } = require('@staffops/otel-helper-mongo');
 const { sqlInstrumentation } = require('@staffops/otel-helper-sql');
 
-setup({ instrumentations: [sqlInstrumentation({ pg: true, mysql2: false })] });
+setup({ instrumentations: [sqlInstrumentation({ pg: true, mysql2: false }), mongoInstrumentation()] });
 
 require('./app');

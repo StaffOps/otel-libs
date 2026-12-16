@@ -5,8 +5,12 @@
 'use strict';
 
 const { setup } = require('@staffops/otel-helper');
+const { kafkaInstrumentation } = require('@staffops/otel-helper-kafka');
+const { rabbitmqInstrumentation } = require('@staffops/otel-helper-rabbitmq');
 const { redisInstrumentation } = require('@staffops/otel-helper-redis');
 
-setup({ instrumentations: [redisInstrumentation({ redis: true, ioredis: false })] });
+setup({
+  instrumentations: [redisInstrumentation({ redis: true, ioredis: false }), kafkaInstrumentation(), rabbitmqInstrumentation()],
+});
 
 require('./app');

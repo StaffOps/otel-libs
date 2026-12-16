@@ -54,7 +54,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter as _InMemoryLogs  # noqa: E402
 
-DEMO_LOGGERS = ("demo.backend", "demo.api", "demo.worker", "staffops_otel_helper.failure")
+DEMO_LOGGERS = ("demo.backend", "demo.api", "demo.worker", "demo.brokers", "staffops_otel_helper.failure")
 
 
 @dataclass
@@ -64,6 +64,8 @@ class Otel:
     spans: InMemorySpanExporter
     logs: object
     metrics: InMemoryMetricReader
+    tracer_provider: object = None
+    meter_provider: object = None
     _data: object = None
 
     def finished(self, name: str | None = None):
@@ -103,7 +105,7 @@ def otel():
         lg.addHandler(handler)
         lg.setLevel(logging.DEBUG)
     try:
-        yield Otel(tp.get_tracer("otel-libs-demo"), mp.get_meter("otel-libs-demo"), spans, logs, reader)
+        yield Otel(tp.get_tracer("otel-libs-demo"), mp.get_meter("otel-libs-demo"), spans, logs, reader, tp, mp)
     finally:
         for lg in loggers:
             lg.removeHandler(handler)

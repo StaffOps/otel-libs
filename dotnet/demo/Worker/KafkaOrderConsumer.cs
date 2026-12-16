@@ -1,0 +1,216 @@
+using System.Diagnostics;
+using Confluent.Kafka;
+using StaffOps.OtelHelper.Kafka;
+using StaffOps.OtelLibs.Demo.Messaging;
+
+namespace StaffOps.OtelLibs.Demo.Worker;
+
+/// <summary>
+/// The worker's Kafka consumer (messaging design MQ-D25 items 2, 3 and 5): a helper consumer
+/// (<c>OtelHelperConsumerBuilder</c>, group <c>demo-workers-dotnet</c>, from the earliest offset,
+/// auto-commit off) whose blocking <c>Consume</c> runs in its own task, outside any span. Each message
+/// is processed in the helper's CONSUMER span (<c>ProcessAsync</c>), then committed. The topic is
+/// declared first by its own loop; after an unknown-topic or topic-id error the loop declares again
+/// and the consumer is closed and built again. At stop the message in progress finishes with its
+/// commit, then one more commit and the close, each within its own timeout.
+/// </summary>
+public sealed class KafkaOrderConsumer : BackgroundService
+{
+    /// <summary>The wait before a consumer is built again, and between two checks for the first declaration.</summary>
+    public static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(1);
+
+    private readonly Func<IConsumer<Ignore, string>> _build;
+    private readonly ILogger<KafkaOrderConsumer> _logger;
+    private readonly Action? _closeClients;
+    private readonly TimeSpan _retryDelay;
+
+    /// <summary>
+    /// A consumer of the consumers <paramref name="build"/> makes, with the topic declared by
+    /// <paramref name="declare"/>; <paramref name="closeClients"/> closes the other clients at the end.
+    /// </summary>
+    public KafkaOrderConsumer(Func<IConsumer<Ignore, string>> build, Func<CancellationToken, Task> declare, ILogger<KafkaOrderConsumer> logger,
+        ILogger<TopologyKeeper> keeperLogger, Action? closeClients = null, TimeSpan? retryDelay = null, TimeSpan? declareBackoff = null)
+    {
+        ArgumentNullException.ThrowIfNull(build);
+        ArgumentNullException.ThrowIfNull(logger);
+        _build = build;
+        _logger = logger;
+        _closeClients = closeClients;
+        _retryDelay = retryDelay ?? DefaultRetryDelay;
+        Keeper = new TopologyKeeper("kafka", declare, keeperLogger, declareBackoff);
+    }
+
+    /// <summary>The topic's declaration loop.</summary>
+    public TopologyKeeper Keeper { get; }
+
+    /// <summary>Messages processed and committed so far.</summary>
+    public long Processed => Interlocked.Read(ref _processed);
+
+    private long _processed;
+
+    /// <summary>Builds the consumer and the admin client from <paramref name="settings"/>.</summary>
+    [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage(Justification = "Builds broker clients: exercised by the cluster run (MX19).")]
+    public static KafkaOrderConsumer Create(MessagingSettings settings, ILogger<KafkaOrderConsumer> logger, ILogger<TopologyKeeper> keeperLogger)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var admin = new AdminClientBuilder(settings.KafkaAdmin("worker")).Build();
+        return new KafkaOrderConsumer(() => new OtelHelperConsumerBuilder<Ignore, string>(settings.KafkaConsumer()).Build(),
+            ct => KafkaTopology.DeclareAsync(admin, ct), logger, keeperLogger, admin.Dispose);
+    }
+
+    /// <inheritdoc />
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        Task.Run(() => RunAsync(stoppingToken), CancellationToken.None);
+
+    /// <summary>The declaration loop and the consume loop until <paramref name="stoppingToken"/> is cancelled, then the shutdown steps.</summary>
+    public async Task RunAsync(CancellationToken stoppingToken)
+    {
+        // The loop has no ambient span: each process span has the producer's context only (one link).
+        Activity.Current = null;
+        var declaring = Keeper.RunAsync(stoppingToken);
+        IConsumer<Ignore, string>? consumer = null;
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                if (!Keeper.Declared)
+                {
+                    await Task.Delay(_retryDelay, stoppingToken);
+                    continue;
+                }
+
+                try
+                {
+                    consumer = _build();
+                    consumer.Subscribe(MessagingNames.KafkaTopic);
+                    await ConsumeAsync(consumer, stoppingToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+                {
+                    // Never end the worker over a client failure (it would stop the host): build a new consumer.
+                    DemoLog.Write(_logger, LogLevel.Warning, "kafka consumer failed, built again", ex,
+                        ("messaging.destination.name", MessagingNames.KafkaTopic));
+                }
+
+                // Unknown topic or a failure: this consumer may hold the deleted topic's id; build a new one.
+                if (consumer is not null)
+                {
+                    await CloseAsync(consumer, commit: false);
+                    consumer = null;
+                }
+
+                await Task.Delay(_retryDelay, stoppingToken);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Stopping.
+        }
+        finally
+        {
+            if (consumer is not null)
+            {
+                await CloseAsync(consumer, commit: true);
+            }
+
+            if (_closeClients is not null)
+            {
+                await ShutdownSteps.RunBlockingAsync("kafka admin close", _closeClients, MessagingShutdown.WorkerKafkaAdminClose, _logger);
+            }
+
+            // A declaration still waiting on the broker (a topic creation is not cancellable) is not awaited.
+            _ = declaring.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+    }
+
+    // Returns when the topic is unknown (the consumer must be built again); throws when stopping.
+    private async Task ConsumeAsync(IConsumer<Ignore, string> consumer, CancellationToken stoppingToken)
+    {
+        while (true)
+        {
+            ConsumeResult<Ignore, string>? result;
+            try
+            {
+                result = consumer.Consume(stoppingToken);
+            }
+            catch (ConsumeException ex) when (KafkaTopology.IsUnknownTopic(ex.Error))
+            {
+                DemoLog.Write(_logger, LogLevel.Warning, "kafka topic unknown, consumer built again", ex,
+                    ("messaging.destination.name", MessagingNames.KafkaTopic));
+                Keeper.RequestRedeclare();
+                return;
+            }
+            catch (ConsumeException ex)
+            {
+                DemoLog.Write(_logger, LogLevel.Warning, "kafka consume failed", ex, ("messaging.destination.name", MessagingNames.KafkaTopic));
+                await Task.Delay(_retryDelay, stoppingToken);
+                continue;
+            }
+
+            if (result?.Message is null)
+            {
+                continue;
+            }
+
+            await HandleAsync(consumer, result);
+        }
+    }
+
+    /// <summary>Processes <paramref name="result"/> in the helper's CONSUMER span, then commits it.</summary>
+    public async Task HandleAsync(IConsumer<Ignore, string> consumer, ConsumeResult<Ignore, string> result)
+    {
+        ArgumentNullException.ThrowIfNull(consumer);
+        ArgumentNullException.ThrowIfNull(result);
+        try
+        {
+            await consumer.ProcessAsync(result, (message, _) =>
+            {
+                DemoLog.Write(_logger, LogLevel.Information, "order message processed", null,
+                    ("messaging.system.name", "kafka"), ("order.id", OrderPayload.OrderId(message.Message?.Value)));
+                return Task.CompletedTask;
+            });
+        }
+        catch (Exception ex)
+        {
+            // The helper recorded the handler's failure on the span; the message is still committed.
+            DemoLog.Write(_logger, LogLevel.Warning, "order message not processed", ex, ("messaging.system.name", "kafka"));
+        }
+
+        try
+        {
+            consumer.Commit(result);
+            Interlocked.Increment(ref _processed);
+        }
+        catch (KafkaException ex)
+        {
+            // Not committed: the message is delivered again after a restart or a rebalance.
+            DemoLog.Write(_logger, LogLevel.Warning, "kafka commit failed", ex, ("messaging.destination.name", MessagingNames.KafkaTopic));
+        }
+    }
+
+    // The last commit (stopping only) and the close, each within its own timeout (MQ-D25 item 5).
+    private async Task CloseAsync(IConsumer<Ignore, string> consumer, bool commit)
+    {
+        if (commit)
+        {
+            await ShutdownSteps.RunBlockingAsync("kafka final commit", () =>
+            {
+                try
+                {
+                    consumer.Commit();
+                }
+                catch (KafkaException ex) when (ex.Error.Code == ErrorCode.Local_NoOffset)
+                {
+                    // Nothing consumed since the last commit.
+                }
+            }, MessagingShutdown.WorkerKafkaCommit, _logger);
+        }
+
+        await ShutdownSteps.RunBlockingAsync("kafka consumer close", () =>
+        {
+            consumer.Close();
+            consumer.Dispose();
+        }, MessagingShutdown.WorkerKafkaClose, _logger);
+    }
+}

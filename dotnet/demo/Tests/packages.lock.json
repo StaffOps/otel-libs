@@ -35,6 +35,19 @@
         "resolved": "2.8.2",
         "contentHash": "vm1tbfXhFmjFMUmS4M0J0ASXz3/U5XvXBa6DOQUL3fEz4Vt6YPhv+ESCarx6M6D+9kJkJYZKCNvJMas1+nVfmQ=="
       },
+      "Confluent.Kafka": {
+        "type": "Transitive",
+        "resolved": "2.16.0",
+        "contentHash": "BREXaSYr9BrXpaJ7S4TTSIhI6q5amIjxoxJGbvKLQjAG/08hs223UDt60j42JdCgtD+aFYuduG/oP/tHqNJt8w==",
+        "dependencies": {
+          "librdkafka.redist": "2.16.0"
+        }
+      },
+      "DnsClient": {
+        "type": "Transitive",
+        "resolved": "1.6.1",
+        "contentHash": "4H/f2uYJOZ+YObZjpY9ABrKZI+JNw3uizp6oMzTXwDw6F+2qIPhpRl/1t68O/6e98+vqNiYGu+lswmwdYUy3gg=="
+      },
       "Google.Protobuf": {
         "type": "Transitive",
         "resolved": "3.26.1",
@@ -119,6 +132,11 @@
         "resolved": "2.62.0",
         "contentHash": "tVU0hseOI3tYI9Z62++01EAUBNsKMQfZfeuZyW9Qa3z1D7IqtQKoU2u+3426uIPCTzVVi8qBgsszThyKam9NQA=="
       },
+      "librdkafka.redist": {
+        "type": "Transitive",
+        "resolved": "2.16.0",
+        "contentHash": "cr/wX7+G/rqOwN88Imxxco+OMGG6XslgSFh9xMb3utHY7/iWfssD2AY9MF7rsGdGm+mGuRw+1IQ+Zslris9IoQ=="
+      },
       "Microsoft.CodeCoverage": {
         "type": "Transitive",
         "resolved": "17.12.0",
@@ -136,6 +154,23 @@
         "dependencies": {
           "Microsoft.TestPlatform.ObjectModel": "17.12.0",
           "Newtonsoft.Json": "13.0.1"
+        }
+      },
+      "MongoDB.Bson": {
+        "type": "Transitive",
+        "resolved": "3.14.1",
+        "contentHash": "ljmATiszGAAQC1nYudvdCTBJF96x2nOy1c4CBDw7vfUggDTL9NOdO93b2C8t7IAycerWNveDLwsfeELYRDxhjw=="
+      },
+      "MongoDB.Driver": {
+        "type": "Transitive",
+        "resolved": "3.14.1",
+        "contentHash": "cQcNL4H5XxIPEjkkSvPMl/LBEjqt4mUpaoodwpQq3Z/yxyVjqR6SbFa3ISKeanLfWVgOr50OgJZghOVlOyOMvg==",
+        "dependencies": {
+          "DnsClient": "1.6.1",
+          "MongoDB.Bson": "3.14.1",
+          "SharpCompress": "0.48.1",
+          "Snappier": "1.3.1",
+          "ZstdSharp.Port": "0.7.3"
         }
       },
       "Newtonsoft.Json": {
@@ -258,6 +293,21 @@
         "resolved": "2.2.8",
         "contentHash": "zG2FApP5zxSx6OcdJQLbZDk2AVlN2BNQD6MorwIfV6gVj0RRxWPEp2LXAxqDGZqeNV1Zp0BNPcNaey/GXmTdvQ=="
       },
+      "RabbitMQ.Client": {
+        "type": "Transitive",
+        "resolved": "7.3.0",
+        "contentHash": "6bAg8jxUdOw6exxmaOIpE9QiNr8+rUAaJZrAezxf3RaRJ+YnHgOh7pqqsMaTNHPL7wj8FSNAOtzGoWxSHuqsqw=="
+      },
+      "SharpCompress": {
+        "type": "Transitive",
+        "resolved": "0.48.1",
+        "contentHash": "SqGaVniGG943Gph/gHhUQUiZPyC7y0tXZyMf0/B2oGsMav9dqs7JJOuUA+xOkwKYaWM2TM7aZQjNK91f4bX71A=="
+      },
+      "Snappier": {
+        "type": "Transitive",
+        "resolved": "1.3.1",
+        "contentHash": "DOdDQiO8YZ5rBtVLY+6CmR1yp9WYoJRgEEktPBrR0tEj9QO2djA/zv0O3DX0OZpEAfosbY8pytQ9tQUogwQsEA=="
+      },
       "StackExchange.Redis": {
         "type": "Transitive",
         "resolved": "2.6.122",
@@ -311,10 +361,16 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
+      "ZstdSharp.Port": {
+        "type": "Transitive",
+        "resolved": "0.7.3",
+        "contentHash": "U9Ix4l4cl58Kzz1rJzj5hoVTjmbx1qGMwzAcbv1j/d3NzrFaESIurQyg+ow4mivCgkE3S413y+U9k4WdnEIkRA=="
+      },
       "demo.api": {
         "type": "Project",
         "dependencies": {
           "Demo.Common": "[1.0.0, )",
+          "Demo.Messaging": "[1.0.0, )",
           "Grpc.HealthCheck": "[2.62.0, )",
           "Grpc.Net.Client": "[2.62.0, )",
           "StaffOps.OtelHelper.Redis": "[0.3.0-rc.5, )"
@@ -326,7 +382,9 @@
           "Demo.Common": "[1.0.0, )",
           "Grpc.AspNetCore": "[2.62.0, )",
           "Grpc.AspNetCore.HealthChecks": "[2.62.0, )",
+          "MongoDB.Driver": "[3.14.1, )",
           "Npgsql": "[10.0.3, )",
+          "StaffOps.OtelHelper.Mongo": "[0.3.0-rc.5, )",
           "StaffOps.OtelHelper.Sql": "[0.3.0-rc.5, )"
         }
       },
@@ -339,10 +397,21 @@
           "StaffOps.OtelHelper": "[0.3.0-rc.5, )"
         }
       },
+      "demo.messaging": {
+        "type": "Project",
+        "dependencies": {
+          "Confluent.Kafka": "[2.16.0, )",
+          "Demo.Common": "[1.0.0, )",
+          "RabbitMQ.Client": "[7.3.0, )",
+          "StaffOps.OtelHelper.Kafka": "[0.3.0-rc.5, )",
+          "StaffOps.OtelHelper.RabbitMQ": "[0.3.0-rc.5, )"
+        }
+      },
       "demo.worker": {
         "type": "Project",
         "dependencies": {
           "Demo.Common": "[1.0.0, )",
+          "Demo.Messaging": "[1.0.0, )",
           "StaffOps.OtelHelper.Redis": "[0.3.0-rc.5, )"
         }
       },
@@ -359,6 +428,27 @@
           "OpenTelemetry.Instrumentation.GrpcNetClient": "[1.21.0-beta.1, )",
           "OpenTelemetry.Instrumentation.Http": "[1.21.0, )",
           "OpenTelemetry.Instrumentation.Runtime": "[1.21.0, )"
+        }
+      },
+      "staffops.otelhelper.kafka": {
+        "type": "Project",
+        "dependencies": {
+          "Confluent.Kafka": "[2.11.0, 3.0.0)",
+          "StaffOps.OtelHelper": "[0.3.0-rc.5, )"
+        }
+      },
+      "staffops.otelhelper.mongo": {
+        "type": "Project",
+        "dependencies": {
+          "MongoDB.Driver": "[3.9.0, 4.0.0)",
+          "StaffOps.OtelHelper": "[0.3.0-rc.5, )"
+        }
+      },
+      "staffops.otelhelper.rabbitmq": {
+        "type": "Project",
+        "dependencies": {
+          "RabbitMQ.Client": "[7.3.0, 8.0.0)",
+          "StaffOps.OtelHelper": "[0.3.0-rc.5, )"
         }
       },
       "staffops.otelhelper.redis": {

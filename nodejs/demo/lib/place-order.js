@@ -18,7 +18,7 @@ const { isBackendScenario, processOrder } = require('./orders');
  * (trace_based exemplars) with `demo.outcome` and, on failure only,
  * `error.type` = the value the helper puts on the span.
  *
- * @param {object} deps  `{ withSpan, tracer, db, run, log, processed, duration, now? }`
+ * @param {object} deps  `{ withSpan, tracer, db, run, log, processed, duration, now?, mirror?(row, request) }`
  * @param {object} request  the PlaceOrderRequest message
  * @returns {Promise<{ reply?: object, error?: { code: number, details: string } }>}
  */
@@ -31,6 +31,8 @@ async function placeOrderInSpan(deps, request) {
       let attrs = { 'demo.scenario': request.scenario, 'demo.outcome': 'ok' };
       try {
         const row = await processOrder(request, deps.run, deps.db);
+        // MongoDB leg (MG-D10): ok orders only, after PostgreSQL, best effort (never throws).
+        if (request.scenario === 'ok' && deps.mirror !== undefined) await deps.mirror(row, request);
         deps.log.info({ 'order.id': row.id, 'demo.scenario': request.scenario }, 'order processed');
         return { reply: { order_id: row.id, status: 'processed' } };
       } catch (err) {

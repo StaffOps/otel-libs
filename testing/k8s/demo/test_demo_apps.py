@@ -247,6 +247,21 @@ class RenderBacking(unittest.TestCase):
         self.assertIn("port: 9092", svc)
         self.assertNotIn("clusterIP: None", svc)
 
+    def test_apps_get_the_broker_settings(self):
+        """MX19: api and worker get Kafka and RabbitMQ (password as a file, the `password` key only),
+        the backend the MongoDB URI; no app reads a service-link name (enableServiceLinks is off)."""
+        for lang in ("go", "python", "node", "dotnet"):
+            for app in ("api", "worker"):
+                doc = self.docs[("Deployment", f"demo-{lang}-{app}")]
+                self.assertIn("- name: DEMO_KAFKA_BOOTSTRAP\n              value: \"demo-kafka:9092\"", doc)
+                self.assertIn("- name: DEMO_RABBITMQ_PASSWORD_FILE\n              value: \"/run/secrets/demo-rabbitmq/password\"", doc)
+                self.assertIn("secretName: demo-rabbitmq-auth", doc)
+                self.assertNotIn("rabbitmq.conf", doc)
+                self.assertIn("enableServiceLinks: false", doc)
+            backend = self.docs[("Deployment", f"demo-{lang}-backend")]
+            self.assertIn("mongodb://demo-mongo:27017/?replicaSet=demo", backend)
+            self.assertNotIn("demo-rabbitmq-auth", backend)
+
     def test_rabbitmq_password_is_a_file(self):
         doc = self.docs[("Deployment", "demo-rabbitmq")]
         self.assertIn("rabbitmq:4.4.1-alpine@sha256:", doc)
@@ -743,9 +758,14 @@ class ShutdownBudget(unittest.TestCase):
         budgets = {
             "go": self.grab("go/demo/worker/worker.go", r"const driveGrace = (\d+) \* time\.Second")
             + self.grab("go/demo/internal/demokit/setup.go", r"const FlushTimeout = (\d+) \* time\.Second"),
+            # Python and Node.js close their broker clients after the drive grace (MQ-D25 item 5,
+            # MX19): their messaging close budget (and Node.js's bounded store close) counts too.
             "python": self.grab("python/demo/worker/worker.py", r"DRIVE_GRACE_SECONDS = ([\d.]+)")
+            + self.grab("python/demo/common/demobrokers.py", r"BROKER_CLOSE_BUDGET_SECONDS = ([\d.]+)")
             + self.grab("python/demo/worker/worker.py", r"FLUSH_TIMEOUT_MS = ([\d_]+)") / 1000,
             "node": (self.grab("nodejs/demo/worker/service.js", r"const DRIVE_GRACE_MS = ([\d_]+);")
+                     + self.grab("nodejs/demo/lib/shutdown-plan.js", r"const MESSAGING_CLOSE_BUDGET_MS = ([\d_]+);")
+                     + self.grab("nodejs/demo/lib/shutdown-plan.js", r"const STORE_CLOSE_MS = ([\d_]+);")
                      + self.grab("nodejs/demo/worker/service.js", r"const FLUSH_TIMEOUT_MS = ([\d_]+);")) / 1000,
             "dotnet": self.grab("dotnet/demo/Worker/Driver.cs", r"DriveGrace = TimeSpan\.FromSeconds\((\d+)\)")
             + self.grab("dotnet/demo/Common/DemoHosting.cs", r"FlushTimeout = TimeSpan\.FromSeconds\((\d+)\)"),

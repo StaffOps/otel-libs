@@ -16,6 +16,13 @@ public static class DemoHosting
     public static readonly TimeSpan FlushTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>
+    /// The host's stop timeout of the api and the backend (MQ-D25 item 5): the server's drain and the
+    /// clients' closes within it, then the flush (<see cref="FlushTimeout"/>), below the pod's 15 s grace.
+    /// The host default (30 s) would exceed the grace.
+    /// </summary>
+    public static readonly TimeSpan ServerShutdownTimeout = TimeSpan.FromSeconds(8);
+
+    /// <summary>
     /// Flushes every helper provider within <see cref="FlushTimeout"/> overall, after the host stopped
     /// and before it is disposed (the provider shutdown at disposal then has nothing left to export).
     /// </summary>

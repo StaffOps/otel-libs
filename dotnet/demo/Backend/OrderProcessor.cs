@@ -12,7 +12,10 @@ namespace StaffOps.OtelLibs.Demo.Backend;
 /// the trigger-raised duplicate <c>dup-&lt;run&gt;</c> → <see cref="OrderExistsError"/> for
 /// db_error. A failure follows ADR-014 in this owning span (<see cref="Failure.Record"/>) and maps
 /// to a gRPC status with a constant message. The custom metrics are recorded inside the span, so
-/// they carry trace-based exemplars (DE-D9, DE-D10).
+/// they carry trace-based exemplars (DE-D9, DE-D10). For ok, after the PostgreSQL work, the MongoDB
+/// copy (MG-D10): one upsert and one find on the same id, best effort under one bound of
+/// <see cref="DocumentBound"/>; a failure or the bound is one WARN record, the order still succeeds and
+/// the span stays Unset.
 /// </summary>
 public sealed class OrderProcessor
 {
@@ -33,14 +36,26 @@ public sealed class OrderProcessor
     private readonly ILogger<OrderProcessor> _logger;
     private readonly string _run;
     private readonly TimeProvider _clock;
+    private readonly IOrderDocuments? _documents;
+    private readonly TimeSpan _documentBound;
 
-    /// <summary>Creates the processor for the run <paramref name="run"/> (the run tokens' suffix).</summary>
-    public OrderProcessor(IOrderStore store, ILogger<OrderProcessor> logger, string run, TimeProvider? clock = null)
+    /// <summary>The one bound of the MongoDB upsert and find, also the driver's server-selection timeout (MG-D10).</summary>
+    public static readonly TimeSpan DocumentBound = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Creates the processor for the run <paramref name="run"/> (the run tokens' suffix); with
+    /// <paramref name="documents"/>, ok orders are also copied to MongoDB within <paramref name="documentBound"/>
+    /// (default <see cref="DocumentBound"/>).
+    /// </summary>
+    public OrderProcessor(IOrderStore store, ILogger<OrderProcessor> logger, string run, TimeProvider? clock = null,
+        IOrderDocuments? documents = null, TimeSpan? documentBound = null)
     {
         _store = store;
         _logger = logger;
         _run = run;
         _clock = clock ?? TimeProvider.System;
+        _documents = documents;
+        _documentBound = documentBound ?? DocumentBound;
     }
 
     /// <summary>Processes one order; throws <see cref="RpcException"/> for every failure.</summary>
@@ -118,6 +133,51 @@ public sealed class OrderProcessor
             cancellationToken);
         var stored = await _store.GetAsync(request.OrderId, cancellationToken)
             ?? throw new InvalidOperationException("the upserted order was not found");
+        await CopyDocumentAsync(stored, cancellationToken);
         return stored.Id;
+    }
+
+    /// <summary>
+    /// The MongoDB copy, best effort (MG-D10): the upsert and the find share one bound. At the bound the
+    /// calls are not cancelled (the driver's own timeout ends them, so the helper's span keeps its real
+    /// outcome), but a find not yet started is skipped. One WARN record on a failure or at the bound.
+    /// </summary>
+    private async Task CopyDocumentAsync(StoredOrder order, CancellationToken cancellationToken)
+    {
+        if (_documents is null)
+        {
+            return;
+        }
+
+        var stop = new CancellationTokenSource();
+        var work = WriteAndReadAsync(_documents, order, stop.Token, cancellationToken);
+        try
+        {
+            await work.WaitAsync(_documentBound, _clock);
+        }
+        catch (Exception ex)
+        {
+            var timedOut = !work.IsCompleted;
+            if (timedOut)
+            {
+                stop.Cancel();
+                _ = work.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+
+            DemoLog.Write(_logger, LogLevel.Warning, "order document not stored", timedOut ? null : ex,
+                ("db.system.name", "mongodb"), ("error.type", Failure.ErrorType(ex)));
+        }
+    }
+
+    private static async Task WriteAndReadAsync(IOrderDocuments documents, StoredOrder order, CancellationToken stop, CancellationToken cancellationToken)
+    {
+        await documents.UpsertAsync(order, cancellationToken);
+        // The bound passed during the upsert: the order is answered already, no find after it.
+        stop.ThrowIfCancellationRequested();
+        if (!await documents.FindAsync(order.Id, cancellationToken))
+        {
+            throw new InvalidOperationException("the upserted document was not found");
+        }
     }
 }

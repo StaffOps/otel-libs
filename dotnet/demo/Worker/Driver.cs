@@ -99,6 +99,18 @@ public sealed class Driver(HttpClient api, ILogger<Driver> logger, TimeSpan inte
     /// <summary>The host's shutdown timeout (drive grace + the flush), set by Program.cs.</summary>
     public static readonly TimeSpan HostShutdownTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// The worker host's stop (DE-D7 amendment 2026-12-01, messaging MQ-D25 item 5): at most
+    /// <see cref="HostShutdownTimeout"/>, and the hosted services stop concurrently, so the Kafka and
+    /// RabbitMQ consumers' commit and closes (at most 1.5 s) run during the drive grace, not after it.
+    /// </summary>
+    public static void ConfigureHost(HostOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.ShutdownTimeout = HostShutdownTimeout;
+        options.ServicesStopConcurrently = true;
+    }
+
     /// <summary>Drives running at once; a tick at the cap is skipped (the same cap in the four languages).</summary>
     public const int MaxInFlight = 32;
 

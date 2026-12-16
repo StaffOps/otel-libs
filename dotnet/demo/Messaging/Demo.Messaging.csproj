@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Kafka and RabbitMQ leg of the api and the worker (specs/messaging-instrumentation MQ-D25,
+       task MX19): names, settings, topology declaration and its loop, the shutdown budget. A project of
+       its own so that the backend does not load the brokers' clients. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Common\Demo.Common.csproj" />
+    <ProjectReference Include="..\..\StaffOps.OtelHelper.Kafka\StaffOps.OtelHelper.Kafka.csproj" />
+    <ProjectReference Include="..\..\StaffOps.OtelHelper.RabbitMQ\StaffOps.OtelHelper.RabbitMQ.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The versions the messaging probe runs (testing/k8s/messaging/dotnet, MX15), inside the packages'
+         ranges: Confluent.Kafka [2.11.0,3.0.0), RabbitMQ.Client [7.3.0,8.0.0). -->
+    <PackageReference Include="Confluent.Kafka" Version="2.16.0" />
+    <PackageReference Include="RabbitMQ.Client" Version="7.3.0" />
+  </ItemGroup>
+</Project>

@@ -6,6 +6,9 @@
 !go/internal/
 !go/ext/otelsql/
 !go/ext/otelredis/
+!go/ext/otelkafka/
+!go/ext/otelrabbitmq/
+!go/ext/otelmongo/
 !go/demo/
 go/**/*_test.go
 go/demo/**/Dockerfile*

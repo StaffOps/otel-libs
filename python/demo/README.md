@@ -11,10 +11,58 @@ shared contract (proto, schema, connection table) is in [`demo/`](../../demo/REA
 | api | [`api/api.py`](api/api.py) | FastAPI on `DEMO_HTTP_PORT` (8080), `GET /health`: demo span `demo.order.accept`, Redis quote cache (TTL 30 s), `grpc.aio` call to `PlaceOrder`, PRODUCER span `send demo:python:orders` + `XADD` with `traceparent`/`tracestate`/`baggage` fields; answers 201 / 400 (invalid body) / 422 / 409 / 502 (any other gRPC failure) / 500 (`unhandled`); a cache or publish failure is one WARN and the answer stays 201 |
 | backend | [`backend/backend.py`](backend/backend.py) | `grpc.aio` server on `DEMO_GRPC_PORT` (50051) with `grpc.health.v1`: applies `demo/sql/schema.sql` at start (one command, no bind parameters), validates `scenario` (`INVALID_ARGUMENT`), demo span `demo.order.process` (any failure there, expected or not, follows ADR-014; an unexpected one answers `INTERNAL` `order failed`) with the custom metrics `demo.orders.processed` / `demo.order.duration`, SQLAlchemy 2 + psycopg 3 |
 | shared | [`common/democommon.py`](common/democommon.py) | Settings, scenario cycle, error types (pinned `error.type` through `__otel_error_type__`), the metric `error.type` value |
+| shared | [`common/demobrokers.py`](common/demobrokers.py) | The Kafka and RabbitMQ hops of the api and the worker: names, topology declaration loops, Kafka sender (poll thread) and consumer (own thread), RabbitMQ link, the every-10th nack, bounded closes |
 
-Telemetry comes from `staffops-otel-helper` with the `redis` and `sql` extras,
-installed from the local tree; `instrument_redis()` / `instrument_sql()` are
-called before `setup_telemetry()`. Demo spans and instruments use the scope
+### Kafka, RabbitMQ and MongoDB legs
+
+[MQ-D25](../../specs/messaging-instrumentation/design.md) and
+[MG-D10](../../specs/mongodb-instrumentation/design.md), through the helper's opt-in
+`kafka`, `rabbitmq` and `mongo` packages:
+
+- **api**, `ok` orders only, after the Redis event: a Kafka send to
+  `demo.python.orders.kafka` (`kafka_producer(conf)`, `acks=all`; a dedicated poll
+  thread serves the delivery reports) and, at the same time, a RabbitMQ publish through
+  the outbox: `demo.order.accept` stores its context, an INTERNAL span
+  `demo.outbox.relay` publishes inside `rabbitmq.outbox(stored)` (send span: child of
+  `demo.order.accept`, link to the relay). Exchange `demo.python.orders.rabbitmq`
+  (direct), routing key `order`, `mandatory`, on a channel opened with
+  `publisher_confirms=True, on_return_raises=True` (a returned message raises). Both
+  sends share one bound of 2 s; a failure, a return or the bound is one WARN
+  `order event not published` per hop (`messaging.system.name`, `error.type`), and
+  the answer stays 201. `GET /health` is 200 only after both brokers' topology was
+  declared once (latched: a later outage does not make the api unready).
+- **worker**: a Kafka consumer in its own thread (group `demo-workers-python`,
+  `earliest`, auto-commit off): `consumer.process(msg)`, then a synchronous commit,
+  one more commit at shutdown; an aio-pika consumer on `demo.python.orders.rabbitmq`
+  that nacks every tenth message without requeue (dead-lettered to
+  `demo.python.orders.rabbitmq.dlq`, `x-max-length` 10) and acks the others; the gauge
+  `otelhelper.rabbitmq.queue.messages` on the dead-letter queue.
+- **Topology**: the api and the worker each declare everything (both exchanges, both
+  queues with their arguments, both bindings, the Kafka topic with 1 partition), at
+  start, after a reconnect or a lost channel, and after an unknown-topic or AMQP 404
+  error; "already exists" is success. One loop per broker and process, backoff 0.5 s
+  doubling to 10 s, one WARN when it starts failing and one INFO when it recovers.
+  After an unknown-topic or topic-id error the Kafka consumer is closed and rebuilt, after a
+  backoff that resets only once a message was consumed (one WARN per series). A failing
+  handler is one WARN and the consumer goes on. A RabbitMQ queue deleted while the
+  connection stays up (`basic.cancel`) is not noticed until the channel or connection is lost.
+  The WARN `error.type` values are the helper's send-span names (`UNKNOWN_TOPIC_OR_PARTITION`,
+  `_QUEUE_FULL`, `no-route`, `broker-nack`), plus `TimeoutError` at the bound.
+- **backend**: after PostgreSQL, an `ok` order is upserted (`update_one`) and read back
+  (`find_one`) in `demo_mongo_python.orders`, `_id` = the order id, both under one
+  `pymongo.timeout(1.0)` (server selection and connect also 1 s). A failure is one WARN
+  `order not mirrored to MongoDB`; the order still succeeds and `demo.order.process`
+  stays Unset (the helper's package writes its own ERROR record on the CLIENT span).
+- **Shutdown**: the consumers stop during the worker's 8 s drive grace; then each
+  flush or close has its own timeout (Kafka poll + flush 0.55 s or consumer commit + close
+  0.7 s, RabbitMQ channel 0.3 s before its connection 0.3 s, the gauge 0.2 s), together
+  at most 1.5 s, before the 5 s telemetry flush. An overrun abandons that call. The
+  backend closes the MongoDB client within 1 s.
+
+Telemetry comes from `staffops-otel-helper` with the `redis`, `sql`, `kafka`,
+`rabbitmq` and `mongo` extras (plus `aio-pika`), installed from the local tree;
+`instrument_redis()` / `instrument_sql()` / `instrument_rabbitmq()` /
+`instrument_mongo()` are called before `setup_telemetry()`. Demo spans and instruments use the scope
 `otel-libs-demo`. Every failure follows ADR-014 in its owning span
 (`demo.order.process`, `demo.order.accept`), which runs in the helper's
 `staffops_otel_helper.traced` (contract design D15, A45): status ERROR without
@@ -40,6 +88,12 @@ logged:
 | `DEMO_GRPC_PORT` | backend | `50051` |
 | `DEMO_PG_HOST`, `DEMO_PG_DB`, `DEMO_PG_USER`, `DEMO_PG_PASSWORD_FILE` | backend | `demo-postgres` (`host[:port]`), `demo_python`, `demo_python`, — (required) |
 | `DEMO_SCHEMA_FILE` | backend | `/etc/otel-libs-demo/schema.sql` (baked into the image) |
+| `DEMO_KAFKA_BOOTSTRAP` | worker, api | `demo-kafka:9092` |
+| `DEMO_RABBITMQ_HOST`, `DEMO_RABBITMQ_PORT_AMQP`, `DEMO_RABBITMQ_USER`, `DEMO_RABBITMQ_PASSWORD_FILE` | worker, api | `demo-rabbitmq`, `5672`, `demo`, — (required) |
+| `DEMO_MONGO_URI` | backend | `mongodb://demo-mongo:27017/?replicaSet=demo` |
+
+`DEMO_KAFKA_PORT` and `DEMO_RABBITMQ_PORT` are never read: Kubernetes sets
+service-link variables with those names.
 
 `seq` starts at 1; order ids are `ok-<seq mod 500>` and `ord-<seq mod 500>`;
 customers `cust-a`, `cust-b`, `cust-c`; amounts `10 + seq mod 90`, except

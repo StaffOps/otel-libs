@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const { SpanKind, SpanStatusCode } = require('@opentelemetry/api');
 
 const { CONSUMER_GROUP } = require('../lib/messaging');
+const { buildOrder } = require('../lib/scenarios');
 const { DRIVE_GRACE_MS, FLUSH_TIMEOUT_MS, MAX_IN_FLIGHT, createWorker, rootCause } = require('../worker/service');
 
 /** A span double recording what the worker sets. */
@@ -117,6 +118,15 @@ test('rootCause follows the cause chain, bounded', () => {
   assert.equal(rootCause(loop), loop);
 });
 
+/** Resolves once `predicate()` is true; fails after `ms` (polls every 5 ms). */
+async function until(predicate, ms = 2_000) {
+  const end = Date.now() + ms;
+  while (!predicate()) {
+    if (Date.now() > end) assert.fail('condition not met within the deadline');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 test('startDriving: first drive at once, then one per tick without waiting for a slow drive (DE19 (a))', async () => {
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
@@ -129,13 +139,16 @@ test('startDriving: first drive at once, then one per tick without waiting for a
     },
   });
   h.worker.startDriving();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(seen.length, 1, 'first drive at t0');
-  await new Promise((resolve) => setTimeout(resolve, 75));
-  assert.ok(seen.length >= 3, `ticks went on behind a hanging drive: ${seen}`);
-  assert.ok(h.worker.inFlight() >= 1);
-  release();
-  await h.worker.stop();
+  try {
+    // Polled with a 2 s deadline, not fixed sleeps: a loaded machine delays timers (MX19 review).
+    await until(() => seen.length >= 1);
+    assert.equal(seen[0], buildOrder(1).order_id, 'first drive at t0, before any tick');
+    await until(() => seen.length >= 3);
+    assert.ok(h.worker.inFlight() >= 1, `ticks went on behind a hanging drive: ${seen}`);
+  } finally {
+    release();
+    await h.worker.stop();
+  }
   assert.equal(h.worker.inFlight(), 0);
   const after = seen.length;
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -267,8 +280,28 @@ test('startDriving skips ticks at the in-flight cap, one warning per minute at m
 });
 
 test('shutdown budget: drive grace + flush stay below the 15 s pod grace (demo.sh)', async () => {
-  assert.equal(DRIVE_GRACE_MS, 8_000);
+  assert.equal(DRIVE_GRACE_MS, 8_000); // shared by the four demos (test_demo_apps.py ShutdownBudget)
   assert.ok(DRIVE_GRACE_MS + FLUSH_TIMEOUT_MS < 15_000);
+  // MQ-D25 item 5: the consumers stop during the drive grace; the messaging flush and close
+  // calls get 1.5 s together, then the telemetry flush; all inside the pod grace.
+  const plan = require('../lib/shutdown-plan');
+  const { stepsBudget } = require('../lib/bounds');
+  const steps = (names) => ({ closeSteps: (t) => Object.values(t).map((ms, i) => ({ name: `${names}-${i}`, timeoutMs: ms, run: async () => {} })) });
+  const worker = plan.workerCloseSteps({ kafkaConsumer: steps('k'), rabbitConsumer: steps('g'), rabbitSession: steps('r') });
+  assert.equal(stepsBudget(worker), plan.MESSAGING_CLOSE_BUDGET_MS);
+  assert.equal(plan.MESSAGING_CLOSE_BUDGET_MS, 1_500);
+  // + the Redis close step (0.3 s).
+  assert.equal(plan.STORE_CLOSE_MS, 300);
+  assert.ok(DRIVE_GRACE_MS + plan.MESSAGING_CLOSE_BUDGET_MS + plan.STORE_CLOSE_MS + FLUSH_TIMEOUT_MS < plan.POD_GRACE_MS);
+  const redisStep = plan.storeCloseStep('redis-close', async () => {});
+  assert.deepEqual([redisStep.name, redisStep.timeoutMs], ['redis-close', plan.STORE_CLOSE_MS]);
+  // The api's own term: server close, then the messaging flush and close, then the telemetry flush.
+  const api = plan.apiCloseSteps({ rabbitPublisher: { flush: async () => {} }, kafkaProducer: { disconnect: async () => {} }, rabbitSession: steps('r') });
+  assert.equal(stepsBudget(api), plan.MESSAGING_CLOSE_BUDGET_MS);
+  assert.ok(plan.API_SERVER_CLOSE_MS + plan.STORE_CLOSE_MS + plan.MESSAGING_CLOSE_BUDGET_MS + plan.API_SETTLE_MS
+    + plan.API_TELEMETRY_FLUSH_MS < plan.POD_GRACE_MS);
+  // The backend: server 4 s, PostgreSQL pool end 0.3 s, MongoDB close 1 s, telemetry 5 s.
+  assert.ok(plan.API_SERVER_CLOSE_MS + plan.STORE_CLOSE_MS + plan.MONGO_CLOSE_MS + FLUSH_TIMEOUT_MS < plan.POD_GRACE_MS);
   assert.equal(MAX_IN_FLIGHT, 32);
   // stop() without an argument waits at most the drive grace
   const timers = { setInterval, clearInterval, clearTimeout, setTimeout: (fn, ms) => { timers.ms = ms; return setTimeout(fn, 0); } };

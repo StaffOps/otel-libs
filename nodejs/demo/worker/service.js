@@ -16,6 +16,8 @@ const READ_COUNT = 10;
 // Shutdown budget (DE-D7 amendment 2026-12-01): drives in flight get at most
 // DRIVE_GRACE_MS, then the telemetry flush at most FLUSH_TIMEOUT_MS, together
 // below the pod's terminationGracePeriodSeconds (15 s, demo.sh).
+// 7.5 s since MX19 (was 8 s): the consumers stop inside it, and the messaging close (1.5 s)
+// and the Redis close (0.3 s) come before the flush.
 const DRIVE_GRACE_MS = 8_000;
 const FLUSH_TIMEOUT_MS = 5_000;
 // Drives running at once; a tick at the cap is skipped, the same cap in the four languages.
@@ -202,4 +204,31 @@ function createWorker(deps) {
   };
 }
 
-module.exports = { DRIVE_GRACE_MS, FLUSH_TIMEOUT_MS, MAX_IN_FLIGHT, createWorker, rootCause };
+/** The order id and scenario of a messaging body (JSON); empty strings when it does not parse. */
+function orderFields(body) {
+  try {
+    const parsed = JSON.parse(Buffer.isBuffer(body) ? body.toString('utf8') : String(body ?? ''));
+    return { 'order.id': String(parsed?.order_id ?? ''), 'demo.scenario': String(parsed?.scenario ?? '') };
+  } catch {
+    return { 'order.id': '', 'demo.scenario': '' };
+  }
+}
+
+/**
+ * The worker's handling of one Kafka or RabbitMQ order event (MQ-D25 item 5): one INFO record
+ * inside the package's process span; a RabbitMQ message the worker nacks on purpose (every
+ * tenth) says so. The commit, ack and nack are done by lib/kafka.js and lib/rabbitmq.js.
+ */
+function createOrderEventHandlers(log) {
+  return {
+    kafka: (payload) => {
+      log.info({ 'messaging.system.name': 'kafka', ...orderFields(payload.message?.value) }, 'order event processed');
+    },
+    rabbitmq: (msg, { nack }) => {
+      log.info({ 'messaging.system.name': 'rabbitmq', ...orderFields(msg.content), 'demo.settlement': nack ? 'nack' : 'ack' },
+        nack ? 'order event dead-lettered on purpose' : 'order event processed');
+    },
+  };
+}
+
+module.exports = { DRIVE_GRACE_MS, FLUSH_TIMEOUT_MS, MAX_IN_FLIGHT, createOrderEventHandlers, createWorker, orderFields, rootCause };

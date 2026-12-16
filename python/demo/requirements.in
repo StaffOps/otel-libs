@@ -5,7 +5,9 @@
 # The helper itself comes from the local tree (python/), installed with
 # --no-deps after the lock; its own dependencies are resolved into the lock
 # through the line below, which lock.sh then removes from the output.
-staffops-otel-helper[redis,sql] @ file:///work/python
+# kafka/rabbitmq/mongo (specs/messaging-instrumentation MQ-D25, mongodb-instrumentation MG-D10) bring
+# confluent-kafka, pika (the queue-depth gauge) and pymongo within the helper's tested ranges.
+staffops-otel-helper[redis,sql,kafka,rabbitmq,mongo] @ file:///work/python
 
 fastapi>=0.115,<1
 uvicorn>=0.30,<1
@@ -26,3 +28,6 @@ sqlalchemy>=2.0.31,<2.1
 # DE-D4: SQLAlchemy 2 + psycopg 3. LGPL-3.0, dynamically loaded; binary wheel so the
 # slim image needs no libpq.
 psycopg[binary]>=3.2,<4
+# The RabbitMQ publisher and consumer (MQ-D25 item 3); the application's own dependency (owner Q7), within
+# the helper's SUPPORTED_AIO_PIKA (9.4 to 10.2). Apache-2.0.
+aio-pika>=9.4,<10.3

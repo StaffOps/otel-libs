@@ -7,6 +7,11 @@
 # (npm ci), then the helper packages built and packed from the workspace source
 # replace the published pins (npm install --no-save): the demo always runs the
 # helper code of this commit.
+# The -mongo package is not published yet: package.json lists
+# it as an optional peer dependency (not locked, not fetched by npm ci), and the
+# same --no-save install puts the packed tarball in; the optional peer edge
+# keeps `npm ls` clean (no extraneous package). Once published they move to
+# dependencies like the others (and to DEMO_PACKAGES of nodejs/ci/version.mjs).
 
 # Base image pinned by digest (DE-D7 r3.5).
 FROM node:22.23.4-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d AS helper
@@ -29,8 +34,10 @@ COPY nodejs/packages/ ./packages/
 RUN mkdir /tarballs \
  && npm run build --workspace=@staffops/otel-helper \
  && npm run build --workspace=@staffops/otel-helper-pino --workspace=@staffops/otel-helper-sql \
+      --workspace=@staffops/otel-helper-mongo \
  && npm pack --pack-destination /tarballs --workspace=@staffops/otel-helper \
-      --workspace=@staffops/otel-helper-pino --workspace=@staffops/otel-helper-sql
+      --workspace=@staffops/otel-helper-pino --workspace=@staffops/otel-helper-sql \
+      --workspace=@staffops/otel-helper-mongo
 
 FROM node:22.23.4-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
 ENV NODE_ENV=production

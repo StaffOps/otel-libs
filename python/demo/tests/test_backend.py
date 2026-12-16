@@ -329,3 +329,140 @@ def test_engine_from_env_builds_the_url_in_memory(monkeypatch, tmp_path):
         assert "not-printed" not in repr(url) and "not-printed" not in str(url)
     finally:
         engine.dispose()
+
+
+# ── MongoDB leg (specs/mongodb-instrumentation MG-D10) ──
+
+class FakeCollection:
+    def __init__(self, error=None, find_error=None, missing=False):
+        self.error, self.find_error, self.missing = error, find_error, missing
+        self.calls = []
+
+    def update_one(self, flt, update, upsert=False):
+        self.calls.append(("update_one", flt, sorted(update["$set"]), upsert))
+        if self.error is not None:
+            raise self.error
+
+    def find_one(self, flt):
+        self.calls.append(("find_one", flt))
+        if self.find_error is not None:
+            raise self.find_error
+        return None if self.missing else {"_id": flt["_id"]}
+
+
+def bounds_recorder():
+    bounds = []
+
+    @contextmanager
+    def timeout(seconds):
+        bounds.append(seconds)
+        yield
+
+    return bounds, timeout
+
+
+def test_mongo_names_and_bound():
+    assert backend.MONGO_DATABASE == "demo_mongo_python" != "demo_python"
+    assert backend.MONGO_COLLECTION == "orders" and backend.MONGO_BOUND_SECONDS == 1.0
+    assert backend.MONGO_URI_DEFAULT == "mongodb://demo-mongo:27017/?replicaSet=demo"
+
+
+def test_ok_mirrors_to_mongo_after_postgres_under_one_bound(otel):
+    repo, coll = FakeRepo(), FakeCollection()
+    bounds, timeout = bounds_recorder()
+    logic = backend.OrderLogic(repo, otel.tracer, otel.meter, "r1", backend.MongoMirror(coll, timeout=timeout))
+    assert logic.place("ok-8", "cust-a", 18.0, "ok") == "ok-8"
+    assert coll.calls == [("update_one", {"_id": "ok-8"}, ["amount", "customer", "scenario", "updated_at"], True),
+                          ("find_one", {"_id": "ok-8"})]
+    assert bounds == [1.0]  # both calls inside one bound
+    (span,) = otel.finished("demo.order.process")
+    assert span.status.status_code is StatusCode.UNSET
+    assert [r.body for r in otel.records()] == ["order processed"]
+
+
+def test_error_scenarios_never_reach_mongo(otel):
+    coll = FakeCollection()
+    logic = backend.OrderLogic(FakeRepo(), otel.tracer, otel.meter, "r1", backend.MongoMirror(coll))
+    with pytest.raises(dc.OrderRejectedError):
+        logic.place("ord-2", "cust-c", 5000.0, "business_error")
+    with pytest.raises(dc.OrderExistsError):
+        logic.place("ord-5", "cust-a", 15.0, "db_error")
+    assert coll.calls == []
+
+
+@pytest.mark.parametrize("coll, want", [
+    (FakeCollection(error=TimeoutError("operation exceeded time limit")), "TimeoutError"),
+    (FakeCollection(find_error=ConnectionError("server down")), "ConnectionError"),
+    (FakeCollection(missing=True), "not_found"),
+])
+def test_mongo_failure_is_one_warn_and_the_order_succeeds(otel, coll, want):
+    _, timeout = bounds_recorder()
+    logic = backend.OrderLogic(FakeRepo(), otel.tracer, otel.meter, "r1", backend.MongoMirror(coll, timeout=timeout))
+    assert logic.place("ok-9", "cust-b", 19.0, "ok") == "ok-9"
+    (span,) = otel.finished("demo.order.process")
+    assert span.status.status_code is StatusCode.UNSET and not span.events
+    (warn,) = [r for r in otel.records() if r.body == "order not mirrored to MongoDB"]
+    assert warn.severity_number.value == 13 and warn.attributes["error.type"] == want
+    assert warn.span_id == span.context.span_id and warn.attributes["order.id"] == "ok-9"
+    ((_, cp),) = otel.points(dc.METRIC_PROCESSED)
+    assert dict(cp.attributes) == {"demo.scenario": "ok", "demo.outcome": "ok"}
+
+
+def test_mongo_timeout_with_the_real_driver_bound(otel):
+    """pymongo.timeout is the bound (CSOT): a call that would wait past it raises, the demo goes on."""
+    pymongo = pytest.importorskip("pymongo")
+    import time as _time
+
+    class Slow(FakeCollection):
+        def update_one(self, flt, update, upsert=False):
+            from pymongo.errors import ExecutionTimeout
+
+            assert pymongo.timeout is not None
+            raise ExecutionTimeout("operation exceeded time limit")
+
+    mirror = backend.MongoMirror(Slow())
+    started = _time.monotonic()
+    assert mirror.mirror("ok-1", "c", 1.0, "ok") is False
+    assert _time.monotonic() - started < 1.0
+    (warn,) = [r for r in otel.records() if r.body == "order not mirrored to MongoDB"]
+    assert warn.attributes["error.type"] == "pymongo.errors.ExecutionTimeout"
+
+
+def test_mongo_server_down_with_the_real_driver(otel):
+    """A closed port: server selection fails within the bound; one WARN, nothing raised (no Docker needed)."""
+    pymongo = pytest.importorskip("pymongo")
+    import socket
+    import time as _time
+
+    with socket.socket() as s:  # a free port nobody listens on
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    client = pymongo.MongoClient(f"mongodb://127.0.0.1:{port}/?directConnection=true",
+                                 serverSelectionTimeoutMS=300, connectTimeoutMS=300)
+    try:
+        mirror = backend.MongoMirror(client[backend.MONGO_DATABASE][backend.MONGO_COLLECTION], bound=0.5)
+        logic = backend.OrderLogic(FakeRepo(), otel.tracer, otel.meter, "r1", mirror)
+        started = _time.monotonic()
+        assert logic.place("ok-10", "cust-a", 20.0, "ok") == "ok-10"
+        assert _time.monotonic() - started < 3.0
+    finally:
+        client.close()
+    (warn,) = [r for r in otel.records() if r.body == "order not mirrored to MongoDB"]
+    assert warn.attributes["error.type"].startswith("pymongo.errors.")
+    (span,) = otel.finished("demo.order.process")
+    assert span.status.status_code is StatusCode.UNSET
+
+
+def test_close_bounded_ok_overrun_and_failure(caplog):
+    import threading
+
+    assert backend.close_bounded(lambda: None, 0.5) is True
+    gate = threading.Event()
+    assert backend.close_bounded(lambda: gate.wait(2), 0.01) is False
+    gate.set()
+
+    def boom():
+        raise RuntimeError("close")
+
+    assert backend.close_bounded(boom, 0.5) is False
+    assert [r.getMessage() for r in caplog.records] == ["shutdown step abandoned", "shutdown step failed"]

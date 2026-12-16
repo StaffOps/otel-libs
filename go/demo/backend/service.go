@@ -68,6 +68,18 @@ func (s *sqlStore) Get(ctx context.Context, id string) (orderRow, error) {
 	return r, err
 }
 
+// mirrorBound is the one bound of the MongoDB upsert and find of an ok order
+// together, also the driver's server-selection timeout (MG-D10).
+const mirrorBound = time.Second
+
+// mirror is the backend's MongoDB copy of an ok order (MT11, MG-D10; an
+// interface so the service is testable without MongoDB): an updateOne with
+// upsert and a findOne on the same _id, the PostgreSQL order id.
+type mirror interface {
+	Upsert(ctx context.Context, o orderRow) error
+	Find(ctx context.Context, id string) error
+}
+
 // orderService implements demo.v1.OrderService.
 type orderService struct {
 	demov1.UnimplementedOrderServiceServer
@@ -76,6 +88,10 @@ type orderService struct {
 	logger *slog.Logger
 	ins    *demokit.Instruments
 	run    string
+	// mirror is nil when the MongoDB leg is off; mirrorBound is its bound
+	// (a field so tests can shorten it).
+	mirror      mirror
+	mirrorBound time.Duration
 }
 
 // PlaceOrder handles one order in the demo span demo.order.process, the owning
@@ -139,7 +155,34 @@ func (s *orderService) process(ctx context.Context, req *demov1.PlaceOrderReques
 	if err != nil {
 		return "", err
 	}
+	if req.GetScenario() == demokit.ScenarioOK {
+		s.mirrorOrder(ctx, got)
+	}
 	return got.ID, nil
+}
+
+// mirrorOrder copies the order to MongoDB after the PostgreSQL work, best
+// effort (MG-D10): both calls share one bound; a failure (the package wrote
+// its own ERROR record) writes one WARN record and the order still succeeds,
+// demo.order.process stays Unset.
+func (s *orderService) mirrorOrder(ctx context.Context, row orderRow) {
+	if s.mirror == nil {
+		return
+	}
+	bound := s.mirrorBound
+	if bound <= 0 {
+		bound = mirrorBound
+	}
+	mctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	err := s.mirror.Upsert(mctx, row)
+	if err == nil {
+		err = s.mirror.Find(mctx, row.ID)
+	}
+	if err != nil {
+		s.logger.WarnContext(ctx, "order not mirrored to MongoDB", "db.system.name", "mongodb",
+			"error.type", demokit.ErrorType(err), "error", err.Error())
+	}
 }
 
 // GetOrder reads one stored order; NOT_FOUND when absent.

@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Common\Demo.Common.csproj" />
+    <ProjectReference Include="..\Messaging\Demo.Messaging.csproj" />
     <ProjectReference Include="..\Api\Demo.Api.csproj" />
     <ProjectReference Include="..\Backend\Demo.Backend.csproj" />
     <ProjectReference Include="..\Worker\Demo.Worker.csproj" />

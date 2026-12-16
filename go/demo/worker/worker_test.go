@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -356,6 +357,34 @@ func TestShutdownBudgetFitsThePodGrace(t *testing.T) {
 	// against it); drive grace + flush must stay below it with a margin.
 	if driveGrace != 8*time.Second || driveGrace+demokit.FlushTimeout >= 15*time.Second {
 		t.Errorf("drive grace %v + flush %v must stay below the 15 s pod grace", driveGrace, demokit.FlushTimeout)
+	}
+	// MQ-D25 item 5: the Kafka and RabbitMQ consumers stop at SIGTERM, during
+	// the drive grace (the current message and its commit, then their bounded
+	// flush and close calls, together at most 1.5 s). Counted after the grace
+	// as well, the three terms stay below the pod grace.
+	if brokerCloseBudget > 1500*time.Millisecond {
+		t.Errorf("consumer flush + close = %v, at most 1.5 s", brokerCloseBudget)
+	}
+	// The consumers are waited for at most consumerStopTimeout from SIGTERM
+	// (the current commit, then the close steps), inside the drive grace.
+	if consumerStopTimeout != messageCommitTimeout+brokerCloseBudget || consumerStopTimeout > driveGrace {
+		t.Errorf("consumer stop %v must cover commit %v + close %v and end within the drive grace %v",
+			consumerStopTimeout, messageCommitTimeout, brokerCloseBudget, driveGrace)
+	}
+	if max(driveGrace, consumerStopTimeout)+demokit.FlushTimeout >= 15*time.Second {
+		t.Errorf("drive grace %v / consumers %v + flush %v must stay below 15 s", driveGrace, consumerStopTimeout, demokit.FlushTimeout)
+	}
+	steps := (&kgoConsumer{}).CloseSteps()
+	steps = append(steps, (&amqpConsumer{}).CloseSteps()...)
+	if demokit.StepsBudget(steps...) != brokerCloseBudget {
+		t.Errorf("the close steps take %v, the budget says %v", demokit.StepsBudget(steps...), brokerCloseBudget)
+	}
+	var names []string
+	for _, s := range steps {
+		names = append(names, s.Name)
+	}
+	if got := strings.Join(names, ","); got != "kafka final commit,kafka close,rabbitmq gauge unregister,rabbitmq channel close,rabbitmq connection close" {
+		t.Errorf("close order = %s (channels before their connection)", got)
 	}
 }
 

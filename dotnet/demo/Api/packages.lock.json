@@ -21,6 +21,14 @@
           "Grpc.Net.Common": "2.62.0"
         }
       },
+      "Confluent.Kafka": {
+        "type": "Transitive",
+        "resolved": "2.16.0",
+        "contentHash": "BREXaSYr9BrXpaJ7S4TTSIhI6q5amIjxoxJGbvKLQjAG/08hs223UDt60j42JdCgtD+aFYuduG/oP/tHqNJt8w==",
+        "dependencies": {
+          "librdkafka.redist": "2.16.0"
+        }
+      },
       "Google.Protobuf": {
         "type": "Transitive",
         "resolved": "3.26.1",
@@ -38,6 +46,11 @@
         "dependencies": {
           "Grpc.Core.Api": "2.62.0"
         }
+      },
+      "librdkafka.redist": {
+        "type": "Transitive",
+        "resolved": "2.16.0",
+        "contentHash": "cr/wX7+G/rqOwN88Imxxco+OMGG6XslgSFh9xMb3utHY7/iWfssD2AY9MF7rsGdGm+mGuRw+1IQ+Zslris9IoQ=="
       },
       "OpenTelemetry": {
         "type": "Transitive",
@@ -141,6 +154,11 @@
         "resolved": "2.2.8",
         "contentHash": "zG2FApP5zxSx6OcdJQLbZDk2AVlN2BNQD6MorwIfV6gVj0RRxWPEp2LXAxqDGZqeNV1Zp0BNPcNaey/GXmTdvQ=="
       },
+      "RabbitMQ.Client": {
+        "type": "Transitive",
+        "resolved": "7.3.0",
+        "contentHash": "6bAg8jxUdOw6exxmaOIpE9QiNr8+rUAaJZrAezxf3RaRJ+YnHgOh7pqqsMaTNHPL7wj8FSNAOtzGoWxSHuqsqw=="
+      },
       "StackExchange.Redis": {
         "type": "Transitive",
         "resolved": "2.6.122",
@@ -163,6 +181,16 @@
           "StaffOps.OtelHelper": "[0.3.0-rc.5, )"
         }
       },
+      "demo.messaging": {
+        "type": "Project",
+        "dependencies": {
+          "Confluent.Kafka": "[2.16.0, )",
+          "Demo.Common": "[1.0.0, )",
+          "RabbitMQ.Client": "[7.3.0, )",
+          "StaffOps.OtelHelper.Kafka": "[0.3.0-rc.5, )",
+          "StaffOps.OtelHelper.RabbitMQ": "[0.3.0-rc.5, )"
+        }
+      },
       "staffops.otelhelper": {
         "type": "Project",
         "dependencies": {
@@ -176,6 +204,20 @@
           "OpenTelemetry.Instrumentation.GrpcNetClient": "[1.21.0-beta.1, )",
           "OpenTelemetry.Instrumentation.Http": "[1.21.0, )",
           "OpenTelemetry.Instrumentation.Runtime": "[1.21.0, )"
+        }
+      },
+      "staffops.otelhelper.kafka": {
+        "type": "Project",
+        "dependencies": {
+          "Confluent.Kafka": "[2.11.0, 3.0.0)",
+          "StaffOps.OtelHelper": "[0.3.0-rc.5, )"
+        }
+      },
+      "staffops.otelhelper.rabbitmq": {
+        "type": "Project",
+        "dependencies": {
+          "RabbitMQ.Client": "[7.3.0, 8.0.0)",
+          "StaffOps.OtelHelper": "[0.3.0-rc.5, )"
         }
       },
       "staffops.otelhelper.redis": {

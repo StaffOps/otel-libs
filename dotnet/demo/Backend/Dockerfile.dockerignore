@@ -4,6 +4,7 @@
 !dotnet/Directory.Build.targets
 !dotnet/StaffOps.OtelHelper/
 !dotnet/StaffOps.OtelHelper.Sql/
+!dotnet/StaffOps.OtelHelper.Mongo/
 !dotnet/demo/Directory.Build.props
 !dotnet/demo/Common/
 !dotnet/demo/Backend/

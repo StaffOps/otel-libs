@@ -3,7 +3,7 @@
 #
 #   python/demo/lock.sh          # rewrite the lock (resolves the newest allowed versions)
 #
-# pip-compile resolves the local helper (python/, extras redis+sql) together
+# pip-compile resolves the local helper (python/, extras redis, sql, kafka, rabbitmq, mongo) together
 # with the apps' dependencies for linux/amd64 on the images' Python, with
 # hashes; the helper's own file:// line is then dropped, because the
 # Dockerfiles install it from the local tree with --no-deps after the lock.

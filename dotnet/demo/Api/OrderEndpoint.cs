@@ -12,13 +12,16 @@ namespace StaffOps.OtelLibs.Demo.Api;
 /// "Expected trace"): <c>unhandled</c> throws <see cref="DemoUnhandledError"/> before the cache;
 /// otherwise a cache read (miss → write, TTL 30 s; a failure is a WARN, r3.5), <c>PlaceOrder</c> on
 /// the backend (422 / 409 / 502 for its failures) and, for an accepted order, one PRODUCER span with
-/// the <c>XADD</c> of the queue event (DE-D6; a failure is a WARN, the answer stays 201).
+/// the <c>XADD</c> of the queue event (DE-D6; a failure is a WARN, the answer stays 201), then the
+/// Kafka send and the RabbitMQ outbox relay of <paramref name="messaging"/> under one 2 s bound
+/// (messaging design MQ-D25 item 4; a failure is a WARN, the answer stays 201).
 /// </summary>
 public sealed class OrderEndpoint(
     OrderService.OrderServiceClient backend,
     IConnectionMultiplexer redis,
     ILogger<OrderEndpoint> logger,
-    OrderEndpoint.Settings settings)
+    OrderEndpoint.Settings settings,
+    OrderMessaging? messaging = null)
 {
     /// <summary>Per-process settings of the endpoint.</summary>
     /// <param name="Run">The run id (suffix of the run tokens).</param>
@@ -96,6 +99,11 @@ public sealed class OrderEndpoint(
             }, cancellationToken: cancellationToken);
 
             await PublishAsync(db, order.Scenario, reply.OrderId);
+            if (messaging is not null && order.Scenario == Scenario.Ok)
+            {
+                await messaging.SendAsync(reply.OrderId, order.Scenario);
+            }
+
             return Results.Json(new { order_id = reply.OrderId, status = reply.Status }, statusCode: StatusCodes.Status201Created);
         }
         catch (RpcException ex)
