@@ -2743,6 +2743,12 @@ like the other backing services.
   225 m and 1152 Mi (45 m and 96 Mi today). MX18 measures the
   three new services under the demo load as DE7 did and records the values in the
   demo design's Budget table (dated); requests move to the measured values.
+- *Measured 2026-12-16 (MX18, k8s01, idle, no demo load yet).* Kafka 14–30 m, 312–325 Mi (heap fixed);
+  RabbitMQ 116–263 m idle against its 50 m request, from Erlang scheduler busy-waiting and a readiness exec
+  that starts an Erlang node every 10 s: the broker now runs with `+sbwt none +sbwtdcpu none +sbwtdio none`
+  and the readiness period is 30 s, after which it idles at 3 m, 90 Mi (detection of an unready broker can
+  take up to about 90 s: part of item 6's recovery time). Each new pod deleted once was Ready again with no
+  restart (Kafka and RabbitMQ about 7 s, MongoDB 20 s). The values under load are MX19's.
 - **Capacity**: the application budgets are measured again in MX19. `demo.sh apply
   --all` runs **one** pre-flight for `run_*` plus `apps_requests` of the four
   languages before it creates anything (`run_*` counted only when this call creates

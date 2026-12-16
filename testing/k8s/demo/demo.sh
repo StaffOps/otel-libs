@@ -18,6 +18,24 @@
 #                  file into REDISCLI_AUTH, never `-a`. No persistence. No
 #                  password is a container env value (PostgreSQL reads
 #                  POSTGRES_PASSWORD_FILE).
+#   demo-kafka     apache/kafka:4.4.0 by digest (task MX18, messaging MQ-D25
+#                  item 9): single-node KRaft, one plaintext listener
+#                  advertised as demo-kafka:9092 (inside the namespace, no
+#                  credentials), heap -Xmx384m -Xms384m, no automatic topic
+#                  creation (the apps declare their topics, MQ-D25 item 2),
+#                  short retention by time and size, data on emptyDir.
+#   demo-rabbitmq  rabbitmq:4.4.1-alpine by digest: user and password in a
+#                  rabbitmq.conf from the Secret demo-rabbitmq-auth, mounted
+#                  as a file (mode 0440, DE-D13); readiness
+#                  `rabbitmq-diagnostics -q ping`, liveness a TCP check;
+#                  neither probe uses the password. Data on emptyDir.
+#   demo-mongo     mongo:8.0.40 by digest (MongoDB MG-D10): mongod run
+#                  directly as a single-member replica set "demo" whose member
+#                  is demo-mongo:27017, behind a headless Service that
+#                  publishes not-ready addresses; a second container rs-init
+#                  initiates the set (idempotent, 120 s cap, then exits
+#                  non-zero) and then sleeps; readiness: writable primary.
+#                  WiredTiger cache 0.25 GB, no credentials, data on emptyDir.
 #   demo-<lang>-worker|api|backend
 #                  images from testing/k8s/build-demo.sh; OTLP/gRPC to the
 #                  node-local agent, service name demo-<lang>-<app>, resource
@@ -40,17 +58,25 @@
 #           last-applied annotation, never --from-literal) and server-side
 #           applies the Deployments and Services; after the rollout it checks
 #           the init (no PostgreSQL restart, the four roles exist). If the
-#           backing services already run, it creates nothing, re-checks the
-#           init and prints their run id: passwords live for the backing
-#           services' lifetime (apply -> delete --all), and language rotation
-#           windows reuse them (DE-D13). An explicit RUN that differs from the
-#           running services' run is an error.
-#   apply --lang <lang> | --all   the backing services as above (reused when
-#           running), then the apps of one language or of every language in
-#           LANGS, with the backing services' run id. K-D2 pre-flight on the
-#           apps' requests (already running app pods of the same languages are
-#           counted again: conservative); when --all does not fit, nothing is
-#           applied and it says to rotate one language at a time (DE-O8).
+#           five backing services (demo-postgres, demo-redis, demo-kafka,
+#           demo-rabbitmq, demo-mongo) already run, of one run and with their
+#           Secrets, it creates nothing, re-checks the init and prints their
+#           run id: passwords live for the backing services' lifetime
+#           (apply -> delete --all), and language rotation windows reuse them
+#           (DE-D13). Any other state (some of the five, or a Secret missing)
+#           is a partial state: it says so and creates nothing. An explicit
+#           RUN that differs from the running services' run is an error.
+#   apply --lang <lang>  the backing services as above (reused when running),
+#           then the apps of one language, with the backing services' run
+#           id. K-D2 pre-flight on the apps' requests (already running app
+#           pods of the language are counted again: conservative).
+#   apply --all  ONE K-D2 pre-flight, before anything is created, for the
+#           apps of every language in LANGS plus the five backing services
+#           when this call creates them (reused ones already hold their
+#           requests on the node). When it does not fit, nothing is applied
+#           and it says "does not fit; ask the owner (MQ-D25 item 9)":
+#           languages are not rotated for the combined window (soak K-D2
+#           correction 2026-12-16). Then as apply --lang, for every language.
 #           During the rollout and DEMO_WATCH_SECONDS after it, the K-D2
 #           FailedScheduling watch (schedwatch.py) runs; on a hit the apps of
 #           this apply are scaled to 0 and apply fails; when every look-up
@@ -91,7 +117,8 @@
 #        app already sets (same position) or adds a new one after them; two
 #        lines setting one name for the same app are an error. Names: OTEL_*
 #        and DEMO_* only; denied: OTEL_SERVICE_NAME, OTEL_RESOURCE_ATTRIBUTES,
-#        DEMO_PG_*, DEMO_REDIS_* and DEMO_*_PASSWORD_FILE. Values: no `"`, `\`
+#        DEMO_PG_*, DEMO_REDIS_*, DEMO_KAFKA_*, DEMO_RABBITMQ_*, DEMO_MONGO_*
+#        and DEMO_*_PASSWORD_FILE. Values: no `"`, `\`
 #        or control character. Any bad line fails before a write, without
 #        printing its value. `render` shows every *_HEADERS value as <set>.
 #        DEMO_RESTART_NONCE=<value> is an allowed name the apps ignore: a new
@@ -121,6 +148,14 @@ run_explicit=${RUN:+yes}
 # Docker Hub, pinned by multi-arch index digest (ruling DE-O4; read 2026-11-16).
 pg_image=docker.io/library/postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
 redis_image=docker.io/library/redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+# The MX15 and MT7 images, pinned by multi-arch index digest (read 2026-12-14 and
+# 2026-12-11 from registry-1.docker.io; testing/k8s/messaging/probe.sh,
+# testing/k8s/mongo/probe.sh).
+kafka_image=docker.io/apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+rabbitmq_image=docker.io/library/rabbitmq:4.4.1-alpine@sha256:b88d9adc356e6b754d0e22610752aec36b9f79f472ed3bdc6b99fc7e898dca1b
+mongo_image=docker.io/library/mongo:8.0.40@sha256:a41c17abd625b1417858c7c316906cf295f219a8d2fa19340b96be04b3233908
+rabbitmq_user=demo
+mongo_replset=demo
 
 # The database is shared: every language's role exists whatever LANGS the
 # apps later run with (DE-D12 rotation keeps PostgreSQL and Redis up).
@@ -131,9 +166,18 @@ selector="app.kubernetes.io/part-of=otel-libs,app.kubernetes.io/component=demo"
 # once: the manifests and the pre-flight both read these.
 pg_cpu_m=20 pg_memory_mi=64 pg_limit_mi=256
 redis_cpu_m=25 redis_memory_mi=32 redis_limit_mi=128
-run_cpu="$((pg_cpu_m + redis_cpu_m))m"
-run_memory="$((pg_memory_mi + redis_memory_mi))Mi"
-run_pods=2
+# Messaging MQ-D25 item 9 and MongoDB MG-D10 (r4.3): the starting values that
+# ran in MX15 and MT7, per container; MX18 measures them under the demo load
+# and the demo design's Budget table records the result (dated).
+kafka_cpu_m=100 kafka_memory_mi=640 kafka_limit_mi=1024
+rabbitmq_cpu_m=50 rabbitmq_memory_mi=192 rabbitmq_limit_mi=512
+mongo_cpu_m=25 mongo_memory_mi=192 mongo_limit_mi=512
+mongo_init_cpu_m=5 mongo_init_memory_mi=32 mongo_init_limit_mi=384 # rs-init container (mongosh is a Node.js process: 128 Mi was OOMKilled on k8s01, mx18a)
+run_cpu="$((pg_cpu_m + redis_cpu_m + kafka_cpu_m + rabbitmq_cpu_m + mongo_cpu_m + mongo_init_cpu_m))m"
+run_memory="$((pg_memory_mi + redis_memory_mi + kafka_memory_mi + rabbitmq_memory_mi + mongo_memory_mi + mongo_init_memory_mi))Mi"
+run_pods=5
+backing_services="demo-postgres demo-redis demo-kafka demo-rabbitmq demo-mongo"
+backing_secrets="demo-postgres-auth demo-postgres-initdb demo-redis-auth demo-rabbitmq-auth"
 
 # ── Apps (task DE4).
 app_langs=${LANGS:-go python node dotnet}
@@ -282,6 +326,16 @@ render_secrets() {
   printf '    requirepass %s\n' "$redis_pw"
   printf '    save ""\n    appendonly no\n    dir /data\n'
   printf '    maxmemory 64mb\n    maxmemory-policy noeviction\n'
+
+  # RabbitMQ (MQ-D25 item 9): the image has no _PASS_FILE variable since 3.9,
+  # so the user and password come from a conf.d file of this Secret; the
+  # `password` key is for the apps (MX19), read through DEMO_RABBITMQ_PASSWORD_FILE.
+  secret_header demo-rabbitmq-auth
+  printf '  password: "%s"\n' "$rabbitmq_pw"
+  printf '  rabbitmq.conf: |\n'
+  printf '    default_user = %s\n' "$rabbitmq_user"
+  printf '    default_pass = %s\n' "$rabbitmq_pw"
+  printf '    default_vhost = /\n'
 }
 
 # ── Workloads (no secret values; plain heredocs are fine).
@@ -463,9 +517,350 @@ spec:
 YAML
 }
 
+# broker_hardening: no privilege escalation, no capability. The root file
+# system stays writable: the MX15 brokers ran so (testing/k8s/messaging/probe.sh)
+# and a read-only root is unproven for these two images (MX18 measures it).
+broker_hardening() {
+  cat <<YAML
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+YAML
+}
+
+render_kafka() {
+  cat <<YAML
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-kafka
+  namespace: $ns
+  labels:
+$(labels '    ' demo-kafka)
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: demo-kafka
+  template:
+    metadata:
+      labels:
+$(labels '        ' demo-kafka)
+    spec:
+      # No KAFKA_* service-link variables reach the image's env-to-property step.
+      enableServiceLinks: false
+$(pod_security 1000 1000)
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: kafka
+          image: $kafka_image
+          imagePullPolicy: IfNotPresent
+          env:
+            # Single-node KRaft as MX15; one plaintext listener, advertised as the
+            # Service name inside the namespace (no credentials, MQ-D25 item 9).
+            - {name: KAFKA_NODE_ID, value: "1"}
+            - {name: KAFKA_PROCESS_ROLES, value: "broker,controller"}
+            - {name: KAFKA_LISTENERS, value: "PLAINTEXT://:9092,CONTROLLER://:9093"}
+            - {name: KAFKA_ADVERTISED_LISTENERS, value: "PLAINTEXT://demo-kafka:9092"}
+            - {name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER}
+            - {name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"}
+            - {name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093"}
+            - {name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
+            - {name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR, value: "1"}
+            - {name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0"}
+            # The apps declare their topics (MQ-D25 item 2).
+            - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+            - {name: KAFKA_LOG_DIRS, value: /var/lib/kafka/data}
+            # Short retention by time and size; small segments so that it applies
+            # (only closed segments are deleted).
+            - {name: KAFKA_LOG_RETENTION_HOURS, value: "6"}
+            - {name: KAFKA_LOG_RETENTION_BYTES, value: "67108864"}
+            - {name: KAFKA_LOG_SEGMENT_BYTES, value: "16777216"}
+            - {name: KAFKA_LOG_ROLL_HOURS, value: "1"}
+            # An explicit small heap (the image default is 1 GiB; MX15 value).
+            - {name: KAFKA_HEAP_OPTS, value: "-Xmx384m -Xms384m"}
+          ports:
+            - name: kafka
+              containerPort: 9092
+          startupProbe:
+            tcpSocket: {port: 9092}
+            periodSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: {port: 9092}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: 9092}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: ${kafka_cpu_m}m, memory: ${kafka_memory_mi}Mi}
+            limits: {memory: ${kafka_limit_mi}Mi}
+$(broker_hardening)
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/kafka/data}
+            - {name: config, mountPath: /mnt/shared/config}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 1Gi}
+        - name: config
+          emptyDir: {sizeLimit: 16Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-kafka
+  namespace: $ns
+  labels:
+$(labels '    ' demo-kafka)
+spec:
+  selector:
+    app.kubernetes.io/name: demo-kafka
+  ports:
+    - name: kafka
+      port: 9092
+      targetPort: 9092
+      appProtocol: tcp
+YAML
+}
+
+render_rabbitmq() {
+  cat <<YAML
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-rabbitmq
+  namespace: $ns
+  labels:
+$(labels '    ' demo-rabbitmq)
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: demo-rabbitmq
+  template:
+    metadata:
+      labels:
+$(labels '        ' demo-rabbitmq)
+    spec:
+      enableServiceLinks: false
+      # The image's rabbitmq user (uid 100, gid 101 in the 4.4 alpine Dockerfile).
+$(pod_security 100 101)
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: rabbitmq
+          image: $rabbitmq_image
+          imagePullPolicy: IfNotPresent
+          env:
+            # Erlang schedulers stop busy-waiting when idle: the idle broker used 116-263m on k8s01
+            # (MX18, 2026-12-16) against a 50m request.
+            - {name: RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS, value: "+sbwt none +sbwtdcpu none +sbwtdio none"}
+          ports:
+            - name: amqp
+              containerPort: 5672
+          # Neither probe uses the password (MQ-D25 item 9; as MX15). The readiness exec starts an Erlang
+          # node per run, so it runs every 30 s, not 10 s (MX18 measurement).
+          startupProbe:
+            tcpSocket: {port: 5672}
+            periodSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "ping"]
+            periodSeconds: 30
+            timeoutSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: 5672}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: ${rabbitmq_cpu_m}m, memory: ${rabbitmq_memory_mi}Mi}
+            limits: {memory: ${rabbitmq_limit_mi}Mi}
+$(broker_hardening)
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/rabbitmq}
+            - {name: tmp, mountPath: /tmp}
+            # Next to the image's conf.d/10-defaults.conf: user and password only.
+            - {name: conf, mountPath: /etc/rabbitmq/conf.d/20-demo.conf, subPath: 20-demo.conf, readOnly: true}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 512Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        - name: conf
+          secret:
+            secretName: demo-rabbitmq-auth
+            defaultMode: 0440
+            items:
+              - {key: rabbitmq.conf, path: 20-demo.conf}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-rabbitmq
+  namespace: $ns
+  labels:
+$(labels '    ' demo-rabbitmq)
+spec:
+  selector:
+    app.kubernetes.io/name: demo-rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: 5672
+      appProtocol: amqp
+YAML
+}
+
+# mongo_rs_init <indent>: the rs-init loop (MG-D10). Initiates the one-member
+# replica set when rs.status() says it has none (idempotent), until the member
+# is a writable primary, then sleeps; after 120 s without one it exits non-zero,
+# so the restart is visible. Quoted heredoc: the script is literal.
+mongo_rs_init() {
+  sed "s/^/$1/" <<'SH' | sed "s/@REPLSET@/$mongo_replset/"
+pid=""
+trap 'kill "$pid" 2>/dev/null; exit 0' TERM INT
+js='try { rs.status() } catch (e) { rs.initiate({_id: "@REPLSET@", members: [{_id: 0, host: "demo-mongo:27017"}]}) }; quit(db.hello().isWritablePrimary ? 0 : 1)'
+end=$(( $(date +%s) + 120 ))
+until out=$(mongosh --quiet --host localhost --port 27017 --eval "$js" 2>&1); do
+  if [ "$(date +%s)" -ge "$end" ]; then
+    echo "rs-init: demo-mongo is not a writable primary after 120 s: $(printf '%s' "$out" | tail -n 3)" >&2
+    exit 1
+  fi
+  sleep 3
+done
+echo "rs-init: demo-mongo is a writable primary (replica set @REPLSET@)"
+while :; do sleep 3600 & pid=$!; wait "$pid"; done
+SH
+}
+
+render_mongo() {
+  cat <<YAML
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-mongo
+  namespace: $ns
+  labels:
+$(labels '    ' demo-mongo)
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: demo-mongo
+  template:
+    metadata:
+      labels:
+$(labels '        ' demo-mongo)
+    spec:
+      enableServiceLinks: false
+$(pod_security 999 999)
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: mongod
+          image: $mongo_image
+          imagePullPolicy: IfNotPresent
+          # mongod itself, not the image's entrypoint (no chown, no init scripts), as MT7.
+          command: ["mongod"]
+          args:
+            - --replSet=$mongo_replset
+            - --port=27017
+            - --bind_ip_all
+            - --dbpath=/data/db
+            - --nounixsocket
+            - --wiredTigerCacheSizeGB=0.25
+            - --setParameter=diagnosticDataCollectionEnabled=false
+          env:
+            # mongosh of the readiness probe writes under HOME; the root is read-only.
+            - {name: HOME, value: /tmp}
+          ports:
+            - name: mongo
+              containerPort: 27017
+          startupProbe:
+            tcpSocket: {port: 27017}
+            periodSeconds: 2
+            failureThreshold: 90
+          # Ready only as a writable primary (MG-D10). Each run starts mongosh (a Node.js process): idle
+          # mongod measured 47-62m with a 15 s period on k8s01 (MX18, 2026-12-16), so the period is 30 s.
+          readinessProbe:
+            exec:
+              command: ["mongosh", "--quiet", "--eval", "quit(db.hello().isWritablePrimary ? 0 : 1)"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: 27017}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: ${mongo_cpu_m}m, memory: ${mongo_memory_mi}Mi}
+            limits: {memory: ${mongo_limit_mi}Mi}
+$(hardening)
+          volumeMounts:
+            - {name: data, mountPath: /data/db}
+            - {name: tmp, mountPath: /tmp}
+        - name: rs-init
+          image: $mongo_image
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+$(mongo_rs_init '              ')
+          env:
+            - {name: HOME, value: /tmp}
+          resources:
+            requests: {cpu: ${mongo_init_cpu_m}m, memory: ${mongo_init_memory_mi}Mi}
+            limits: {memory: ${mongo_init_limit_mi}Mi}
+$(hardening)
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: data
+          emptyDir: {sizeLimit: 1Gi}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-mongo
+  namespace: $ns
+  labels:
+$(labels '    ' demo-mongo)
+spec:
+  # Headless and published before readiness: demo-mongo resolves to the pod while
+  # rs-init initiates the set, and the member is Ready only as primary (MG-D10).
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: demo-mongo
+  ports:
+    - name: mongo
+      port: 27017
+      targetPort: 27017
+      appProtocol: tcp
+YAML
+}
+
 render_workloads() {
   render_postgres
   render_redis
+  render_kafka
+  render_rabbitmq
+  render_mongo
 }
 
 app_labels() { # <indent> <name> <lang>
@@ -494,7 +889,8 @@ env_file_error() {
 # the DE-D13 credential wiring are not overridable.
 env_name_denied() {
   case "$1" in
-    OTEL_SERVICE_NAME|OTEL_RESOURCE_ATTRIBUTES|DEMO_PG_*|DEMO_REDIS_*|DEMO_*_PASSWORD_FILE) return 0 ;;
+    OTEL_SERVICE_NAME|OTEL_RESOURCE_ATTRIBUTES|DEMO_PG_*|DEMO_REDIS_*) return 0 ;;
+    DEMO_KAFKA_*|DEMO_RABBITMQ_*|DEMO_MONGO_*|DEMO_*_PASSWORD_FILE) return 0 ;;
   esac
   return 1
 }
@@ -759,6 +1155,7 @@ placeholder_credentials() {
   local lang
   pg_super_pw="<generated>"
   redis_pw="<generated>"
+  rabbitmq_pw="<generated>"
   for lang in $langs; do
     printf -v "pw_$lang" '%s' "<generated>"
     printf -v "verifier_$lang" '%s' "<generated>"
@@ -771,6 +1168,7 @@ generate_credentials() {
   local lang pw verifier
   pg_super_pw=$(openssl rand -hex 24)
   redis_pw=$(openssl rand -hex 24)
+  rabbitmq_pw=$(openssl rand -hex 24)
   for lang in $langs; do
     pw=$(openssl rand -hex 24)
     verifier=$(printf '%s\n' "$pw" | python3 -I "$here/scram.py")
@@ -781,7 +1179,7 @@ generate_credentials() {
   local v hex='^[0-9a-f]{48}$'
   # shellcheck disable=SC2016 # literal $ in the regex
   local scram='^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]{22}==\$[A-Za-z0-9+/]{43}=:[A-Za-z0-9+/]{43}=$'
-  for v in pg_super_pw redis_pw $(for lang in $langs; do printf 'pw_%s ' "$lang"; done); do
+  for v in pg_super_pw redis_pw rabbitmq_pw $(for lang in $langs; do printf 'pw_%s ' "$lang"; done); do
     [[ "${!v}" =~ $hex ]] || { echo "demo: password generation failed ($v)" >&2; exit 1; }
   done
   for lang in $langs; do
@@ -792,7 +1190,7 @@ generate_credentials() {
 
 forget_credentials() {
   local lang
-  unset pg_super_pw redis_pw
+  unset pg_super_pw redis_pw rabbitmq_pw
   for lang in $langs; do unset "pw_$lang" "verifier_$lang"; done
 }
 
@@ -837,54 +1235,87 @@ verify_init() {
   echo "demo: PostgreSQL init verified (restarts: $restarts after a complete init: 4 demo roles, 4 databases, template1 closed)"
 }
 
-apply_backing() {
+# backing_state: read-only look at the backing services (MQ-D25 item 9). Sets
+# backing_mode to "reuse" (all five Deployments of one run, every Secret
+# present; run takes their run id) or "absent" (none); any other state is
+# partial and exits without a write.
+backing_mode=""
+backing_state() {
   kubectl --context "$ctx" get namespace "$ns" -o name >/dev/null
 
-  local present
+  local present svc line first="" seen="" runs="" disagree="" missing="" secret
   present=$(k get deployments -l "$selector,!otel-libs/lang" -o jsonpath='{range .items[*]}{.metadata.name}={.metadata.labels.otel-libs/run}{"\n"}{end}')
-  if [ -n "$present" ]; then
-    local pg redis
-    pg=$(grep '^demo-postgres=' <<<"$present" || true)
-    redis=$(grep '^demo-redis=' <<<"$present" || true)
-    if [ -n "$pg" ] && [ -n "$redis" ] && k get secret demo-postgres-auth demo-postgres-initdb demo-redis-auth -o name >/dev/null 2>&1; then
-      if [ "${pg#*=}" != "${redis#*=}" ]; then
-        echo "demo: demo-postgres (run ${pg#*=}) and demo-redis (run ${redis#*=}) disagree; run '$0 delete --all' first" >&2
-        exit 1
-      fi
-      if [ -n "$run_explicit" ] && [ "$run" != "${pg#*=}" ]; then
-        echo "demo: RUN=$run differs from the running backing services (run ${pg#*=}); unset RUN to reuse them, or '$0 delete --all' first" >&2
-        exit 1
-      fi
-      run=${pg#*=}
-      echo "demo: backing services already running (run $run); nothing created"
-      verify_init
-      echo "demo: run=$run"
-      return 0
+  if [ -z "$present" ]; then
+    backing_mode=absent
+    return 0
+  fi
+  for svc in $backing_services; do
+    line=$(grep "^$svc=" <<<"$present" || true)
+    if [ -z "$line" ]; then
+      missing="$missing $svc"
+      continue
     fi
-    echo "demo: partial demo state in $ns (deployments: $(tr '\n' ' ' <<<"$present")); run '$0 delete --all' first" >&2
+    runs="$runs $svc=${line#*=}"
+    # The first service found sets the run, even an empty label (review LOW: an empty first label hid a mismatch).
+    if [ -z "$seen" ]; then seen=yes; first=${line#*=}; elif [ "${line#*=}" != "$first" ]; then disagree=yes; fi
+  done
+  for secret in $backing_secrets; do
+    k get secret "$secret" -o name >/dev/null 2>&1 || missing="$missing secret/$secret"
+  done
+  if [ -n "$missing" ]; then
+    echo "demo: partial demo state in $ns (deployments: $(tr '\n' ' ' <<<"$present"); missing:$missing); run '$0 delete --all' first" >&2
     exit 1
   fi
-
-  echo "demo: pre-flight (soak K-D2) for run $run"
-  python3 -I "$here/preflight.py" --context "$ctx" --cpu "$run_cpu" --memory "$run_memory" --pods "$run_pods" || {
-    echo "demo: pre-flight failed; nothing applied" >&2
+  if [ -n "$disagree" ]; then
+    echo "demo: the backing services disagree on the run (${runs# }); run '$0 delete --all' first" >&2
     exit 1
-  }
+  fi
+  if [ -n "$run_explicit" ] && [ "$run" != "$first" ]; then
+    echo "demo: RUN=$run differs from the running backing services (run $first); unset RUN to reuse them, or '$0 delete --all' first" >&2
+    exit 1
+  fi
+  run=$first
+  backing_mode=reuse
+}
+
+# apply_backing: reuses the five backing services, or creates them. The K-D2
+# pre-flight on run_* is skipped when the caller already counted them
+# (backing_preflight_done, apply --all).
+backing_preflight_done=""
+apply_backing() {
+  [ -n "$backing_mode" ] || backing_state
+  if [ "$backing_mode" = reuse ]; then
+    echo "demo: backing services already running (run $run); nothing created"
+    verify_init
+    echo "demo: run=$run"
+    return 0
+  fi
+
+  if [ -z "$backing_preflight_done" ]; then
+    echo "demo: pre-flight (soak K-D2) for run $run"
+    python3 -I "$here/preflight.py" --context "$ctx" --cpu "$run_cpu" --memory "$run_memory" --pods "$run_pods" || {
+      echo "demo: pre-flight failed; nothing applied" >&2
+      exit 1
+    }
+  fi
 
   # Render everything before writing anything.
-  local workloads secrets
+  local workloads secrets deploys="" svc
   workloads=$(render_workloads)
   generate_credentials
   secrets=$(render_secrets)
   forget_credentials
 
   # A crashed earlier apply may have left Secrets behind (DE-D13).
-  k delete secret demo-postgres-auth demo-postgres-initdb demo-redis-auth --ignore-not-found
+  # shellcheck disable=SC2086 # word list
+  k delete secret $backing_secrets --ignore-not-found
   printf '%s\n' "$secrets" | kubectl --context "$ctx" create -f -
   secrets=""
   printf '%s\n' "$workloads" | kubectl --context "$ctx" apply --server-side --field-manager=otel-libs-demo -f -
   backing_created=yes
-  k rollout status deployment/demo-postgres deployment/demo-redis --timeout=420s
+  for svc in $backing_services; do deploys="$deploys deployment/$svc"; done
+  # shellcheck disable=SC2086 # word list
+  k rollout status $deploys --timeout=600s
   verify_init
   echo "demo: run=$run"
 }
@@ -995,31 +1426,43 @@ await_rollout() {
   sched_verdict
 }
 
-# apply_apps <langs>: the apps of the given languages on the running (or just
-# created) backing services, with their run id.
+# apply_apps <langs> [all]: the apps of the given languages on the running (or
+# just created) backing services, with their run id. With "all" (apply --all)
+# one K-D2 pre-flight covers the apps and, when this call creates them, the
+# backing services, before anything is written (MQ-D25 item 9).
 apply_apps() {
-  local sel_langs=$1 cpu mem pods since sel lang_list
+  local sel_langs=$1 mode=${2:-} cpu mem pods since sel what
   resolve_tag
   check_images "$sel_langs"
-  apply_backing
 
   read -r cpu mem pods <<<"$(apps_requests "$sel_langs")"
   if [ "$restore" = 1 ]; then
+    apply_backing
     require_applied "$sel_langs"
     restore_check_apply "$sel_langs"
     echo "demo: restore of the running apps of: $sel_langs (DEMO_RESTORE=1: no K-D2 pre-flight; run $run, image tag $tag)"
-  else
-  echo "demo: pre-flight (soak K-D2) for the apps of: $sel_langs (run $run, image tag $tag)"
-  if ! python3 -I "$here/preflight.py" --context "$ctx" --cpu "$cpu" --memory "$mem" --pods "$pods"; then
-    read -r -a lang_list <<<"$sel_langs"
-    if [ "${#lang_list[@]}" -gt 1 ]; then
-      echo "demo: the apps of '$sel_langs' do not fit; nothing applied. Rotate one language per window (DE-O8): $0 delete --lang <previous>; $0 apply --lang <lang>" >&2
-    else
-      echo "demo: pre-flight failed for $sel_langs; nothing applied" >&2
+  elif [ "$mode" = all ]; then
+    backing_state
+    what="the apps of: $sel_langs"
+    if [ "$backing_mode" = absent ]; then
+      cpu=$(( ${cpu%m} + ${run_cpu%m} ))m mem=$(( ${mem%Mi} + ${run_memory%Mi} ))Mi pods=$((pods + run_pods))
+      what="the five backing services and $what"
     fi
-    backing_note
-    exit 1
-  fi
+    echo "demo: pre-flight (soak K-D2, one call) for $what (run $run, image tag $tag)"
+    if ! python3 -I "$here/preflight.py" --context "$ctx" --cpu "$cpu" --memory "$mem" --pods "$pods"; then
+      echo "demo: $what do not fit together; nothing applied. Languages are not rotated for the combined window; ask the owner (MQ-D25 item 9)" >&2
+      exit 1
+    fi
+    backing_preflight_done=yes
+    apply_backing
+  else
+    apply_backing
+    echo "demo: pre-flight (soak K-D2) for the apps of: $sel_langs (run $run, image tag $tag)"
+    if ! python3 -I "$here/preflight.py" --context "$ctx" --cpu "$cpu" --memory "$mem" --pods "$pods"; then
+      echo "demo: pre-flight failed for $sel_langs; nothing applied" >&2
+      backing_note
+      exit 1
+    fi
   fi
 
   sel="$selector,otel-libs/run=$run,otel-libs/lang in ($(lang_csv "$sel_langs"))"
@@ -1149,7 +1592,7 @@ case "$action" in
     guard_target
     case "${2:-}" in
       "") apply_backing ;;
-      --all) apply_apps "$app_langs" ;;
+      --all) apply_apps "$app_langs" all ;;
       --lang)
         case "${3:-}" in
           go|python|node|dotnet) apply_apps "$3" ;;

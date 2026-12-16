@@ -2075,7 +2075,14 @@ channel scope: rejected by Q14.
   - **Sizes**: WiredTiger cache 0.25 GB, the smallest the server accepts; requests
     25 m / 192 Mi, limit 512 Mi as MT7, recalibrated in MX18 (messaging MQ-D25
     item 9); `rs-init` 5 m / 32 Mi, limit 128 Mi, `unmeasured` (while it sleeps it runs
-    only a shell; MX18 measures it). No credentials (accepted by the owner 2026-12-07), as `demo-kafka`: it holds synthetic
+    only a shell; MX18 measures it).
+  - *Measured 2026-12-16 (MX18, k8s01 runs mx18a–mx18c, idle, no demo load yet).* `rs-init` at 128 Mi was
+    OOMKilled during its first `mongosh` start: its limit is **384 Mi**; the 32 Mi request stays (it sleeps at
+    1 Mi), so each first start bursts about 100 Mi above the reservation (accepted: once per pod). The readiness
+    exec at a 15 s period kept the idle `mongod` at 47–62 m against a 25 m request: the period is **30 s**.
+    Idle `mongod` 92 Mi. A replaced pod was Ready again in 20 s with no restart. Under demo load (MX19) the
+    container's peak working set is measured; below about 150 Mi of headroom under its 512 Mi limit, the
+    limit rises or the ready-file fallback replaces the exec probe. No credentials (accepted by the owner 2026-12-07), as `demo-kafka`: it holds synthetic
   orders, and a replica set with authentication also needs a key file. That the URI's
   user and password reach no signal stays a package test (MT4–MT9b).
 - **`verify.py demo`** (MX20):

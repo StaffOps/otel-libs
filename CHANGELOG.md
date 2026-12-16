@@ -6291,6 +6291,16 @@ Unsupported instrumentation versions, task A10 (P18):
 - **Parity: `amqp.mandatory_return_no_route` (messaging MX22).** A mandatory publish with confirms to the
   never-bound exchange `parity.unbound` (scenario `returned_message`) ends ERROR `no-route` in Go, Python (pika and
   aio-pika with `on_return_raises=True`), Node.js and .NET; 512 cases.
+- **Demo backing services for the messaging and MongoDB legs (messaging MX18, 2026-12-16).** `testing/k8s/demo/demo.sh`
+  adds `demo-kafka` (apache/kafka 4.4.0, KRaft, one plaintext listener `demo-kafka:9092`, heap 384 MiB, no automatic
+  topic creation, short retention), `demo-rabbitmq` (rabbitmq 4.4.1-alpine, user and password from a `rabbitmq.conf`
+  in the new Secret `demo-rabbitmq-auth`, mounted 0440; idle schedulers do not busy-wait) and `demo-mongo` (mongo
+  8.0.40, single-member replica set `demo` behind a headless Service, initiated by an `rs-init` container; Ready only
+  as a writable primary), all pinned by digest, `Recreate`, `emptyDir`. `apply` reuses the backing services only when
+  all five of one run and their Secrets exist (else partial state); `apply --all` runs one K-D2 pre-flight for the
+  apps plus the services it creates and asks for the owner instead of suggesting a rotation; `DEMO_ENV_FILE` also
+  refuses `DEMO_KAFKA_*`, `DEMO_RABBITMQ_*`, `DEMO_MONGO_*`. Backing requests 225 m / 1152 Mi in 5 pods. Measured on
+  k8s01 (idle; recorded in MQ-D25 item 9 and MG-D10). Upgrade: `demo.sh delete --all` before the next `apply`.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

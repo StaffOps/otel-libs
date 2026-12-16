@@ -22,6 +22,7 @@ LANGS = ("go", "python", "node", "dotnet")
 APPS = ("worker", "api", "backend")
 BUDGET = {"go": ("5m", "32Mi", "64Mi"), "python": ("15m", "96Mi", "192Mi"),
           "node": ("10m", "64Mi", "192Mi"), "dotnet": ("20m", "128Mi", "256Mi")}  # DE7
+BACKING = ("demo-postgres", "demo-redis", "demo-kafka", "demo-rabbitmq", "demo-mongo")  # MQ-D25 item 9
 UID = {"go": "65534", "python": "65532", "node": "1000", "dotnet": "1654"}
 HEX48 = re.compile(r"(?<![0-9a-f])[0-9a-f]{48}(?![0-9a-f])")
 
@@ -180,6 +181,152 @@ class Render(unittest.TestCase):
         self.assertIn(("Deployment", "demo-postgres"), docs)
 
 
+def quantity(text: str) -> int:
+    """'25m' -> 25 (millicores), '192Mi' -> 192 (MiB)."""
+    return int(text.rstrip("mMi"))
+
+
+class RenderBacking(unittest.TestCase):
+    """Task MX18 (messaging MQ-D25 items 2 and 9, MongoDB MG-D10)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.result = run_demo("render")
+        cls.docs = documents(cls.result.stdout)
+
+    def test_five_backing_services_with_the_demo_labels(self):
+        self.assertEqual(self.result.returncode, 0, self.result.stderr)
+        for name in BACKING:
+            for kind in ("Deployment", "Service"):
+                doc = self.docs[(kind, name)]
+                with self.subTest(kind=kind, name=name):
+                    # delete --all selects app.kubernetes.io/part-of=otel-libs,component=demo.
+                    self.assertIn("app.kubernetes.io/part-of: otel-libs", doc)
+                    self.assertIn("app.kubernetes.io/component: demo", doc)
+                    self.assertIn('otel-libs/run: "r1"', doc)
+                    self.assertNotIn("otel-libs/lang", doc)
+            deploy = self.docs[("Deployment", name)]
+            with self.subTest(name=name):
+                self.assertIn("strategy:\n    type: Recreate", deploy)
+                self.assertIn("emptyDir: {sizeLimit:", deploy)
+                self.assertNotIn("persistentVolumeClaim", deploy)
+                self.assertRegex(deploy, r"image: docker\.io/\S+@sha256:[0-9a-f]{64}\n")
+                self.assertNotIn("secretKeyRef", deploy)
+                self.assertNotRegex(deploy, r"limits: \{[^}]*cpu")
+                for line in ("automountServiceAccountToken: false", "runAsNonRoot: true",
+                             "type: RuntimeDefault", "allowPrivilegeEscalation: false", 'drop: ["ALL"]'):
+                    self.assertIn(line, deploy)
+
+    def test_budget_sum_matches_the_manifests(self):
+        """run_cpu / run_memory / run_pods sum the rendered backing requests (225 m, 1152 Mi, 5 pods)."""
+        cpu = mem = 0
+        for name in BACKING:
+            for c, m in re.findall(r"requests: \{cpu: (\d+m), memory: (\d+Mi)\}", self.docs[("Deployment", name)]):
+                cpu += quantity(c)
+                mem += quantity(m)
+        self.assertEqual((cpu, mem), (225, 1152))
+        text = DEMO.read_text()
+        self.assertIn("run_pods=5\n", text)
+
+    def test_kafka(self):
+        doc = self.docs[("Deployment", "demo-kafka")]
+        env = dict(re.findall(r'- \{name: (\S+), value: "?([^"}]*)"?\}', doc))
+        self.assertIn("apache/kafka:4.4.0@sha256:", doc)
+        self.assertEqual(env["KAFKA_PROCESS_ROLES"], "broker,controller")
+        self.assertEqual(env["KAFKA_LISTENERS"], "PLAINTEXT://:9092,CONTROLLER://:9093")
+        self.assertEqual(env["KAFKA_ADVERTISED_LISTENERS"], "PLAINTEXT://demo-kafka:9092")
+        self.assertEqual(env["KAFKA_AUTO_CREATE_TOPICS_ENABLE"], "false")
+        self.assertEqual(env["KAFKA_HEAP_OPTS"], "-Xmx384m -Xms384m")
+        self.assertIn("KAFKA_LOG_RETENTION_HOURS", env)
+        self.assertIn("KAFKA_LOG_RETENTION_BYTES", env)
+        self.assertNotIn("SASL", doc)
+        self.assertIn("requests: {cpu: 100m, memory: 640Mi}", doc)
+        self.assertIn("limits: {memory: 1024Mi}", doc)
+        self.assertIn("enableServiceLinks: false", doc)
+        svc = self.docs[("Service", "demo-kafka")]
+        self.assertIn("port: 9092", svc)
+        self.assertNotIn("clusterIP: None", svc)
+
+    def test_rabbitmq_password_is_a_file(self):
+        doc = self.docs[("Deployment", "demo-rabbitmq")]
+        self.assertIn("rabbitmq:4.4.1-alpine@sha256:", doc)
+        self.assertNotIn("RABBITMQ_DEFAULT_PASS", doc)
+        self.assertNotIn("secretKeyRef", doc)
+        # The only env entry is the Erlang busy-wait setting (MX18 measurement), never a credential.
+        self.assertIn('env:\n            # Erlang schedulers', doc)
+        self.assertIn('RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS, value: "+sbwt none +sbwtdcpu none +sbwtdio none"', doc)
+        self.assertIn("periodSeconds: 30", doc)
+        self.assertIn("secretName: demo-rabbitmq-auth\n            defaultMode: 0440", doc)
+        self.assertIn("- {key: rabbitmq.conf, path: 20-demo.conf}", doc)
+        self.assertNotIn("key: password", doc)  # the app key is for MX19
+        self.assertIn("mountPath: /etc/rabbitmq/conf.d/20-demo.conf, subPath: 20-demo.conf, readOnly: true", doc)
+        self.assertIn('readinessProbe:\n            exec:\n              command: ["rabbitmq-diagnostics", "-q", "ping"]', doc)
+        self.assertIn("livenessProbe:\n            tcpSocket: {port: 5672}", doc)
+        self.assertIn("requests: {cpu: 50m, memory: 192Mi}", doc)
+        self.assertIn("appProtocol: amqp", self.docs[("Service", "demo-rabbitmq")])
+        secret = self.docs[("Secret", "demo-rabbitmq-auth")]
+        self.assertIn('  password: "<generated>"', secret)
+        self.assertIn("    default_user = demo\n    default_pass = <generated>\n", secret)
+
+    def test_mongo(self):
+        doc = self.docs[("Deployment", "demo-mongo")]
+        self.assertIn("mongo:8.0.40@sha256:", doc)
+        self.assertEqual(doc.count("image: docker.io/library/mongo:8.0.40@"), 2)  # mongod and rs-init
+        self.assertIn('command: ["mongod"]', doc)
+        for arg in ("--replSet=demo", "--port=27017", "--bind_ip_all", "--wiredTigerCacheSizeGB=0.25"):
+            self.assertIn(f"- {arg}\n", doc)
+        self.assertEqual(doc.count("- {name: HOME, value: /tmp}"), 2)
+        self.assertEqual(doc.count("readOnlyRootFilesystem: true"), 2)
+        self.assertIn('command: ["mongosh", "--quiet", "--eval", "quit(db.hello().isWritablePrimary ? 0 : 1)"]', doc)
+        self.assertIn("periodSeconds: 30\n            timeoutSeconds: 5", doc)
+        self.assertIn("livenessProbe:\n            tcpSocket: {port: 27017}", doc)
+        self.assertIn("requests: {cpu: 25m, memory: 192Mi}\n            limits: {memory: 512Mi}", doc)
+        self.assertIn("requests: {cpu: 5m, memory: 32Mi}\n            limits: {memory: 384Mi}", doc)
+        self.assertNotIn("postStart", doc)
+        svc = self.docs[("Service", "demo-mongo")]
+        self.assertIn("clusterIP: None\n  publishNotReadyAddresses: true", svc)
+        self.assertIn("port: 27017", svc)
+
+    def rs_init(self) -> str:
+        doc = self.docs[("Deployment", "demo-mongo")]
+        block = doc[doc.index("- name: rs-init"):]
+        block = block[block.index("- |\n") + 4:block.index("          env:")]
+        return "\n".join(line[14:] for line in block.splitlines())
+
+    def test_rs_init_loop(self):
+        script = self.rs_init()
+        self.assertIn('rs.initiate({_id: "demo", members: [{_id: 0, host: "demo-mongo:27017"}]})', script)
+        self.assertIn("try { rs.status() } catch (e)", script)  # idempotent: initiate only without a config
+        self.assertIn("isWritablePrimary", script)
+        self.assertIn("+ 120 ))", script)
+        self.assertIn("exit 1", script)
+        self.assertIn('while :; do sleep 3600 & pid=$!; wait "$pid"; done', script)
+        checked = subprocess.run(["sh", "-n"], input=script, capture_output=True, text=True, timeout=30)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_rs_init_runs_against_a_fake_mongosh(self):
+        """The loop exits 1 when the member never becomes primary, and sleeps once it is."""
+        script = self.rs_init().replace("+ 120 ))", "+ 2 ))").replace("sleep 3\n", "sleep 0\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "mongosh"
+            for code, want in (("1", 1), ("0", None)):
+                with self.subTest(mongosh_exit=code):
+                    executable(fake, f"#!/bin/sh\necho hello-from-mongosh\nexit {code}\n")
+                    env = {"PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "HOME": tmp}
+                    proc = subprocess.Popen(["sh", "-c", script], env=env, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, text=True)
+                    try:
+                        out, err = proc.communicate(timeout=8)
+                        self.assertEqual(proc.returncode, want, err)
+                        self.assertIn("not a writable primary after 120 s: hello-from-mongosh", err)
+                    except subprocess.TimeoutExpired:
+                        self.assertIsNone(want)  # primary: it sleeps
+                        proc.terminate()
+                        out, _ = proc.communicate(timeout=5)
+                        self.assertIn("is a writable primary", out)
+                        self.assertEqual(proc.returncode, 0)  # TERM trap: a clean exit
+
+
 SENTINEL = """#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$(dirname "$0")/called"
 exit 97
@@ -247,14 +394,19 @@ case "$args" in
     cat "$d/app_state.txt" 2>/dev/null ;;  # DEMO_RESTORE=1 checks: "<name> <replicas> <image>"
   *" get deployments -l app.kubernetes.io/part-of=otel-libs,app.kubernetes.io/component=demo,otel-libs/lang in ("*)
     cat "$d/app_deploys.txt" 2>/dev/null ;;  # demo.sh scale (DE13)
-  *" get secret "*) echo secret/a ;;
+  *" get secret "*)
+    # A Secret named in secrets_missing.txt is absent.
+    for s in $(cat "$d/secrets_missing.txt" 2>/dev/null); do
+      case "$args" in *" $s "*) exit 1 ;; esac
+    done
+    echo secret/a ;;
   *" get pods -l app.kubernetes.io/name=demo-postgres "*) printf '0 ' ;;
   *" exec "*) echo 4 ;;
   *" get nodes "*) cat "$d/nodes.json" ;;
   *" get pods --all-namespaces --field-selector status.phase!=Succeeded"*)
     # Once the backing services exist, their requests count on the node.
     if [ -e "$d/created.yaml" ]; then
-      echo '{"items": [{"spec": {"nodeName": "k8s01", "containers": [{"resources": {"requests": {"cpu": "45m", "memory": "96Mi"}}}]}}]}'
+      echo '{"items": [{"spec": {"nodeName": "k8s01", "containers": [{"resources": {"requests": {"cpu": "225m", "memory": "1152Mi"}}}]}}]}'
     else
       echo '{"items": []}'
     fi ;;
@@ -311,7 +463,7 @@ class FakeCluster(unittest.TestCase):
         self.write("nodes.json", node("8", "32Gi"))
         self.write("events.json", {"items": []})
         self.write("pending.json", {"items": []})
-        (self.dir / "backing.txt").write_text("demo-postgres=r1\ndemo-redis=r1\n")
+        (self.dir / "backing.txt").write_text("".join(f"{name}=r1\n" for name in BACKING))
         (self.dir / "images.txt").write_text("")
 
     def tearDown(self):
@@ -357,13 +509,82 @@ class Apply(FakeCluster):
         self.assertIn("demo-dotnet-backend", applied)
         self.assertNotIn("demo-go-", applied)
 
-    def test_all_does_not_fit_says_rotate(self):
+    def preflights(self) -> list[str]:
+        return [c for c in self.calls() if c.startswith("--context k8s01 get nodes")]
+
+    def test_all_does_not_fit_asks_the_owner(self):
+        # MQ-D25 item 9 (r4.3, MEDIUM-1): no rotation hint for --all.
         self.write("nodes.json", node("350m", "32Gi"))  # 150m + 250m reserve > 350m
         result = self.apply("--all")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("Rotate one language per window", result.stderr)
+        self.assertIn("Languages are not rotated for the combined window; ask the owner (MQ-D25 item 9)", result.stderr)
+        self.assertNotIn("Rotate", result.stderr)
+        self.assertNotIn("DE-O8", result.stderr)
         self.assertNotIn("backing services were created", result.stderr)
+        self.assertEqual(len(self.preflights()), 1)
         self.assertFalse((self.dir / "applied.yaml").exists())
+        self.assertFalse((self.dir / "created.yaml").exists())
+
+    def test_all_without_backing_one_preflight_for_everything(self):
+        (self.dir / "backing.txt").write_text("")
+        result = self.apply("--all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Five backing services (225m, 1152Mi, 5 pods) + the apps (150m, 960Mi, 12 pods).
+        self.assertIn("run 375m 2112Mi 17 pods", result.stdout)
+        self.assertIn("one call) for the five backing services and the apps of: go python node dotnet", result.stdout)
+        self.assertEqual(len(self.preflights()), 1)
+        self.assertIn("kind: Secret", (self.dir / "created.yaml").read_text())
+        rollout = [c for c in self.calls() if " rollout status " in f" {c} " and "demo-postgres" in c]
+        self.assertEqual(len(rollout), 1)
+        for name in BACKING:
+            self.assertIn(f"deployment/{name}", rollout[0])
+
+    def test_all_without_backing_does_not_fit_creates_nothing(self):
+        # 375m + 250m reserve > 600m; the apps alone (150m) would fit: the backing
+        # services are counted in the same call.
+        (self.dir / "backing.txt").write_text("")
+        self.write("nodes.json", node("600m", "32Gi"))
+        result = self.apply("--all")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("run 375m 2112Mi 17 pods", result.stdout)
+        self.assertIn("the five backing services and the apps of: go python node dotnet do not fit together", result.stderr)
+        self.assertIn("Languages are not rotated for the combined window; ask the owner (MQ-D25 item 9)", result.stderr)
+        self.assertEqual(len(self.preflights()), 1)
+        self.assertFalse((self.dir / "created.yaml").exists())
+        self.assertFalse((self.dir / "applied.yaml").exists())
+        self.assertFalse(any(" delete " in f" {c} " for c in self.calls()))
+
+    def test_all_reused_backing_counts_only_the_apps(self):
+        result = self.apply("--all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("run 150m 960Mi 12 pods", result.stdout)
+        self.assertNotIn("five backing services and", result.stdout)
+        self.assertEqual(len(self.preflights()), 1)
+
+    def test_backing_created_writes_the_rabbitmq_secret(self):
+        (self.dir / "backing.txt").write_text("")
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("run 225m 1152Mi 5 pods", result.stdout)
+        created = (self.dir / "created.yaml").read_text()
+        secrets = documents(created)
+        self.assertEqual({name for kind, name in secrets if kind == "Secret"},
+                         {"demo-postgres-auth", "demo-postgres-initdb", "demo-redis-auth", "demo-rabbitmq-auth"})
+        rabbit = secrets[("Secret", "demo-rabbitmq-auth")]
+        pw = re.search(r'^  password: "([0-9a-f]{48})"$', rabbit, re.M)
+        self.assertIsNotNone(pw)
+        self.assertIn(f"    default_pass = {pw.group(1)}\n", rabbit)
+        self.assertIn("    default_user = demo\n", rabbit)
+        self.assertNotIn(pw.group(1), result.stdout + result.stderr)
+        self.assertNotIn(pw.group(1), "\n".join(self.calls()))  # never in a kubectl argv
+        applied = documents((self.dir / "applied.yaml").read_text())
+        for name in BACKING:
+            self.assertIn(("Deployment", name), applied)
+            self.assertIn(("Service", name), applied)
+        # The stale Secrets of a crashed apply go first, the RabbitMQ one included.
+        delete = [c for c in self.calls() if " delete secret " in f" {c} "]
+        self.assertEqual(len(delete), 1)
+        self.assertIn("demo-rabbitmq-auth", delete[0])
 
     def test_one_language_does_not_fit(self):
         self.write("nodes.json", node("250m", "32Gi"))  # 15m + 250m reserve > 250m
@@ -373,10 +594,10 @@ class Apply(FakeCluster):
         self.assertFalse((self.dir / "applied.yaml").exists())
 
     def test_backing_created_but_apps_do_not_fit(self):
-        # No backing services: apply creates them (45m fit in 59m), then the
-        # apps (15m) do not fit in the 14m left — the message says what was created.
+        # No backing services: apply --lang creates them (225m fit in 230m), then
+        # the apps (15m) do not fit in the 5m left — the message says what was created.
         (self.dir / "backing.txt").write_text("")
-        self.write("nodes.json", node("309m", "32Gi"))  # 59m free, then 14m
+        self.write("nodes.json", node("480m", "32Gi"))  # 230m free, then 5m
         result = self.apply("--lang", "go")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertTrue((self.dir / "created.yaml").exists())
@@ -411,12 +632,40 @@ class Apply(FakeCluster):
         self.assertIn("differs from the running backing services", result.stderr)
 
     def test_partial_backing_state_refused(self):
-        (self.dir / "backing.txt").write_text("demo-postgres=r1\n")
-        result = self.apply("--lang", "go")
+        # MQ-D25 item 9: PostgreSQL and Redis alone (the pre-MX18 state) are partial.
+        for text, missing in (("demo-postgres=r1\n", "demo-redis demo-kafka demo-rabbitmq demo-mongo"),
+                              ("demo-postgres=r1\ndemo-redis=r1\n", "demo-kafka demo-rabbitmq demo-mongo"),
+                              ("".join(f"{n}=r1\n" for n in BACKING if n != "demo-mongo"), "demo-mongo")):
+            for args in (("--lang", "go"), ("--all",), ()):
+                with self.subTest(text=text, args=args):
+                    (self.dir / "calls.log").unlink(missing_ok=True)
+                    (self.dir / "backing.txt").write_text(text)
+                    result = self.apply(*args)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("partial demo state", result.stderr)
+                    self.assertIn(f"missing: {missing})", result.stderr)
+                    self.assertFalse((self.dir / "applied.yaml").exists())
+                    self.assertFalse((self.dir / "created.yaml").exists())
+                    self.assertEqual(self.preflights(), [])
+
+    def test_missing_rabbitmq_secret_is_partial(self):
+        (self.dir / "secrets_missing.txt").write_text("demo-rabbitmq-auth\n")
+        result = self.apply("--all")
         self.assertEqual(result.returncode, 1)
         self.assertIn("partial demo state", result.stderr)
+        self.assertIn("missing: secret/demo-rabbitmq-auth)", result.stderr)
+        looked = [c for c in self.calls() if " get secret " in f" {c} "]
+        self.assertEqual(sorted(c.split()[c.split().index("secret") + 1] for c in looked),
+                         ["demo-postgres-auth", "demo-postgres-initdb", "demo-rabbitmq-auth", "demo-redis-auth"])
         self.assertFalse((self.dir / "applied.yaml").exists())
-        self.assertFalse((self.dir / "created.yaml").exists())
+
+    def test_backing_runs_disagree(self):
+        (self.dir / "backing.txt").write_text("".join(f"{n}={'r2' if n == 'demo-kafka' else 'r1'}\n" for n in BACKING))
+        result = self.apply("--lang", "go", RUN=None)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("disagree on the run", result.stderr)
+        self.assertIn("demo-kafka=r2", result.stderr)
+        self.assertFalse((self.dir / "applied.yaml").exists())
 
     def test_backing_lookup_excludes_apps(self):
         self.apply("--lang", "go")

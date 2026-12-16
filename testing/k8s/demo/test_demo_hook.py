@@ -9,7 +9,9 @@ without the file; `DEMO_RESTART_NONCE` changes the pod template; `scale
 
 `fixtures/render-default.yaml` is `RUN=r1 TAG=abc1234 demo.sh render` of the
 hook-less demo.sh (commit ec4c262). Regenerate it only for an intended change
-of the default manifests, never to make this test pass.
+of the default manifests, never to make this test pass. Regenerated 2026-12-16
+(task MX18): additions only, the Secret demo-rabbitmq-auth and the Deployments
+and Services demo-kafka, demo-rabbitmq and demo-mongo; no earlier line changed.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_demo_apps import APPS, LANGS, SENTINEL, FakeCluster, documents, env_of, executable, run_demo
+from test_demo_apps import APPS, BACKING, LANGS, SENTINEL, FakeCluster, documents, env_of, executable, run_demo
 
 HERE = Path(__file__).resolve().parent
 GOLDEN = HERE / "fixtures" / "render-default.yaml"
@@ -145,7 +147,10 @@ class Rejected(HookCase):
     def test_denied_names(self):
         for name in ("OTEL_SERVICE_NAME", "OTEL_RESOURCE_ATTRIBUTES", "DEMO_REDIS_PASSWORD_FILE",
                      "DEMO_PG_PASSWORD_FILE", "DEMO_PG_HOST", "DEMO_PG_USER", "DEMO_REDIS_ADDR",
-                     "DEMO_OTHER_PASSWORD_FILE"):
+                     "DEMO_OTHER_PASSWORD_FILE",
+                     # MQ-D25 (MX18): the broker and MongoDB wiring of MX19 and MT11.
+                     "DEMO_KAFKA_BROKERS", "DEMO_KAFKA_TOPIC", "DEMO_RABBITMQ_URL", "DEMO_RABBITMQ_USER",
+                     "DEMO_RABBITMQ_PASSWORD_FILE", "DEMO_MONGO_URI", "DEMO_MONGO_DB"):
             with self.subTest(name=name):
                 self.assert_rejected(f"*/* {name}={SECRET}\n", "line 1", name, "may not be overridden")
 
@@ -209,7 +214,7 @@ class Nonce(HookCase):
         self.assertEqual(docs_a.keys(), docs_b.keys())
         for key, doc in docs_a.items():
             with self.subTest(doc=key):
-                if key[0] == "Deployment" and key[1] not in ("demo-postgres", "demo-redis"):
+                if key[0] == "Deployment" and key[1] not in BACKING:
                     self.assertEqual(env_of(doc)["DEMO_RESTART_NONCE"], "a1")
                     self.assertEqual(env_of(docs_b[key])["DEMO_RESTART_NONCE"], "b2")
                     # The env list is inside spec.template: a new value is a new pod template.
