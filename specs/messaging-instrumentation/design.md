@@ -2693,6 +2693,17 @@ after a failure. *(r4.3, MEDIUM-2)* "Sends and processes again" per service:
 `demo-postgres`: `ok` orders answered 201 with `demo.order.process` Unset;
 `demo-mongo`: the MG-D10 `update` and `find` spans without error.
 
+*Measured 2026-12-17 (MX19, k8s01, run mx18c; four rounds, each pod deleted once under load, recovery read from
+the gateway span metrics, ±30 s).* Rounds 1–3 found demo defects, all fixed in the apps: the Go api did not
+redeclare a lost topic and its idempotent franz-go producer kept send spans open; franz-go kept the deleted
+topic's id (`UNKNOWN_TOPIC_ID`) until the client was rebuilt; the Python and .NET librdkafka consumers sat on a
+stale assignment with no error (now rebuilt after 60 s without a partition or stalled with unread data); the
+backends applied the PostgreSQL schema only at startup (now reapplied on 42P01/42883). Round 4 (images
+`ac417bc`): every hop of every language recovered — Kafka about 60–90 s (a few ERROR send spans, no silent
+loss), RabbitMQ and Redis with no visible gap, MongoDB about 90 s, PostgreSQL about 30 s; no app restarted
+and no readiness flapped. The 10 min bound holds with a wide margin and stays as fixed before A66.
+
+
 **7. Hourly hop check in K8a.** `coverage()` sums span metrics per service
 (`testing/k8s/soakcount.py:1239-1252`), so a dead hop hides behind the others. A
 new check, per language and hop (`redis`, `kafka`, `rabbitmq`), by span name.
@@ -2753,6 +2764,11 @@ like the other backing services.
   225 m and 1152 Mi (45 m and 96 Mi today). MX18 measures the
   three new services under the demo load as DE7 did and records the values in the
   demo design's Budget table (dated); requests move to the measured values.
+- *Measured 2026-12-17 (MX19, k8s01, under the demo load of the four languages, four recovery rounds).* Peaks:
+  Kafka 515 Mi (request 640 Mi) and a start-up burst of about 1.2 cores; RabbitMQ 163 Mi, 483 m during its own
+  restart; `mongod` 120–277 Mi (limit 512 Mi, at most about 55 %), 224 m during its own restart; `rs-init` 178 m
+  for the replica-set start, 1 Mi idle; PostgreSQL 57 Mi; Redis 6 Mi. The requests stay as set; the bursts are
+  short and only after a restart.
 - *Measured 2026-12-16 (MX18, k8s01, idle, no demo load yet).* Kafka 14–30 m, 312–325 Mi (heap fixed);
   RabbitMQ 116–263 m idle against its 50 m request, from Erlang scheduler busy-waiting and a readiness exec
   that starts an Erlang node every 10 s: the broker now runs with `+sbwt none +sbwtdcpu none +sbwtdio none`
