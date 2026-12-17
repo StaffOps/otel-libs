@@ -1368,6 +1368,29 @@ but is not the owning span.
 > largest value and are reported. RabbitMQ process spans carry the full
 > `{exchange}:order:{queue}` destination name, compared exactly. `m.<system>.metrics` reports
 > the `error_type` share of each family (not gated).
+>
+> *Note 2026-12-17 (MX20 cluster run, k8s01 run `mx18c`, images `ac417bc`, window
+> 00:52:52–01:07:52 UTC).* `verify.py demo`: PASS 91, NA 8 (every NA one that `expected.json`
+> marks n/a: Python and Node.js `b.rpc_server`, Node.js exemplar cells), FAIL 1: .NET `c`
+> (`demo_order_duration_seconds{demo_scenario=db_error}` with `error_type=PostgresException`).
+> That series was created at about 00:46 UTC, while `demo-postgres` was being replaced by the
+> MX19 recovery test (one db_error order, before the schema was applied again); its increase in
+> the window is 0 and every db_error order in the window carries `OrderExistsError`. Check `c`
+> reads the label sets of every series present in the window, and a cumulative SDK series lives
+> as long as the process, so a run whose apps outlive a backing-service outage would fail `c`
+> until the apps restart (not a library defect). **Rule (coordinator decision, same day):** check
+> `c` judges the pinned `error_type` (DE-D9) only on label sets (family, `demo_scenario`,
+> `demo_outcome`, `error_type`) whose increase in the window is above 0; a mismatching set with
+> increase 0 (born before the window, e.g. in a backing-service outage) is reported in the
+> detail ("not judged, increase 0 in the window"), not failed, so the 30 h K8a window stays valid
+> after a backing restart, which K8a records as a finding. The same set growing in the window
+> fails. The `ok` fixtures were re-recorded from this run (`verify.py record`, all
+> four scenarios per language); the recorded leg spans match the synthetic ones on every
+> attribute those had, and also carry `messaging.client.id`, `kafka.offset`,
+> `messaging.destination.partition.id` (Kafka process), `messaging.message.id`,
+> `messaging.destination.template` (RabbitMQ), `rabbitmq.destination.routing_key` and
+> `rabbitmq.message.delivery_tag` (RabbitMQ process), `network.peer.address` and
+> `network.peer.port` (MongoDB). The synthetic `tempo-<lang>-ok-leg.json` files are removed.
 
 ## Metric map and per-language names (reference)
 

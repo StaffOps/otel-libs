@@ -21,18 +21,24 @@ import soakextras  # noqa: E402
 import verify  # noqa: E402
 
 FIXTURES = HERE / "fixtures"
-VERSION = "6d6dc21"  # the demo image tag of the committed fixtures (test_verify_demo.FIXTURE_IMAGE)
+VERSION = "ac417bc"  # the demo image tag of the committed fixtures (test_verify_demo.FIXTURE_IMAGE)
 
 
 def fixture(lang: str, scen: str) -> dict:
-    """The recorded trace; for ok the MX20 leg fixture (the recorded ok trace plus the demo
-    leg's synthetic spans, test_verify_demo.build_leg_fixture) until k8s01 re-records it."""
-    name = f"tempo-{lang}-ok-leg.json" if scen == "ok" else f"tempo-{lang}-{scen}.json"
-    return json.loads((FIXTURES / name).read_text())
-
-
-def recorded(lang: str, scen: str) -> dict:
+    """The recorded trace (run mx18c; the ok trace holds the MX20 demo leg)."""
     return json.loads((FIXTURES / f"tempo-{lang}-{scen}.json").read_text())
+
+
+def pre_leg(lang: str) -> dict:
+    """The recorded ok trace without the demo leg's spans (images before MX19)."""
+    data = fixture(lang, "ok")
+    kafka, rabbit = verify.mq_destination(lang, "kafka"), verify.mq_destination(lang, "rabbitmq")
+    leg = {f"send {kafka}", f"process {kafka}", verify.OUTBOX_RELAY, f"publish {rabbit}",
+           f"process {rabbit}", "update orders", "find orders"}
+    for batch in data["batches"]:
+        for group in batch["scopeSpans"]:
+            group["spans"] = [x for x in group["spans"] if x["name"] not in leg]
+    return data
 
 
 class FakeTempo:
@@ -233,7 +239,7 @@ class RecordTest(unittest.TestCase):
 
     def test_record_refuses_an_ok_trace_of_before_the_leg(self):
         src = FakeTempo()
-        src.traces[src.ids["ok"]] = recorded("go", "ok")  # images without the leg
+        src.traces[src.ids["ok"]] = pre_leg("go")  # images without the leg
         with self.assertRaisesRegex(demofixtures.RecordError, "ok: trace .* lacks .*send demo.go.orders.kafka"):
             demofixtures.record(guard(src), "go", "r", 0, 10)
 

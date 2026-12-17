@@ -2,12 +2,14 @@
 
 Standard library unittest; no cluster access. Tempo traces
 (fixtures/tempo-<lang>-<scenario>.json, Tempo's /api/traces answer, base64 ids,
-long strings cut at 240) were recorded from k8s01 for run 20261116t1812 with
-``verify.py record --service-version 6d6dc21`` (DE20) on 2026-12-10, the four
-languages on the demo images ``6d6dc21`` (semconv-v1.45 SM10: v1.45 keys, the
-``StaffOps.OtelHelper.*`` scope names of SM14, the SM15 DB span counts), none edited.
-Loki and Prometheus answers are built inline in their API shapes. Earlier recordings (ce368ed of 2026-12-02; Go, Python and
-Node.js of 2026-11-18, .NET DE3 smoke ``de3dsmoke`` edited by hand) were replaced.
+long strings cut at 240) were recorded from k8s01 for run mx18c with
+``verify.py record`` (DE20, default ``--service-version``) on 2026-12-17, the four
+languages on the demo images ``ac417bc`` (the MX19 demo leg: Kafka, outbox relay,
+RabbitMQ and MongoDB spans in the ok trace, messaging MX20), none edited.
+Loki and Prometheus answers are built inline in their API shapes. Earlier recordings
+(6d6dc21 of 2026-12-10, ce368ed of 2026-12-02; Go, Python and Node.js of 2026-11-18,
+.NET DE3 smoke ``de3dsmoke`` edited by hand) and the synthetic MX20 leg fixtures
+(``tempo-<lang>-ok-leg.json``) were replaced.
 The telemetry the images sent before A36, A37 and dotnet C20 (exception detail on
 DB, gRPC and HTTP spans, the run token in it) is rebuilt by ``pre_fix_fixture``
 on the recorded traces, so the checks still prove they catch that regression.
@@ -32,11 +34,11 @@ import verify  # noqa: E402
 
 FIXTURES = HERE / "fixtures"
 # Run ids of the recorded smokes (the run tokens in the fixtures carry them).
-RUNS = {"go": "20261116t1812", "node": "20261116t1812", "dotnet": "20261116t1812", "python": "20261116t1812"}
+RUNS = {"go": "mx18c", "node": "mx18c", "dotnet": "mx18c", "python": "mx18c"}
 # Demo image tag of the recorded fixtures: every resource batch carries it as service.version.
-FIXTURE_IMAGE = "6d6dc21"
-# Fake clock. The fixtures (recorded 2026-12-02) start after it, from about
-# 1_796_181_840 s: the checks do not filter span start times by the window today,
+FIXTURE_IMAGE = "ac417bc"
+# Fake clock. The fixtures (recorded 2026-12-17) start after it, from about
+# 1_797_469_650 s: the checks do not filter span start times by the window today,
 # so the fixtures are used as-is. A check that starts filtering them needs NOW moved.
 NOW = 1_794_900_000
 W = 900
@@ -134,17 +136,25 @@ def spans_of(lang: str, scen: str) -> list[verify.Span]:
 
 
 # ── MX20: the demo leg's ok trace (messaging MQ-D25 items 3-5, MongoDB MG-D10) ──
-# Until the MX20 run on k8s01 re-records the ok fixtures (``verify.py record``), the leg's
-# spans are synthetic: fixtures/tempo-<lang>-ok-leg.json is the recorded ok trace plus the
-# seven spans the spec names, built by build_leg_fixture (LegFixtureTest keeps the committed
-# file equal to it). Ids are derived from the language and the span's role; times sit
-# inside demo.order.accept / demo.order.process.
+# The recorded ok traces (run mx18c, images ac417bc) hold the leg's seven spans; they
+# replaced the synthetic tempo-<lang>-ok-leg.json fixtures MX20 built from the spec.
+# A role names one leg span by (app, span name); its id is read from the recording.
 LEG_SPANS = ("kafka_send", "kafka_process", "relay", "rabbitmq_publish", "rabbitmq_process",
              "mongo_update", "mongo_find")
 
 
+def leg_role(lang: str, role: str) -> tuple[str, str]:
+    """(service, span name) of the leg span ``role``."""
+    kafka, rabbit = verify.mq_destination(lang, "kafka"), verify.mq_destination(lang, "rabbitmq")
+    app, name = {"kafka_send": ("api", f"send {kafka}"), "kafka_process": ("worker", f"process {kafka}"),
+                 "relay": ("api", verify.OUTBOX_RELAY), "rabbitmq_publish": ("api", f"publish {rabbit}"),
+                 "rabbitmq_process": ("worker", f"process {rabbit}"),
+                 "mongo_update": ("backend", "update orders"), "mongo_find": ("backend", "find orders")}[role]
+    return verify.svc(lang, app), name
+
+
 def leg_fixture(lang: str) -> dict:
-    return json.loads((FIXTURES / f"tempo-{lang}-ok-leg.json").read_text())
+    return fixture(lang, "ok")
 
 
 def leg_spans(lang: str) -> list[verify.Span]:
@@ -156,73 +166,22 @@ def _b64(hex_id: str) -> str:
 
 
 def leg_span_id(lang: str, role: str) -> str:
-    return hashlib.sha256(f"mx20-{lang}-{role}".encode()).hexdigest()[:16]
+    """Hex id of the one recorded span of ``role`` in the ok trace of ``lang``."""
+    service, name = leg_role(lang, role)
+    found = [s.span_id for s in leg_spans(lang) if s.service == service and s.name == name]
+    assert len(found) == 1, (lang, role, found)
+    return found[0]
 
 
-def _leg_attr(key: str, value: str | int) -> dict:
-    if isinstance(value, int):
-        return {"key": key, "value": {"intValue": str(value)}}
-    return _kv(key, value)
-
-
-def build_leg_fixture(lang: str) -> dict:
-    """The recorded ok trace of ``lang`` plus the leg's spans, in Tempo's JSON shape."""
-    data = fixture(lang, "ok")
-    spans = verify.parse_trace(data)
-    tid = spans[0].trace_id
-    accept = next(s for s in spans if s.name == "demo.order.accept")
-    process = next(s for s in spans if s.name == "demo.order.process")
-    api, worker, backend = (verify.svc(lang, a) for a in ("api", "worker", "backend"))
-    kafka, rabbit = verify.mq_destination(lang, "kafka"), verify.mq_destination(lang, "rabbitmq")
-    ids = {role: leg_span_id(lang, role) for role in LEG_SPANS}
-    mongo_scope = verify.MONGO_SPAN_SCOPE[lang]
-
-    def mq_attrs(system: str, op: str, dest: str, group: bool = False) -> dict:
-        host, port = verify.MQ_SERVER[system]
-        out = {"messaging.system.name": system, "messaging.operation.name": op,
-               "messaging.operation.type": "send" if op != "process" else "process",
-               "messaging.destination.name": dest, "server.address": host, "server.port": int(port)}
-        if group:
-            out["messaging.consumer.group.name"] = verify.kafka_group(lang)
-        return out
-
-    def mongo_attrs(op: str) -> dict:
-        return {"db.system.name": "mongodb", "db.system": "mongodb", "db.namespace": verify.mongo_node(lang),
-                "db.collection.name": "orders", "db.operation.name": op, "server.address": "demo-mongo"}
-
-    # (service, scope, role, parent id, name, kind, start offset ns, attributes, link roles)
-    plan = (
-        (api, verify.MQ_SCOPE["kafka"], "kafka_send", accept.span_id, f"send {kafka}", "PRODUCER", 100_000,
-         {**mq_attrs("kafka", "send", kafka), "messaging.destination.partition.id": "0"}, ()),
-        (worker, verify.MQ_SCOPE["kafka"], "kafka_process", ids["kafka_send"], f"process {kafka}", "CONSUMER",
-         5_000_000, mq_attrs("kafka", "process", kafka, group=True), ("kafka_send",)),
-        (api, verify.DEMO_SCOPE, "relay", accept.span_id, verify.OUTBOX_RELAY, "INTERNAL", 110_000, {}, ()),
-        (api, verify.MQ_SCOPE["rabbitmq"], "rabbitmq_publish", accept.span_id, f"publish {rabbit}", "PRODUCER",
-         120_000, {**mq_attrs("rabbitmq", "publish", f"{rabbit}:order"),
-                   "rabbitmq.destination.routing_key": "order"}, ("relay",)),
-        (worker, verify.MQ_SCOPE["rabbitmq"], "rabbitmq_process", ids["rabbitmq_publish"], f"process {rabbit}",
-         "CONSUMER", 6_000_000, mq_attrs("rabbitmq", "process", f"{rabbit}:order:{rabbit}"), ("rabbitmq_publish",)),
-        (backend, mongo_scope, "mongo_update", process.span_id, "update orders", "CLIENT", 300_000,
-         mongo_attrs("update"), ()),
-        (backend, mongo_scope, "mongo_find", process.span_id, "find orders", "CLIENT", 400_000,
-         mongo_attrs("find"), ()),
-    )
-    base = {"api": accept.start_ns, "worker": accept.start_ns, "backend": process.start_ns}
-    for service, scope, role, parent, name, kind, offset, attrs, links in plan:
-        start = base[service.rsplit("-", 1)[1]] + offset
-        span = {"traceId": _b64(tid), "spanId": _b64(ids[role]), "parentSpanId": _b64(parent), "name": name,
-                "kind": f"SPAN_KIND_{kind}", "startTimeUnixNano": str(start), "endTimeUnixNano": str(start + 900_000),
-                "attributes": [_leg_attr(k, v) for k, v in attrs.items()],
-                "links": [{"traceId": _b64(tid), "spanId": _b64(ids[r])} for r in links], "status": {}}
-        if not span["links"]:
-            del span["links"]
-        batch = next(b for b in data["batches"]
-                     if verify._attrs(b["resource"]["attributes"]).get("service.name") == service)
-        group = next((g for g in batch["scopeSpans"] if (g.get("scope") or {}).get("name") == scope), None)
-        if group is None:
-            group = {"scope": {"name": scope}, "spans": []}
-            batch["scopeSpans"].append(group)
-        group["spans"].append(span)
+def pre_leg_fixture(lang: str) -> dict:
+    """The recorded ok trace without the leg's seven spans: the shape of the images
+    before MX19 (an ok trace of 6d6dc21)."""
+    data = leg_fixture(lang)
+    gone = {_b64(leg_span_id(lang, r)) for r in LEG_SPANS}
+    for batch in data["batches"]:
+        for group in batch["scopeSpans"]:
+            group["spans"] = [x for x in group["spans"] if x["spanId"] not in gone]
+        batch["scopeSpans"] = [g for g in batch["scopeSpans"] if g["spans"]]
     return data
 
 
@@ -788,8 +747,10 @@ class CheckCTest(unittest.TestCase):
         grow = [(WSTART, 1.0), (WSTART + 300, 5.0), (WEND, 9.0)]
         for metric in ("demo_orders_processed_total", "demo_order_duration_seconds_count"):
             self.b.ranges[metric] = [range_series("ok", "ok", grow),
-                                     range_series("business_error", "error", grow),
-                                     range_series("db_error", "error", grow)]
+                                     range_series("business_error", "error", grow,
+                                                  error_type=verify.PINNED_TYPES["business_error"]),
+                                     range_series("db_error", "error", grow,
+                                                  error_type=verify.PINNED_TYPES["db_error"])]
         les = [str(b) for b in verify.DURATION_BOUNDS] + ["+Inf"]
         self.b.series = (
             [metric_series("demo_orders_processed_total", s, o) for s, o in
@@ -813,11 +774,18 @@ class CheckCTest(unittest.TestCase):
     def test_metric_error_type_equals_the_span_value(self) -> None:
         """DE-D9: error_type on business_error / db_error series is the pinned literal."""
         self.b.series[2]["error_type"] = "OrderRejectedError"  # db_error series with the wrong type
+        grow = [(WSTART, 1.0), (WEND, 4.0)]
+        self.b.ranges["demo_orders_processed_total"].append(
+            range_series("db_error", "error", grow, error_type="OrderRejectedError"))
+        self.b.ranges["demo_order_duration_seconds_count"].append(
+            range_series("business_error", "error", grow, error_type="democommon.OrderRejectedError"))
         obs = verify.check_c(self.b, self.run, "go")
         self.assertEqual(obs.state, "fail")
         self.assertIn("demo_orders_processed_total{demo_scenario=db_error} error_type 'OrderRejectedError' "
                       "(want OrderExistsError)", obs.detail)
         self.b.series[2]["error_type"] = "*errors.errorString"
+        self.b.ranges["demo_orders_processed_total"].append(
+            range_series("db_error", "error", grow, error_type="*errors.errorString"))
         self.b.series.append(metric_series("demo_order_duration_seconds_count", "business_error", "error",
                                            error_type="democommon.OrderRejectedError"))
         obs = verify.check_c(self.b, self.run, "go")
@@ -828,6 +796,25 @@ class CheckCTest(unittest.TestCase):
         self.b.series[2]["error_type"] = "OrderExistsError"
         self.b.series[-1]["error_type"] = "OrderRejectedError"
         self.assertEqual(verify.check_c(self.b, self.run, "go").state, "pass")
+
+    def test_outage_born_label_set_is_judged_only_when_it_grows(self) -> None:
+        """MX20 (k8s01 run mx18c, 2026-12-17): a db_error series with error_type
+        PostgresException, born while PostgreSQL was replaced before the window, stays
+        listed with increase 0; it is reported, not failed. The same set growing fails."""
+        for name in ("demo_order_duration_seconds_count", "demo_order_duration_seconds_sum"):
+            self.b.series.append(metric_series(name, "db_error", "error", error_type="PostgresException"))
+        flat = range_series("db_error", "error", [(WSTART, 1.0), (WEND, 1.0)], error_type="PostgresException")
+        self.b.ranges["demo_order_duration_seconds_count"].append(flat)
+        obs = verify.check_c(self.b, self.run, "go")
+        self.assertEqual(obs.state, "pass", obs.detail)
+        self.assertIn("not judged, increase 0 in the window", obs.detail)
+        self.assertIn("demo_order_duration{demo_scenario=db_error} error_type 'PostgresException'", obs.detail)
+        flat["values"] = [[WSTART, "1"], [WEND, "3"]]
+        obs = verify.check_c(self.b, self.run, "go")
+        self.assertEqual(obs.state, "fail")
+        self.assertIn("demo_order_duration_seconds_count{demo_scenario=db_error} error_type 'PostgresException' "
+                      "(want OrderExistsError)", obs.problems)
+        self.assertNotIn("not judged", obs.detail)
 
     def test_unhandled_series_is_unexpected(self) -> None:
         self.b.ranges["demo_orders_processed_total"].append(range_series("unhandled", "error", [(WEND, 1)]))
@@ -917,7 +904,7 @@ class CheckDTest(unittest.TestCase):
         return verify.check_d(b, make_run(lang), lang, cache(b), rep)
 
     def assert_recorded_pass(self, lang: str) -> None:
-        """The 2026-12-10 recording (images 6d6dc21, SM10): the four cells pass and judge PASS."""
+        """The 2026-12-17 recording (run mx18c, images ac417bc): the four cells pass and judge PASS."""
         c = self.cells(lang)
         for cell, obs in c.items():
             self.assertEqual(obs.state, "pass", (lang, cell, obs.detail))
@@ -1255,7 +1242,7 @@ class CheckETest(unittest.TestCase):
     def test_pre_leg_ok_trace_misses_exactly_the_leg_items(self) -> None:
         # MX20: an ok trace of the images before the leg lacks items 14-20 and nothing else.
         for lang in ("go", "python", "node", "dotnet"):
-            self.assertEqual(verify.match_ok_trace(spans_of(lang, "ok"), lang),
+            self.assertEqual(verify.match_ok_trace(verify.parse_trace(pre_leg_fixture(lang)), lang),
                              [f"{n} {verify.OK_TRACE_ITEMS[n]}" for n in range(14, 21)], lang)
         self.assertEqual(len(verify.OK_TRACE_ITEMS), 20)
 
@@ -1309,7 +1296,7 @@ class CheckETest(unittest.TestCase):
         obs = verify.check_e_trace(b, make_run("node"), "node", cache(b))
         self.assertEqual(obs.state, "pass", obs.detail)
         self.assertIn("matches the 20 expected items", obs.detail)
-        b.traces[tid] = fixture("node", "ok")  # before the leg
+        b.traces[tid] = pre_leg_fixture("node")  # before the leg
         obs = verify.check_e_trace(b, make_run("node"), "node", cache(b))
         self.assertEqual(obs.state, "fail")
         self.assertIn("missing 14 Kafka PRODUCER send", obs.problems)
@@ -1887,7 +1874,7 @@ class ReviewFixesTest(unittest.TestCase):
 
     # Cells whose pre-fix shape (pre_fix_fixture: the DB, HTTP and gRPC exception detail the
     # images sent before A36 and A37) judges FAIL: A36 and A37 closed on 2026-11-19, so a
-    # regression is caught. The recorded fixtures (2026-12-10, images 6d6dc21) judge PASS there;
+    # regression is caught. The recorded fixtures (2026-12-17, images ac417bc) judge PASS there;
     # no xfail cell is left since SM10 (2026-12-10; A43 b.db_client was not a D/G cell anyway).
     PRE_A36 = {("go", "d.db"), ("node", "d.db"), ("go", "g.sentinel.db")}
     PRE_A37 = {(lang, cell) for lang in ("python", "node") for cell in ("d.grpc", "d.http", "g.sentinel.app")}
@@ -2208,19 +2195,20 @@ def leg_backends(lang: str = "go", data: dict | None = None) -> tuple[FakeBacken
 
 
 class LegFixtureTest(unittest.TestCase):
-    def test_committed_leg_fixtures_are_reproducible(self) -> None:
+    def test_recorded_ok_trace_holds_one_span_per_leg_role(self) -> None:
         for lang in verify.LANGS:
-            self.assertEqual(leg_fixture(lang), build_leg_fixture(lang), lang)
+            spans = leg_spans(lang)
+            for role in LEG_SPANS:
+                service, name = leg_role(lang, role)
+                self.assertEqual(len([s for s in spans if s.service == service and s.name == name]), 1,
+                                 (lang, role))
 
-    def test_leg_fixture_is_the_recorded_trace_plus_seven_spans(self) -> None:
+    def test_pre_leg_fixture_is_the_recorded_trace_minus_seven_spans(self) -> None:
         for lang in verify.LANGS:
-            rec = {s.span_id: s for s in spans_of(lang, "ok")}
-            leg = {s.span_id: s for s in leg_spans(lang)}
-            self.assertEqual(set(leg) - set(rec), {leg_span_id(lang, r) for r in LEG_SPANS}, lang)
-            self.assertEqual({k: leg[k] for k in rec}, rec, lang)
-            for batch in leg_fixture(lang)["batches"]:
-                self.assertEqual(verify._attrs(batch["resource"]["attributes"]).get("service.version"),
-                                 FIXTURE_IMAGE)
+            pre = {s.span_id for s in verify.parse_trace(pre_leg_fixture(lang))}
+            rec = {s.span_id for s in leg_spans(lang)}
+            self.assertEqual(rec - pre, {leg_span_id(lang, r) for r in LEG_SPANS}, lang)
+            self.assertLessEqual(pre, rec, lang)
 
     def test_mongo_scope_per_language(self) -> None:
         for lang in verify.LANGS:
@@ -2287,7 +2275,7 @@ class CheckMSpansTest(unittest.TestCase):
                 self.assertIn(f"1 complete {system} hops", obs.detail)
 
     def test_pre_leg_trace_fails(self) -> None:
-        obs = self.spans_obs(fixture("go", "ok"), "kafka")
+        obs = self.spans_obs(pre_leg_fixture("go"), "kafka")
         self.assertEqual(obs.state, "fail")
         self.assertEqual(obs.problems, ["1 of 1 ok traces lack a complete kafka hop (at most 1, and one complete)",
                                         "kafka: 0 send spans in an ok trace (want 1)",

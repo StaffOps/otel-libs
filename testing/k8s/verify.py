@@ -1293,13 +1293,22 @@ def check_c(b: Backends, run: DemoRun, lang: str) -> Obs:
     matchers = _instance_matcher(pairs)
     problems: list[str] = []
     increases: dict[str, dict[str, float]] = {}
+    # Label sets (family, scenario, outcome, error_type) that grew in the window. A cumulative
+    # SDK series lives as long as the process, so one born in an earlier outage (a backing
+    # restart before the window) stays listed with increase 0; the pinned error_type check
+    # judges only label sets that grew, and reports the others (MX20 note 2026-12-17).
+    live: set[tuple[str, str, str, str | None]] = set()
     try:
         for metric in ("demo_orders_processed_total", "demo_order_duration_seconds_count"):
             per = increases.setdefault(metric, {})
             for series in b.prom_query_range(f"{metric}{{{matchers}}}", run.window_start,
                                              run.window_end, STEP):
-                scen = (series.get("metric") or {}).get("demo_scenario", "")
-                per[scen] = per.get(scen, 0.0) + series_increase(series.get("values") or [], run.window_start)
+                labels = series.get("metric") or {}
+                scen = labels.get("demo_scenario", "")
+                inc = series_increase(series.get("values") or [], run.window_start)
+                per[scen] = per.get(scen, 0.0) + inc
+                if inc > 0:
+                    live.add((_c_family(metric), scen, labels.get("demo_outcome", ""), labels.get("error_type")))
         names = b.prom_series(f'{{__name__=~"demo_orders_processed.*|demo_order_duration.*",{matchers}}}',
                               run.window_start, run.window_end)
     except QueryError as exc:
@@ -1343,17 +1352,30 @@ def check_c(b: Backends, run: DemoRun, lang: str) -> Obs:
                                 f"error_type {'present' if 'error_type' in s else 'absent'}")
                 break
     # The metric error_type equals the owning span's error.type (DE-D9, DE-D8 pinned literals).
-    wrong = sorted({(s.get("__name__", ""), s.get("demo_scenario", ""), s.get("error_type", ""))
-                    for s in names
-                    if s.get("__name__", "").startswith(("demo_orders_processed", "demo_order_duration"))
-                    and s.get("demo_scenario") in PINNED_TYPES and s.get("demo_outcome") == "error"
-                    and s.get("error_type") != PINNED_TYPES[s["demo_scenario"]]})
+    mismatched = [s for s in names
+                  if s.get("__name__", "").startswith(("demo_orders_processed", "demo_order_duration"))
+                  and s.get("demo_scenario") in PINNED_TYPES and s.get("demo_outcome") == "error"
+                  and s.get("error_type") != PINNED_TYPES[s["demo_scenario"]]]
+    grew = lambda s: (_c_family(s["__name__"]), s["demo_scenario"], "error", s.get("error_type")) in live  # noqa: E731
+    wrong = sorted({(s["__name__"], s["demo_scenario"], s.get("error_type", "")) for s in mismatched if grew(s)})
+    stale = sorted({(_c_family(s["__name__"]), s["demo_scenario"], s.get("error_type", ""))
+                    for s in mismatched if not grew(s)})
     for metric, scen, value in wrong[:3]:
         problems.append(f"{metric}{{demo_scenario={scen}}} error_type {value!r} "
                         f"(want {PINNED_TYPES[scen]})")
     shown = " ".join(f"{scen}={increases['demo_orders_processed_total'].get(scen, 0):.0f}"
                      for scen in BACKEND_SCENARIOS)
-    return _result(f"processed increase {shown}; {len(names)} series", problems)
+    detail = f"processed increase {shown}; {len(names)} series"
+    if stale:
+        detail += ("; not judged, increase 0 in the window (born before it, e.g. in a backing-service "
+                   "outage): " + ", ".join(f"{fam}{{demo_scenario={scen}}} error_type {value!r}"
+                                           for fam, scen, value in stale[:3]))
+    return _result(detail, problems)
+
+
+def _c_family(name: str) -> str:
+    """Check c's metric family of a series name: the order counter or the duration histogram."""
+    return "demo_orders_processed" if name.startswith("demo_orders_processed") else "demo_order_duration"
 
 
 # ── check d: error routes per span set (DR3, DE-D11 d) ──
@@ -2028,7 +2050,7 @@ def check_m_spans(b: Backends, run: DemoRun, lang: str, system: str, cache: Trac
         return Obs(OBS_FAIL, "no ok trace fetchable", problems=["no ok trace fetchable"])
     incomplete = traces - hops
     detail = (f"{traces} ok traces, {hops} complete {system} hops, {incomplete} incomplete "
-              f"(send {MQ_SEND_OP[system]} {mq_destination(lang, system)}, process)")
+              f"({MQ_SEND_OP[system]} {mq_destination(lang, system)}, process)")
     if hops == 0 or incomplete > MQ_MAX_INCOMPLETE:
         problems = [f"{incomplete} of {traces} ok traces lack a complete {system} hop "
                     f"(at most {MQ_MAX_INCOMPLETE}, and one complete)"] + counts + problems

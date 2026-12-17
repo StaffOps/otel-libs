@@ -1126,6 +1126,11 @@ without wrapping every client method.
 > mode) and aiormq `PublishError.message.delivery.reply_code` (aio-pika with `on_return_raises=True`). It is
 > checked before `broker-nack`. The other languages should use the same row; only Python has it today.
 >
+> **Recorded 2026-12-17 (platform, MX15 follow-up).** The k8s01 gateway span-metrics branch (homelab gitops
+> `2e32d85`) drops `messaging.destination.name` when `messaging.destination.template` is set, folds `amq.gen-*`
+> into one value, and keeps only the exchange for a RabbitMQ name without a template; Tempo keeps the original
+> spans. The demo checks passed with it (`verify.py demo`, 2026-12-17 re-run).
+>
 > **Recorded 2026-12-16 (MX19 k8s01 recovery run, Go demo analysis; not yet confirmed in a trace).** Go
 > `ext/otelkafka` starts the send span when franz-go buffers the record and ends it when franz-go calls the
 > record's promise. With franz-go's default idempotent producer, a record whose produce request was sent is never

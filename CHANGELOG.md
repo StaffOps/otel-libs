@@ -6337,6 +6337,10 @@ Unsupported instrumentation versions, task A10 (P18):
   `db_system_name="mongodb"`. Six PostgreSQL panels (`00-start`, `04-db-errors`, `05-exemplars`) were mixing
   MongoDB series and records: they now filter `db_system_name="postgresql"`; the overview's DB p95 is split by
   system. Checked against live k8s01 series; import into Grafana stays the owner's step (DE9).
+- **`verify.py demo` closed on k8s01 (messaging MX20, 2026-12-17).** Run mx18c (images `ac417bc`): NA 8 / PASS 92,
+  observability score 9.5. The ok-trace fixtures are re-recorded from that run and replace the synthetic ones. Check
+  `c` judges only label sets that grew in the window (an SDK series born in a backing-service outage is reported,
+  not failed), so a K8a window stays valid after a backing restart.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*
