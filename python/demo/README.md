@@ -57,6 +57,11 @@ shared contract (proto, schema, connection table) is in [`demo/`](../../demo/REA
   `pymongo.timeout(1.0)` (server selection and connect also 1 s). A failure is one WARN
   `order not mirrored to MongoDB`; the order still succeeds and `demo.order.process`
   stays Unset (the helper's package writes its own ERROR record on the CLIENT span).
+- **PostgreSQL replaced** (MQ-D25 item 6): an order whose database work fails with SQLSTATE 42P01
+  (undefined table) or 42883 (undefined function) makes the backend apply `demo/sql/schema.sql`
+  again (idempotent, the same text as at start; serialized, at most once per 5 s) and retry the
+  order once; one WARN `postgres schema missing: applied again` per series (it ends at the next
+  order whose database work succeeds).
 - **Shutdown**: the consumers stop during the worker's 8 s drive grace; then each
   flush or close has its own timeout (Kafka poll + flush 0.55 s or consumer commit + close
   0.7 s, RabbitMQ channel 0.3 s before its connection 0.3 s, the gauge 0.2 s), together

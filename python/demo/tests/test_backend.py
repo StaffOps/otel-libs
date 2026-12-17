@@ -466,3 +466,145 @@ def test_close_bounded_ok_overrun_and_failure(caplog):
 
     assert backend.close_bounded(boom, 0.5) is False
     assert [r.getMessage() for r in caplog.records] == ["shutdown step abandoned", "shutdown step failed"]
+
+
+# ── PostgreSQL replaced: the schema is applied again (messaging MQ-D25 item 6) ──
+
+class SqlStateError(Exception):
+    def __init__(self, sqlstate):
+        super().__init__(f"sqlstate {sqlstate}")
+        self.sqlstate = sqlstate
+
+
+class Wrapped(Exception):
+    """Like SQLAlchemy's ProgrammingError: the driver error in ``.orig``."""
+
+    def __init__(self, orig):
+        super().__init__("wrapped")
+        self.orig = orig
+
+
+class GoneRepo(FakeRepo):
+    """Fails the first ``failures`` database calls with ``error``."""
+
+    def __init__(self, failures=1, error=None):
+        super().__init__()
+        self.failures, self.error, self.attempts = failures, error or Wrapped(SqlStateError("42P01")), 0
+
+    def _maybe_fail(self):
+        self.attempts += 1
+        if self.attempts <= self.failures:
+            raise self.error
+
+    def upsert(self, *a):
+        self._maybe_fail()
+        super().upsert(*a)
+
+    def insert(self, *a):
+        self._maybe_fail()
+        super().insert(*a)
+
+
+def healer(clock=None, fail=False):
+    applied = []
+
+    def apply():
+        applied.append(1)
+        if fail:
+            raise ConnectionError("postgres away")
+
+    now = clock or [0.0]
+    return backend.SchemaHealer(apply, clock=lambda: now[0]), applied, now
+
+
+@pytest.mark.parametrize("exc, want", [
+    (Wrapped(SqlStateError("42P01")), True),
+    (SqlStateError("42883"), True),
+    (RuntimeError("outer"), False),
+    (Wrapped(SqlStateError("23505")), False),
+])
+def test_schema_missing_detection(exc, want):
+    assert backend.schema_missing(exc) is want
+
+
+def test_schema_missing_follows_the_cause_chain():
+    try:
+        try:
+            raise Wrapped(SqlStateError("42P01"))
+        except Wrapped as inner:
+            raise RuntimeError("outer") from inner
+    except RuntimeError as e:
+        assert backend.schema_missing(e) is True
+
+
+def test_missing_schema_is_applied_again_and_the_order_retried_once(otel):
+    heal, applied, _ = healer()
+    repo = GoneRepo(failures=1)
+    logic = backend.OrderLogic(repo, otel.tracer, otel.meter, "r1", schema=heal)
+    assert logic.place("ok-11", "cust-a", 21.0, "ok") == "ok-11"
+    assert applied == [1] and repo.attempts == 2 and "ok-11" in repo.rows
+    (span,) = otel.finished("demo.order.process")
+    assert span.status.status_code is StatusCode.UNSET
+    bodies = [r.body for r in otel.records()]
+    assert bodies == ["postgres schema missing: applied again", "order processed"]
+
+
+def test_undefined_function_on_the_db_error_path_is_healed_too(otel):
+    heal, applied, _ = healer()
+    repo = GoneRepo(failures=1, error=Wrapped(SqlStateError("42883")))
+    logic = backend.OrderLogic(repo, otel.tracer, otel.meter, "r1", schema=heal)
+    with pytest.raises(dc.OrderExistsError):  # the retried insert reaches the trigger as usual
+        logic.place("ord-5", "cust-a", 15.0, "db_error")
+    assert applied == [1] and repo.attempts == 2
+
+
+def test_reapply_is_serialized_at_most_every_five_seconds_one_warn_per_series(otel):
+    heal, applied, now = healer()
+    logic = backend.OrderLogic(GoneRepo(failures=1), otel.tracer, otel.meter, "r1", schema=heal)
+    assert logic.place("ok-1", "c", 1.0, "ok") == "ok-1"
+    # A second order failing within 5 s retries without applying again.
+    now[0] = 3.0
+    logic2 = backend.OrderLogic(GoneRepo(failures=1), otel.tracer, otel.meter, "r1", schema=heal)
+    assert logic2.place("ok-2", "c", 1.0, "ok") == "ok-2"
+    assert applied == [1]
+    # The series ended with the successes; a later loss is a new series: applied and warned again.
+    now[0] = 20.0
+    logic3 = backend.OrderLogic(GoneRepo(failures=1), otel.tracer, otel.meter, "r1", schema=heal)
+    assert logic3.place("ok-3", "c", 1.0, "ok") == "ok-3"
+    assert applied == [1, 1]
+    warns = [r for r in otel.records() if r.body == "postgres schema missing: applied again"]
+    assert len(warns) == 2 and all(r.severity_number.value == 13 for r in warns)
+
+
+def test_series_warns_once_while_orders_keep_failing(otel):
+    heal, applied, now = healer()
+    for i, t in enumerate((0.0, 6.0, 12.0)):
+        now[0] = t
+        logic = backend.OrderLogic(GoneRepo(failures=2), otel.tracer, otel.meter, "r1", schema=heal)
+        with pytest.raises(Wrapped):  # the retry fails too: the order fails, only one retry
+            logic.place(f"ok-{i}", "c", 1.0, "ok")
+    assert applied == [1, 1, 1]
+    assert len([r for r in otel.records() if r.body == "postgres schema missing: applied again"]) == 1
+
+
+def test_failed_apply_fails_the_order_and_is_not_retried_within_the_interval(otel):
+    heal, applied, now = healer(fail=True)
+    repo = GoneRepo(failures=5)
+    logic = backend.OrderLogic(repo, otel.tracer, otel.meter, "r1", schema=heal)
+    with pytest.raises(Wrapped):
+        logic.place("ok-1", "c", 1.0, "ok")
+    now[0] = 2.0
+    with pytest.raises(Wrapped):
+        logic.place("ok-2", "c", 1.0, "ok")
+    assert applied == [1] and repo.attempts == 2  # no retry without a successful apply
+    assert [r.body for r in otel.records() if r.body.startswith("postgres schema")] == \
+        ["postgres schema could not be applied"]
+
+
+def test_other_database_errors_are_not_healed(otel):
+    heal, applied, _ = healer()
+    logic = backend.OrderLogic(GoneRepo(failures=1, error=RuntimeError("connection reset")), otel.tracer,
+                               otel.meter, "r1", schema=heal)
+    with pytest.raises(RuntimeError):
+        logic.place("ok-1", "c", 1.0, "ok")
+    assert applied == []

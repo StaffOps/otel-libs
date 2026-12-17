@@ -57,8 +57,7 @@ public sealed class SchemaInitializer(NpgsqlDataSource dataSource, ILogger<Schem
         {
             try
             {
-                await using var command = dataSource.CreateCommand(schema);
-                await command.ExecuteNonQueryAsync(cancellationToken);
+                await ApplyAsync(schema, cancellationToken);
                 DemoLog.Write(logger, LogLevel.Information, "schema applied", null, ("demo.attempt", attempt));
                 return;
             }
@@ -82,6 +81,20 @@ public sealed class SchemaInitializer(NpgsqlDataSource dataSource, ILogger<Schem
         NpgsqlException or TimeoutException or System.Net.Sockets.SocketException => true,
         _ => false,
     };
+
+    /// <summary>
+    /// Applies the schema once (as at startup: one command, one implicit transaction, idempotent); used by
+    /// <see cref="SchemaRepair"/> after a replaced PostgreSQL lost it.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage(Justification = "Needs PostgreSQL: exercised by the cluster run (MX19).")]
+    public Task ApplyOnceAsync(CancellationToken cancellationToken) => ApplyAsync(Schema(), cancellationToken);
+
+    [System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage(Justification = "Needs PostgreSQL: exercised by the cluster run (MX19).")]
+    private async Task ApplyAsync(string schema, CancellationToken cancellationToken)
+    {
+        await using var command = dataSource.CreateCommand(schema);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
 
     /// <inheritdoc />
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;

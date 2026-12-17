@@ -85,6 +85,12 @@ MG-D10 (tasks MX19, MT11).
   server code as the helper's span has it) and the order succeeds. The 1 s is
   also the driver's `connectTimeoutMS` and `timeoutMS` (client-side operation
   timeout), so an abandoned call ends in the driver too.
+- **PostgreSQL replaced** (`backend/service.js`): a new `demo-postgres` pod
+  (`emptyDir`) has the roles but not the schema. When an order's query fails
+  with 42P01 (undefined table) or 42883 (undefined function), the backend
+  applies `schema.sql` again (idempotent, the start-up statement; serialized,
+  at most once per 5 s), writes one WARN per series (`postgres schema missing:
+  applied again`), and retries that query once (MQ-D25 item 6).
 - **Shutdown** (`lib/shutdown-plan.js`): stop the server or the consumers (the
   worker's during its drive grace, 7.5 s since MX19, was 8 s; the final Kafka
   commit runs before kafkajs `stop()`, then the current message and its commit

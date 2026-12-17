@@ -64,12 +64,16 @@ mongoSettings.WithOtelHelper();
 // MongoOrderDocuments is not IDisposable, so the container never disposes the client; MongoClientCloser
 // closes it at stop, after the server, within its own timeout.
 builder.Services.AddSingleton(_ => new MongoOrderDocuments(new MongoClient(mongoSettings)));
+// A replaced PostgreSQL (emptyDir) loses the schema: applied again on 42P01 / 42883 (MQ-D25 item 6).
+builder.Services.AddSingleton<SchemaInitializer>();
+builder.Services.AddSingleton(sp => new SchemaRepair(sp.GetRequiredService<SchemaInitializer>().ApplyOnceAsync,
+    sp.GetRequiredService<ILogger<SchemaRepair>>()));
 builder.Services.AddSingleton(sp => new OrderProcessor(
     sp.GetRequiredService<IOrderStore>(), sp.GetRequiredService<ILogger<OrderProcessor>>(), DemoSettings.CurrentRunId(),
-    documents: sp.GetRequiredService<MongoOrderDocuments>()));
+    documents: sp.GetRequiredService<MongoOrderDocuments>(), schemaRepair: sp.GetRequiredService<SchemaRepair>()));
 // Hosted services start before the server listens: no call is served before the schema exists. They
 // stop after the server, in reverse order of registration: MongoClientCloser first.
-builder.Services.AddHostedService<SchemaInitializer>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<SchemaInitializer>());
 builder.Services.AddHostedService(sp => new MongoClientCloser(sp.GetRequiredService<MongoOrderDocuments>().Close,
     sp.GetRequiredService<ILogger<MongoClientCloser>>()));
 

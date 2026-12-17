@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -33,6 +34,79 @@ VALUES ($1, $2, $3, $4, now())`
 
 // sqlStateUniqueViolation is the SQLSTATE the schema's trigger raises.
 const sqlStateUniqueViolation = "23505"
+
+// SQLSTATEs of a database that lost the demo schema (a replaced
+// demo-postgres pod, emptyDir): the table, or the trigger's function.
+const (
+	sqlStateUndefinedTable    = "42P01"
+	sqlStateUndefinedFunction = "42883"
+)
+
+// schemaReapplyEvery is the least time between two schema applications.
+const schemaReapplyEvery = 5 * time.Second
+
+// schemaMissing reports an undefined table or function: the schema is gone.
+func schemaMissing(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == sqlStateUndefinedTable || pgErr.Code == sqlStateUndefinedFunction)
+}
+
+// schemaKeeper applies schema.sql again when an order finds it missing
+// (MQ-D25 item 6: PostgreSQL recovery): idempotent as at start-up, one
+// application at a time, at most once per schemaReapplyEvery, one WARN per
+// series (until an order succeeds). A nil apply disables it.
+type schemaKeeper struct {
+	apply    func(ctx context.Context) error
+	mu       sync.Mutex
+	lastOK   time.Time
+	lastTry  time.Time
+	inSeries bool
+	now      func() time.Time
+}
+
+func (k *schemaKeeper) clock() time.Time {
+	if k.now != nil {
+		return k.now()
+	}
+	return time.Now()
+}
+
+// ensure applies the schema unless it was tried within schemaReapplyEvery,
+// and reports whether it is applied (now, or by a recent success), so the
+// caller retries its order once.
+func (k *schemaKeeper) ensure(ctx context.Context, logger *slog.Logger) bool {
+	if k == nil || k.apply == nil {
+		return false
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	now := k.clock()
+	if !k.lastTry.IsZero() && now.Sub(k.lastTry) < schemaReapplyEvery {
+		return !k.lastOK.IsZero() && now.Sub(k.lastOK) < schemaReapplyEvery
+	}
+	k.lastTry = now
+	if err := k.apply(ctx); err != nil {
+		logger.WarnContext(ctx, "postgres schema not applied", "db.system.name", "postgresql",
+			"error.type", demokit.ErrorType(err), "error", err.Error())
+		return false
+	}
+	k.lastOK = now
+	if !k.inSeries {
+		k.inSeries = true
+		logger.WarnContext(ctx, "postgres schema missing: applied again", "db.system.name", "postgresql")
+	}
+	return true
+}
+
+// ok ends a series: an order's database work succeeded.
+func (k *schemaKeeper) ok() {
+	if k == nil {
+		return
+	}
+	k.mu.Lock()
+	k.inSeries = false
+	k.mu.Unlock()
+}
 
 // orderRow is one row of the orders table.
 type orderRow struct {
@@ -92,6 +166,8 @@ type orderService struct {
 	// (a field so tests can shorten it).
 	mirror      mirror
 	mirrorBound time.Duration
+	// schema applies schema.sql again when it is found missing (nil: never).
+	schema *schemaKeeper
 }
 
 // PlaceOrder handles one order in the demo span demo.order.process, the owning
@@ -111,6 +187,12 @@ func (s *orderService) PlaceOrder(ctx context.Context, req *demov1.PlaceOrderReq
 		start := time.Now()
 		var err error
 		id, err = s.process(ctx, req)
+		if schemaMissing(err) && s.schema.ensure(ctx, s.logger) {
+			id, err = s.process(ctx, req) // once, on the schema applied again
+		}
+		if err == nil {
+			s.schema.ok()
+		}
 		if err == nil {
 			s.logger.InfoContext(ctx, "order processed", "order.id", id, "demo.scenario", req.GetScenario())
 		}

@@ -102,6 +102,10 @@ func run() error {
 		ins:    ins,
 		run:    demokit.RunID(),
 		mirror: mongoMirror{coll: mc.Database(demokit.MongoDatabase).Collection(demokit.MongoCollection)},
+		schema: &schemaKeeper{apply: func(ctx context.Context) error {
+			_, err := db.ExecContext(ctx, string(schema))
+			return err
+		}},
 	}
 
 	port := demokit.EnvPort("DEMO_GRPC_PORT", 50051)

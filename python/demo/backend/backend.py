@@ -26,6 +26,7 @@ import datetime
 import logging
 import os
 import signal
+import threading
 import time
 from typing import Any, Callable, ContextManager, Protocol
 
@@ -159,13 +160,74 @@ def mongo_client_from_env() -> Any:  # pragma: no cover - process wiring, run by
                                serverSelectionTimeoutMS=ms, connectTimeoutMS=ms, appname=f"demo-{dc.LANG}-backend")
 
 
+# SQLSTATEs of a schema that is gone (a replaced demo-postgres pod: emptyDir, roles back from initdb, no
+# tables): undefined_table and undefined_function (the db_error trigger's function).
+SCHEMA_MISSING_SQLSTATES = frozenset({"42P01", "42883"})
+SCHEMA_REAPPLY_INTERVAL_SECONDS = 5.0
+
+
+def schema_missing(exc: BaseException) -> bool:
+    """True when ``exc`` or an exception it wraps (SQLAlchemy ``.orig``, ``__cause__``) has SQLSTATE 42P01 / 42883."""
+    seen = 0
+    current: BaseException | None = exc
+    while current is not None and seen < 8:
+        for candidate in (current, getattr(current, "orig", None)):
+            if getattr(candidate, "sqlstate", None) in SCHEMA_MISSING_SQLSTATES:
+                return True
+        current = current.__cause__ or current.__context__
+        seen += 1
+    return False
+
+
+class SchemaHealer:
+    """Applies the schema again when an order finds it missing (MQ-D25 item 6: PostgreSQL recovers).
+
+    Serialized (one apply at a time) and at most once per ``interval`` seconds; the schema is idempotent
+    (``CREATE TABLE IF NOT EXISTS``, ``CREATE OR REPLACE``), the same text as at start. One WARN
+    ``postgres schema missing: applied again`` per series; the series ends at the next order whose
+    database work succeeds (:meth:`ok`).
+    """
+
+    def __init__(self, apply: Callable[[], None], interval: float = SCHEMA_REAPPLY_INTERVAL_SECONDS,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._apply, self._interval, self._clock = apply, interval, clock
+        self._lock = threading.Lock()
+        self._last: float | None = None
+        self._last_ok = False
+        self._series = False
+
+    def heal(self) -> bool:
+        """Apply the schema unless that was tried less than ``interval`` s ago; True when retrying the order
+        makes sense (this call, or a recent one, applied it)."""
+        with self._lock:
+            now = self._clock()
+            if self._last is not None and now - self._last < self._interval:
+                return self._last_ok
+            self._last = now
+            try:
+                self._apply()
+            except Exception as e:  # noqa: BLE001 - PostgreSQL still away: the order fails as it would
+                self._last_ok = False
+                logger.warning("postgres schema could not be applied", extra={"error.type": dc.error_type(e)})
+                return False
+            self._last_ok = True
+            if not self._series:
+                self._series = True
+                logger.warning("postgres schema missing: applied again")
+            return True
+
+    def ok(self) -> None:
+        self._series = False
+
+
 class OrderLogic:
     """The backend's handling of one order inside ``demo.order.process`` (DR3, DR4)."""
 
     def __init__(self, repo: Repository, tracer: Tracer, meter: Meter, run: str,
-                 mongo: MongoMirror | None = None) -> None:
+                 mongo: MongoMirror | None = None, schema: SchemaHealer | None = None) -> None:
         self._repo = repo
         self._mongo = mongo
+        self._schema = schema
         self._tracer = tracer
         self._run = run
         self._processed = meter.create_counter(
@@ -206,6 +268,20 @@ class OrderLogic:
     def _process(self, order_id: str, customer: str, amount: float, scenario: str) -> str:
         if amount > dc.AMOUNT_LIMIT:
             raise dc.OrderRejectedError(f"amount over limit rej-{self._run}")
+        try:
+            stored = self._database(order_id, customer, amount, scenario)
+        except Exception as e:
+            # A missing schema (PostgreSQL replaced): apply it again and retry the order once.
+            if self._schema is None or not schema_missing(e) or not self._schema.heal():
+                raise
+            stored = self._database(order_id, customer, amount, scenario)
+        if self._schema is not None:
+            self._schema.ok()
+        if self._mongo is not None and scenario == dc.OK:
+            self._mongo.mirror(order_id, customer, amount, scenario)  # after PostgreSQL, best effort (MG-D10)
+        return stored
+
+    def _database(self, order_id: str, customer: str, amount: float, scenario: str) -> str:
         if scenario == dc.DB_ERROR:
             dup_id = f"dup-{self._run}"
             try:
@@ -216,8 +292,6 @@ class OrderLogic:
         self._repo.upsert(order_id, customer, amount, scenario)
         if self._repo.get(order_id) is None:  # read back, as DE-D4 asks
             raise RuntimeError("upserted order not found")
-        if self._mongo is not None and scenario == dc.OK:
-            self._mongo.mirror(order_id, customer, amount, scenario)  # after PostgreSQL, best effort (MG-D10)
         return order_id
 
 
@@ -337,8 +411,9 @@ async def serve() -> None:  # pragma: no cover - process wiring, run by the imag
     repo = SqlRepository(engine)
     mongo_client = mongo_client_from_env()
     mongo = MongoMirror(mongo_client[MONGO_DATABASE][MONGO_COLLECTION])
+    healer = SchemaHealer(lambda: apply_schema(engine, schema, attempts=1))
     logic = OrderLogic(repo, staffops_otel_helper.get_tracer(dc.SCOPE),
-                       staffops_otel_helper.get_meter(dc.SCOPE), dc.run_id(), mongo)
+                       staffops_otel_helper.get_meter(dc.SCOPE), dc.run_id(), mongo, healer)
     server = grpc.aio.server()
     demo_pb2_grpc.add_OrderServiceServicer_to_server(build_servicer(logic, repo), server)
     health_servicer = health.HealthServicer()

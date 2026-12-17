@@ -38,6 +38,7 @@ public sealed class OrderProcessor
     private readonly TimeProvider _clock;
     private readonly IOrderDocuments? _documents;
     private readonly TimeSpan _documentBound;
+    private readonly SchemaRepair? _schemaRepair;
 
     /// <summary>The one bound of the MongoDB upsert and find, also the driver's server-selection timeout (MG-D10).</summary>
     public static readonly TimeSpan DocumentBound = TimeSpan.FromSeconds(1);
@@ -48,8 +49,9 @@ public sealed class OrderProcessor
     /// (default <see cref="DocumentBound"/>).
     /// </summary>
     public OrderProcessor(IOrderStore store, ILogger<OrderProcessor> logger, string run, TimeProvider? clock = null,
-        IOrderDocuments? documents = null, TimeSpan? documentBound = null)
+        IOrderDocuments? documents = null, TimeSpan? documentBound = null, SchemaRepair? schemaRepair = null)
     {
+        _schemaRepair = schemaRepair;
         _store = store;
         _logger = logger;
         _run = run;
@@ -75,7 +77,7 @@ public sealed class OrderProcessor
         var tags = new TagList { { "demo.scenario", request.Scenario } };
         try
         {
-            var stored = await ProcessAsync(request, cancellationToken);
+            var stored = await ProcessWithSchemaRepairAsync(request, cancellationToken);
             tags.Add("demo.outcome", "ok");
             DemoLog.Write(_logger, LogLevel.Information, "order processed", null,
                 ("order.id", stored), ("demo.scenario", request.Scenario));
@@ -101,6 +103,31 @@ public sealed class OrderProcessor
             Duration.Record(Stopwatch.GetElapsedTime(started).TotalSeconds, tags);
             Processed.Add(1, tags);
         }
+    }
+
+    /// <summary>
+    /// <see cref="ProcessAsync"/>; when its database work fails because the schema is missing (a replaced
+    /// PostgreSQL, MQ-D25 item 6), the schema is applied again and the order retried once.
+    /// </summary>
+    private async Task<string> ProcessWithSchemaRepairAsync(PlaceOrderRequest request, CancellationToken cancellationToken)
+    {
+        string stored;
+        try
+        {
+            stored = await ProcessAsync(request, cancellationToken);
+        }
+        catch (PostgresException ex) when (_schemaRepair is not null && SchemaRepair.IsSchemaMissing(ex))
+        {
+            if (!await _schemaRepair.RepairAsync(ex, cancellationToken))
+            {
+                throw;
+            }
+
+            stored = await ProcessAsync(request, cancellationToken);
+        }
+
+        _schemaRepair?.Healthy();
+        return stored;
     }
 
     /// <summary>The stored order id of a successful order.</summary>

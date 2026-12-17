@@ -27,6 +27,8 @@ import (
 // fakeStore stands in for PostgreSQL: Insert of a dup- id fails as the
 // schema's trigger does.
 type fakeStore struct {
+	// missing is the SQLSTATE every call fails with while the schema is gone.
+	missing   string
 	rows      map[string]orderRow
 	insertErr error
 	upsertErr error
@@ -35,6 +37,9 @@ type fakeStore struct {
 
 func (f *fakeStore) Upsert(_ context.Context, o orderRow) error {
 	f.calls = append(f.calls, "upsert "+o.ID)
+	if f.missing != "" {
+		return &pgconn.PgError{Code: f.missing, Message: "relation \"orders\" does not exist"}
+	}
 	if f.upsertErr != nil {
 		return f.upsertErr
 	}
@@ -45,6 +50,9 @@ func (f *fakeStore) Upsert(_ context.Context, o orderRow) error {
 
 func (f *fakeStore) Insert(_ context.Context, o orderRow) error {
 	f.calls = append(f.calls, "insert "+o.ID)
+	if f.missing != "" {
+		return &pgconn.PgError{Code: f.missing, Message: "function does not exist"}
+	}
 	if f.insertErr != nil {
 		return f.insertErr
 	}

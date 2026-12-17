@@ -86,3 +86,67 @@ test('applySchema retries with one WARN per failed attempt, then gives up', asyn
   await assert.rejects(never.backend.applySchema(), /down/);
   assert.equal(never.logs.length, 1);
 });
+
+const { SCHEMA_REAPPLY_INTERVAL_MS } = require('../backend/service');
+
+/** A pool whose schema can vanish: order statements fail 42P01 (or `missingCode`) until the schema runs. */
+function vanishingPool({ missingCode = '42P01', schemaError } = {}) {
+  const state = { schema: false, schemaRuns: 0, queries: [] };
+  state.query = async (sql, params) => {
+    state.queries.push(sql);
+    if (sql === 'CREATE TABLE x ();') {
+      state.schemaRuns += 1;
+      if (schemaError) throw schemaError;
+      state.schema = true;
+      return { rows: [] };
+    }
+    if (!state.schema) throw Object.assign(new Error('relation "orders" does not exist'), { code: missingCode });
+    return { rows: sql === SELECT_SQL ? [{ id: params[0], customer: 'c' }] : [] };
+  };
+  return state;
+}
+
+test('schema missing (42P01 / 42883): applied again once, one WARN, the order retried and answered', async () => {
+  for (const code of ['42P01', '42883']) {
+    const pool = vanishingPool({ missingCode: code });
+    const h = harness(null, { pool });
+    const out = await h.backend.placeOrder({ order_id: 'ok-1', customer: 'c', amount: 1, scenario: 'ok' });
+    assert.deepEqual(out, { reply: { order_id: 'ok-1', status: 'processed' } }, code);
+    assert.equal(pool.schemaRuns, 1);
+    assert.deepEqual(h.logs.filter((l) => l.lvl === 'warn').map((l) => l.msg), ['postgres schema missing: applied again']);
+  }
+});
+
+test('schema reapply: serialized for concurrent orders, at most once per interval, one WARN per series', async () => {
+  let clock = 1_000;
+  const pool = vanishingPool();
+  const h = harness(null, { pool, now: () => clock });
+  const order = (id) => h.backend.placeOrder({ order_id: id, customer: 'c', amount: 1, scenario: 'ok' });
+  const outs = await Promise.all([order('ok-1'), order('ok-2'), order('ok-3')]);
+  assert.ok(outs.every((o) => o.reply !== undefined));
+  assert.equal(pool.schemaRuns, 1, 'one reapply for three concurrent orders');
+  // The schema vanishes again within the interval: no reapply, the retry fails, the order fails.
+  pool.schema = false;
+  clock += 1_000;
+  const failed = await order('ok-4');
+  assert.ok(failed.error !== undefined);
+  assert.equal(pool.schemaRuns, 1);
+  // After the interval: applied again; a new series (a successful query ended the last one) warns again.
+  clock += SCHEMA_REAPPLY_INTERVAL_MS;
+  assert.ok((await order('ok-5')).reply !== undefined);
+  assert.equal(pool.schemaRuns, 2);
+  assert.equal(h.logs.filter((l) => l.msg === 'postgres schema missing: applied again').length, 2);
+  assert.equal(SCHEMA_REAPPLY_INTERVAL_MS, 5_000);
+});
+
+test('schema reapply: a failed apply is a WARN and the order fails; other errors are not retried', async () => {
+  const clock = 0;
+  const pool = vanishingPool({ schemaError: Object.assign(new Error('down'), { name: 'DatabaseError' }) });
+  const h = harness(null, { pool, now: () => clock });
+  const out = await h.backend.placeOrder({ order_id: 'ok-1', customer: 'c', amount: 1, scenario: 'ok' });
+  assert.ok(out.error !== undefined);
+  assert.deepEqual(h.logs.filter((l) => l.lvl === 'warn').map((l) => [l.msg, l.fields['error.type']]), [['postgres schema missing: not applied', 'DatabaseError']]);
+  const other = harness(async () => { throw Object.assign(new Error('x'), { code: '23505' }); });
+  await assert.rejects(other.backend.db.upsert('ok-1', 'c', 1, 'ok'), /x/);
+  assert.equal(other.queries.length, 1, 'no retry for another SQLSTATE');
+});
