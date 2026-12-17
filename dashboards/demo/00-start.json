@@ -161,7 +161,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum(count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name != \"\" or scope_name = \"StaffOps.OtelHelper.Database\") [$__range]))",
+          "expr": "sum(count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name = \"postgresql\" or scope_name = \"StaffOps.OtelHelper.Database\") [$__range]))",
           "hide": true,
           "legendFormat": "",
           "queryType": "instant",
@@ -473,7 +473,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (lang, service_name) (count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name != \"\" or scope_name = \"StaffOps.OtelHelper.Database\") | label_format lang=`{{ regexReplaceAll \"demo-([a-z]+)-.*\" .service_name \"$1\" }}` [$__range]))",
+          "expr": "sum by (lang, service_name) (count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name = \"postgresql\" or scope_name = \"StaffOps.OtelHelper.Database\") | label_format lang=`{{ regexReplaceAll \"demo-([a-z]+)-.*\" .service_name \"$1\" }}` [$__range]))",
           "hide": true,
           "legendFormat": "",
           "queryType": "instant",

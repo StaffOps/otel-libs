@@ -992,9 +992,9 @@
                 "uid": "prometheus"
               },
               "exemplar": false,
-              "expr": "histogram_quantile(0.95, sum by (le, service_name) (rate(db_client_operation_duration_seconds_bucket{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"}[$__rate_interval])))",
+              "expr": "histogram_quantile(0.95, sum by (le, service_name, db_system_name) (rate(db_client_operation_duration_seconds_bucket{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"}[$__rate_interval])))",
               "instant": false,
-              "legendFormat": "{{service_name}} · database",
+              "legendFormat": "{{service_name}} · {{db_system_name}}",
               "range": true,
               "refId": "C"
             }

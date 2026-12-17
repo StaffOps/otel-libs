@@ -97,7 +97,7 @@
             "uid": "prometheus"
           },
           "exemplar": true,
-          "expr": "sum by (le) (rate(db_client_operation_duration_seconds_bucket{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"}[$__rate_interval]))",
+          "expr": "sum by (le) (rate(db_client_operation_duration_seconds_bucket{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\", db_system_name=\"postgresql\"}[$__rate_interval]))",
           "format": "heatmap",
           "instant": false,
           "legendFormat": "{{le}}",

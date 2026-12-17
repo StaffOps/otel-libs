@@ -120,7 +120,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum(count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name != \"\" or scope_name = \"StaffOps.OtelHelper.Database\") [$__range]))",
+          "expr": "sum(count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name = \"postgresql\" or scope_name = \"StaffOps.OtelHelper.Database\") [$__range]))",
           "hide": true,
           "legendFormat": "",
           "queryType": "instant",
@@ -257,7 +257,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum(count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name != \"\" or scope_name = \"StaffOps.OtelHelper.Database\") [$__range]))",
+          "expr": "sum(count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name = \"postgresql\" or scope_name = \"StaffOps.OtelHelper.Database\") [$__range]))",
           "legendFormat": "",
           "queryType": "instant",
           "refId": "A"
@@ -437,7 +437,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (lang, service_name) (count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name != \"\" or scope_name = \"StaffOps.OtelHelper.Database\") | label_format lang=`{{ regexReplaceAll \"demo-([a-z]+)-.*\" .service_name \"$1\" }}` [$__range]))",
+          "expr": "sum by (lang, service_name) (count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name = \"postgresql\" or scope_name = \"StaffOps.OtelHelper.Database\") | label_format lang=`{{ regexReplaceAll \"demo-([a-z]+)-.*\" .service_name \"$1\" }}` [$__range]))",
           "hide": true,
           "legendFormat": "",
           "queryType": "instant",
@@ -564,7 +564,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (lang, sqlstate) (count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name != \"\" or scope_name = \"StaffOps.OtelHelper.Database\") | label_format lang=`{{ regexReplaceAll \"demo-([a-z]+)-.*\" .service_name \"$1\" }}` | label_format sqlstate=`{{ if .db_response_status_code }}{{ .db_response_status_code }}{{ else }}no SQLSTATE{{ end }}` [$__auto]))",
+          "expr": "sum by (lang, sqlstate) (count_over_time({service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name = \"postgresql\" or scope_name = \"StaffOps.OtelHelper.Database\") | label_format lang=`{{ regexReplaceAll \"demo-([a-z]+)-.*\" .service_name \"$1\" }}` | label_format sqlstate=`{{ if .db_response_status_code }}{{ .db_response_status_code }}{{ else }}no SQLSTATE{{ end }}` [$__auto]))",
           "legendFormat": "{{lang}} · {{sqlstate}}",
           "queryType": "range",
           "refId": "A"
@@ -609,7 +609,7 @@
             "uid": "tempo"
           },
           "limit": 30,
-          "query": "{ resource.service.name =~ \"demo-(${lang:pipe})-(api|backend|worker)\" && resource.service.name =~ \"${service:pipe}\" && kind = client && span.db.system.name != nil && status = error } | select(resource.service.name, name, span.db.response.status_code, span.error.type, event.exception.type, event.exception.message, statusMessage) with(most_recent=true)",
+          "query": "{ resource.service.name =~ \"demo-(${lang:pipe})-(api|backend|worker)\" && resource.service.name =~ \"${service:pipe}\" && kind = client && span.db.system.name != nil && status = error } | select(resource.service.name, name, span.db.system.name, span.db.response.status_code, span.error.type, event.exception.type, event.exception.message, statusMessage) with(most_recent=true)",
           "queryType": "traceql",
           "refId": "A",
           "spss": 1,
@@ -704,7 +704,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "description": "Every row should have `trace_id` and `span_id`; the `span_id` is the database span's (or `connect` in Python). For a record of an unsampled span, the trace link opens an empty trace.",
+          "description": "Every row should have `trace_id` and `span_id`; the `span_id` is the database span's (or `connect` in Python). For a record of an unsampled span, the trace link opens an empty trace. PostgreSQL only: MongoDB records are in the MongoDB row below.",
           "fieldConfig": {
             "defaults": {
               "custom": {
@@ -752,7 +752,7 @@
                 "type": "loki",
                 "uid": "loki"
               },
-              "expr": "{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name != \"\" or scope_name = \"StaffOps.OtelHelper.Database\")",
+              "expr": "{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | exception_type != \"\" | (db_system_name = \"postgresql\" or scope_name = \"StaffOps.OtelHelper.Database\")",
               "legendFormat": "",
               "queryType": "range",
               "refId": "A"
@@ -850,7 +850,7 @@
                 "uid": "prometheus"
               },
               "exemplar": true,
-              "expr": "histogram_quantile(0.95, sum by (le, service_name) (rate(db_client_operation_duration_seconds_bucket{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"}[$__rate_interval])))",
+              "expr": "histogram_quantile(0.95, sum by (le, service_name) (rate(db_client_operation_duration_seconds_bucket{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\", db_system_name=\"postgresql\"}[$__rate_interval])))",
               "instant": false,
               "legendFormat": "{{service_name}}",
               "range": true,
@@ -932,6 +932,449 @@
       ],
       "title": "Technical detail — rates, raw logs and exemplars",
       "type": "row"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 25
+      },
+      "id": 14,
+      "panels": [],
+      "title": "MongoDB — demo leg (MG-D10): upsert + find per ok order, best effort",
+      "type": "row"
+    },
+    {
+      "gridPos": {
+        "h": 3,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "id": 15,
+      "type": "text",
+      "options": {
+        "mode": "markdown",
+        "content": "On every `ok` order the backend runs `update orders` (upsert) and `find orders` on `demo_mongo_<lang>` through the MongoDB package (scope `StaffOps.OtelHelper.Mongo`), under one 1 s bound. A failure gives the package's ERROR record (MG5) and a demo WARN; the order still succeeds. The panels above (A36) count PostgreSQL only; MongoDB failures are expected only while `demo-mongo` is down."
+      }
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "From `db.client.operation.duration` with `db_system_name=\"mongodb\"`: every call, sampled or not. Expected: `update` = `find` = the rate of ok orders, the same in every language.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 29
+      },
+      "id": 16,
+      "interval": "2m",
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "exemplar": false,
+          "expr": "sum by (lang, db_operation_name) (label_replace(rate(db_client_operation_duration_seconds_count{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\", db_system_name=\"mongodb\"}[$__rate_interval]), \"lang\", \"$1\", \"service_name\", \"demo-([a-z]+)-.*\"))",
+          "instant": false,
+          "legendFormat": "{{lang}} · {{db_operation_name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "MongoDB operations per second, per language and operation (SDK metric)",
+      "transformations": [],
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Per backend and operation. The exemplar should open the MongoDB span itself (`verify.py demo` cell `b.mongo_client`, MX20); Node.js records no exemplars.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 29
+      },
+      "id": 17,
+      "interval": "2m",
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "exemplar": true,
+          "expr": "histogram_quantile(0.95, sum by (le, service_name, db_operation_name) (rate(db_client_operation_duration_seconds_bucket{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\", db_system_name=\"mongodb\"}[$__rate_interval])))",
+          "instant": false,
+          "legendFormat": "{{service_name}} · {{db_operation_name}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "MongoDB p95 duration with exemplars (SDK metric)",
+      "transformations": [],
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Calls that ended with `error.type` set. Expected empty, except while `demo-mongo` is deleted or restarting (server-selection timeouts: Go `context.deadlineExceededError`, Node.js `MongoServerSelectionError`, .NET `System.TimeoutException`).",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 37
+      },
+      "id": 18,
+      "interval": "2m",
+      "options": {
+        "legend": {
+          "calcs": [
+            "max"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "exemplar": false,
+          "expr": "sum by (lang, error_type) (label_replace(rate(db_client_operation_duration_seconds_count{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\", db_system_name=\"mongodb\", error_type!=\"\"}[$__rate_interval]), \"lang\", \"$1\", \"service_name\", \"demo-([a-z]+)-.*\"))",
+          "instant": false,
+          "legendFormat": "{{lang}} · {{error_type}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "MongoDB failures per second, by error.type (SDK metric)",
+      "transformations": [],
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Collector service graph, database edges of the backend. Two nodes per language: `demo_<lang>` (PostgreSQL) and `demo_mongo_<lang>` (MongoDB), named by `db.namespace`. One merged node would mean equal database names.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 37
+      },
+      "id": 19,
+      "interval": "2m",
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "exemplar": false,
+          "expr": "sum by (client, server) (rate(traces_service_graph_request_total{client=~\"demo-(${lang:pipe})-backend\", client=~\"${service:pipe}\", connection_type=\"database\"}[$__rate_interval]))",
+          "instant": false,
+          "legendFormat": "{{client}} → {{server}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Backend → database edges (service graph)",
+      "transformations": [],
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "ERROR records of the MongoDB package, one per failed call, with the span's `trace_id`/`span_id`. For an unsampled span the trace link opens an empty trace.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "trace_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open trace in Tempo",
+                    "url": "/explore?schemaVersion=1&panes={\"t\":{\"datasource\":\"tempo\",\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"tempo\",\"uid\":\"tempo\"},\"queryType\":\"traceql\",\"query\":\"${__value.raw}\"}],\"range\":{\"from\":\"now-1h\",\"to\":\"now\"}}}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 45
+      },
+      "id": 20,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service_name=~\"demo-(${lang:pipe})-(api|backend|worker)\", service_name=~\"${service:pipe}\"} | severity_number >= 17 | scope_name = \"StaffOps.OtelHelper.Mongo\"",
+          "legendFormat": "",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "MongoDB error records (MG5, raw) — open the trace through the trace_id",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "format": "json",
+            "keepTime": true,
+            "replace": false,
+            "source": "labels"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "includeByName": {
+              "Time": true,
+              "error_type": true,
+              "exception_type": true,
+              "scope_name": true,
+              "service_name": true,
+              "span_id": true,
+              "trace_id": true
+            },
+            "renameByName": {
+              "Time": "time",
+              "scope_name": "scope",
+              "service_name": "service"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "description": "Expected: `update orders` and `find orders`, CLIENT, `db.namespace = demo_mongo_<lang>`, `db.collection.name = orders`; `error.type` only on failed calls.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 45
+      },
+      "id": 21,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "limit": 30,
+          "query": "{ resource.service.name =~ \"demo-(${lang:pipe})-(api|backend|worker)\" && resource.service.name =~ \"${service:pipe}\" && kind = client && span.db.system.name = \"mongodb\" } | select(resource.service.name, name, span.db.namespace, span.db.collection.name, span.db.operation.name, span.error.type) with(most_recent=true)",
+          "queryType": "traceql",
+          "refId": "A",
+          "spss": 1,
+          "tableType": "spans"
+        }
+      ],
+      "title": "Recent MongoDB spans — names and attributes",
+      "type": "table"
     }
   ],
   "refresh": "1m",

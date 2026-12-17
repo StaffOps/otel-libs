@@ -6332,6 +6332,11 @@ Unsupported instrumentation versions, task A10 (P18):
   after its first declaration. Shutdown closes the broker clients with per-call timeouts (channels before
   connections) inside the 15 s pod grace. `demo.sh` passes the broker settings and the RabbitMQ password file to the
   apps and turns off service-link variables on the app pods. Lock files regenerated (Python, Node.js, .NET).
+- **Demo dashboards: a MongoDB row (MongoDB MT11, 2026-12-17).** `dashboards/demo/04-db-errors.json` gains operations,
+  p95 with exemplars, failures by `error_type`, backend→database edges, error records and a TraceQL table for
+  `db_system_name="mongodb"`. Six PostgreSQL panels (`00-start`, `04-db-errors`, `05-exemplars`) were mixing
+  MongoDB series and records: they now filter `db_system_name="postgresql"`; the overview's DB p95 is split by
+  system. Checked against live k8s01 series; import into Grafana stays the owner's step (DE9).
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*
