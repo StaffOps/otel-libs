@@ -1156,6 +1156,28 @@ on every window, gate the copy verdicts on them too.)*
 > copy. The worker inputs had been built after the trap, from the replaced
 > pods.
 
+> **Corrected 2026-12-18 (MX21 K-cal kcal-mx21-20261217).** The sibling rule
+> (an absent copy series is ambiguous) misread an idle worker as absent. The
+> copy expires a series idle for 30 min (`COPY_EXPIRY_S = 1800`, a
+> platform-owned collector we do not change), and K-cal read the copy once
+> per cell, reaching back expiry + `BORN_GRACE` + one scrape = 1950 s
+> before that cell's first t1. A worker that stopped emitting more than about
+> 62.7 min before an `s00` cell therefore read ABSENT, every sibling read 0,
+> and "absent copy series, no sibling success" invalidated the cell. In the
+> run the worker's last increment was 18:41:32Z and `a11` (`unhandled` ×
+> `s00`) started 19:45:21Z; all four languages hit it and no service
+> qualified (exit 1). Fix (after an independent review): counting keeps the
+> cell's own read and reach. Only when a service of the plan has no series in
+> that read does K-cal make a second read reaching back from phase A's first
+> t1 (the end of `cal-q0`) minus the same margin
+> (`soak.CalOps.copy_series(t1, t2, since=)`; the default keeps every other
+> caller's reach). A service seen there reads present at 0; that read never
+> sets a counting baseline, so a series that comes back after expiry with
+> its old cumulative value still adds it in full. A restart (a new
+> `service_instance_id`, a new series) adds its first value, as before. A
+> service with no sample since phase A's start minus the margin is still
+> absent and the rule still applies.
+
 ### K-D13 — Platform guards with dated initial floors
 **Choice**: every 60 s the run loop reads the guard set of SR15 "Platform
 guards" (shared agent and gateway refused / failed / send-failed /
@@ -1661,6 +1683,53 @@ step's `noanswer` are kept (L3, L4).
 > is `soak-cal.r5.json`, with the same k values as the original and the zeros
 > added (r2 to r4 were intermediate rules of the same fix; r5 equals them).
 > `count` takes `--kcal soak-cal.r5.json`.
+
+> **Corrected 2026-12-18 (MX21 K-cal kcal-mx21-20261217).** Two corrections
+> after the run exited 1 with no service qualified, revised after an
+> independent review of the first fix.
+> 1. M2 above (an absent copy series is 0 only with a sibling that counted):
+> a service with no series in a cell's copy read but a series since phase
+> A's first t1 now reads present at 0 (K-D12 note of the same date), so an
+> idle worker no longer invalidates a late `s00` cell. Counting keeps the
+> cell's reach, so the residual risk of the 2026-11-26 note ("the read
+> reaches back the expiry plus margins before t1") is unchanged for counts;
+> for presence it now covers any earlier cell of phase A, and the copy's own
+> sentinels, read in every window, still bound it. The second read runs only
+> when a service is missing. Phase A lasts 4 440 s at the defaults (a read of
+> at most about 1.8 h, below the 2 h + 1 950 s raw read `count` makes over a
+> K8b window) and about 4 h in the worst case, every Job to its deadline (a
+> read of about 4.5 h: about 1 080 samples per series at the copy's 15 s
+> scrape, `COPY_SCRAPE_S`). It is an instant query with no range-query step,
+> so the range-query point limit does not apply; a read that fails or times
+> out still invalidates the cell, named ("count read failed").
+> 2. k6 dropped 6 iterations in step `cal-b1-5` (5 req/s per language, four
+> scenarios) while growing VUs from `preAllocatedVUs` 5 per scenario
+> (`ceil(rate × p99)`) to 26 in all. Now `preAllocatedVUs = min(maxVUs,
+> ceil(rate × (2 × p99 + 1)))`. Busy VUs are about rate × latency: the
+> observed tail (max 1.68 s at step 5) needs 8.4 per scenario even if every
+> request took the maximum; the bound gives 15 at the default p99 of 1 s
+> (13 at the measured 0.74 s). Pre-allocating every VU was rejected: k6
+> initializes pre-allocated VUs before the start, so a 4-language K-shut at
+> 20 req/s (15 s timeout, p99 0.75 s; `pre` and `post` overlap by the
+> graceful stop) would hold 2 520 VUs, 10 336 MiB, with a 256 MiB request.
+> The memory limit stays from `maxVUs` and counts overlapping phases. A new
+> pre-flight read (`k6_memory_check`, as K-cal's) now refuses a K8b `run` and
+> K-shut, before any write, when the pre-allocated VUs' memory (the same
+> 256 MiB + 4 MiB per VU, overlapping phases counted) exceeds MemAvailable
+> minus the K-D13 floor; a blind read refuses too. Numbers at 4 languages:
+> K8b at 20 req/s, 15 s, p99 0.75 s pre-allocates 200 VUs (1 056 MiB) under a
+> limit of 1 260 VUs (5 296 MiB; a run that grows to every VU reaches the
+> limit exactly); at the 1 s default p99, 240 VUs (1 216 MiB) under
+> 5 376 MiB. K-shut at the same 20 req/s pre-allocates 400 VUs (1 856 MiB)
+> under a limit of 10 336 MiB. Init happens inside the Job's pull allowance
+> (`pull_s` 300 s); `activeDeadlineSeconds` is unchanged. The k6 container's
+> memory request is now the pre-allocated need (`preallocated_memory_mi`,
+> was 256 MiB), so the scheduler sees it; the limit is unchanged. Residual
+> risk: if a backend stalls, k6 can still grow to the limit (at 20 req/s:
+> 5 376 MiB for K8b at the 1 s p99, 10 336 MiB for K-shut at 0.75 s), and
+> the limit is not compared to
+> MemAvailable. 4 MiB per VU is still an initial, unmeasured value. Measured in this run (aggregate over
+> the four languages): step 2 p99 0.33 s; step 5 p99 0.74 s, max 1.68 s.
 
 ### K-D21 — The K8b checks `count` does not cover: `verify.py soak extras` (added 2026-11-26, task K8b-x)
 **Choice**: one read-only action, `verify.py soak extras`

@@ -152,6 +152,7 @@ class FakeOps:
         self.pod_list = pods or []
         self.fail_reads = fail_reads
         self.windows: list[str] = []
+        self.copy_reads: list[tuple] = []   # (t1, t2, since) of every copy read
 
     def now(self):
         return self.t
@@ -176,7 +177,8 @@ class FakeOps:
         valid = window not in self.invalid
         return soak.WindowResult(window, True, valid, "" if valid else "platform: mesh (y)", start=start, end=self.t)
 
-    def copy_series(self, t1, t2):
+    def copy_series(self, t1, t2, since=None):
+        self.copy_reads.append((t1, t2, since))
         if self.fail_reads:
             raise soakcount.verify.QueryError("prometheus unreachable")
         return self.sim.copy_series(t2)
@@ -517,11 +519,11 @@ class Driver(unittest.TestCase):
         orig = ops.copy_series
         calls = []
 
-        def flaky(t1, t2):
+        def flaky(t1, t2, since=None):
             calls.append(t1)
             if len(calls) == 2:
                 raise soakcount.verify.QueryError("prometheus unreachable")
-            return orig(t1, t2)
+            return orig(t1, t2, since=since)
         ops.copy_series = flaky
         c.run(NOW)
         inp = self.out("kcal-input.json")
@@ -641,12 +643,127 @@ class Driver(unittest.TestCase):
         self.assertEqual(c.run(NOW), 1)
         self.assertIn("laptop: 600s between windows", self.out("soak-cal.json")["driver"]["phase_a"]["aborted"])
 
+    def test_cells_count_from_their_own_reach(self):
+        # MX21 review: counting keeps each cell's own read; the read from phase
+        # A's first t1 (the end of cal-q0) runs only when a service is missing,
+        # and every service of the simulation has a series in every cell.
+        c, ops, _ = self.drive()
+        c.run(NOW)
+        self.assertIsNotNone(c.phase_a_t1)
+        self.assertEqual([r for r in ops.copy_reads if r[2] is not None], [])
+        self.assertGreaterEqual(len(ops.copy_reads), len(c.plan.cells()))
+
     def test_missing_summary_invalidates(self):
         c, ops, _ = self.drive()
         orig = ops.k6
         ops.k6 = lambda w, p: (orig(w, p)[0], None)
         self.assertEqual(c.run(NOW), 1)
         self.assertIn("k6: no summary", self.out("soak-cal.json")["driver"]["phase_a"]["aborted"])
+
+
+class CopyReach(unittest.TestCase):
+    """MX21 K-cal kcal-mx21-20261217: every s00 cell NO_SIBLING-invalid because
+    the worker, idle since early in phase A, had expired from the copy more than
+    expiry + margin before the cell's first t1."""
+
+    MARGIN = soakcount.COPY_EXPIRY_S + soakcount.sp.BORN_GRACE + soakcount.sp.SCRAPE_S
+    T1 = NOW + 4000          # the cell's first t1, 4000 s after phase A's first t1 (NOW)
+    T2 = T1 + 300
+
+    class ReachOps:
+        """A copy read as Prometheus answers it: the raw samples in
+        (t2 - span, t2], span = (t2 - since) + expiry + margin."""
+
+        def __init__(self, store):
+            self.store, self.reads = store, []
+
+        def copy_series(self, t1, t2, since=None):
+            self.reads.append((t1, t2, since))
+            lo = (t1 if since is None else min(since, t1)) - CopyReach.MARGIN
+            out = []
+            for (svc, iid), pts in self.store.items():
+                inside = [p for p in pts if lo < p[0] <= t2]
+                if inside:  # Prometheus returns no series without a sample in the range
+                    out.append(series({"service_name": svc, "service_instance_id": iid, "pod": f"{svc}-p"},
+                                      inside))
+            return out
+
+        def gateway_series(self, t1, t2):
+            return []
+
+        def copy_gate(self, t1, t2):
+            return {"clean": True, "reasons": []}
+
+    def store(self, worker=True):
+        flat = lambda v, a, b: [(t, v) for t in range(int(a), int(b) + 1, 30)]  # noqa: E731
+        st = {(f"demo-go-{app}", "i1"): flat(5.0, NOW - 60, self.T2) for app in ("api", "backend")}
+        if worker:
+            # Last change at NOW - 60, then flat until the copy expires it (1800 s idle).
+            st[("demo-go-worker", "i1")] = flat(10.0, NOW - 60, NOW - 60 + soakcount.COPY_EXPIRY_S - 30)
+        return st
+
+    def count(self, st, phase_a_t1=NOW):
+        ops = self.ReachOps(st)
+        c = cal.Calibrator(ops, small_plan(langs=("go",)), Path("."), log=lambda _: None)
+        c.phase_a_t1 = phase_a_t1
+        table = {cal.cell_id("go", "unhandled", "s00"): {"expected": 4, "unexpected": 0, "noanswer": 0}}
+        reps = [{"window": "cal-a11-r1", "t1": self.T1, "t2": self.T2, "table": table, "why": None}]
+        c._count("a11", "unhandled", "s00", reps, self.T1, self.T2, {})
+        return c, ops
+
+    def test_idle_worker_older_than_the_cell_reach_reads_zero(self):
+        # (a) the worker's last sample is older than expiry + margin before the cell.
+        last = max(t for t, _ in self.store()[("demo-go-worker", "i1")])
+        self.assertLess(last, self.T1 - self.MARGIN)
+        c, ops = self.count(self.store())
+        self.assertEqual(c.invalid, [])
+        self.assertEqual(len(c.repeats), 1)
+        rec = c.repeats[0]
+        self.assertEqual(rec["copy"], {"demo-go-worker": 0.0, "demo-go-api": 0.0, "demo-go-backend": 0.0})
+        self.assertNotIn("absent", rec)
+        # The cell's own read counts; the read from phase A's first t1 only decides presence.
+        self.assertEqual(ops.reads, [(self.T1, self.T2, None), (self.T1, self.T2, NOW)])
+
+    def test_cell_reach_alone_reads_the_idle_worker_absent(self):
+        # The run's failure: a read from the cell's own t1 misses the worker.
+        c, _ = self.count(self.store(), phase_a_t1=None)
+        self.assertEqual(c.repeats, [])
+        self.assertIn(f"demo-go-worker: {cal.NO_SIBLING}", c.invalid[0]["reasons"])
+
+    def test_service_never_seen_is_still_invalid(self):
+        # (b) no worker series anywhere in the run: absent, no sibling counted.
+        c, _ = self.count(self.store(worker=False))
+        self.assertEqual(c.repeats, [])
+        self.assertEqual(c.invalid[0]["absent"], ["demo-go-worker"])
+        self.assertIn(f"demo-go-worker: {cal.NO_SIBLING}", c.invalid[0]["reasons"])
+
+    def test_reappearance_after_expiry_adds_its_value(self):
+        # (c) the expired series comes back inside the window with a fresh value.
+        st = self.store()
+        st[("demo-go-worker", "i1")] += [(self.T1 + 60, 3.0), (self.T1 + 90, 3.0)]
+        c, _ = self.count(st)
+        self.assertEqual(c.invalid, [])
+        self.assertEqual(c.repeats[0]["copy"]["demo-go-worker"], 3.0)
+
+    def test_same_value_reappearance_in_a_later_cell_counts_in_full(self):
+        # MX21 review: the series expired long before this cell and comes back with
+        # exactly its old cumulative value. The cell's own read has no old sample,
+        # so the value is added in full (a baseline from phase A would add 0).
+        st = self.store()
+        st[("demo-go-worker", "i1")] += [(self.T1 + 60, 10.0), (self.T1 + 90, 10.0)]
+        c, ops = self.count(st)
+        self.assertEqual(c.invalid, [])
+        self.assertEqual(c.repeats[0]["copy"]["demo-go-worker"], 10.0)
+        self.assertEqual(ops.reads, [(self.T1, self.T2, None)])   # nothing missing: no wider read
+
+    def test_restarted_worker_is_a_new_series(self):
+        # A restart has a new service_instance_id: the old series stays flat (0),
+        # the new one is born in the window and adds its first value.
+        st = self.store()
+        st[("demo-go-worker", "i2")] = [(self.T1 + 60, 2.0), (self.T1 + 90, 4.0)]
+        c, _ = self.count(st)
+        self.assertEqual(c.invalid, [])
+        self.assertEqual(c.repeats[0]["copy"]["demo-go-worker"], 4.0)
 
 
 class ClusterReads(unittest.TestCase):
@@ -674,6 +791,14 @@ class ClusterReads(unittest.TestCase):
         self.assertIn("traces_span_metrics_calls_total", q_gw)
         # (t2 - t1) + expiry + BORN_GRACE + one scrape, as K-count's count action reads.
         self.assertTrue(q_copy.endswith(f"[{600 + soakcount.COPY_EXPIRY_S + soakcount.sp.BORN_GRACE + soakcount.sp.SCRAPE_S}s]"))
+        margin = soakcount.COPY_EXPIRY_S + soakcount.sp.BORN_GRACE + soakcount.sp.SCRAPE_S
+        # MX21: an earlier ``since`` widens the read; a later one never narrows it.
+        ops.copy_series(NOW, NOW + 600, since=NOW - 3600)
+        self.assertTrue(r.queries[-1][0].endswith(f"[{600 + 3600 + margin}s]"))
+        self.assertEqual(r.queries[-1][1], NOW + 600)
+        ops.copy_series(NOW, NOW + 600, since=NOW + 300)
+        self.assertTrue(r.queries[-1][0].endswith(f"[{600 + margin}s]"))
+        del r.queries[3:]
         self.assertEqual(r.queries[2], ("pods", "-n", "dev-otel-libs"))
         orig = soakcount._copy_gate
         soakcount._copy_gate = lambda rd, t1, t2: ({"copy:queue t1": (False, "size 2")}, [])
@@ -699,6 +824,13 @@ class MemoryCheck(unittest.TestCase):
                 return [] if self.v == "none" else [{"metric": {"cluster": "k8s01"}, "value": [at, str(self.v)]}]
         self.assertIsNone(soak.k6_memory_check(R(20 * 2**30), cfg, plan, NOW))
         self.assertIn("exceeds MemAvailable", soak.k6_memory_check(R(4 * 2**30), cfg, plan, NOW))
+        # MX21 review: K8b and K-shut pass a K6Plan, judged on its pre-allocated VUs.
+        k8b = k6script.K6Plan(langs=tuple(render.LANGS), rate=20, duration_s=7200, timeout_s=15, p99_s=0.75)
+        floor = cfg.floors["mem_available_bytes"]
+        fits = floor + k8b.preallocated_memory_mi * 2**20
+        self.assertIsNone(soak.k6_memory_check(R(fits), cfg, k8b, NOW))
+        self.assertIn("k6 pre-allocated VUs (200, ", soak.k6_memory_check(R(fits - 1), cfg, k8b, NOW))
+        self.assertIn("unreadable", soak.k6_memory_check(R(None), cfg, k8b, NOW))
         self.assertIn("unreadable", soak.k6_memory_check(R(None), cfg, plan, NOW))
         self.assertIn("no MemAvailable", soak.k6_memory_check(R("none"), cfg, plan, NOW))
 
@@ -797,7 +929,7 @@ class CliAndCluster(unittest.TestCase):
                 super().__init__(*a, **{**kw, "clock": lambda: clock["t"], "sleep": sleep, "fd_reader": None})
 
         class TestOps(soak.CalOps):
-            def copy_series(self, t1, t2):
+            def copy_series(self, t1, t2, since=None):
                 return sim.copy_series(t2)
 
             def gateway_series(self, t1, t2):

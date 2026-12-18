@@ -1276,10 +1276,22 @@ class Cli(Base):
                 rc = exc.code
         return rc, out.getvalue(), err.getvalue()
 
+    def setUp(self):
+        super().setUp()
+        # The MX21 pre-flight memory read: the fake API server has no node-exporter.
+        self.mem_calls, self.mem_problem = [], None
+        self.real_mem_check = soak.k6_memory_check
+
+        def mem_check(reader, cfg, plan, at):
+            self.mem_calls.append(plan)
+            return self.mem_problem
+        soak.k6_memory_check = mem_check
+
     def runs_env(self):
         os.environ["SOAK_RUNS_DIR"] = str(self.dir / "runs")
 
     def tearDown(self):
+        soak.k6_memory_check = self.real_mem_check
         os.environ.pop("SOAK_RUNS_DIR", None)
         super().tearDown()
 
@@ -1291,6 +1303,8 @@ class Cli(Base):
         self.assertEqual(items[1]["spec"]["activeDeadlineSeconds"], 300 + 60 + 15 + 60)
         limit = items[1]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"]
         self.assertEqual(limit, f"{256 + 4 * 4 * 55}Mi")  # 4 languages x ceil(5 x 11) VUs
+        request = items[1]["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"]["memory"]
+        self.assertEqual(request, f"{256 + 4 * 4 * 15}Mi")  # 4 languages x ceil(5 x (2 x 1 + 1)) pre-allocated
         for what, extra in (("soak-otlp", ["--variant", "refused"]), ("control", []),
                             ("fallback", ["--langs", "python"]), ("k6-job", ["--rate", "1"]),
                             ("k6-configmap", ["--rate", "1"]),
@@ -1571,6 +1585,22 @@ class Cli(Base):
         self.assertEqual(rc, 0, out + err)
         self.assertIn("window loaded: started, valid", out)
         self.assertEqual(c.keys(), c.seeded)  # the trap removed the k6 objects and soak-otlp
+
+    def test_run_mode_checks_k6_memory_from_the_preallocated_vus(self):
+        """MX21 review: the K8b run reads MemAvailable for its plan before any write."""
+        rc, out, err, c, _ = self.full_run()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.mem_calls), 1)
+        self.assertIsInstance(self.mem_calls[0], k6script.K6Plan)
+        self.assertEqual(self.mem_calls[0].overlapping_phases, 1)
+
+    def test_run_mode_refuses_when_k6_memory_does_not_fit(self):
+        self.mem_problem = "k6 pre-allocated VUs (60, 0.48 GiB) exceed MemAvailable 1.00 GiB minus the floor"
+        rc, out, err, c, _ = self.full_run()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("preflight: REFUSED k6 pre-allocated VUs (60, 0.48 GiB) exceed MemAvailable", out)
+        self.assertIn("(nothing written)", out)
+        self.assertEqual(c.keys(), c.seeded)
 
     def test_run_mode_window_follows_k6_not_the_duration(self):
         """Review HIGH-1: k6 runs pull + duration + graceful stop; the window

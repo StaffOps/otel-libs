@@ -47,6 +47,9 @@ MAX_TIMEOUT_S = 15
 SUMMARY_BEGIN = "SOAK_SUMMARY_BEGIN"
 SUMMARY_END = "SOAK_SUMMARY_END"
 RESERVOIR_PREFIX = "SOAKRES "
+# The k6 memory model (initial, unmeasured): a base plus a fixed MiB per VU.
+BASE_MI = 256
+MIB_PER_VU = 4
 
 
 class PlanError(ValueError):
@@ -111,18 +114,51 @@ class K6Plan:
 
     @property
     def pre_allocated_vus(self) -> int:
-        return min(self.max_vus, max(1, math.ceil(self.rate * self.p99_s)))
+        """ceil(rate x (2 x p99 + 1)), at most maxVUs (MX21 K-cal kcal-mx21-20261217:
+        with ceil(rate x p99) k6 grew VUs from 5 to 26 across four scenarios at
+        5 req/s and dropped 6 iterations). Busy VUs ~ rate x latency; the
+        observed tail (max 1.68 s at 5 req/s) needs 8.4, the bound gives 15 at
+        the 1 s default p99. Not every VU: that would initialize maxVUs (a
+        K-shut 4-language plan at 20 req/s: 2 520 VUs) before the start."""
+        return min(self.max_vus, max(1, math.ceil(self.rate * (2 * self.p99_s + 1))))
+
+    @property
+    def overlapping_phases(self) -> int:
+        """The most scenarios of one language planned at once: k6 holds a
+        constant-arrival-rate scenario's pre-allocated VUs from its startTime to
+        startTime + duration + gracefulStop, so a K-shut ``pre`` overlaps
+        ``post`` by the graceful stop (2); 1 without phases."""
+        if not self.phases:
+            return 1
+        spans = [(p.start_s, p.start_s + p.duration_s + self.graceful_stop_s) for p in self.phases]
+        return max(sum(1 for s, e in spans if s <= t < e) for t, _ in spans)
 
     @property
     def concurrent_max_vus(self) -> int:
-        """The most VUs alive at once: every language's scenario of one phase."""
-        return self.max_vus * len(self.langs)
+        """The most VUs alive at once: every language's scenarios that overlap."""
+        return self.max_vus * len(self.langs) * self.overlapping_phases
 
     @property
     def memory_limit_mi(self) -> int:
         """The k6 container memory limit: 256 MiB base + 4 MiB per concurrent VU
         (initial, unmeasured; K-cal records k6's peak RSS and replaces it)."""
-        return 256 + 4 * self.concurrent_max_vus
+        return BASE_MI + MIB_PER_VU * self.concurrent_max_vus
+
+    @property
+    def preallocated_memory_mi(self) -> int:
+        """What k6 holds from the start: the base + the same MiB per VU for every
+        pre-allocated VU of the scenarios that overlap (K-shut's two phases)."""
+        return BASE_MI + MIB_PER_VU * self.pre_allocated_vus * len(self.langs) * self.overlapping_phases
+
+    def memory_problem(self, mem_available: float, floor: float) -> str | None:
+        """MX21 review: the pre-allocated VUs' memory must fit in the node's
+        MemAvailable minus the K-D13 floor (K8b ``run`` and K-shut pre-flight)."""
+        need = self.preallocated_memory_mi * 2**20
+        if need > mem_available - floor:
+            return (f"k6 pre-allocated VUs ({self.pre_allocated_vus * len(self.langs) * self.overlapping_phases}, "
+                    f"{need / 2**30:.2f} GiB) exceed MemAvailable {mem_available / 2**30:.2f} GiB minus the "
+                    f"floor {floor / 2**30:.2f} GiB")
+        return None
 
     @property
     def reservoir_lines_max(self) -> int:

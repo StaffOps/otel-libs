@@ -634,7 +634,14 @@ own id. A run id is a label value (`soakplatform.RUN_RE`, shared with K1).
   `soak_requests`. The business scenario is tagged `scen`: `scenario` is a k6
   system tag.
 - `maxVUs = ceil(rate × (timeout + p99))`, request timeout ≤ 15 s (default
-  10 s, p99 1 s until K-cal); `gracefulStop = timeout + 5 s`;
+  10 s, p99 1 s until K-cal); `preAllocatedVUs = min(maxVUs, ceil(rate × (2 × p99 + 1)))`
+  (corrected 2026-12-18, MX21 K-cal `kcal-mx21-20261217`: with
+  `ceil(rate × p99)` k6 grew VUs mid-run and dropped 6 iterations at
+  5 req/s); the k6 memory limit, 256 MiB + 4 MiB per VU, counts every
+  language's `maxVUs` and both K-shut phases, which overlap by the graceful
+  stop; K-cal, a K8b `run` and K-shut refuse before any write when the k6
+  memory (K-cal: the top step's limit; the others: the pre-allocated VUs)
+  exceeds MemAvailable minus the K-D13 floor; `gracefulStop = timeout + 5 s`;
   `activeDeadlineSeconds = pull (300 s) + duration + gracefulStop + summary (60 s)`.
 - `handleSummary` prints the summary JSON between `SOAK_SUMMARY_BEGIN` and
   `SOAK_SUMMARY_END`.

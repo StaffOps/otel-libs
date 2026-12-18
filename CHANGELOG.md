@@ -6341,6 +6341,13 @@ Unsupported instrumentation versions, task A10 (P18):
   observability score 9.5. The ok-trace fixtures are re-recorded from that run and replace the synthetic ones. Check
   `c` judges only label sets that grew in the window (an SDK series born in a backing-service outage is reported,
   not failed), so a K8a window stays valid after a backing restart.
+- **Soak calibration fixes after a failed K-cal (messaging MX21, 2026-12-18).** Run `kcal-mx21-20261217` on k8s01
+  qualified no service: an idle demo worker's copy series expires after 30 min, and `soak.py cal` read each cell
+  only about 32 min back, so the last `unhandled`/`s00` cell found the worker absent with every sibling at 0. A
+  planned service with no series in a cell's read is now checked again from phase A's start; that read only
+  tells "present at 0" from absent (the count keeps the cell's own baseline). k6 dropped 6 iterations at
+  5 req/s while growing VUs: pre-allocation is now `min(maxVUs, ceil(rate × (2 × p99 + 1)))`, the k6 memory
+  request follows it, and the K8b run and K-shut refuse before any write when MemAvailable cannot hold it.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

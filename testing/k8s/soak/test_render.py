@@ -14,6 +14,7 @@ bounded reservoir lines are printed. Regenerate it only for a new k6 pin.
 from __future__ import annotations
 
 import json
+import math
 import sys
 import unittest
 from collections import Counter
@@ -24,6 +25,7 @@ sys.path.insert(0, str(HERE))
 
 import k6script  # noqa: E402
 import render  # noqa: E402
+import soak  # noqa: E402
 
 RUN = "r1"
 IMG = "harbor.staffops.space/development/otel-libs-fakeotlp:abc@sha256:" + "a" * 64
@@ -182,7 +184,10 @@ class K6Plan(unittest.TestCase):
         plan = k6script.K6Plan(langs=("go",), rate=20, duration_s=7200, timeout_s=15, p99_s=0.75)
         self.assertEqual(plan.max_vus, 315)  # ceil(20 x 15.75)
         self.assertGreaterEqual(plan.max_vus, plan.rate * (plan.timeout_s + plan.p99_s))
-        self.assertEqual(plan.pre_allocated_vus, 15)
+        # MX21 K-cal: ceil(rate x (2 x p99 + 1)), at most maxVUs.
+        self.assertEqual(plan.pre_allocated_vus, 50)   # ceil(20 x 2.5)
+        self.assertEqual(plan.overlapping_phases, 1)
+        self.assertEqual(plan.preallocated_memory_mi, 256 + 4 * 50)
         self.assertEqual(plan.graceful_stop_s, 20)
         self.assertEqual(plan.deadline_s, 300 + 7200 + 20 + 60)
         self.assertEqual(plan.concurrent_max_vus, 315)
@@ -192,8 +197,37 @@ class K6Plan(unittest.TestCase):
         self.assertEqual(four.reservoir_lines_max, 50 * 10 * 3 * 4)  # rounds x round size x languages
         sc, _ = k6script.scenarios(plan)
         self.assertEqual(sc["go"]["maxVUs"], 315)
+        self.assertEqual(sc["go"]["preAllocatedVUs"], 50)
         self.assertEqual(sc["go"]["executor"], "constant-arrival-rate")
         self.assertEqual(sc["go"]["gracefulStop"], "20s")
+
+    def test_pre_allocated_vus_formula(self):
+        # The kcal-mx21-20261217 step: 5 req/s, default p99 1 s -> 15 per scenario
+        # (the run peaked at 26 VUs across four scenarios with 5 pre-allocated each).
+        step = k6script.K6Plan(langs=render.LANGS, rate=5, duration_s=300)
+        self.assertEqual((step.pre_allocated_vus, step.max_vus), (15, 55))
+        self.assertGreaterEqual(step.pre_allocated_vus, math.ceil(step.rate * 1.68))   # the observed max
+        self.assertEqual(k6script.K6Plan(langs=("go",), rate=1, duration_s=1, p99_s=0.1).pre_allocated_vus, 2)
+        capped = k6script.K6Plan(langs=("go",), rate=2, duration_s=1, timeout_s=1, p99_s=5)
+        self.assertEqual(capped.pre_allocated_vus, capped.max_vus)   # ceil(2 x 11) > ceil(2 x 6)
+
+    def test_memory_problem_from_the_preallocated_vus(self):
+        shut_like = k6script.K6Plan(langs=render.LANGS, rate=20, duration_s=0, timeout_s=15, p99_s=0.75,
+                                    phases=(k6script.Phase("pre", 0, 600), k6script.Phase("post", 600, 300)))
+        need = shut_like.preallocated_memory_mi * 2**20
+        self.assertEqual(shut_like.preallocated_memory_mi, 256 + 4 * 50 * 4 * 2)   # 400 VUs, both phases
+        self.assertIsNone(shut_like.memory_problem(need + 2 * 2**30, 2 * 2**30))
+        msg = shut_like.memory_problem(need + 2**30, 2 * 2**30)
+        self.assertIn("k6 pre-allocated VUs (400, ", msg)
+        self.assertIn("exceed MemAvailable", msg)
+
+    def test_k6_job_memory_request_is_the_preallocated_need(self):
+        plan = k6script.K6Plan(langs=render.LANGS, rate=20, duration_s=0, timeout_s=15, p99_s=0.75,
+                               phases=(k6script.Phase("pre", 0, 600), k6script.Phase("post", 600, 300)))
+        job = soak.k6_objects("r1", "w1", plan)[1]
+        res = job["spec"]["template"]["spec"]["containers"][0]["resources"]
+        self.assertEqual(res["requests"]["memory"], "1856Mi")   # 400 pre-allocated VUs, both phases
+        self.assertEqual(res["limits"]["memory"], "10336Mi")    # 2 520 maxVUs, unchanged
 
     def test_phases(self):
         plan = k6script.K6Plan(langs=("go", "node"), rate=2, duration_s=0,
@@ -204,6 +238,15 @@ class K6Plan(unittest.TestCase):
         self.assertEqual(set(sc), {"pre_go", "pre_node", "post_go", "post_node"})
         self.assertEqual(sc["post_go"]["startTime"], "600s")
         self.assertEqual(sc["post_go"]["tags"], {"lang": "go", "phase": "post"})
+        # pre holds its VUs to 600 + gracefulStop: it overlaps post, so the memory
+        # limit counts both phases' pre-allocated VUs (MX21 K-cal).
+        self.assertEqual(plan.overlapping_phases, 2)
+        self.assertEqual(plan.concurrent_max_vus, plan.max_vus * 2 * 2)
+        self.assertEqual(plan.memory_limit_mi, 256 + 4 * plan.max_vus * 2 * 2)
+        self.assertEqual(plan.preallocated_memory_mi, 256 + 4 * plan.pre_allocated_vus * 2 * 2)
+        apart = k6script.K6Plan(langs=("go",), rate=2, duration_s=0,
+                                phases=(k6script.Phase("pre", 0, 60), k6script.Phase("post", 600, 60)))
+        self.assertEqual(apart.overlapping_phases, 1)
         self.assertEqual(meta["pre_node"]["url"], "http://demo-node-api:8080/orders")
         th = k6script.thresholds(plan)
         self.assertEqual(len(th), 2 * 2 * 4 * 3 * 3)

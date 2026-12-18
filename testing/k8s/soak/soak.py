@@ -1177,7 +1177,10 @@ def _langs(text: str) -> list[str]:
 
 def k6_objects(run: str, window: str, plan: k6script.K6Plan) -> list[dict]:
     return [render.k6_configmap(run, window, k6script.generate(plan)),
-            render.k6_job(run, window, plan.deadline_s, memory_limit=f"{plan.memory_limit_mi}Mi")]
+            # MX21 review: the request is what k6 holds from the start (the pre-allocated
+            # VUs), so the scheduler sees it; the limit stays from maxVUs.
+            render.k6_job(run, window, plan.deadline_s, memory=f"{plan.preallocated_memory_mi}Mi",
+                          memory_limit=f"{plan.memory_limit_mi}Mi")]
 
 
 def build_object(args: argparse.Namespace) -> list[dict]:
@@ -1737,6 +1740,10 @@ def run_mode(args: argparse.Namespace, kube: Kube, d: Path) -> int:
         plan = k6script.K6Plan(langs=tuple(args.langs), rate=args.rate, duration_s=args.duration,
                                timeout_s=args.timeout, p99_s=args.p99)
         plan.validate()
+        problem = k6_memory_check(reader, cfg, plan, time.time())
+        if problem:
+            print(f"preflight: REFUSED {problem} (nothing written)")
+            return 1
     interval = float(args.worker_interval or soakcount.DEFAULT_WORKER_INTERVAL_S)
     state = _state(args, kube, record, reservoir=bool(plan and plan.reservoir))
     res = q = inputs = None
@@ -1817,10 +1824,13 @@ class CalOps:
     def quiet(self, window: str, seconds: float):
         return self.loop.window(window, int(math.ceil(seconds)), loaded=True, gate=False)
 
-    def copy_series(self, t1: float, t2: float) -> list[dict]:
+    def copy_series(self, t1: float, t2: float, since: float | None = None) -> list[dict]:
+        """The raw copy read at t2, reaching expiry + margin before ``since``
+        (default t1; an earlier ``since`` only widens the read, MX21)."""
+        start = t1 if since is None else min(since, t1)
         return soakcount.raw_read(self.reader, soakcount.FIXED_METRIC,
                                   {"job": guard.sp.COPY_JOB, "service_name": ("=~", guard.sp.DEMO_SERVICE_RE)},
-                                  t1, t2, soakcount.COPY_EXPIRY_S)[1]
+                                  start, t2, soakcount.COPY_EXPIRY_S)[1]
 
     def gateway_series(self, t1: float, t2: float) -> list[dict]:
         return soakcount.raw_read(self.reader, soakcount.SPAN_METRIC,
@@ -1843,9 +1853,12 @@ def cal_plan(args: argparse.Namespace) -> cal.CalPlan:
     return plan
 
 
-def k6_memory_check(reader, cfg: guard.GuardConfig, plan: cal.CalPlan, at: float) -> str | None:
-    """Code review L2, a read: the top step's k6 memory limit against the node's
-    MemAvailable (the K-D13 floor query) minus the floor; a blind read refuses."""
+def k6_memory_check(reader, cfg: guard.GuardConfig, plan: "cal.CalPlan | k6script.K6Plan",
+                    at: float) -> str | None:
+    """Code review L2, a read: the plan's k6 memory need against the node's
+    MemAvailable (the K-D13 floor query) minus the floor; a blind read refuses.
+    K-cal: the top step's memory limit; K8b ``run`` and K-shut (MX21 review):
+    the pre-allocated VUs, K-shut's overlapping phases counted."""
     q = guard.sp.sel("node_memory_MemAvailable_bytes", {"job": "node-exporter"})
     try:
         res = guard.sp.cluster_only(reader.prom(q, at))
@@ -1987,6 +2000,10 @@ def shut_mode(args: argparse.Namespace, kube: Kube, d: Path) -> int:
         print(f"preflight: REFUSED api replicas must be 1 for K-shut: {not_one} (nothing written)")
         return 1
     k6plan = plan.k6()
+    problem = k6_memory_check(reader, cfg, k6plan, time.time())
+    if problem:
+        print(f"preflight: REFUSED {problem} (nothing written)")
+        return 1
     state = _state(args, kube, record, reservoir=bool(k6plan.reservoir))
     res = q = inputs = None
     with _session(kube, args.run, d, state):

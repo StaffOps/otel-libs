@@ -99,6 +99,7 @@ SATURATION_SHARE = 0.05
 K6_PEAK_RSS = ("unmeasured: the k6 summary carries no process-memory metric "
                "(testing/k8s/soak/fixtures/k6-2.3.0-run.log); the limit stays 256 MiB + 4 MiB per VU")
 NO_SIBLING = "absent copy series, no sibling success"
+PRESENT_AT_ZERO = "no series in the cell's read, a series since phase A's first t1: present at 0 (MX21)"
 
 
 class CalError(k6script.PlanError):
@@ -445,7 +446,7 @@ def drain_summary(steps: list[dict], langs) -> dict[str, dict]:
 class Calibrator:
     """Phases A and B over ``ops``: ``now()``, ``k6(window, plan) -> (WindowResult,
     summary | None)``, ``quiet(window, seconds) -> WindowResult``,
-    ``copy_series(t1, t2)``, ``gateway_series(t1, t2)``, ``copy_gate(t1, t2) ->
+    ``copy_series(t1, t2, since=None)``, ``gateway_series(t1, t2)``, ``copy_gate(t1, t2) ->
     {clean, reasons}``, ``pods()``."""
 
     def __init__(self, ops, plan: CalPlan, d: Path, log: Callable[[str], None] = print, *,
@@ -454,6 +455,9 @@ class Calibrator:
         self.go_measured = go_measured  # Go images with DE16/DE19: Go's first drive read like the others
         self.langs = plan.langs
         self.last_end: float | None = None
+        # Phase A's first t1: a service absent from a cell's copy read but seen
+        # since then reads present at 0 (MX21 K-cal kcal-mx21-20261217).
+        self.phase_a_t1: float | None = None
         self.repeats: list[dict] = []
         self.invalid: list[dict] = []
         self.driver: dict = {"plan": plan.as_json(), "estimate": plan.estimate(), "phase_a": {"cells": []},
@@ -517,6 +521,7 @@ class Calibrator:
         if why:
             return f"quiesce before the first repeat: {why}"
         boundary = q.end
+        self.phase_a_t1 = boundary
         for idx, scen, cls in self.plan.cells():
             cell = {"index": idx, "scen": scen, "class": cls, "repeats": []}
             self.driver["phase_a"]["cells"].append(cell)
@@ -547,13 +552,17 @@ class Calibrator:
                cell: dict) -> None:
         try:
             copy_series = self.ops.copy_series(t_first, t_last)
+            seen = self._seen_since_phase_a(copy_series, t_first, t_last)
             gw_series = self.ops.gateway_series(t_first, t_last)
             gate = self.ops.copy_gate(t_first, t_last)
         except Exception as exc:  # noqa: BLE001 — any read failure invalidates the cell, named
             gate, copy_series, gw_series = {"clean": False, "reasons": [f"count read failed: {exc}"]}, [], []
+            seen = set()
         cell["copy_gate"] = gate
         for r in reps:
             copy = soakcount.copy_counts(copy_series, r["t1"], r["t2"])
+            for svc in seen - set(copy):
+                copy[svc] = soakcount.CopyCount(svc, events=[PRESENT_AT_ZERO])
             fams = soakcount.gateway_families(gw_series, r["t1"], r["t2"])
             meta = {"window": r["window"], "t1": r["t1"], "t2": r["t2"]}
             for rec, problems in repeat_records(r["table"], copy, fams, self.langs, scen, cls, meta):
@@ -564,6 +573,23 @@ class Calibrator:
                     self.invalid.append({**rec, "reasons": reasons})
                 else:
                     self.repeats.append(rec)
+
+    def _seen_since_phase_a(self, narrow: list[dict], t_first: float, t_last: float) -> set[str]:
+        """The services of the plan with no series in the cell's own copy read
+        but a series since phase A's first t1 (MX21 K-cal kcal-mx21-20261217).
+
+        The copy expires a series idle for COPY_EXPIRY_S, and the cell's read
+        reaches back only expiry + margin before t_first: a worker idle since
+        early in phase A read ABSENT and, every sibling at 0, NO_SIBLING
+        invalidated the cell. The wider read only decides "present at 0" vs
+        absent; counting keeps the cell's read, so a series that comes back
+        after expiry with its old cumulative value still adds it in full."""
+        want = {svc for lang in self.langs for svc in lang_services(lang)}
+        missing = want - {(s.get("metric") or {}).get("service_name") for s in soakcount.sp.cluster_only(narrow)}
+        if not missing or self.phase_a_t1 is None or self.phase_a_t1 >= t_first:
+            return set()
+        wide = soakcount.sp.cluster_only(self.ops.copy_series(t_first, t_last, since=self.phase_a_t1))
+        return {svc for s in wide if (svc := (s.get("metric") or {}).get("service_name")) in missing}
 
     # workers ---------------------------------------------------------------
     def workers(self, hook_t: float) -> dict[str, dict]:

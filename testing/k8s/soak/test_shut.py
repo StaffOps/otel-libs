@@ -1103,8 +1103,17 @@ class Mode(Base):
         os.environ["SOAK_RUNS_DIR"] = str(self.dir / "runs")
         self.kcal = self.dir / "soak-cal.json"
         self.kcal.write_text("{}")
+        # The MX21 pre-flight memory read: the fake API server has no node-exporter.
+        self.mem_calls, self.mem_problem = [], None
+        self.real_mem_check = soak.k6_memory_check
+
+        def mem_check(reader, cfg, plan, at):
+            self.mem_calls.append(plan)
+            return self.mem_problem
+        soak.k6_memory_check = mem_check
 
     def tearDown(self):
+        soak.k6_memory_check = self.real_mem_check
         import os
         os.environ.pop("SOAK_RUNS_DIR", None)
         super().tearDown()
@@ -1197,6 +1206,18 @@ class Mode(Base):
             for (obj, name), v in orig.items():
                 setattr(obj, name, v)
         return rc, out, err, c, holder
+
+    def test_shut_checks_k6_memory_with_both_phases(self):
+        """MX21 review: K-shut's memory need counts pre and post (they overlap)."""
+        rc, out, err, c, _ = self.shut_run()
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(len(self.mem_calls), 1)
+        self.assertEqual(self.mem_calls[0].overlapping_phases, 2)
+        self.mem_calls.clear()
+        self.mem_problem = "k6 memory check: MemAvailable unreadable (x)"
+        rc, out, err, c, _ = self.shut_run()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("preflight: REFUSED k6 memory check: MemAvailable unreadable (x) (nothing written)", out)
 
     def test_full_shut_window(self):
         rc, out, err, c, holder = self.shut_run()

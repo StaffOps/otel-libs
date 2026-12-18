@@ -102,7 +102,8 @@ def k6_configmap(run: str, window: str, script: str) -> dict:
 def k6_job(run: str, window: str, deadline_s: int, *, image: str = K6_IMAGE,
            cpu: str = "250m", memory: str = "256Mi", memory_limit: str = "1Gi") -> dict:
     """The k6 Job: one pod, never retried, bounded by ``activeDeadlineSeconds``.
-    ``memory_limit``: the caller passes ``K6Plan.memory_limit_mi`` (from the VU count).
+    ``memory_limit``: the caller passes ``K6Plan.memory_limit_mi`` (from the VU count);
+    ``memory`` (the request): ``K6Plan.preallocated_memory_mi`` (MX21 review).
 
     No ``ttlSecondsAfterFinished``: the trap saves ``kubectl logs job/<name>``
     (summary and reservoir lines) before it deletes the Job.
