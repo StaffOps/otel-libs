@@ -1731,6 +1731,47 @@ step's `noanswer` are kept (L3, L4).
 > MemAvailable. 4 MiB per VU is still an initial, unmeasured value. Measured in this run (aggregate over
 > the four languages): step 2 p99 0.33 s; step 5 p99 0.74 s, max 1.68 s.
 
+> **Corrected 2026-12-19 (MX21 K-cal kcal-mx21-20261218b).** The VPS host
+> stalled for about 3 min under memory pressure. The guard read in quiesce
+> `cal-a01-q2` timed out ("kubectl timed out after 25s"), and so did its
+> retry and the copy-gate count read. Phase A aborted on that one blind read
+> and the 2 h calibration exited 1. A blind read still stops the load, and
+> the per-read budget (READ_BUDGET × interval) is unchanged. What changes is
+> what phase A does next:
+> - A cell whose repeat or quiesce went invalid only because of a blind read
+> is re-run once from scratch. A blind read is a guard blind read ("guard:
+> blind read", with no gap before the window), or a count read that failed in
+> transport (a kubectl timeout, a lost connection; not a Prometheus or HTTP
+> error answer, even one that quotes a backend's own timeout). The load must be
+> known to be gone: the window's reason ends in "no load to stop" or "k6 Job …
+> deleted". A failed stop ("k6 stop failed") is not re-run, because the old k6
+> pod may still be running.
+> - Before the re-run comes a fresh quiesce (`cal-<cell>-x<n>`), which must
+> end valid. The cell's earlier repeats and the counts of that attempt are
+> discarded. The cell restarts from the new boundary: the counted intervals
+> start at the end of that quiesce. The look-back reads (expiry plus margins,
+> and the read since phase A's first t1) still see the discarded attempt, but
+> only as a baseline or as presence, never as a count. The time the driver
+> spent on its own count reads before the extra quiesce is not a gap between
+> windows (no count spans it), and the quiesce's recorded t1 is its own start.
+> The re-run's windows carry an `-x<n>` suffix, so each k6 run is a new Job.
+> - At most CAL_BLIND_RETRIES (1) re-runs per cell and CAL_BLIND_RETRIES_TOTAL
+> (3) per calibration. Past those caps, phase A aborts as before (a count
+> read that fails past the caps still invalidates the cell, named).
+> - Any other invalid cause (a breach, a k6 failure, a gap, a worker drive
+> conflict) still aborts at once, with no re-run.
+> - `soak-cal.json` keeps the discarded attempt in the cell's `attempts`
+> (`discarded: true`, the reason, its repeats and the extra quiesce). The
+> log says `cal: <cell> re-run after a blind read (<n>/3)`.
+> A re-run adds up to one cell (two k6 runs and three quiesces) per use, at
+> most three per calibration. `estimate()` reports `worst_with_reruns_s`, and
+> the dry run shows it: 22 200 s at the defaults with four languages, against
+> 18 600 s without re-runs. The worker-interval check at plan time still uses
+> the worst case without re-runs, because 22 200 s + the 120 s quiesce exceeds
+> the default worker interval of 21 600 s. The drive check before each window
+> still stops the driver if a re-run pushes a window into a worker's next
+> drive.
+
 ### K-D21 — The K8b checks `count` does not cover: `verify.py soak extras` (added 2026-11-26, task K8b-x)
 **Choice**: one read-only action, `verify.py soak extras`
 (`testing/k8s/soakextras.py`), runs the five remaining K8b checks over the

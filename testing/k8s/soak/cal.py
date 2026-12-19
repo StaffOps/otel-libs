@@ -98,6 +98,19 @@ SATURATION_MIN_MSGS = 10
 SATURATION_SHARE = 0.05
 K6_PEAK_RSS = ("unmeasured: the k6 summary carries no process-memory metric "
                "(testing/k8s/soak/fixtures/k6-2.3.0-run.log); the limit stays 256 MiB + 4 MiB per VU")
+# Phase A re-runs a cell whose repeat, quiesce or count read went invalid only
+# because of a blind read (design K-D20, corrected 2026-12-19, MX21 K-cal
+# kcal-mx21-20261218b): at most once per cell and three times per calibration.
+CAL_BLIND_RETRIES = 1
+CAL_BLIND_RETRIES_TOTAL = 3
+# soak.Loop.window's reason for a window stopped by a blind guard read. WindowResult
+# carries no structured flag, so the prefix is the classification (test_cal checks it).
+BLIND_REASON = "guard: blind read"
+# soak.Loop.stop_load's endings when the load is known to be gone; "k6 stop failed (...)"
+# is not one of them (the old pod may still run), so that window is not re-run.
+BLIND_STOPPED_ENDINGS = ("; no load to stop", " deleted")
+# A count read failed in transport (kubectl timeout, connection), not with an answer.
+COUNT_TRANSPORT_MARKERS = ("kubectl timed out", "the guard read's deadline passed")
 NO_SIBLING = "absent copy series, no sibling success"
 PRESENT_AT_ZERO = "no series in the cell's read, a series since phase A's first t1: present at 0 (MX21)"
 
@@ -134,6 +147,9 @@ class CalPlan:
             raise CalError("--quiesce > 0 and --drain-wait >= 0")
         if not self.cells():
             raise CalError("the mix and classes leave no cell")
+        # worst_s, not worst_with_reruns_s: at the defaults the re-runs reach 22 200 s
+        # + the quiesce, past CAL_WORKER_INTERVAL_S (21 600 s); the drive check before
+        # each window still stops a re-run that would reach a worker's next drive.
         end = self.estimate()["worst_s"]
         if self.worker_interval_s <= end + self.quiesce_s:
             raise CalError(f"--worker-interval {self.worker_interval_s}: must exceed the worst-case "
@@ -172,9 +188,12 @@ class CalPlan:
         # Worst case (code review L1): every k6 window runs to its Job's activeDeadlineSeconds.
         worst = (HOOK_WAIT_S[1] + q + len(self.cells()) * REPEATS * (self.window_max_s(self.cell_plan(
             *self.cells()[0][1:])) + q) + sum(self.window_max_s(self.step_plan(r)) + q for r in self.steps) + drain)
+        # Plus every blind-read re-run a calibration allows (K-D20, corrected 2026-12-19).
+        rerun = q + REPEATS * (self.window_max_s(self.cell_plan(*self.cells()[0][1:])) + q)
         return {"hook_wait_s": list(HOOK_WAIT_S), "phase_a_s": phase_a, "phase_b_s": phase_b,
                 "drain_wait_max_s": drain, "total_s": [lo, HOOK_WAIT_S[1] + phase_a + phase_b + drain],
-                "worst_s": worst, "k6_runs": len(self.cells()) * REPEATS + len(self.steps)}
+                "worst_s": worst, "worst_with_reruns_s": worst + CAL_BLIND_RETRIES_TOTAL * rerun,
+                "k6_runs": len(self.cells()) * REPEATS + len(self.steps)}
 
     def window_max_s(self, plan: k6script.K6Plan) -> int:
         """The longest a k6 window can last: the Job's deadline, to the next guard read."""
@@ -218,11 +237,15 @@ class CalPlan:
                   f"per k6 run ConfigMap + Job soak-k6-<window> ({est['k6_runs']} runs; each Job deleted after its "
                   "logs are saved, the ConfigMaps and any stopped Job left to the trap)",
                   "k6 windows: " + ", ".join(self.window_names()),
+                  f"blind-read re-runs: a cell invalid only because of a blind read is re-run once after a "
+                  f"quiesce cal-<idx>-x1, at most {CAL_BLIND_RETRIES_TOTAL} cells; each adds the k6 Jobs "
+                  "soak-k6-cal-<idx>-r1-x1, soak-k6-cal-<idx>-r2-x1 and their ConfigMaps",
                   f"estimate: hook waits {est['hook_wait_s'][0] // 60}-{est['hook_wait_s'][1] // 60} min, "
                   f"phase A {est['phase_a_s'] / 60:.0f} min, phase B {est['phase_b_s'] / 60:.0f} min, drain wait "
                   f"<= {est['drain_wait_max_s'] / 60:.0f} min; total {est['total_s'][0] / 3600:.1f}-"
                   f"{est['total_s'][1] / 3600:.1f} h (worst case, every k6 Job to its deadline: "
-                  f"{est['worst_s'] / 3600:.1f} h)",
+                  f"{est['worst_s'] / 3600:.1f} h; with every blind-read re-run "
+                  f"{est['worst_with_reruns_s'] / 3600:.1f} h)",
                   f"outputs: runs/{run}/kcal-input.json, runs/{run}/soak-cal.json, raw/soak-k6-<window>.log, "
                   "guard.jsonl, windows.jsonl, trap.jsonl"]
         return lines
@@ -361,6 +384,19 @@ def repeat_records(table: dict[str, dict[str, int]], copy: dict, fams: dict, lan
     return out
 
 
+def transport_failure(exc: BaseException | None) -> bool:
+    """A count read that failed in transport (a blind read), not with an answer:
+    a ReadError whose text carries a kubectl timeout or a verify.py transport
+    marker; an HTTP answer ("Error from server") or a Prometheus error is not."""
+    if not isinstance(exc, verify.QueryError):
+        return False
+    text = str(exc).lower()
+    # An answer, even one quoting a backend's own transport error, is not blind.
+    if "error from server" in text or text.startswith("prometheus:") or ": not json (" in text:
+        return False
+    return any(m in text for m in (*COUNT_TRANSPORT_MARKERS, *verify.TRANSPORT_ERRORS))
+
+
 def saturated(send: float, process_hi: float) -> bool:
     """A backlog, not noise: send - process (upper) > max(10, 5 % of send)."""
     return send - process_hi > max(SATURATION_MIN_MSGS, SATURATION_SHARE * send)
@@ -458,6 +494,8 @@ class Calibrator:
         # Phase A's first t1: a service absent from a cell's copy read but seen
         # since then reads present at 0 (MX21 K-cal kcal-mx21-20261217).
         self.phase_a_t1: float | None = None
+        self.last_gap: str | None = None   # the last _gap verdict (a blind window with a gap is not re-run)
+        self.blind_reruns = 0              # phase A cells re-run after a blind read (CAL_BLIND_RETRIES_TOTAL)
         self.repeats: list[dict] = []
         self.invalid: list[dict] = []
         self.driver: dict = {"plan": plan.as_json(), "estimate": plan.estimate(), "phase_a": {"cells": []},
@@ -467,9 +505,16 @@ class Calibrator:
     def _gap(self, res) -> str | None:
         """A gap between two windows longer than the heartbeat rule allows."""
         prev, self.last_end = self.last_end, res.end
+        self.last_gap = None
         if prev is not None and res.start is not None and res.start - prev > GAP_FACTOR * self.plan.interval_s:
-            return f"laptop: {res.start - prev:.0f}s between windows (> {GAP_FACTOR} x {self.plan.interval_s}s)"
-        return None
+            self.last_gap = f"laptop: {res.start - prev:.0f}s between windows (> {GAP_FACTOR} x {self.plan.interval_s}s)"
+        return self.last_gap
+
+    def _blind(self, res) -> bool:
+        """The window went invalid only because of a blind guard read (no gap before it)."""
+        reason = res.reason or ""
+        return (not res.valid and reason.startswith(BLIND_REASON) and reason.endswith(BLIND_STOPPED_ENDINGS)
+                and self.last_gap is None)
 
     def _drive_check(self, window_max_s: float) -> str | None:
         """Before each window (code review L1): now + the window's worst case +
@@ -525,39 +570,84 @@ class Calibrator:
         for idx, scen, cls in self.plan.cells():
             cell = {"index": idx, "scen": scen, "class": cls, "repeats": []}
             self.driver["phase_a"]["cells"].append(cell)
-            reps, abort = [], None
-            first = boundary
-            for rep in range(1, REPEATS + 1):
-                window = f"cal-{idx}-r{rep}"
-                res, summary, why = self._k6(window, self.plan.cell_plan(scen, cls))
-                end = res.end
-                if why is None:  # an invalid k6 window stops the phase: no quiesce after it
-                    qres, qwhy = self._quiet(f"cal-{idx}-q{rep}")
-                    why, end = (f"quiesce: {qwhy}" if qwhy else None), qres.end
-                table = soakcount.cell_table(k6script.cell_counts(summary)) if summary else {}
-                reps.append({"window": window, "t1": boundary, "t2": end, "table": table, "why": why})
-                cell["repeats"].append({"window": window, "t1": sp.iso(boundary), "t2": sp.iso(end),
-                                        "invalid": why})
-                boundary = end
-                if why:
-                    abort = f"{window}: {why}"
-                    break
-            self._count(idx, scen, cls, reps, first, boundary, cell)
-            self._write_inputs()
-            if abort:
-                return abort
+            rerun = 0
+            while True:
+                first = boundary
+                reps, abort, blind, boundary = self._attempt(idx, scen, cls, cell, first, rerun)
+                reads = None
+                if abort is None:
+                    reads = self._reads(first, boundary)
+                    blind = transport_failure(reads[4])
+                if blind and rerun < CAL_BLIND_RETRIES and self.blind_reruns < CAL_BLIND_RETRIES_TOTAL:
+                    # Discard the attempt (repeats and counts), quiesce, restart the cell
+                    # from the new boundary (corrected 2026-12-19, MX21).
+                    rerun += 1
+                    self.blind_reruns += 1
+                    attempt = {"attempt": rerun, "discarded": True,
+                               "reason": abort or f"copy gate: {'; '.join(reads[3]['reasons'])}",
+                               "repeats": cell["repeats"]}
+                    cell.setdefault("attempts", []).append(attempt)
+                    cell["repeats"] = []
+                    self.log(f"cal: {idx} re-run after a blind read ({self.blind_reruns}/{CAL_BLIND_RETRIES_TOTAL})")
+                    window = f"cal-{idx}-x{rerun}"
+                    # The driver's own count reads may have stalled too; no count spans
+                    # that time, so it is not a gap between windows.
+                    self.last_end = None
+                    qres, qwhy = self._quiet(window)
+                    start = qres.start if qres.start is not None else boundary
+                    attempt["quiesce"] = {"window": window, "t1": sp.iso(start), "t2": sp.iso(qres.end),
+                                          "invalid": qwhy}
+                    boundary = qres.end
+                    if qwhy:
+                        self._write_inputs()
+                        return f"{window}: re-run quiesce: {qwhy}"
+                    continue
+                self._count(idx, scen, cls, reps, first, boundary, cell, reads)
+                self._write_inputs()
+                if abort:
+                    return abort
+                break
         return None
 
-    def _count(self, idx: str, scen: str, cls: str, reps: list[dict], t_first: float, t_last: float,
-               cell: dict) -> None:
+    def _attempt(self, idx: str, scen: str, cls: str, cell: dict, boundary: float,
+                 rerun: int) -> tuple[list[dict], str | None, bool, float]:
+        """The cell's repeats from ``boundary``: (repeats, abort reason, the abort
+        came only from a blind read, the last boundary). A re-run names its
+        windows with an ``-x<n>`` suffix (a new k6 Job, not the deleted one)."""
+        sfx = f"-x{rerun}" if rerun else ""
+        reps: list[dict] = []
+        for rep in range(1, REPEATS + 1):
+            window = f"cal-{idx}-r{rep}{sfx}"
+            res, summary, why = self._k6(window, self.plan.cell_plan(scen, cls))
+            end, blind = res.end, why is not None and self._blind(res)
+            if why is None:  # an invalid k6 window stops the phase: no quiesce after it
+                qres, qwhy = self._quiet(f"cal-{idx}-q{rep}{sfx}")
+                why, end = (f"quiesce: {qwhy}" if qwhy else None), qres.end
+                blind = qwhy is not None and self._blind(qres)
+            table = soakcount.cell_table(k6script.cell_counts(summary)) if summary else {}
+            reps.append({"window": window, "t1": boundary, "t2": end, "table": table, "why": why})
+            cell["repeats"].append({"window": window, "t1": sp.iso(boundary), "t2": sp.iso(end),
+                                    "invalid": why})
+            boundary = end
+            if why:
+                return reps, f"{window}: {why}", blind, boundary
+        return reps, None, False, boundary
+
+    def _reads(self, t_first: float, t_last: float) -> tuple[list[dict], set[str], list[dict], dict,
+                                                              Exception | None]:
+        """The cell's count reads: (copy series, present at 0, gateway series, copy gate, error)."""
         try:
             copy_series = self.ops.copy_series(t_first, t_last)
             seen = self._seen_since_phase_a(copy_series, t_first, t_last)
             gw_series = self.ops.gateway_series(t_first, t_last)
             gate = self.ops.copy_gate(t_first, t_last)
         except Exception as exc:  # noqa: BLE001 — any read failure invalidates the cell, named
-            gate, copy_series, gw_series = {"clean": False, "reasons": [f"count read failed: {exc}"]}, [], []
-            seen = set()
+            return [], set(), [], {"clean": False, "reasons": [f"count read failed: {exc}"]}, exc
+        return copy_series, seen, gw_series, gate, None
+
+    def _count(self, idx: str, scen: str, cls: str, reps: list[dict], t_first: float, t_last: float,
+               cell: dict, reads: tuple | None = None) -> None:
+        copy_series, seen, gw_series, gate, _ = reads or self._reads(t_first, t_last)
         cell["copy_gate"] = gate
         for r in reps:
             copy = soakcount.copy_counts(copy_series, r["t1"], r["t2"])

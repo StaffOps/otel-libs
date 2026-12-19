@@ -346,6 +346,8 @@ interval 21600 s, a drain wait of at most 900 s.
   their spans are in flight); an invalid one, a summary missing, or a gap of
   more than 3 × the interval between two windows stops the phase. Each k6 Job
   is deleted after its logs are saved to `raw/soak-k6-<window>.log`.
+  A cell invalid only because of a blind read (guard or count read) is re-run
+  once after a fresh quiesce, at most 3 times per calibration (K-D20, 2026-12-19).
 - **`kcal-input.json`** (rewritten atomically after every cell):
   `{"repeats": [...], "invalid": [...], "mix": {...}, "planned": [cell ids],
   "drain": {lang: msg/s}}`. A repeat is `calibrate()`'s

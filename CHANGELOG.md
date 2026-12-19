@@ -6348,6 +6348,13 @@ Unsupported instrumentation versions, task A10 (P18):
   tells "present at 0" from absent (the count keeps the cell's own baseline). k6 dropped 6 iterations at
   5 req/s while growing VUs: pre-allocation is now `min(maxVUs, ceil(rate × (2 × p99 + 1)))`, the k6 memory
   request follows it, and the K8b run and K-shut refuse before any write when MemAvailable cannot hold it.
+- **Soak calibration re-runs a cell after one blind read (messaging MX21, 2026-12-19).** Run
+  `kcal-mx21-20261218b` aborted after 31 min: the VPS that drives the soak stalled for about 3 min under memory
+  pressure, a guard read and the copy-gate read timed out, and phase A threw away the whole calibration. A blind
+  read still stops the load; a cell that went invalid only through a blind read (with the load known to be gone)
+  is now re-run once from scratch after an extra quiesce, at most 3 cells per calibration. Breaches, gaps, k6
+  failures, a failed k6 stop and Prometheus error answers still abort at once. `soak-cal.json` keeps the
+  discarded attempt; the dry run shows the worst case with re-runs.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

@@ -6,6 +6,7 @@ cluster."""
 
 from __future__ import annotations
 
+import inspect
 import io
 import json
 import math
@@ -146,8 +147,10 @@ class Sim:
 
 
 class FakeOps:
-    def __init__(self, sim: Sim, t: float, *, invalid=(), drops=None, pods=None, gate_bad=(), fail_reads=False):
+    def __init__(self, sim: Sim, t: float, *, invalid=(), drops=None, pods=None, gate_bad=(), fail_reads=False,
+                 blind=()):
         self.sim, self.t = sim, t
+        self.blind = set(blind)   # windows ended by a blind guard read (soak.Loop.window's reason)
         self.invalid, self.drops, self.gate_bad = set(invalid), drops or {}, set(gate_bad)
         self.pod_list = pods or []
         self.fail_reads = fail_reads
@@ -163,6 +166,10 @@ class FakeOps:
         self.t += max(1, math.ceil((30 + plan.duration_s) / 60)) * 60
         if window in self.invalid:
             return soak.WindowResult(window, True, False, "platform: guard (x)", start=start, end=self.t), None
+        if window in self.blind:   # the load ran, then the Job was deleted: no summary
+            self.sim.traffic(plan, start, self.t)
+            return soak.WindowResult(window, True, False, "guard: blind read; k6 Job deleted",
+                                     start=start, end=self.t), None
         summary = self.sim.traffic(plan, start, self.t)
         if window in self.drops:
             summary["metrics"]["dropped_iterations"] = {"values": {"count": self.drops[window]}}
@@ -174,6 +181,8 @@ class FakeOps:
         self.t += max(1, math.ceil(seconds / 60)) * 60
         self.sim.drain_more(start, self.t)
         self.sim.flat(self.t)
+        if window in self.blind:
+            return soak.WindowResult(window, True, False, "guard: blind read; no load to stop", start=start, end=self.t)
         valid = window not in self.invalid
         return soak.WindowResult(window, True, valid, "" if valid else "platform: mesh (y)", start=start, end=self.t)
 
@@ -659,6 +668,223 @@ class Driver(unittest.TestCase):
         ops.k6 = lambda w, p: (orig(w, p)[0], None)
         self.assertEqual(c.run(NOW), 1)
         self.assertIn("k6: no summary", self.out("soak-cal.json")["driver"]["phase_a"]["aborted"])
+
+
+class BlindRerun(unittest.TestCase):
+    """MX21 K-cal kcal-mx21-20261218b (design K-D20, corrected 2026-12-19): a
+    phase-A cell invalid only because of a blind read is re-run once from a new
+    quiesced boundary; any other cause still aborts at once."""
+
+    setUp, tearDown, drive, out = Driver.setUp, Driver.tearDown, Driver.drive, Driver.out
+
+    def four_cells(self) -> cal.CalPlan:
+        return small_plan(mix={"ok": 1, "business_error": 1, "db_error": 1, "unhandled": 1})
+
+    def assert_qualified(self, n_cells: int) -> dict:
+        inp, out = self.out("kcal-input.json"), self.out("soak-cal.json")
+        self.assertEqual(inp["invalid"], [])
+        self.assertEqual(len(inp["repeats"]), n_cells * cal.REPEATS * 2)
+        self.assertTrue(all(v["qualified"] for v in out["services"].values()), out["services"])
+        return out
+
+    def test_blind_read_in_a_quiesce_reruns_the_cell(self):
+        c, ops, _ = self.drive(blind={"cal-a01-q2"})
+        self.assertEqual(c.run(NOW), 0, self.lines)
+        out = self.assert_qualified(2)
+        self.assertEqual(ops.windows[7:14], ["cal-a01-r2", "cal-a01-q2", "cal-a01-x1", "cal-a01-r1-x1",
+                                             "cal-a01-q1-x1", "cal-a01-r2-x1", "cal-a01-q2-x1"])
+        cell = out["driver"]["phase_a"]["cells"][1]
+        self.assertEqual([r["window"] for r in cell["repeats"]], ["cal-a01-r1-x1", "cal-a01-r2-x1"])
+        (att,) = cell["attempts"]
+        self.assertTrue(att["discarded"])
+        self.assertEqual(att["reason"], "cal-a01-r2: quiesce: guard: blind read; no load to stop")
+        self.assertEqual([r["window"] for r in att["repeats"]], ["cal-a01-r1", "cal-a01-r2"])
+        self.assertEqual((att["quiesce"]["window"], att["quiesce"]["invalid"]), ("cal-a01-x1", None))
+        # The re-run starts at the new boundary: the extra quiesce's end.
+        self.assertEqual(cell["repeats"][0]["t1"], att["quiesce"]["t2"])
+        self.assertIn("cal: a01 re-run after a blind read (1/3)", self.lines)
+        self.assertIsNone(out["driver"]["phase_a"]["aborted"])
+
+    def test_blind_read_in_a_k6_repeat_reruns_the_cell(self):
+        c, ops, _ = self.drive(blind={"cal-a00-r2"})
+        self.assertEqual(c.run(NOW), 0, self.lines)
+        self.assert_qualified(2)
+        self.assertNotIn("cal-a00-q2", ops.windows)   # no quiesce after the stopped k6 window
+        self.assertEqual(ops.windows[3:6], ["cal-a00-r2", "cal-a00-x1", "cal-a00-r1-x1"])
+
+    def test_discarded_attempt_is_not_counted(self):
+        # The blind k6 window ran its load (the copy grew); a count over the
+        # discarded attempt would double the a01 deltas. The copy gate is unclean
+        # only inside the discarded attempt (cal-a01-q1 ends at NOW + 1200 + 7 min):
+        # the re-run's reads start at the new boundary, so its gate reads clean.
+        c, _, _ = self.drive(blind={"cal-a01-r2"}, gate_bad={NOW + 1200 + 60 * 7})
+        self.assertEqual(c.run(NOW), 0, self.lines)
+        out = self.assert_qualified(2)
+        inp = self.out("kcal-input.json")
+        windows = {r["window"] for r in inp["repeats"]}
+        self.assertEqual(windows, {"cal-a00-r1", "cal-a00-r2", "cal-a01-r1-x1", "cal-a01-r2-x1"})
+        self.assertEqual(out["services"]["demo-go-api"]["k"],
+                         {"lang:go,route:orders,scen:ok,class:none": 3,
+                          "lang:go,route:orders,scen:unhandled,class:none": 2})
+
+    def stall_count_read(self, c, ops, stall_s: float = 0.0) -> list[float]:
+        """The first count read of cell a00 (t1 = phase A's first boundary) times
+        out once, after ``stall_s`` of host stall."""
+        orig, failed = ops.copy_series, []
+
+        def flaky(t1, t2, since=None):
+            if t1 == c.phase_a_t1 and since is None and not failed:
+                failed.append(t1)
+                ops.t += stall_s
+                raise guard.ReadError("kubectl get --raw /api/v1/...: kubectl timed out after 25s")
+            return orig(t1, t2, since=since)
+        ops.copy_series = flaky
+        return failed
+
+    def test_transport_failure_of_the_count_read_reruns_the_cell(self):
+        c, ops, _ = self.drive()
+        failed = self.stall_count_read(c, ops)
+        self.assertEqual(c.run(NOW), 0, self.lines)
+        self.assertEqual(len(failed), 1)
+        out = self.assert_qualified(2)
+        att = out["driver"]["phase_a"]["cells"][0]["attempts"][0]
+        self.assertIn("count read failed", att["reason"])
+        self.assertEqual(ops.windows[5:7], ["cal-a00-x1", "cal-a00-r1-x1"])
+
+    def test_stalled_count_read_is_not_a_gap(self):
+        # Review M2: the count reads stall past 3 x the interval; the extra
+        # quiesce is not judged a laptop gap, and its t1 is its own start.
+        c, ops, _ = self.drive()
+        self.stall_count_read(c, ops, stall_s=300)
+        self.assertEqual(c.run(NOW), 0, self.lines)
+        out = self.assert_qualified(2)
+        att = out["driver"]["phase_a"]["cells"][0]["attempts"][0]
+        self.assertIsNone(att["quiesce"]["invalid"])
+        # cal-a00-q2 ends at NOW + 1500; the stalled read takes 300 s more.
+        self.assertEqual(att["repeats"][-1]["t2"], soakcount.sp.iso(NOW + 1500))
+        self.assertEqual((att["quiesce"]["t1"], att["quiesce"]["t2"]),
+                         (soakcount.sp.iso(NOW + 1800), soakcount.sp.iso(NOW + 1860)))
+
+    def test_count_transport_failure_past_the_caps_invalidates_the_cell(self):
+        # Review M4: past the caps the cell is counted as before, named, and
+        # phase A goes on to the next cell.
+        c, ops, _ = self.drive()
+        c.blind_reruns = cal.CAL_BLIND_RETRIES_TOTAL
+        self.stall_count_read(c, ops)
+        self.assertEqual(c.run(NOW), 0, self.lines)
+        inp = self.out("kcal-input.json")
+        bad = {r["window"] for r in inp["invalid"]}
+        self.assertEqual(bad, {"cal-a00-r1", "cal-a00-r2"})
+        self.assertTrue(all(any("count read failed" in x for x in r["reasons"]) for r in inp["invalid"]))
+        self.assertEqual({r["window"] for r in inp["repeats"]}, {"cal-a01-r1", "cal-a01-r2"})
+        self.assertNotIn("cal-a00-x1", ops.windows)
+
+    def test_failed_stop_is_not_rerun(self):
+        # Review M1: the delete failed, so the old k6 pod may still run.
+        c, ops, _ = self.drive()
+        orig = ops.k6
+
+        def stuck(window, plan):
+            res, summary = orig(window, plan)
+            if window == "cal-a00-r2":
+                res.valid, res.reason = False, ("guard: blind read; k6 stop failed (kubectl timed out after 25s); "
+                                                "activeDeadlineSeconds bounds the load")
+                return res, None
+            return res, summary
+        ops.k6 = stuck
+        self.assertEqual(c.run(NOW), 1)
+        self.assertFalse([w for w in ops.windows if "-x" in w])
+        self.assertIn("k6 stop failed", self.out("soak-cal.json")["driver"]["phase_a"]["aborted"])
+
+    def test_breach_with_a_stopped_load_is_not_rerun(self):
+        # Re-review LOW: a real breach in a quiesce ends like a blind read
+        # ("; no load to stop"), so only the blind-read prefix tells them apart.
+        c, ops, _ = self.drive()
+        orig = ops.quiet
+
+        def breach(window, seconds):
+            res = orig(window, seconds)
+            if window == "cal-a01-q2":
+                res.valid, res.reason = False, "platform: mesh (y); no load to stop"
+            return res
+        ops.quiet = breach
+        self.assertEqual(c.run(NOW), 1)
+        self.assertFalse([w for w in ops.windows if "-x" in w])
+        self.assertEqual(self.out("soak-cal.json")["driver"]["phase_a"]["aborted"],
+                         "cal-a01-r2: quiesce: platform: mesh (y); no load to stop")
+
+    def test_two_blind_reads_in_one_cell_abort(self):
+        c, ops, _ = self.drive(blind={"cal-a01-q2", "cal-a01-q1-x1"})
+        self.assertEqual(c.run(NOW), 1)
+        drv = self.out("soak-cal.json")["driver"]
+        self.assertEqual(drv["phase_a"]["aborted"], "cal-a01-r1-x1: quiesce: guard: blind read; no load to stop")
+        self.assertNotIn("cal-a01-x2", ops.windows)
+        self.assertEqual(drv["steps"], [])
+        inp = self.out("kcal-input.json")   # the re-run's repeats are named invalid; the discarded ones are not
+        self.assertEqual({r["window"] for r in inp["invalid"]}, {"cal-a01-r1-x1"})
+
+    def test_total_cap_aborts(self):
+        blind = {f"cal-a0{i}-q1" for i in range(4)}
+        c, ops, _ = self.drive(self.four_cells(), blind=blind)
+        self.assertEqual(c.run(NOW), 1)
+        drv = self.out("soak-cal.json")["driver"]
+        self.assertEqual(c.blind_reruns, cal.CAL_BLIND_RETRIES_TOTAL)
+        self.assertEqual(drv["phase_a"]["aborted"], "cal-a03-r1: quiesce: guard: blind read; no load to stop")
+        self.assertNotIn("cal-a03-x1", ops.windows)
+        self.assertEqual([len(cell.get("attempts", [])) for cell in drv["phase_a"]["cells"]], [1, 1, 1, 0])
+
+    def test_breach_aborts_at_once(self):
+        c, ops, _ = self.drive(invalid={"cal-a01-q2"})
+        self.assertEqual(c.run(NOW), 1)
+        drv = self.out("soak-cal.json")["driver"]
+        self.assertEqual(drv["phase_a"]["aborted"], "cal-a01-r2: quiesce: platform: mesh (y)")
+        self.assertFalse([w for w in ops.windows if "-x" in w])
+        self.assertNotIn("attempts", drv["phase_a"]["cells"][1])
+        self.assertEqual(c.blind_reruns, 0)
+
+    def test_blind_read_after_a_gap_aborts(self):
+        c, ops, _ = self.drive(blind={"cal-a00-r2"})
+        orig = ops.k6
+
+        def late(window, plan):
+            if window == "cal-a00-r2":
+                ops.t += 600
+            return orig(window, plan)
+        ops.k6 = late
+        self.assertEqual(c.run(NOW), 1)
+        self.assertNotIn("cal-a00-x1", ops.windows)
+
+    def test_count_read_answer_is_not_blind(self):
+        self.assertTrue(cal.transport_failure(guard.ReadError("kubectl get --raw x: kubectl timed out after 25s")))
+        self.assertTrue(cal.transport_failure(guard.ReadError("kubectl get --raw x: Unable to connect to the server")))
+        self.assertFalse(cal.transport_failure(guard.ReadError("Error from server (ServiceUnavailable): i/o timeout")))
+        self.assertFalse(cal.transport_failure(guard.ReadError("prometheus: query timed out in expression")))
+        self.assertFalse(cal.transport_failure(guard.ReadError("prometheus: bad_data")))
+        self.assertFalse(cal.transport_failure(guard.ReadError(
+            "prometheus: error when fetching from vmstorage: read tcp 10.0.0.1:8401: i/o timeout")))
+        self.assertFalse(cal.transport_failure(guard.ReadError("prometheus: connection reset by peer")))
+        self.assertFalse(cal.transport_failure(guard.ReadError(
+            "get --raw /x: not JSON (Expecting value: line 1, 'kubectl timed out after 25s')")))
+        self.assertFalse(cal.transport_failure(ValueError("kubectl timed out")))
+        self.assertFalse(cal.transport_failure(None))
+
+    def test_blind_reason_is_the_loops(self):
+        self.assertIn(f'"{cal.BLIND_REASON}; "', inspect.getsource(soak.Loop.window))
+        stop = inspect.getsource(soak.Loop.stop_load)
+        self.assertIn('return "no load to stop"', stop)
+        self.assertIn("{'suspended' if how == 'suspend' else 'deleted'}", stop)
+        self.assertIn('return f"k6 stop failed (', stop)
+        self.assertEqual(cal.BLIND_STOPPED_ENDINGS, ("; no load to stop", " deleted"))
+
+    def test_estimate_and_describe_name_the_reruns(self):
+        plan = cal.CalPlan(langs=("go", "python", "node", "dotnet"))
+        est = plan.estimate()
+        rerun = plan._ticks(plan.quiesce_s) + cal.REPEATS * (
+            plan.window_max_s(plan.cell_plan(*plan.cells()[0][1:])) + plan._ticks(plan.quiesce_s))
+        self.assertEqual(est["worst_with_reruns_s"], est["worst_s"] + cal.CAL_BLIND_RETRIES_TOTAL * rerun)
+        text = "\n".join(plan.describe("r"))
+        self.assertIn("soak-k6-cal-<idx>-r1-x1, soak-k6-cal-<idx>-r2-x1", text)
+        self.assertIn("with every blind-read re-run", text)
 
 
 class CopyReach(unittest.TestCase):
