@@ -1,0 +1,18 @@
+# The custom-signals example on the staffops-otel-helper wheel CI builds
+# (job build-lib, artifact "packages" downloaded to python/packages/), so one
+# Python image consumes the package CI publishes (demo task DE21). Context python/:
+#   docker build -f python/example/python-custom-signals/Dockerfile.demo python
+# Dockerfile (next to this one) installs the helper from the local source instead.
+# Same python:3.11-slim digest as the demo images (python/demo/*/Dockerfile).
+FROM python:3.11-slim@sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535
+
+WORKDIR /app
+
+# Exactly one wheel is expected in packages/ (the artifact of this commit).
+COPY packages/staffops_otel_helper-*.whl /tmp/
+RUN pip install --no-cache-dir /tmp/staffops_otel_helper-*.whl && rm -f /tmp/staffops_otel_helper-*.whl
+
+COPY example/python-custom-signals/custom_signals.py /app/
+
+USER 65534
+CMD ["python", "custom_signals.py"]

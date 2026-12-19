@@ -1,0 +1,11 @@
+# Build context of testing/k8s/mongo/node/Dockerfile (repository root): allow-list.
+*
+!nodejs/package.json
+!nodejs/package-lock.json
+!nodejs/.npmrc
+!nodejs/tsconfig.base.json
+!nodejs/packages/
+!testing/k8s/mongo/node/probe.js
+**/node_modules
+**/dist
+**/coverage

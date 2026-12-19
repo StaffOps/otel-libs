@@ -1,0 +1,11 @@
+# Context of testing/k8s/messaging/dotnet/Dockerfile (repository root): only what the build needs.
+*
+!dotnet/Directory.Build.props
+!dotnet/Directory.Build.targets
+!dotnet/StaffOps.OtelHelper/
+!dotnet/StaffOps.OtelHelper.Kafka/
+!dotnet/StaffOps.OtelHelper.RabbitMQ/
+!testing/k8s/messaging/dotnet/MessagingProbe.csproj
+!testing/k8s/messaging/dotnet/Program.cs
+**/bin/
+**/obj/

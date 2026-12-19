@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <LangVersion>latest</LangVersion>
+
+    <PackageId>StaffOps.OtelHelper.Kafka</PackageId>
+    <Version>0.3.0-rc.5</Version>
+    <Description>Kafka (Confluent.Kafka 2.11+) instrumentation opt-in subpackage for StaffOps.OtelHelper: helper-owned send and process spans, header propagation, outbox, links, messaging metrics</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="StaffOps.OtelHelper.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\StaffOps.OtelHelper\StaffOps.OtelHelper.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- A range, not a pin (AGENTS.md "Packaging"). Floor 2.11.0: the first Confluent.Kafka whose bundled
+         librdkafka (2.11.0) runs a group consumer without JoinGroup v0, which Apache Kafka 4.0 removed
+         (librdkafka CHANGELOG 2.11.0, #5131); no NuGet advisory on Confluent.Kafka or librdkafka.redist
+         (checked 2026-12-12). Cap below 3: the 4.4.0 pre-releases are a new major line, and the decorators
+         implement IProducer / IConsumer, which a major can extend (design MQ-D3, MX11). No contrib package:
+         the spans are the helper's own (MQ-D2). -->
+    <PackageReference Include="Confluent.Kafka" Version="[2.11.0,3.0.0)" />
+  </ItemGroup>
+</Project>

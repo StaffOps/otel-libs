@@ -1,0 +1,10 @@
+# Context of testing/k8s/mongo/dotnet/Dockerfile (repository root): only what the build needs.
+*
+!dotnet/Directory.Build.props
+!dotnet/Directory.Build.targets
+!dotnet/StaffOps.OtelHelper/
+!dotnet/StaffOps.OtelHelper.Mongo/
+!testing/k8s/mongo/dotnet/MongoProbe.csproj
+!testing/k8s/mongo/dotnet/Program.cs
+**/bin/
+**/obj/

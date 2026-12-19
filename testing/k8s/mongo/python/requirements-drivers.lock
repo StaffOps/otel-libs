@@ -1,0 +1,14 @@
+# Hashed pins of the Python MongoDB probe's driver (specs/mongodb-instrumentation MT7), installed after
+# python/demo/requirements.lock (which brings the helper's dependencies; it pins neither pymongo nor
+# dnspython). pymongo is the newest patch of the newest minor the [mongo] extra supports
+# (python/ci/pymongo-minors.txt); dnspython is its one required dependency. Hashes from the PyPI JSON API
+# of 2026-12-11, for the linux x86_64 CPython 3.11 wheel (pure wheel for dnspython) and the sdist only
+# (pip --require-hashes fails loudly on any other file). Test image only.
+pymongo==4.20.2 \
+    --hash=sha256:713a79e8be76fc3edb7c765a6770adbc83f1b6f7c7a6450ede15b4db1382531e \
+    --hash=sha256:b6407c115176d9aef64594630b8f79ea10d8a272dc2df586b158534d7e152e16
+    # Apache-2.0; files: pymongo-4.20.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl, pymongo-4.20.2.tar.gz
+dnspython==2.9.2 \
+    --hash=sha256:af15f7d385a6ae2fb35a796fde2138004c8c42c7389090e2addc83e3b3340fd8 \
+    --hash=sha256:8d4d39a513e649d634004ce4d39ade2352efcea472a0247535a5c2d18a9d7ba9
+    # ISC; files: dnspython-2.9.2-py3-none-any.whl, dnspython-2.9.2.tar.gz

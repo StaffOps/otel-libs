@@ -1,0 +1,27 @@
+# Hashed pins of the Python MySQL probe's drivers (specs/semconv-v1.45 SM11), installed after
+# python/demo/requirements.lock (which brings SQLAlchemy, the helper's dependencies and the dbapi,
+# pymysql and mysqlclient instrumentations). Versions are the newest at 2026-12-10, inside the ranges
+# of python/ci/test-drivers.txt; hashes from the PyPI JSON API of that day, for the linux x86_64
+# CPython 3.11 wheels and the sdist only (pip --require-hashes fails loudly on any other file).
+# Test image only: mysqlclient is GPL-2.0 and approved for tests (Q11).
+pymysql==1.2.4 \
+    --hash=sha256:e169bed906168fffd0088925f45b3df024c2775c6fd128da0df773d47c458840 \
+    --hash=sha256:491558165b8e11f3644c5f9cfb30cc9c9111ffd54e53d3aa91b9a0a20be2294f
+    # MIT; files: pymysql-1.2.4-py3-none-any.whl, pymysql-1.2.4.tar.gz
+cryptography==51.0.1 \
+    --hash=sha256:aed7bd2c5880af4e8dca50e56433c2f796a024fd6320f6eec904e228fccecae9 \
+    --hash=sha256:da039a0be9bf0d9f45d9993dc73335791f254049fb0acedf83b8af86d6dd99d4 \
+    --hash=sha256:17805e0fa1d90997b0841d4091e7f96b333af9ad5807f6dfee3ea2e630f5ed54 \
+    --hash=sha256:1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483
+    # Apache-2.0 OR BSD-3-Clause; via PyMySQL[rsa], caching_sha2_password over a plain connection; files: cryptography-51.0.1-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl, cryptography-51.0.1-cp311-abi3-manylinux_2_28_x86_64.whl, cryptography-51.0.1-cp311-abi3-manylinux_2_34_x86_64.whl, cryptography-51.0.1.tar.gz
+cffi==2.1.1 \
+    --hash=sha256:34e261f78cb6ceaaa36f42f2613f4380d94d9c759a9c73c769ee6e0247364632 \
+    --hash=sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be
+    # MIT-0; via cryptography; files: cffi-2.1.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl, cffi-2.1.1.tar.gz
+pycparser==3.12 \
+    --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
+    --hash=sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
+    # BSD-3-Clause; via cffi; files: pycparser-3.12-py3-none-any.whl, pycparser-3.12.tar.gz
+mysqlclient==2.3.2 \
+    --hash=sha256:d8921cc2e8aa0e7f7c1c0b69b17e3a6f370dae235c7e7716938959dac84de4eb
+    # GPL-2.0-or-later, test-only (owner Q11, 2026-12-07); sdist, built against libmariadb; files: mysqlclient-2.3.2.tar.gz

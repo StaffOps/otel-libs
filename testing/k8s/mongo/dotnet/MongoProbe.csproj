@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    .NET MongoDB probe (specs/mongodb-instrumentation MT7 / MT9e, design MG-D8): MongoDB.Driver through
+    StaffOps.OtelHelper.Mongo (testing/k8s/build-mongoprobe.sh, testing/k8s/mongo/probe.sh). The driver
+    version is a build argument (-p:MongoDriverVersion=..., default 3.14.1, the newest .NET CI leg; the
+    package's range is [3.9.0,4.0.0)). A test tool, never packed. No packages.lock.json: the driver
+    version is a build argument; every direct package is pinned exactly and the helper's own pins apply.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Network or advisory warnings stay warnings, as in dotnet/Directory.Build.props. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1801;NU1900;NU1901;NU1902;NU1903;NU1904;NU1905;NU5104</WarningsNotAsErrors>
+    <MongoDriverVersion Condition="'$(MongoDriverVersion)' == ''">3.14.1</MongoDriverVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\dotnet\StaffOps.OtelHelper.Mongo\StaffOps.OtelHelper.Mongo.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MongoDB.Driver" Version="$(MongoDriverVersion)" />
+  </ItemGroup>
+</Project>
