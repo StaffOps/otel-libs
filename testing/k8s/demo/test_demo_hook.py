@@ -12,6 +12,8 @@ hook-less demo.sh (commit ec4c262). Regenerate it only for an intended change
 of the default manifests, never to make this test pass. Regenerated 2026-12-16
 (task MX18): additions only, the Secret demo-rabbitmq-auth and the Deployments
 and Services demo-kafka, demo-rabbitmq and demo-mongo; no earlier line changed.
+Updated 2026-12-21 (MG-D10 correction): one line, the rs-init `js=` of demo-mongo
+(force reconfig when the member is not in its config).
 """
 
 from __future__ import annotations

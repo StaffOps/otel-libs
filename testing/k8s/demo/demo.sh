@@ -724,14 +724,20 @@ YAML
 }
 
 # mongo_rs_init <indent>: the rs-init loop (MG-D10). Initiates the one-member
-# replica set when rs.status() says it has none (idempotent), until the member
-# is a writable primary, then sleeps; after 120 s without one it exits non-zero,
-# so the restart is visible. Quoted heredoc: the script is literal.
+# replica set when rs.status() says it has none (NotYetInitialized, 94; an
+# AlreadyInitialized, 23, from that race is retried). When the set exists but
+# this member is not in its config (InvalidReplicaSetConfig, 93: the pod kept
+# its emptyDir across a node reboot and got a new IP), force-reconfigures the
+# one-member set to demo-mongo:27017 (rs.reconfig takes the stored _id and bumps
+# the version). Until demo-mongo resolves to the new IP the reconfig itself
+# fails and the loop retries. Any other error fails the attempt. Loops until the member is a
+# writable primary, then sleeps; after 120 s without one it exits non-zero, so
+# the restart is visible. Quoted heredoc: the script is literal.
 mongo_rs_init() {
   sed "s/^/$1/" <<'SH' | sed "s/@REPLSET@/$mongo_replset/"
 pid=""
 trap 'kill "$pid" 2>/dev/null; exit 0' TERM INT
-js='try { rs.status() } catch (e) { rs.initiate({_id: "@REPLSET@", members: [{_id: 0, host: "demo-mongo:27017"}]}) }; quit(db.hello().isWritablePrimary ? 0 : 1)'
+js='try { rs.status() } catch (e) { if (e.code === 94) { try { rs.initiate({_id: "@REPLSET@", members: [{_id: 0, host: "demo-mongo:27017"}]}) } catch (i) { if (i.code !== 23) throw i } } else if (e.code === 93) { const c = rs.conf(); c.members = [{_id: 0, host: "demo-mongo:27017"}]; rs.reconfig(c, {force: true}) } else { throw e } }; quit(db.hello().isWritablePrimary ? 0 : 1)'
 end=$(( $(date +%s) + 120 ))
 until out=$(mongosh --quiet --host localhost --port 27017 --eval "$js" 2>&1); do
   if [ "$(date +%s)" -ge "$end" ]; then

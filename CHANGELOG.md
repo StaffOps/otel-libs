@@ -6355,6 +6355,11 @@ Unsupported instrumentation versions, task A10 (P18):
   is now re-run once from scratch after an extra quiesce, at most 3 cells per calibration. Breaches, gaps, k6
   failures, a failed k6 stop and Prometheus error answers still abort at once. `soak-cal.json` keeps the
   discarded attempt; the dry run shows the worst case with re-runs.
+- **Demo `demo-mongo` recovers after a node reboot (MG-D10, 2026-12-21).** After the unplanned k8s01 reboot of
+  2026-12-18 the pod kept its `emptyDir` data with a new IP, `rs.status()` failed with `InvalidReplicaSetConfig`, and
+  `rs-init` crash-looped on `rs.initiate` ("already initialized") until the pod was deleted. `rs-init` now acts on the
+  error code: 94 initiates (23 retried), 93 force-reconfigures the one-member set to `demo-mongo:27017`, anything else
+  fails the attempt. Not yet reproduced on k8s01.
 - **Messaging review fixes, four languages (task MX14, 2026-12-14; two independent observability
   reviews of the Kafka and RabbitMQ packages).** Go and .NET:
   - *Changed (all languages, owner ruling 2026-12-14):*

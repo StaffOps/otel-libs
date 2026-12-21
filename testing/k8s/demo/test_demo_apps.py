@@ -312,12 +312,31 @@ class RenderBacking(unittest.TestCase):
         script = self.rs_init()
         self.assertIn('rs.initiate({_id: "demo", members: [{_id: 0, host: "demo-mongo:27017"}]})', script)
         self.assertIn("try { rs.status() } catch (e)", script)  # idempotent: initiate only without a config
+        self.assertIn("if (e.code === 94) { try { rs.initiate(", script)  # NotYetInitialized only
+        self.assertIn("catch (i) { if (i.code !== 23) throw i }", script)  # AlreadyInitialized: retried
+        self.assertIn("else { throw e }", script)  # any other error fails the attempt
         self.assertIn("isWritablePrimary", script)
         self.assertIn("+ 120 ))", script)
         self.assertIn("exit 1", script)
         self.assertIn('while :; do sleep 3600 & pid=$!; wait "$pid"; done', script)
         checked = subprocess.run(["sh", "-n"], input=script, capture_output=True, text=True, timeout=30)
         self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_rs_init_force_reconfigures_a_member_left_out_of_its_config(self):
+        """Corrected 2026-12-21 (MG-D10): after a node reboot the kept config no longer
+        matches this member (InvalidReplicaSetConfig, 93) and rs.initiate only answers
+        "already initialized"; rs-init force-reconfigures the one-member set instead."""
+        script = self.rs_init()
+        js = script[script.index("js='") + 4:]
+        js = js[:js.index("'\n")]
+        self.assertNotIn("'", js)  # the single-quoted shell word stays one word
+        branch = js[js.index("else if (e.code === 93) {"):js.index("else { throw e }")]
+        self.assertIn("const c = rs.conf();", branch)  # the stored _id and settings are kept
+        self.assertIn('c.members = [{_id: 0, host: "demo-mongo:27017"}];', branch)
+        self.assertIn("rs.reconfig(c, {force: true})", branch)  # mongosh bumps the version
+        self.assertNotIn("rs.initiate", branch)
+        self.assertLess(js.index("rs.reconfig"), js.index("quit(db.hello().isWritablePrimary ? 0 : 1)"))
+        self.assertNotIn("@REPLSET@", script)
 
     def test_rs_init_runs_against_a_fake_mongosh(self):
         """The loop exits 1 when the member never becomes primary, and sleeps once it is."""

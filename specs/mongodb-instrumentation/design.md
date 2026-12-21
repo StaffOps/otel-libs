@@ -2041,6 +2041,33 @@ channel scope: rejected by Q14.
 > before readiness (`:212-215`). With a normal Service a not-Ready pod has no
 > endpoint, so the member could never initiate and never become Ready. "Server" now
 > names the mechanism, the Service and the sizes.
+>
+> *Corrected 2026-12-21 (node reboot, demo-mongo).* After an unplanned reboot of the
+> k8s01 node (2026-12-18) the `demo-mongo` pod restarted with its `emptyDir` data and a
+> new IP. `mongod` could not find itself in the stored config (member
+> `demo-mongo:27017`): `rs.status()` failed with `InvalidReplicaSetConfig` ("not a
+> member"), the r4.6 script took any error as "no config" and called `rs.initiate`,
+> which failed with "already initialized", and `rs-init` crash-looped on its 120 s
+> bound until the pod was deleted (fresh `emptyDir`). New rule: `rs-init` acts on the
+> error code of `rs.status()`. `NotYetInitialized` (94) → `rs.initiate`, an
+> `AlreadyInitialized` (23) from that race is retried by the loop; the set exists but
+> this member is not in its config (`InvalidReplicaSetConfig`, 93) → a force reconfig
+> of the one-member set to `demo-mongo:27017`, with the current config's `_id` (read
+> by `rs.conf()`) and a version bump (`rs.reconfig` sets version + 1, the server adds
+> 10 000 to 110 000 more on a force reconfig); any other error fails the attempt.
+> Then it waits for a writable primary as before (120 s bound, non-zero exit). The
+> data is throwaway demo data and the set has one member, so a force reconfig cannot
+> roll back another member's writes. Evidence: codes in
+> `src/mongo/base/error_codes.yml` (r8.0.4: 23, 93, 94); a force reconfig skips the
+> writable-primary check and finds self with `findSelfInConfig`
+> (`src/mongo/db/repl/replication_coordinator_impl.cpp:4048,4278`, version bump
+> `:3938-3944`, r8.0.4); `replSetGetConfig` answers in any initialized state
+> (`:3749-3756`); procedure as the manual's "Reconfigure a replica set with
+> unavailable members". The citations are to the r8.0.4 source; the demo runs
+> `mongo:8.0.40`, so line numbers may have moved. Until `demo-mongo` resolves to the
+> new IP, the force reconfig itself fails (the server cannot find itself in the new
+> config) and the loop retries; past 120 s the container restarts. Pinned by `test_rs_init_force_reconfigures_a_member_left_out_of_its_config`
+> (`testing/k8s/demo/test_demo_apps.py`); not yet reproduced on k8s01.
 
 **Choice.**
 - **Backend** (`demo-<lang>-backend`, scenario `ok` only, inside
@@ -2062,7 +2089,8 @@ channel scope: rejected by Q14.
     so the name resolves to the pod before it is Ready.
   - **Initiation**: a second container `rs-init` (same image, read-only root) loops
     `mongosh --host localhost`: `rs.status()`, else `rs.initiate` with the one member
-    (idempotent as `probe.sh:322`), until `db.hello().isWritablePrimary`, then sleeps.
+    (idempotent as `probe.sh:322`), or a force reconfig when the member is not in the
+    stored config (correction 2026-12-21 above), until `db.hello().isWritablePrimary`, then sleeps.
     A loop that times out (120 s) exits non-zero, so the restart is visible. Not a
     `postStart` hook: the kubelet publishes `status.podIP` only after the hook ends
     (`pkg/kubelet/kubelet.go:1975,2093`, v1.34.0), so the Service name has no
