@@ -2068,6 +2068,19 @@ channel scope: rejected by Q14.
 > new IP, the force reconfig itself fails (the server cannot find itself in the new
 > config) and the loop retries; past 120 s the container restarts. Pinned by `test_rs_init_force_reconfigures_a_member_left_out_of_its_config`
 > (`testing/k8s/demo/test_demo_apps.py`); not yet reproduced on k8s01.
+>
+> *Reproduced 2026-12-22 (k8s01 power loss, node off 2026-12-18 → 2026-12-22).* The
+> running `demo-mongo` pod (run `mx18c`, applied before the rule above, so still the
+> r4.6 script) came back with its `emptyDir` and the stored config `{_id: "demo",
+> version: 1, members: [demo-mongo:27017]}`; `rs.status()` failed with 93 and
+> `rs-init` logged "not a writable primary after 120 s: … already initialized", as
+> above. The rule's script (`demo.sh` line `js=`, `@REPLSET@` = `demo`), run once by
+> `kubectl exec` in the `mongod` container, took the 93 branch; the first attempt
+> exited 1 (not yet primary), and 5 s later `db.hello().isWritablePrimary` was true,
+> host `demo-mongo:27017`, version 42 624 (the force-reconfig bump). Not done: the
+> `rs-init` container itself running the new script (the running Deployment keeps the
+> r4.6 script until the backing services are re-created: `demo.sh apply` reuses a
+> running set, DE-D13).
 
 **Choice.**
 - **Backend** (`demo-<lang>-backend`, scenario `ok` only, inside
