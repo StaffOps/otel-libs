@@ -1,0 +1,10 @@
+# Context of testing/k8s/mysql/dotnet/Dockerfile (repository root): only what the build needs.
+*
+!dotnet/Directory.Build.props
+!dotnet/Directory.Build.targets
+!dotnet/StaffOps.OtelHelper/
+!dotnet/StaffOps.OtelHelper.Sql/
+!testing/k8s/mysql/dotnet/MysqlProbe.csproj
+!testing/k8s/mysql/dotnet/Program.cs
+**/bin/
+**/obj/

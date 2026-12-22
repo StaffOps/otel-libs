@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    .NET MySQL probe (specs/semconv-v1.45 SM11, design SV-D9): MySqlConnector through
+    StaffOps.OtelHelper.Sql, one image per driver line (-p:MySqlConnectorVersion=2.6.2 or 3.0.0,
+    the two versions the helper's tests run; testing/k8s/build-mysqlprobe.sh). A test tool, never
+    packed. No packages.lock.json: the driver version is a build argument, so one lock file cannot
+    cover both images; every direct package is pinned exactly and the helper's own pins apply.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Network or advisory warnings stay warnings, as in dotnet/Directory.Build.props. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1801;NU1900;NU1901;NU1902;NU1903;NU1904;NU1905;NU5104</WarningsNotAsErrors>
+    <MySqlConnectorVersion Condition="'$(MySqlConnectorVersion)' == ''">2.6.2</MySqlConnectorVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\dotnet\StaffOps.OtelHelper.Sql\StaffOps.OtelHelper.Sql.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MySqlConnector" Version="$(MySqlConnectorVersion)" />
+  </ItemGroup>
+</Project>

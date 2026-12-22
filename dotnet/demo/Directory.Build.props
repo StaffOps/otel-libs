@@ -1,0 +1,22 @@
+<Project>
+  <!--
+    The .NET demo apps (specs/demo-environment, task DE3d): worker, api, backend,
+    their shared code and their tests. They inherit dotnet/Directory.Build.props
+    (deterministic output, warnings as errors) and are never packed: the
+    library solution (StaffOps.OtelHelper.sln), the CI pack job and the release
+    job do not see them. They reference the helper by project reference.
+  -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Committed packages.lock.json per demo project, restored in locked mode (DE17 (e)): a
+         dependency change restores once with -p:RestoreLockedMode=false and commits the new lock files. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode>true</RestoreLockedMode>
+  </PropertyGroup>
+</Project>

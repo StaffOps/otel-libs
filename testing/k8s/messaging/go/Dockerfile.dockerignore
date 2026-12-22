@@ -1,0 +1,9 @@
+# Context allowlist for testing/k8s/messaging/go/Dockerfile (repository-root context).
+*
+!go/go.mod
+!go/go.sum
+!go/*.go
+!go/internal/
+!go/ext/otelkafka/
+!go/ext/otelrabbitmq/
+go/**/*_test.go

@@ -1,0 +1,15 @@
+# Context allowlist for go/demo/worker/Dockerfile (repo-root context, DE-D3).
+*
+!go/go.mod
+!go/go.sum
+!go/*.go
+!go/internal/
+!go/ext/otelsql/
+!go/ext/otelredis/
+!go/ext/otelkafka/
+!go/ext/otelrabbitmq/
+!go/ext/otelmongo/
+!go/demo/
+go/**/*_test.go
+go/demo/**/Dockerfile*
+

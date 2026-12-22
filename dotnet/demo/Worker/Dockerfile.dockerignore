@@ -1,0 +1,15 @@
+# Context of dotnet/demo/Worker/Dockerfile (repository root): only what the build needs.
+*
+!dotnet/Directory.Build.props
+!dotnet/Directory.Build.targets
+!dotnet/StaffOps.OtelHelper/
+!dotnet/StaffOps.OtelHelper.Redis/
+!dotnet/StaffOps.OtelHelper.Kafka/
+!dotnet/StaffOps.OtelHelper.RabbitMQ/
+!dotnet/demo/Directory.Build.props
+!dotnet/demo/Common/
+!dotnet/demo/Messaging/
+!dotnet/demo/Worker/
+!demo/proto/
+**/bin/
+**/obj/

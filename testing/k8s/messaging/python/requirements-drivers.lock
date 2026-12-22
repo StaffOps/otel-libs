@@ -1,0 +1,15 @@
+# Hashed pins of the Python messaging probe's clients (specs/messaging-instrumentation MX15), installed after
+# python/demo/requirements.lock (which brings the helper's dependencies; it pins neither confluent-kafka nor
+# pika). Each is the newest patch of the newest minor its extra supports (python/pyproject.toml [kafka]
+# confluent-kafka>=2.11,<3 and [rabbitmq] pika>=1.3,<1.6; the CI latest legs take the newest of each). Neither
+# has a required runtime dependency on CPython 3.11. Hashes from the PyPI JSON API of 2026-12-14, for the linux
+# x86_64 CPython 3.11 wheel (confluent-kafka's manylinux wheel bundles librdkafka; pure wheel for pika) and the
+# sdist only (pip --require-hashes fails loudly on any other file). Test image only.
+confluent-kafka==2.16.2 \
+    --hash=sha256:f4cae8bc8e5208def5cfe9ac07b85c934c07e5424011608b3bac713cbcc82c3e \
+    --hash=sha256:18e15d76d1e43fb80c4574dc0ecb7aa5f7e6cfb72de6ef8340ca02f81fbd7b89
+    # Apache-2.0; files: confluent_kafka-2.16.2-cp311-cp311-manylinux_2_28_x86_64.whl, confluent_kafka-2.16.2.tar.gz
+pika==1.5.1 \
+    --hash=sha256:251ec51a8064edeac1c41e549355774beb8cc9662b646e7a87b1794fda0a47ce \
+    --hash=sha256:da53d09a683bcf802e03dd6fe1cc807d33174704edd27ad9458908b7ee89c1d5
+    # BSD-3-Clause; files: pika-1.5.1-py3-none-any.whl, pika-1.5.1.tar.gz

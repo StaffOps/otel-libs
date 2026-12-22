@@ -1,6 +1,6 @@
 # =============================================================================
 # .dockerignore — dotnet/
-# CI .NET runs `cd dotnet && docker build -f example/dotnet-{api,backend}/Dockerfile.demo .`
+# CI .NET runs `docker build -f dotnet/example/dotnet-custom-signals/Dockerfile.demo dotnet`
 # This context is the subdir dotnet/ — this file controls what goes inside.
 # =============================================================================
 
@@ -28,8 +28,6 @@ HOW-TO.md
 TESTS.md
 example/README.md
 example/EXAMPLES.md
-example/envoyfilter-grpc-scheme-rewrite-dev.yaml
-example/test-grpc.sh
 
 # .NET — build artifacts
 **/bin/
@@ -42,12 +40,12 @@ nupkg/
 **/*.trx
 **/*.user
 
-# Exception: prebuilt OtelHelper package consumed by Dockerfile.demo (CI artifact)
+# Exception: prebuilt StaffOps.OtelHelper package consumed by Dockerfile.demo (CI artifact)
 !packages/
 !packages/*.nupkg
 
 # Tests not needed in example builds
-OtelHelper.Tests/
+StaffOps.OtelHelper.Tests/
 
 # NuGet local sources (created at CI runtime; should not come from dev disk)
 NuGet.Config

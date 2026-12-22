@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    .NET messaging probe (specs/messaging-instrumentation MX15, design MQ-D22): Confluent.Kafka through
+    StaffOps.OtelHelper.Kafka and RabbitMQ.Client through StaffOps.OtelHelper.RabbitMQ
+    (testing/k8s/build-messagingprobe.sh, testing/k8s/messaging/probe.sh). A test tool, never packed.
+    The clients are pinned exactly, inside the packages' ranges, at versions the .NET CI legs use:
+    Confluent.Kafka 2.16.0 (the newest-2.x leg; range [2.11.0,3.0.0)) and RabbitMQ.Client 7.3.0 (the
+    version the test project resolves; range [7.3.0,8.0.0)). No packages.lock.json, as the MongoDB
+    probe: every direct package is pinned exactly and the helper's own pins apply.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Network or advisory warnings stay warnings, as in dotnet/Directory.Build.props. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1801;NU1900;NU1901;NU1902;NU1903;NU1904;NU1905;NU5104</WarningsNotAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\..\dotnet\StaffOps.OtelHelper.Kafka\StaffOps.OtelHelper.Kafka.csproj" />
+    <ProjectReference Include="..\..\..\..\dotnet\StaffOps.OtelHelper.RabbitMQ\StaffOps.OtelHelper.RabbitMQ.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Confluent.Kafka" Version="2.16.0" />
+    <PackageReference Include="RabbitMQ.Client" Version="7.3.0" />
+  </ItemGroup>
+</Project>
